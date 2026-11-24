@@ -166,17 +166,22 @@ class MainActivity : BaseActivity() {
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
-                                val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
-                                val host = existing ?: NavHostFragment.create(0).also { fragment ->
-                                    supportFragmentManager.beginTransaction()
-                                        .replace(R.id.frame_layout, fragment)
-                                        .setPrimaryNavigationFragment(fragment)
-                                        .commitNowAllowingStateLoss()
-                                }
-                                navHostFragment = host
-                                navController = host.navController
-                                if (runCatching { navController.graph }.getOrNull() == null) {
-                                    initNavController(savedInstanceState)
+                                doOnAttach {
+                                    post {
+                                        if (isDestroyed || isFinishing) return@post
+                                        val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
+                                        val host = existing ?: NavHostFragment.create(0).also { fragment ->
+                                            supportFragmentManager.beginTransaction()
+                                                .replace(R.id.frame_layout, fragment)
+                                                .setPrimaryNavigationFragment(fragment)
+                                                .commitNowAllowingStateLoss()
+                                        }
+                                        navHostFragment = host
+                                        navController = host.navController
+                                        if (runCatching { navController.graph }.getOrNull() == null) {
+                                            initNavController(savedInstanceState)
+                                        }
+                                    }
                                 }
                             }
                         }
