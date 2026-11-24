@@ -33,12 +33,23 @@ fun SettingsNavHost(
                 doOnAttach {
                     post {
                         if (activity.isDestroyed || activity.isFinishing) return@post
-                        val existing = activity.supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
-                        val navHost = existing ?: NavHostFragment.create(0).also { fragment ->
-                            activity.supportFragmentManager.beginTransaction()
-                                .replace(R.id.frame_layout, fragment)
-                                .setPrimaryNavigationFragment(fragment)
-                                .commitNowAllowingStateLoss()
+                        val fm = activity.supportFragmentManager
+                        var navHost = fm.findFragmentById(R.id.frame_layout) as? NavHostFragment
+                        if (navHost == null) {
+                            navHost = NavHostFragment.create(0).also { fragment ->
+                                fm.beginTransaction()
+                                    .replace(R.id.frame_layout, fragment)
+                                    .setPrimaryNavigationFragment(fragment)
+                                    .commitNowAllowingStateLoss()
+                            }
+                        } else {
+                            if (navHost.view == null || navHost.view?.parent != this@apply) {
+                                fm.beginTransaction()
+                                    .detach(navHost)
+                                    .attach(navHost)
+                                    .setPrimaryNavigationFragment(navHost)
+                                    .commitNowAllowingStateLoss()
+                            }
                         }
 
                         if (runCatching { navHost.navController.graph }.getOrNull() == null) {

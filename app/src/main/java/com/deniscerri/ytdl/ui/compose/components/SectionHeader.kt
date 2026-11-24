@@ -21,10 +21,10 @@ fun SectionHeader(
         text = text,
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 8.dp),
+            .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 8.dp),
         color = MaterialTheme.colorScheme.primary,
-        fontSize = 13.5.sp,
-        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
         fontFamily = FontFamily.SansSerif,
     )
 }

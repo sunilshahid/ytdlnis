@@ -120,9 +120,6 @@ fun AppearanceSettingsScreen(
                     selected = config.mode == mode,
                     onClick = {
                         ThemeController.update { it.copy(mode = mode) }
-                        (context as? android.app.Activity)?.let { _ ->
-                            ThemeUtil.applyNightMode(context)
-                        }
                     }
                 )
             }
@@ -247,7 +244,6 @@ fun AppearanceSettingsScreen(
                 iconRes = R.drawable.ic_theme_circle,
                 onCheckedChange = { isChecked ->
                     ThemeController.update { it.copy(highContrast = isChecked) }
-                    ThemeUtil.updateThemes()
                 }
             )
         }

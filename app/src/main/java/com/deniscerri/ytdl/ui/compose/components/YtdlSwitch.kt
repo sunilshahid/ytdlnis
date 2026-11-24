@@ -9,7 +9,9 @@ import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 
 /**
@@ -26,12 +28,23 @@ fun YtdlSwitch(
     thumbContent: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     colors: SwitchColors = SwitchDefaults.colors(
+        checkedThumbColor = MaterialTheme.colorScheme.primary,
+        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
+        checkedBorderColor = Color.Transparent,
         checkedIconColor = MaterialTheme.colorScheme.onPrimary,
-        uncheckedIconColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+        uncheckedThumbColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
+        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+        uncheckedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
     interactionSource: MutableInteractionSource? = null,
 ) {
+    val iconTint = if (checked) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
@@ -42,7 +55,8 @@ fun YtdlSwitch(
                     if (checked) R.drawable.ic_check else R.drawable.baseline_close_24
                 ),
                 contentDescription = null,
-                modifier = Modifier.size(SwitchDefaults.IconSize),
+                modifier = Modifier.size(16.dp),
+                tint = iconTint,
             )
         },
         enabled = enabled,

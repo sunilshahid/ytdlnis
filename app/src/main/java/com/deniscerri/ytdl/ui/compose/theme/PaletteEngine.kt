@@ -67,17 +67,18 @@ fun ColorScheme.withSurfaceLadder(
 )
 
 fun ColorScheme.toDusk(neutralHue: Double, neutralChroma: Double): ColorScheme =
-    withSurfaceLadder(neutralHue, neutralChroma, 14.0, 10.0, 30.0, 11.0, 14.0, 18.0, 22.0, 26.0)
+    withSurfaceLadder(neutralHue, neutralChroma.coerceAtLeast(14.0), 14.0, 10.0, 30.0, 11.0, 14.0, 19.0, 23.0, 27.0)
 
 fun ColorScheme.toOled(): ColorScheme = copy(
     surface = Color.Black,
     background = Color.Black,
     surfaceDim = Color.Black,
     surfaceContainerLowest = Color.Black,
-    surfaceContainerLow = Color(0xFF07070A),
-    surfaceContainer = Color(0xFF0E0E12),
-    surfaceContainerHigh = Color(0xFF15151A),
-    surfaceContainerHighest = Color(0xFF1C1C22),
+    surfaceContainerLow = Color(0xFF0F0F14),
+    surfaceContainer = Color(0xFF16161D),
+    surfaceContainerHigh = Color(0xFF1E1E26),
+    surfaceContainerHighest = Color(0xFF262630),
+    outlineVariant = Color(0xFF33333E),
 )
 
 /**
@@ -90,11 +91,12 @@ fun ColorScheme.toOled(): ColorScheme = copy(
 fun buildColorScheme(
     seed: Int,
     dark: Boolean,
-    variant: PaletteVariant = PaletteVariant.TONAL_SPOT,
+    variant: PaletteVariant = PaletteVariant.EXPRESSIVE,
     contrast: Double = 0.0,
 ): ColorScheme {
+    val hct = Hct.fromInt(seed)
     val s = schemeFor(seed, dark, variant, contrast)
-    return (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    val base = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = roles.primary().of(s),
         onPrimary = roles.onPrimary().of(s),
         primaryContainer = roles.primaryContainer().of(s),
@@ -144,4 +146,34 @@ fun buildColorScheme(
         surfaceContainerHighest = roles.surfaceContainerHighest().of(s),
         scrim = Color.Black,
     )
+    if (variant == PaletteVariant.NEUTRAL) return base
+
+    val chroma = if (dark) 12.0.coerceAtMost(hct.chroma * 0.45) else 7.0.coerceAtMost(hct.chroma * 0.25)
+    return if (dark) {
+        base.withSurfaceLadder(
+            hue = hct.hue,
+            chroma = chroma,
+            surface = 7.0,
+            dim = 6.0,
+            bright = 19.0,
+            lowest = 4.0,
+            low = 9.0,
+            container = 14.0,
+            high = 18.0,
+            highest = 22.0,
+        )
+    } else {
+        base.withSurfaceLadder(
+            hue = hct.hue,
+            chroma = chroma,
+            surface = 98.0,
+            dim = 88.0,
+            bright = 99.0,
+            lowest = 100.0,
+            low = 96.0,
+            container = 94.0,
+            high = 92.0,
+            highest = 90.0,
+        )
+    }
 }

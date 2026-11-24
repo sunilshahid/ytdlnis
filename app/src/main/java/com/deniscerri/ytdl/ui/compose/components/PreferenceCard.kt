@@ -186,8 +186,8 @@ fun PreferenceCard(
             }
             if (showDivider) {
                 HorizontalDivider(
-                    modifier = Modifier.padding(start = if (iconRes != null) 72.dp else 16.dp, end = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     thickness = 0.5.dp
                 )
             }
@@ -246,7 +246,7 @@ private fun PreferenceCardContent(
             .fillMaxWidth()
             .defaultMinSize(minHeight = if (isCompact) 52.dp else 64.dp)
             .padding(
-                start = 14.dp,
+                start = 16.dp,
                 top = if (isCompact) 6.dp else 11.dp,
                 end = 16.dp,
                 bottom = if (isCompact) 6.dp else 11.dp
@@ -256,10 +256,10 @@ private fun PreferenceCardContent(
         if (iconRes != null) {
             IconBadge(
                 iconRes = iconRes,
-                badgeColor = badgeColor ?: MaterialTheme.colorScheme.secondaryContainer,
-                iconTint = iconTint ?: MaterialTheme.colorScheme.onSecondaryContainer
+                badgeColor = badgeColor ?: MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                iconTint = iconTint ?: MaterialTheme.colorScheme.primary
             )
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(16.dp))
         }
 
         Column(
