@@ -24,6 +24,7 @@ object HapticUtil {
     /**
      * Tactile pop for toggle switches.
      */
+    @Suppress("DEPRECATION")
     fun performToggle(context: Context, view: View? = null) {
         if (!isHapticsEnabled(context)) return
 
@@ -43,6 +44,7 @@ object HapticUtil {
     /**
      * Tactile tick for navigation tab changes and reselection.
      */
+    @Suppress("DEPRECATION")
     fun performTabSelect(context: Context, view: View? = null) {
         if (!isHapticsEnabled(context)) return
 
