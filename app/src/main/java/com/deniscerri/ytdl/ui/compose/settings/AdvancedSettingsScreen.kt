@@ -51,125 +51,130 @@ fun AdvancedSettingsScreen(
 
     SettingsScreenColumn(modifier = modifier) {
         // YouTube
-        SettingsCategory(title = "YouTube")
+        SettingsGroup(title = "YouTube") {
+            SettingsPreference(
+                title = stringResource(R.string.player_client),
+                summary = stringResource(R.string.player_client_summary),
+                iconRes = R.drawable.baseline_person_24,
+                showChevron = true,
+                onClick = onNavigatePlayerClients,
+            )
 
-        SettingsPreference(
-            title = stringResource(R.string.player_client),
-            summary = stringResource(R.string.player_client_summary),
-            iconRes = R.drawable.baseline_person_24,
-            showChevron = true,
-            onClick = onNavigatePlayerClients,
-        )
+            SettingsPreference(
+                title = stringResource(R.string.generate_potokens),
+                iconRes = R.drawable.baseline_stars_24,
+                showChevron = true,
+                onClick = onNavigatePoTokens,
+            )
 
-        SettingsPreference(
-            title = stringResource(R.string.generate_potokens),
-            iconRes = R.drawable.baseline_stars_24,
-            showChevron = true,
-            onClick = onNavigatePoTokens,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.use_app_language_for_metadata),
+                summary = stringResource(R.string.use_app_language_for_metadata_summary),
+                key = "use_app_language_for_metadata",
+                defaultValue = false,
+                iconRes = R.drawable.ic_language,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.use_app_language_for_metadata),
-            summary = stringResource(R.string.use_app_language_for_metadata_summary),
-            key = "use_app_language_for_metadata",
-            defaultValue = false,
-            iconRes = R.drawable.ic_language,
-        )
-
-        SettingsEditTextPreference(
-            title = stringResource(R.string.other_youtube_extractor_args),
-            key = "youtube_other_extractor_args",
-            defaultValue = "",
-            iconRes = R.drawable.ic_code,
-        )
+            SettingsEditTextPreference(
+                title = stringResource(R.string.other_youtube_extractor_args),
+                key = "youtube_other_extractor_args",
+                defaultValue = "",
+                showDivider = false,
+                iconRes = R.drawable.ic_code,
+            )
+        }
 
         // Command templates
-        SettingsCategory(title = stringResource(R.string.command_templates))
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.data_fetching_extra_command),
-            summary = stringResource(R.string.data_fetching_extra_command_summary),
-            key = "enable_data_fetching_extra_commands",
-            defaultValue = false,
-            iconRes = R.drawable.ic_terminal,
-        )
+        SettingsGroup(title = stringResource(R.string.command_templates)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.data_fetching_extra_command),
+                summary = stringResource(R.string.data_fetching_extra_command_summary),
+                key = "enable_data_fetching_extra_commands",
+                defaultValue = false,
+                showDivider = false,
+                iconRes = R.drawable.ic_terminal,
+            )
+        }
 
         // Format
-        SettingsCategory(title = stringResource(R.string.format))
+        SettingsGroup(title = stringResource(R.string.format)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.use_format_sorting),
+                key = "use_format_sorting",
+                defaultValue = false,
+                iconRes = R.drawable.baseline_arrow_upward_24,
+                onCheckedChange = { useFormatSorting = it }
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.use_format_sorting),
-            key = "use_format_sorting",
-            defaultValue = false,
-            iconRes = R.drawable.baseline_arrow_upward_24,
-            onCheckedChange = { useFormatSorting = it }
-        )
+            SettingsPreference(
+                title = "${stringResource(R.string.format_importance)} [${stringResource(R.string.video)}]",
+                summary = formatImportanceVideoSummary.ifBlank { null },
+                iconRes = R.drawable.ic_format,
+                enabled = useFormatSorting,
+                showChevron = true,
+                onClick = {
+                    if (onSelectFormatImportanceVideo != null) onSelectFormatImportanceVideo() else activeSortDialog = "video"
+                },
+            )
 
-        SettingsPreference(
-            title = "${stringResource(R.string.format_importance)} [${stringResource(R.string.video)}]",
-            summary = formatImportanceVideoSummary.ifBlank { null },
-            iconRes = R.drawable.ic_format,
-            enabled = useFormatSorting,
-            showChevron = true,
-            onClick = {
-                if (onSelectFormatImportanceVideo != null) onSelectFormatImportanceVideo() else activeSortDialog = "video"
-            },
-        )
-
-        SettingsPreference(
-            title = "${stringResource(R.string.format_importance)} [${stringResource(R.string.audio)}]",
-            summary = formatImportanceAudioSummary.ifBlank { null },
-            iconRes = R.drawable.ic_format,
-            enabled = useFormatSorting,
-            showChevron = true,
-            onClick = {
-                if (onSelectFormatImportanceAudio != null) onSelectFormatImportanceAudio() else activeSortDialog = "audio"
-            },
-        )
+            SettingsPreference(
+                title = "${stringResource(R.string.format_importance)} [${stringResource(R.string.audio)}]",
+                summary = formatImportanceAudioSummary.ifBlank { null },
+                iconRes = R.drawable.ic_format,
+                enabled = useFormatSorting,
+                showChevron = true,
+                showDivider = false,
+                onClick = {
+                    if (onSelectFormatImportanceAudio != null) onSelectFormatImportanceAudio() else activeSortDialog = "audio"
+                },
+            )
+        }
 
         // Downloading
-        SettingsCategory(title = stringResource(R.string.downloading))
+        SettingsGroup(title = stringResource(R.string.downloading)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.disable_write_info_json),
+                summary = stringResource(R.string.disable_write_info_json_summary),
+                key = "disable_write_info_json",
+                defaultValue = false,
+                iconRes = R.drawable.if_file_rename,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.disable_write_info_json),
-            summary = stringResource(R.string.disable_write_info_json_summary),
-            key = "disable_write_info_json",
-            defaultValue = false,
-            iconRes = R.drawable.if_file_rename,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.no_check_certificates),
+                key = "no_check_certificates",
+                defaultValue = false,
+                iconRes = R.drawable.baseline_note_24,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.no_check_certificates),
-            key = "no_check_certificates",
-            defaultValue = false,
-            iconRes = R.drawable.baseline_note_24,
-        )
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.user_agent_header),
-            key = "use_header",
-            defaultValue = false,
-            iconRes = R.drawable.if_file_rename,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.user_agent_header),
+                key = "use_header",
+                defaultValue = false,
+                showDivider = false,
+                iconRes = R.drawable.if_file_rename,
+            )
+        }
 
         // Misc
-        SettingsCategory(title = stringResource(R.string.misc))
+        SettingsGroup(title = stringResource(R.string.misc)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.disable_flat_playlist),
+                summary = stringResource(R.string.disable_flat_playlist_summary),
+                key = "no_flat_playlist",
+                defaultValue = false,
+                iconRes = R.drawable.ic_search,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.disable_flat_playlist),
-            summary = stringResource(R.string.disable_flat_playlist_summary),
-            key = "no_flat_playlist",
-            defaultValue = false,
-            iconRes = R.drawable.ic_search,
-        )
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.use_original_url_playlist),
-            summary = stringResource(R.string.use_original_url_playlist_summary),
-            key = "use_original_url_playlist",
-            defaultValue = false,
-            iconRes = R.drawable.ic_lines,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.use_original_url_playlist),
+                summary = stringResource(R.string.use_original_url_playlist_summary),
+                key = "use_original_url_playlist",
+                defaultValue = false,
+                showDivider = false,
+                iconRes = R.drawable.ic_lines,
+            )
+        }
 
         // Reset
         ResetPreferencesPreference(onReset = onReset)

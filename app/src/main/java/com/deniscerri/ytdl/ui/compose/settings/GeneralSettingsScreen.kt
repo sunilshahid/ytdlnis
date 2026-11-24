@@ -86,7 +86,7 @@ fun GeneralSettingsScreen(
 
     SettingsScreenColumn(modifier = modifier) {
         // Misc
-        SettingsCategory(title = stringResource(R.string.misc))
+        SettingsGroup(title = stringResource(R.string.misc)) {
 
         // History Quick Action
         SettingsListPreference(
@@ -229,6 +229,7 @@ fun GeneralSettingsScreen(
             title = stringResource(R.string.ignore_battery_optimization),
             iconRes = R.drawable.ic_battery,
             showChevron = true,
+            showDivider = false,
             onClick = {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:" + context.packageName)
@@ -236,14 +237,10 @@ fun GeneralSettingsScreen(
                 runCatching { context.startActivity(intent) }
             }
         )
+    }
 
-        // Reset
-        ResetPreferencesPreference(
-            onReset = onReset
-        )
-
-        // YouTube
-        SettingsCategory(title = "YouTube")
+    // YouTube
+    SettingsGroup(title = "YouTube") {
 
         // Video Recommendations
         SettingsListPreference(
@@ -305,8 +302,15 @@ fun GeneralSettingsScreen(
             summary = stringResource(R.string.use_item_url_not_playlist_summary),
             key = "use_itemurl_instead_playlisturl",
             defaultValue = false,
+            showDivider = false,
             iconRes = R.drawable.baseline_format_quote_24,
         )
+    }
+
+    // Reset
+    ResetPreferencesPreference(
+        onReset = onReset
+    )
     }
 
     if (showNavBarDialog) {

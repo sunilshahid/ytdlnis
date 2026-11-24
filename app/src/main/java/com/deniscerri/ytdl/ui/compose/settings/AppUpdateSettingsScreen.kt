@@ -116,40 +116,42 @@ fun AppUpdateSettingsScreen(
 
         // Update Channel
         if (canUpdateApp) {
-            SettingsCategory(title = stringResource(R.string.update_channel))
-
-            SettingsListPreference(
-                title = stringResource(R.string.update_channel),
-                entries = channelOptions,
-                entryValues = channelValues,
-                value = if (isBeta) "beta" else "stable",
-                iconRes = R.drawable.baseline_source_24,
-                onValueChange = { selected ->
-                    isBeta = (selected == "beta")
-                    prefs.edit().putBoolean("update_beta", isBeta).apply()
-                }
-            )
+            SettingsGroup(title = stringResource(R.string.update_channel)) {
+                SettingsListPreference(
+                    title = stringResource(R.string.update_channel),
+                    entries = channelOptions,
+                    entryValues = channelValues,
+                    value = if (isBeta) "beta" else "stable",
+                    showDivider = false,
+                    iconRes = R.drawable.baseline_source_24,
+                    onValueChange = { selected ->
+                        isBeta = (selected == "beta")
+                        prefs.edit().putBoolean("update_beta", isBeta).apply()
+                    }
+                )
+            }
         }
 
         // Settings
-        SettingsCategory(title = stringResource(R.string.settings))
+        SettingsGroup(title = stringResource(R.string.settings)) {
+            if (canUpdateApp) {
+                SettingsSwitchPreference(
+                    title = stringResource(R.string.update_app),
+                    summary = stringResource(R.string.update_app_summary),
+                    key = "update_app",
+                    defaultValue = true,
+                    iconRes = R.drawable.ic_update_app,
+                )
+            }
 
-        if (canUpdateApp) {
-            SettingsSwitchPreference(
-                title = stringResource(R.string.update_app),
-                summary = stringResource(R.string.update_app_summary),
-                key = "update_app",
-                defaultValue = true,
-                iconRes = R.drawable.ic_update_app,
+            SettingsPreference(
+                title = stringResource(R.string.changelog),
+                iconRes = R.drawable.ic_chapters,
+                showChevron = true,
+                showDivider = false,
+                onClick = onNavigateChangelog,
             )
         }
-
-        SettingsPreference(
-            title = stringResource(R.string.changelog),
-            iconRes = R.drawable.ic_chapters,
-            showChevron = true,
-            onClick = onNavigateChangelog,
-        )
 
         // Reset
         ResetPreferencesPreference(onReset = onReset)

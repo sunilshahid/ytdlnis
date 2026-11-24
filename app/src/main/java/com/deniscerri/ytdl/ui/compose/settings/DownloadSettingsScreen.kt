@@ -54,7 +54,7 @@ fun DownloadSettingsScreen(
     val scheduleEnd = prefs.getString("schedule_end", "05:00").orEmpty()
 
     SettingsScreenColumn(modifier = modifier) {
-        SettingsCategory(title = stringResource(R.string.downloading))
+        SettingsGroup(title = stringResource(R.string.downloading)) {
 
         // Incognito
         SettingsSwitchPreference(
@@ -267,11 +267,13 @@ fun DownloadSettingsScreen(
             title = stringResource(R.string.fragment_retries),
             key = "fragment_retries",
             defaultValue = "",
+            showDivider = false,
             iconRes = R.drawable.ic_retries,
         )
+    }
 
-        // Scheduling
-        SettingsCategory(title = stringResource(R.string.scheduling))
+    // Scheduling
+    SettingsGroup(title = stringResource(R.string.scheduling)) {
 
         // Use alarm manager
         SettingsSwitchPreference(
@@ -308,10 +310,12 @@ fun DownloadSettingsScreen(
             iconRes = R.drawable.ic_end,
             enabled = useScheduler,
             showChevron = true,
+            showDivider = false,
             onClick = onSelectScheduleEnd,
         )
+    }
 
-        // Reset
-        ResetPreferencesPreference(onReset = onReset)
+    // Reset
+    ResetPreferencesPreference(onReset = onReset)
     }
 }

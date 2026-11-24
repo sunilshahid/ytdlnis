@@ -45,6 +45,8 @@ fun MainSettingsContent(
     onProcessingClick: () -> Unit = {},
     onUpdatingClick: () -> Unit = {},
     onAdvancedClick: () -> Unit = {},
+    onBackupRestoreClick: () -> Unit = {},
+    onAboutClick: () -> Unit = {},
     onBackupClick: () -> Unit = {},
     onRestoreClick: () -> Unit = {},
     onAutomaticBackupToggle: (Boolean) -> Unit = {},
@@ -76,7 +78,7 @@ fun MainSettingsContent(
                 iconRes = R.drawable.baseline_color_lens_24,
                 hue = 295f,
                 fullWidth = false,
-                minHeight = 210,
+                minHeight = 150,
             ),
             BentoCardSpec(
                 id = "player",
@@ -132,6 +134,24 @@ fun MainSettingsContent(
                 fullWidth = false,
                 minHeight = 150,
             ),
+            BentoCardSpec(
+                id = "backup_restore",
+                title = context.getString(R.string.backup_restore),
+                subtitle = context.getString(R.string.automatic_backup),
+                iconRes = R.drawable.baseline_save_alt_24,
+                hue = 170f,
+                fullWidth = false,
+                minHeight = 150,
+            ),
+            BentoCardSpec(
+                id = "about",
+                title = context.getString(R.string.about),
+                subtitle = "${context.getString(R.string.package_name)}: ${state.packageName}",
+                iconRes = R.drawable.ic_info,
+                hue = 280f,
+                fullWidth = true,
+                minHeight = 130,
+            ),
         )
     }
 
@@ -158,6 +178,8 @@ fun MainSettingsContent(
                     "processing" -> onProcessingClick()
                     "updating" -> onUpdatingClick()
                     "advanced" -> onAdvancedClick()
+                    "backup_restore" -> onBackupRestoreClick()
+                    "about" -> onAboutClick()
                 }
             },
             onCardLongClick = {
@@ -178,85 +200,7 @@ fun MainSettingsContent(
                 }
             },
             footer = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 24.dp)
-                ) {
-                    Spacer(Modifier.height(16.dp))
-
-                    // Backup & Restore
-                    SectionHeader(text = stringResource(R.string.backup_restore))
-
-                    PreferenceCard(
-                        title = stringResource(R.string.backup),
-                        iconRes = R.drawable.baseline_save_alt_24,
-                        showChevron = true,
-                        onClick = onBackupClick,
-                    )
-
-                    PreferenceCard(
-                        title = stringResource(R.string.restore),
-                        iconRes = R.drawable.baseline_restore_page_24,
-                        showChevron = true,
-                        onClick = onRestoreClick,
-                    )
-
-                    PreferenceCard(
-                        title = stringResource(R.string.automatic_backup),
-                        summary = stringResource(R.string.automatic_backup_summary),
-                        iconRes = R.drawable.ic_clock,
-                        trailing = {
-                            YtdlSwitch(
-                                checked = state.automaticBackup,
-                                onCheckedChange = null,
-                            )
-                        },
-                        onClick = { onAutomaticBackupToggle(!state.automaticBackup) },
-                    )
-
-                    PreferenceCard(
-                        title = stringResource(R.string.backup_path),
-                        summary = state.backupPath.ifBlank { null },
-                        iconRes = R.drawable.baseline_folder_24,
-                        showChevron = true,
-                        onClick = onBackupPathClick,
-                    )
-
-                    // About
-                    SectionHeader(text = stringResource(R.string.about))
-
-                    PreferenceCard(
-                        title = stringResource(R.string.package_name),
-                        summary = state.packageName,
-                        iconRes = R.drawable.baseline_exit_to_app_24,
-                        onClick = onPackageNameClick,
-                    )
-
-                    PreferenceCard(
-                        title = "Discord",
-                        summary = "https://discord.gg/WW3KYWxAPm",
-                        iconRes = R.drawable.ic_discord,
-                        showChevron = true,
-                        onClick = onDiscordClick,
-                    )
-
-                    PreferenceCard(
-                        title = "Telegram",
-                        summary = "https://t.me/ytdlnis",
-                        iconRes = R.drawable.ic_telegram,
-                        showChevron = true,
-                        onClick = onTelegramClick,
-                    )
-
-                    PreferenceCard(
-                        title = stringResource(R.string.translators),
-                        summary = stringResource(R.string.translators_summary),
-                        iconRes = R.drawable.ic_translate,
-                        showChevron = true,
-                        onClick = onTranslatorsClick,
-                    )
-                }
+                Spacer(Modifier.height(24.dp))
             }
         )
     }

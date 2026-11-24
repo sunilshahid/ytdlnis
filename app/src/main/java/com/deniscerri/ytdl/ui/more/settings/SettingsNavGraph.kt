@@ -5,10 +5,12 @@ import androidx.navigation.NavGraph
 import androidx.navigation.createGraph
 import androidx.navigation.fragment.fragment
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.more.settings.about.AboutSettingsFragment
 import com.deniscerri.ytdl.ui.more.settings.advanced.AdvancedSettingsFragment
 import com.deniscerri.ytdl.ui.more.settings.advanced.YoutubePlayerClientFragment
 import com.deniscerri.ytdl.ui.more.settings.advanced.generateyoutubepotokens.GenerateYoutubePoTokensFragment
 import com.deniscerri.ytdl.ui.more.settings.appearance.AppearanceSettingsFragment
+import com.deniscerri.ytdl.ui.more.settings.backup.BackupSettingsFragment
 import com.deniscerri.ytdl.ui.more.settings.downloading.DownloadSettingsFragment
 import com.deniscerri.ytdl.ui.more.settings.folder.FolderSettingsFragment
 import com.deniscerri.ytdl.ui.more.settings.folder.temporary.TemporaryFilesFragment
@@ -49,6 +51,18 @@ fun NavController.buildSettingsNavGraph(): NavGraph {
             action(R.id.action_mainSettingsFragment_to_advancedSettingsFragment) {
                 destinationId = R.id.advancedSettingsFragment
             }
+            action(R.id.action_mainSettingsFragment_to_backupSettingsFragment) {
+                destinationId = R.id.backupSettingsFragment
+            }
+            action(R.id.action_mainSettingsFragment_to_aboutSettingsFragment) {
+                destinationId = R.id.aboutSettingsFragment
+            }
+        }
+        fragment<BackupSettingsFragment>(R.id.backupSettingsFragment) {
+            label = "BackupSettingsFragment"
+        }
+        fragment<AboutSettingsFragment>(R.id.aboutSettingsFragment) {
+            label = "AboutSettingsFragment"
         }
         fragment<AppearanceSettingsFragment>(R.id.appearanceSettingsFragment) {
             label = "AppearanceSettingsFragment"

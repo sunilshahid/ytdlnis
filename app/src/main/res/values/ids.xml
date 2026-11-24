@@ -22,10 +22,14 @@
     <item name="packagesFragment" type="id" />
     <item name="youtubePlayerClientFragment" type="id" />
     <item name="generateYoutubePoTokensFragment" type="id" />
+    <item name="backupSettingsFragment" type="id" />
+    <item name="aboutSettingsFragment" type="id" />
 
     <!-- Settings actions -->
     <item name="action_mainSettingsFragment_to_generalSettingsFragment" type="id" />
     <item name="action_mainSettingsFragment_to_advancedSettingsFragment" type="id" />
+    <item name="action_mainSettingsFragment_to_backupSettingsFragment" type="id" />
+    <item name="action_mainSettingsFragment_to_aboutSettingsFragment" type="id" />
     <item name="action_folderSettingsFragment_to_temporaryFilesFragment" type="id" />
     <item name="action_updateSettingsFragment_to_changeLogFragment" type="id" />
     <item name="action_updateSettingsFragment_to_packagesFragment" type="id" />

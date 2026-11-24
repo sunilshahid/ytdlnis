@@ -109,6 +109,12 @@ class MainSettingsFragment : ComposeFragment() {
             onAdvancedClick = {
                 navController.navigate(R.id.action_mainSettingsFragment_to_advancedSettingsFragment)
             },
+            onBackupRestoreClick = {
+                navController.navigate(R.id.action_mainSettingsFragment_to_backupSettingsFragment)
+            },
+            onAboutClick = {
+                navController.navigate(R.id.action_mainSettingsFragment_to_aboutSettingsFragment)
+            },
             onBackupClick = {
                 showBackupDialog()
             },

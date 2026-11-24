@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +53,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
+ * CompositionLocal indicating whether a preference row is rendered inside a connected
+ * SettingsGroup card container.
+ */
+val LocalInSettingsGroup = compositionLocalOf { false }
+
+/**
  * The M3 preference row used by Settings, Lyrics settings and More.
  *
  * Mirrors `res/layout/preference.xml` exactly: 20 dp corners, `colorSurfaceContainer` fill,
@@ -67,6 +75,7 @@ fun PreferenceCard(
     badgeColor: Color? = null,
     iconTint: Color? = null,
     showChevron: Boolean = false,
+    showDivider: Boolean = true,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -74,8 +83,9 @@ fun PreferenceCard(
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val isCompact = config.compact
     val reduceMotion = config.reduceMotion
+    val inGroup = LocalInSettingsGroup.current
 
-    val shape = RoundedCornerShape(20.dp)
+    val shape = if (inGroup) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
     val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     val interactionSource = remember { MutableInteractionSource() }
 
@@ -127,13 +137,22 @@ fun PreferenceCard(
         }
     } else null
 
-    val outer = modifier
-        .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 3.5.dp)
-        .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
-        }
+    val outer = if (inGroup) {
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+    } else {
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 3.5.dp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+    }
 
     val content: @Composable () -> Unit = {
         PreferenceCardContent(
@@ -147,7 +166,33 @@ fun PreferenceCard(
         )
     }
 
-    if (onLongClick != null) {
+    if (inGroup) {
+        Column(modifier = outer) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (onClick != null || onLongClick != null) {
+                            Modifier.combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(),
+                                onClick = { onClick?.invoke() },
+                                onLongClick = onLongClick
+                            )
+                        } else Modifier
+                    )
+            ) {
+                content()
+            }
+            if (showDivider) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = if (iconRes != null) 72.dp else 16.dp, end = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.5.dp
+                )
+            }
+        }
+    } else if (onLongClick != null) {
         Surface(
             modifier = outer
                 .clip(shape)

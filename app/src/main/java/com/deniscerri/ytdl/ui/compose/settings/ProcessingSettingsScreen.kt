@@ -64,7 +64,7 @@ fun ProcessingSettingsScreen(
 
     SettingsScreenColumn(modifier = modifier) {
         // General
-        SettingsCategory(title = stringResource(R.string.general))
+        SettingsGroup(title = stringResource(R.string.general)) {
 
         // SponsorBlock
         SettingsSwitchPreference(
@@ -137,11 +137,13 @@ fun ProcessingSettingsScreen(
             summary = stringResource(R.string.embed_metadata_summary),
             key = "embed_metadata",
             defaultValue = true,
+            showDivider = false,
             iconRes = R.drawable.baseline_video_metadata,
         )
+    }
 
-        // Audio
-        SettingsCategory(title = stringResource(R.string.audio))
+    // Audio
+    SettingsGroup(title = stringResource(R.string.audio)) {
 
         SettingsPreference(
             title = stringResource(R.string.bitrate),
@@ -257,11 +259,13 @@ fun ProcessingSettingsScreen(
             title = stringResource(R.string.prefer_drc_audio),
             key = "prefer_drc_audio",
             defaultValue = false,
+            showDivider = false,
             iconRes = R.drawable.baseline_audio_file_24,
         )
+    }
 
-        // Video
-        SettingsCategory(title = stringResource(R.string.video))
+    // Video
+    SettingsGroup(title = stringResource(R.string.video)) {
 
         SettingsSwitchPreference(
             title = stringResource(R.string.embed_subtitles),
@@ -433,12 +437,13 @@ fun ProcessingSettingsScreen(
             title = stringResource(R.string.also_download_audio),
             key = "also_download_audio",
             defaultValue = false,
+            showDivider = false,
             iconRes = R.drawable.ic_plus,
         )
+    }
 
-        // Format
-        SettingsCategory(title = stringResource(R.string.format))
-
+    // Format
+    SettingsGroup(title = stringResource(R.string.format)) {
         SettingsListPreference(
             title = stringResource(R.string.preferred_format_size),
             key = "preferred_format_size",
@@ -454,10 +459,12 @@ fun ProcessingSettingsScreen(
             defaultValue = "",
             entries = preferredFormatSizes,
             entryValues = preferredFormatSizeValues,
+            showDivider = false,
             iconRes = R.drawable.ic_format,
         )
+    }
 
-        // Reset
-        ResetPreferencesPreference(onReset = onReset)
+    // Reset
+    ResetPreferencesPreference(onReset = onReset)
     }
 }

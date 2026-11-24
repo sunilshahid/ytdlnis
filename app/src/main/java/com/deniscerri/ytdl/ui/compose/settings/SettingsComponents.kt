@@ -23,14 +23,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.deniscerri.ytdl.ui.compose.components.LocalInSettingsGroup
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -93,6 +96,44 @@ fun SettingsCategory(
 }
 
 /**
+ * Material 3 Expressive Container for grouped settings under a category.
+ *
+ * Encloses sub-settings in a continuous rounded card container with 24 dp corners,
+ * `surfaceContainer` fill, and a subtle outline, matching modern M3 settings design.
+ */
+@Composable
+fun SettingsGroup(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        if (!title.isNullOrBlank()) {
+            SettingsCategory(title = title)
+        }
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                CompositionLocalProvider(LocalInSettingsGroup provides true) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/**
  * Material 3 standard Clickable Preference card.
  */
 @Composable
@@ -104,6 +145,7 @@ fun SettingsPreference(
     badgeColor: Color? = null,
     iconTint: Color? = null,
     showChevron: Boolean = false,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -116,6 +158,7 @@ fun SettingsPreference(
         badgeColor = badgeColor,
         iconTint = iconTint,
         showChevron = showChevron,
+        showDivider = showDivider,
         onClick = if (enabled) onClick else null,
         trailing = trailing,
     )
@@ -135,6 +178,7 @@ fun SettingsSwitchPreference(
     key: String? = null,
     defaultValue: Boolean = false,
     checked: Boolean? = null,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     onCheckedChange: ((Boolean) -> Unit)? = null,
 ) {
@@ -176,6 +220,7 @@ fun SettingsSwitchPreference(
         modifier = if (enabled) modifier else modifier.alpha(0.5f),
         summary = summary,
         iconRes = iconRes,
+        showDivider = showDivider,
         onClick = if (enabled) toggle else null,
         trailing = {
             YtdlSwitch(
@@ -204,6 +249,7 @@ fun SettingsListPreference(
     entries: List<String>,
     entryValues: List<String>,
     value: String? = null,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     onValueChange: ((String) -> Unit)? = null,
 ) {
@@ -239,6 +285,7 @@ fun SettingsListPreference(
         summary = displaySummary,
         iconRes = iconRes,
         showChevron = true,
+        showDivider = showDivider,
         onClick = if (enabled) { { showDialog = true } } else null,
     )
 
@@ -278,6 +325,7 @@ fun SettingsSliderPreference(
     min: Int = 0,
     max: Int = 100,
     value: Int? = null,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     onValueChange: ((Int) -> Unit)? = null,
 ) {
@@ -303,20 +351,12 @@ fun SettingsSliderPreference(
 
     val currentValue = value ?: internalValue
     var sliderValue by remember(currentValue) { mutableFloatStateOf(currentValue.toFloat()) }
+    val inGroup = LocalInSettingsGroup.current
 
-    val shape = RoundedCornerShape(20.dp)
+    val shape = if (inGroup) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
     val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.5.dp)
-            .then(if (enabled) Modifier else Modifier.alpha(0.5f)),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = border,
-    ) {
+    val sliderContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -385,6 +425,36 @@ fun SettingsSliderPreference(
             }
         }
     }
+
+    if (inGroup) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(if (enabled) Modifier else Modifier.alpha(0.5f))
+        ) {
+            sliderContent()
+            if (showDivider) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = if (iconRes != null) 72.dp else 16.dp, end = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.5.dp
+                )
+            }
+        }
+    } else {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 3.5.dp)
+                .then(if (enabled) Modifier else Modifier.alpha(0.5f)),
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = border,
+        ) {
+            sliderContent()
+        }
+    }
 }
 
 /**
@@ -404,6 +474,7 @@ fun SettingsMultiSelectListPreference(
     entries: List<String>,
     entryValues: List<String>,
     values: Set<String>? = null,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     onValuesChange: ((Set<String>) -> Unit)? = null,
 ) {
@@ -445,6 +516,7 @@ fun SettingsMultiSelectListPreference(
         summary = displaySummary,
         iconRes = iconRes,
         showChevron = true,
+        showDivider = showDivider,
         onClick = if (enabled) { { showDialog = true } } else null,
     )
 
@@ -533,6 +605,7 @@ fun SettingsEditTextPreference(
     key: String? = null,
     defaultValue: String = "",
     value: String? = null,
+    showDivider: Boolean = true,
     enabled: Boolean = true,
     hint: String? = null,
     onValueChange: ((String) -> Unit)? = null,
@@ -568,6 +641,7 @@ fun SettingsEditTextPreference(
         summary = displaySummary,
         iconRes = iconRes,
         showChevron = true,
+        showDivider = showDivider,
         onClick = if (enabled) { { showDialog = true } } else null,
     )
 

@@ -211,161 +211,165 @@ fun AppearanceSettingsScreen(
         Spacer(Modifier.height(8.dp))
 
         // Section: Color & type
-        SettingsCategory(title = stringResource(R.string.color_and_type))
-
-        // Material You switch (API 31+)
-        SettingsSwitchPreference(
-            title = stringResource(R.string.material_you),
-            summary = stringResource(R.string.material_you_summary),
-            key = "material_you",
-            defaultValue = false,
-            enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-            iconRes = R.drawable.baseline_color_lens_24,
-            onCheckedChange = { isChecked ->
-                ThemeController.update { it.copy(materialYou = isChecked) }
-                (context as? android.app.Activity)?.let { activity ->
-                    ThemeUtil.updateTheme(activity)
+        SettingsGroup(title = stringResource(R.string.color_and_type)) {
+            // Material You switch (API 31+)
+            SettingsSwitchPreference(
+                title = stringResource(R.string.material_you),
+                summary = stringResource(R.string.material_you_summary),
+                key = "material_you",
+                defaultValue = false,
+                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                iconRes = R.drawable.baseline_color_lens_24,
+                onCheckedChange = { isChecked ->
+                    ThemeController.update { it.copy(materialYou = isChecked) }
+                    (context as? android.app.Activity)?.let { activity ->
+                        ThemeUtil.updateTheme(activity)
+                    }
                 }
-            }
-        )
+            )
 
-        // Font
-        SettingsPreference(
-            title = stringResource(R.string.font),
-            summary = if (currentFont == "space_grotesk") stringResource(R.string.font_space_grotesk) else stringResource(R.string.font_system),
-            iconRes = R.drawable.baseline_format_size_24,
-            showChevron = true,
-            onClick = { showFontDialog = true }
-        )
+            // Font
+            SettingsPreference(
+                title = stringResource(R.string.font),
+                summary = if (currentFont == "space_grotesk") stringResource(R.string.font_space_grotesk) else stringResource(R.string.font_system),
+                iconRes = R.drawable.baseline_format_size_24,
+                showChevron = true,
+                onClick = { showFontDialog = true }
+            )
 
-        // High contrast
-        SettingsSwitchPreference(
-            title = stringResource(R.string.high_contrast),
-            summary = stringResource(R.string.pure_theme_summary),
-            key = "high_contrast",
-            defaultValue = false,
-            iconRes = R.drawable.ic_theme_circle,
-            onCheckedChange = { isChecked ->
-                ThemeController.update { it.copy(highContrast = isChecked) }
-                ThemeUtil.updateThemes()
-            }
-        )
+            // High contrast
+            SettingsSwitchPreference(
+                title = stringResource(R.string.high_contrast),
+                summary = stringResource(R.string.pure_theme_summary),
+                key = "high_contrast",
+                defaultValue = false,
+                showDivider = false,
+                iconRes = R.drawable.ic_theme_circle,
+                onCheckedChange = { isChecked ->
+                    ThemeController.update { it.copy(highContrast = isChecked) }
+                    ThemeUtil.updateThemes()
+                }
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
         // Section: Motion & feel
-        SettingsCategory(title = stringResource(R.string.motion_and_feel))
+        SettingsGroup(title = stringResource(R.string.motion_and_feel)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.haptics_enabled),
+                summary = stringResource(R.string.haptics_summary),
+                key = "haptics_enabled",
+                defaultValue = true,
+                iconRes = R.drawable.ic_clock,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.haptics_enabled),
-            summary = stringResource(R.string.haptics_summary),
-            key = "haptics_enabled",
-            defaultValue = true,
-            iconRes = R.drawable.ic_clock,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.smooth_motion),
+                summary = stringResource(R.string.smooth_motion_summary),
+                key = "smooth_motion",
+                defaultValue = true,
+                iconRes = R.drawable.ic_speed,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.smooth_motion),
-            summary = stringResource(R.string.smooth_motion_summary),
-            key = "smooth_motion",
-            defaultValue = true,
-            iconRes = R.drawable.ic_speed,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.reduce_motion),
+                summary = stringResource(R.string.reduce_motion_summary),
+                key = "reduce_motion",
+                defaultValue = false,
+                iconRes = R.drawable.baseline_loop_24,
+                onCheckedChange = { isChecked ->
+                    ThemeController.update { it.copy(reduceMotion = isChecked) }
+                }
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.reduce_motion),
-            summary = stringResource(R.string.reduce_motion_summary),
-            key = "reduce_motion",
-            defaultValue = false,
-            iconRes = R.drawable.baseline_loop_24,
-            onCheckedChange = { isChecked ->
-                ThemeController.update { it.copy(reduceMotion = isChecked) }
-            }
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.glass_dock),
+                summary = stringResource(R.string.glass_dock_summary),
+                key = "glass_dock",
+                defaultValue = false,
+                iconRes = R.drawable.ic_lines,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.glass_dock),
-            summary = stringResource(R.string.glass_dock_summary),
-            key = "glass_dock",
-            defaultValue = false,
-            iconRes = R.drawable.ic_lines,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.fullscreen_mode),
+                summary = stringResource(R.string.fullscreen_mode_summary),
+                key = "fullscreen_mode",
+                defaultValue = false,
+                iconRes = R.drawable.ic_aspect_ratio,
+            )
 
-        SettingsSwitchPreference(
-            title = stringResource(R.string.fullscreen_mode),
-            summary = stringResource(R.string.fullscreen_mode_summary),
-            key = "fullscreen_mode",
-            defaultValue = false,
-            iconRes = R.drawable.ic_aspect_ratio,
-        )
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.compact_mode),
-            summary = stringResource(R.string.compact_mode_summary),
-            key = "compact_mode",
-            defaultValue = false,
-            iconRes = R.drawable.ic_card,
-            onCheckedChange = { isChecked ->
-                ThemeController.update { it.copy(compact = isChecked) }
-            }
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.compact_mode),
+                summary = stringResource(R.string.compact_mode_summary),
+                key = "compact_mode",
+                defaultValue = false,
+                showDivider = false,
+                iconRes = R.drawable.ic_card,
+                onCheckedChange = { isChecked ->
+                    ThemeController.update { it.copy(compact = isChecked) }
+                }
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
         // Section: App icon
-        SettingsCategory(title = stringResource(R.string.app_icon))
-
-        SettingsPreference(
-            title = stringResource(R.string.app_icon),
-            summary = currentIconSummary,
-            iconRes = R.drawable.ic_frame,
-            showChevron = true,
-            onClick = {
-                if (onOpenIconPicker != null) onOpenIconPicker() else showIconPicker = true
-            }
-        )
+        SettingsGroup(title = stringResource(R.string.app_icon)) {
+            SettingsPreference(
+                title = stringResource(R.string.app_icon),
+                summary = currentIconSummary,
+                iconRes = R.drawable.ic_frame,
+                showChevron = true,
+                showDivider = false,
+                onClick = {
+                    if (onOpenIconPicker != null) onOpenIconPicker() else showIconPicker = true
+                }
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
         // Section: Layout
-        SettingsCategory(title = stringResource(R.string.appearance))
-
-        // Language
-        SettingsPreference(
-            title = stringResource(R.string.language),
-            summary = currentLanguageSummary,
-            iconRes = R.drawable.baseline_translate_24,
-            showChevron = true,
-            onClick = {
-                if (LocaleUtil.systemPickerAvailable()) {
-                    runCatching { context.startActivity(LocaleUtil.systemPickerIntent(context)) }
-                } else {
-                    showLanguageDialog = true
+        SettingsGroup(title = stringResource(R.string.appearance)) {
+            // Language
+            SettingsPreference(
+                title = stringResource(R.string.language),
+                summary = currentLanguageSummary,
+                iconRes = R.drawable.baseline_translate_24,
+                showChevron = true,
+                onClick = {
+                    if (LocaleUtil.systemPickerAvailable()) {
+                        runCatching { context.startActivity(LocaleUtil.systemPickerIntent(context)) }
+                    } else {
+                        showLanguageDialog = true
+                    }
                 }
-            }
-        )
+            )
 
-        // Hide thumbnails
-        SettingsMultiSelectListPreference(
-            title = stringResource(R.string.hide_thumbnails),
-            dialogTitle = stringResource(R.string.hide_thumbnails),
-            key = "hide_thumbnails",
-            defaultValue = emptySet(),
-            entries = hideThumbnailsEntries,
-            entryValues = hideThumbnailsValues,
-            iconRes = R.drawable.baseline_hide_image_24,
-        )
+            // Hide thumbnails
+            SettingsMultiSelectListPreference(
+                title = stringResource(R.string.hide_thumbnails),
+                dialogTitle = stringResource(R.string.hide_thumbnails),
+                key = "hide_thumbnails",
+                defaultValue = emptySet(),
+                entries = hideThumbnailsEntries,
+                entryValues = hideThumbnailsValues,
+                iconRes = R.drawable.baseline_hide_image_24,
+            )
 
-        // Modify download card
-        SettingsMultiSelectListPreference(
-            title = stringResource(R.string.modify_download_card),
-            dialogTitle = stringResource(R.string.modify_download_card),
-            key = "modify_download_card",
-            defaultValue = modifyCardValues.toSet(),
-            entries = modifyCardEntries,
-            entryValues = modifyCardValues,
-            iconRes = R.drawable.ic_card,
-        )
+            // Modify download card
+            SettingsMultiSelectListPreference(
+                title = stringResource(R.string.modify_download_card),
+                dialogTitle = stringResource(R.string.modify_download_card),
+                key = "modify_download_card",
+                defaultValue = modifyCardValues.toSet(),
+                entries = modifyCardEntries,
+                entryValues = modifyCardValues,
+                showDivider = false,
+                iconRes = R.drawable.ic_card,
+            )
+        }
 
         // Reset
         ResetPreferencesPreference(

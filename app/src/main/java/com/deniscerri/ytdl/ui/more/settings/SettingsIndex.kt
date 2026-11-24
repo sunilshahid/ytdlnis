@@ -1306,5 +1306,37 @@ object SettingsIndex {
             groupTitle = context.getString(R.string.misc),
             destinationId = R.id.advancedSettingsFragment,
         ),
+        SearchSettingsItem(
+            title = context.getString(R.string.backup),
+            summary = null,
+            key = "backup",
+            route = "backup_restore",
+            groupTitle = context.getString(R.string.backup_restore),
+            destinationId = R.id.backupSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = context.getString(R.string.restore),
+            summary = null,
+            key = "restore",
+            route = "backup_restore",
+            groupTitle = context.getString(R.string.backup_restore),
+            destinationId = R.id.backupSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = context.getString(R.string.automatic_backup),
+            summary = context.getString(R.string.automatic_backup_summary),
+            key = "automatic_backup",
+            route = "backup_restore",
+            groupTitle = context.getString(R.string.backup_restore),
+            destinationId = R.id.backupSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = context.getString(R.string.backup_path),
+            summary = null,
+            key = "backup_path",
+            route = "backup_restore",
+            groupTitle = context.getString(R.string.backup_restore),
+            destinationId = R.id.backupSettingsFragment,
+        ),
     )
 }

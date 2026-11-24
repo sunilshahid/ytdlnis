@@ -117,38 +117,40 @@ fun YtdlpUpdateSettingsScreen(
         }
 
         // Update channel
-        SettingsCategory(title = stringResource(R.string.update_channel))
+        SettingsGroup(title = stringResource(R.string.update_channel)) {
+            SettingsListPreference(
+                title = stringResource(R.string.update_channel),
+                key = "ytdlp_source",
+                defaultValue = "stable",
+                entries = defaultChannelsTitles,
+                entryValues = defaultChannelsValues,
+                iconRes = R.drawable.baseline_source_24,
+                onValueChange = { selected ->
+                    currentSource = selected
+                }
+            )
 
-        SettingsListPreference(
-            title = stringResource(R.string.update_channel),
-            key = "ytdlp_source",
-            defaultValue = "stable",
-            entries = defaultChannelsTitles,
-            entryValues = defaultChannelsValues,
-            iconRes = R.drawable.baseline_source_24,
-            onValueChange = { selected ->
-                currentSource = selected
-            }
-        )
-
-        SettingsPreference(
-            title = stringResource(R.string.custom_channels),
-            summary = customSourceSummary,
-            iconRes = R.drawable.baseline_source_24,
-            showChevron = true,
-            onClick = onOpenCustomSource,
-        )
+            SettingsPreference(
+                title = stringResource(R.string.custom_channels),
+                summary = customSourceSummary,
+                iconRes = R.drawable.baseline_source_24,
+                showChevron = true,
+                showDivider = false,
+                onClick = onOpenCustomSource,
+            )
+        }
 
         // Settings
-        SettingsCategory(title = stringResource(R.string.settings))
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.auto_update_ytdlp),
-            summary = stringResource(R.string.auto_update_ytdlp_summary),
-            key = "auto_update_ytdlp",
-            defaultValue = true,
-            iconRes = R.drawable.ic_update,
-        )
+        SettingsGroup(title = stringResource(R.string.settings)) {
+            SettingsSwitchPreference(
+                title = stringResource(R.string.auto_update_ytdlp),
+                summary = stringResource(R.string.auto_update_ytdlp_summary),
+                key = "auto_update_ytdlp",
+                defaultValue = true,
+                showDivider = false,
+                iconRes = R.drawable.ic_update,
+            )
+        }
 
         // Reset
         ResetPreferencesPreference(onReset = onReset)

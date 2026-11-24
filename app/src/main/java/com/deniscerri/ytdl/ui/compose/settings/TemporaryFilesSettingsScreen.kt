@@ -62,38 +62,39 @@ fun TemporaryFilesSettingsScreen(
             }
         }
 
-        SettingsCategory(title = stringResource(R.string.temporary_files))
+        SettingsGroup(title = stringResource(R.string.temporary_files)) {
+            // Categories
+            TemporaryFilesUtil.Category.values().forEach { category ->
+                val size = categorySizes[category].orEmpty()
+                val summaryText = stringResource(category.description)
+                val fullSummary = if (size.isNotBlank()) "$size · $summaryText" else summaryText
 
-        // Categories
-        TemporaryFilesUtil.Category.values().forEach { category ->
-            val size = categorySizes[category].orEmpty()
-            val summaryText = stringResource(category.description)
-            val fullSummary = if (size.isNotBlank()) "$size · $summaryText" else summaryText
+                val iconRes = when (category) {
+                    TemporaryFilesUtil.Category.UNFINISHED_DOWNLOADS -> R.drawable.baseline_downloading_24
+                    TemporaryFilesUtil.Category.INFO_JSONS -> R.drawable.outline_data_object_24
+                    TemporaryFilesUtil.Category.YTDLP_CACHE -> R.drawable.ic_terminal
+                    TemporaryFilesUtil.Category.TEMP_CONFIGS -> R.drawable.baseline_settings_suggest_24
+                    TemporaryFilesUtil.Category.DOWNLOADED_APKS -> R.drawable.baseline_install_mobile_24
+                }
 
-            val iconRes = when (category) {
-                TemporaryFilesUtil.Category.UNFINISHED_DOWNLOADS -> R.drawable.baseline_downloading_24
-                TemporaryFilesUtil.Category.INFO_JSONS -> R.drawable.outline_data_object_24
-                TemporaryFilesUtil.Category.YTDLP_CACHE -> R.drawable.ic_terminal
-                TemporaryFilesUtil.Category.TEMP_CONFIGS -> R.drawable.baseline_settings_suggest_24
-                TemporaryFilesUtil.Category.DOWNLOADED_APKS -> R.drawable.baseline_install_mobile_24
+                SettingsPreference(
+                    title = stringResource(category.title),
+                    summary = fullSummary,
+                    iconRes = iconRes,
+                    onClick = { onClearCategory(category) },
+                )
             }
 
+            // Move Cache
             SettingsPreference(
-                title = stringResource(category.title),
-                summary = fullSummary,
-                iconRes = iconRes,
-                onClick = { onClearCategory(category) },
+                title = stringResource(R.string.move_temporary_files),
+                summary = stringResource(R.string.move_temporary_files_summary),
+                iconRes = R.drawable.baseline_drive_file_move_24,
+                showChevron = true,
+                showDivider = false,
+                onClick = onMoveCache,
             )
         }
-
-        // Move Cache
-        SettingsPreference(
-            title = stringResource(R.string.move_temporary_files),
-            summary = stringResource(R.string.move_temporary_files_summary),
-            iconRes = R.drawable.baseline_drive_file_move_24,
-            showChevron = true,
-            onClick = onMoveCache,
-        )
 
         // Clear All Button
         Box(

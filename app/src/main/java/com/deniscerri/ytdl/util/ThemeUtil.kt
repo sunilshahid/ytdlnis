@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.Spanned
@@ -101,6 +102,14 @@ object ThemeUtil {
         activities.forEach {
             it.recreate()
         }
+    }
+
+    fun restartApp(activity: Activity) {
+        val intent = Intent(activity, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(intent)
+        activity.finishAffinity()
     }
 
     fun updateThemes() {

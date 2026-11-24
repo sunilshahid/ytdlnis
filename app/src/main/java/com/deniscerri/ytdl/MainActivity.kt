@@ -259,20 +259,24 @@ class MainActivity : BaseActivity() {
                 R.id.terminalActivity -> {
                     startActivity(Intent(this, TerminalActivity::class.java))
                 }
-                R.id.moreFragment -> {
-                    navController.navigate(R.id.moreFragment)
-                }
                 else -> {
                     if (navController.currentDestination?.id != tabId) {
-                        try {
-                            val navOptions = androidx.navigation.NavOptions.Builder()
-                                .setLaunchSingleTop(true)
-                                .setRestoreState(true)
-                                .setPopUpTo(navController.graph.startDestinationId, false, saveState = true)
-                                .build()
-                            navController.navigate(tabId, null, navOptions)
-                        } catch (e: Exception) {
-                            navController.navigate(tabId)
+                        val startDestId = navController.graph.startDestinationId
+                        if (tabId == startDestId) {
+                            if (!navController.popBackStack(startDestId, false)) {
+                                navController.navigate(startDestId)
+                            }
+                        } else {
+                            try {
+                                val navOptions = androidx.navigation.NavOptions.Builder()
+                                    .setLaunchSingleTop(true)
+                                    .setRestoreState(true)
+                                    .setPopUpTo(startDestId, false, saveState = true)
+                                    .build()
+                                navController.navigate(tabId, null, navOptions)
+                            } catch (e: Exception) {
+                                navController.navigate(tabId)
+                            }
                         }
                     }
                 }

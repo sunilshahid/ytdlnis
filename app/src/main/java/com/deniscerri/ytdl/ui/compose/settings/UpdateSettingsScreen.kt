@@ -68,90 +68,93 @@ fun UpdateSettingsScreen(
     }
 
     SettingsScreenColumn(modifier = modifier) {
-        SettingsCategory(title = stringResource(R.string.updating))
-
-        // yt-dlp
-        SettingsPreference(
-            title = stringResource(R.string.ytdlp),
-            summary = ytdlpSummary,
-            iconRes = R.drawable.ic_update,
-            showChevron = true,
-            onClick = onNavigateYtdlpUpdate,
-        )
-
-        // App
-        SettingsPreference(
-            title = stringResource(R.string.app),
-            summary = appSummary,
-            iconRes = R.drawable.ic_update_app,
-            showChevron = true,
-            onClick = onNavigateAppUpdate,
-        )
-
-        // Packages
-        SettingsPreference(
-            title = stringResource(R.string.packages),
-            summary = "Python, FFmpeg, Aria2c, NodeJS, Deno",
-            iconRes = R.drawable.ic_code,
-            showChevron = true,
-            onClick = onNavigatePackages,
-        )
-
-        // Installation Method
-        SettingsListPreference(
-            title = stringResource(R.string.installation_method),
-            key = "apk_install_method",
-            defaultValue = "system",
-            entries = installMethods,
-            entryValues = installMethodValues,
-            iconRes = R.drawable.baseline_install_mobile_24,
-            onValueChange = { selected ->
-                installMethod = selected
-                if (selected == "shizuku") {
-                    ApkInstallUtil.requestShizukuPermission { _, _ -> }
-                }
-            }
-        )
-
-        // Choose Installer App
-        if (installMethod == "external") {
+        SettingsGroup(title = stringResource(R.string.updating)) {
+            // yt-dlp
             SettingsPreference(
-                title = stringResource(R.string.choose_installer_app),
-                summary = externalInstallerSummary,
-                iconRes = R.drawable.baseline_pie_chart_24,
+                title = stringResource(R.string.ytdlp),
+                summary = ytdlpSummary,
+                iconRes = R.drawable.ic_update,
                 showChevron = true,
-                onClick = onSelectExternalInstaller,
+                onClick = onNavigateYtdlpUpdate,
             )
+
+            // App
+            SettingsPreference(
+                title = stringResource(R.string.app),
+                summary = appSummary,
+                iconRes = R.drawable.ic_update_app,
+                showChevron = true,
+                onClick = onNavigateAppUpdate,
+            )
+
+            // Packages
+            SettingsPreference(
+                title = stringResource(R.string.packages),
+                summary = "Python, FFmpeg, Aria2c, NodeJS, Deno",
+                iconRes = R.drawable.ic_code,
+                showChevron = true,
+                onClick = onNavigatePackages,
+            )
+
+            // Installation Method
+            SettingsListPreference(
+                title = stringResource(R.string.installation_method),
+                key = "apk_install_method",
+                defaultValue = "system",
+                entries = installMethods,
+                entryValues = installMethodValues,
+                iconRes = R.drawable.baseline_install_mobile_24,
+                showDivider = installMethod == "external",
+                onValueChange = { selected ->
+                    installMethod = selected
+                    if (selected == "shizuku") {
+                        ApkInstallUtil.requestShizukuPermission { _, _ -> }
+                    }
+                }
+            )
+
+            // Choose Installer App
+            if (installMethod == "external") {
+                SettingsPreference(
+                    title = stringResource(R.string.choose_installer_app),
+                    summary = externalInstallerSummary,
+                    iconRes = R.drawable.baseline_pie_chart_24,
+                    showChevron = true,
+                    showDivider = false,
+                    onClick = onSelectExternalInstaller,
+                )
+            }
         }
 
         // Format
-        SettingsCategory(title = stringResource(R.string.format))
+        SettingsGroup(title = stringResource(R.string.format)) {
+            SettingsListPreference(
+                title = stringResource(R.string.format_order),
+                key = "format_order",
+                defaultValue = "filesize",
+                entries = formatOrders,
+                entryValues = formatOrderValues,
+                iconRes = R.drawable.baseline_sort_24,
+            )
 
-        SettingsListPreference(
-            title = stringResource(R.string.format_order),
-            key = "format_order",
-            defaultValue = "filesize",
-            entries = formatOrders,
-            entryValues = formatOrderValues,
-            iconRes = R.drawable.baseline_sort_24,
-        )
+            SettingsListPreference(
+                title = stringResource(R.string.format_filter),
+                key = "format_filter",
+                defaultValue = "ALL",
+                entries = formatFilters,
+                entryValues = formatFilterValues,
+                iconRes = R.drawable.baseline_filter_alt_24,
+            )
 
-        SettingsListPreference(
-            title = stringResource(R.string.format_filter),
-            key = "format_filter",
-            defaultValue = "ALL",
-            entries = formatFilters,
-            entryValues = formatFilterValues,
-            iconRes = R.drawable.baseline_filter_alt_24,
-        )
-
-        SettingsSwitchPreference(
-            title = stringResource(R.string.update_formats),
-            summary = stringResource(R.string.update_formats_summary),
-            key = "update_formats",
-            defaultValue = true,
-            iconRes = R.drawable.ic_format,
-        )
+            SettingsSwitchPreference(
+                title = stringResource(R.string.update_formats),
+                summary = stringResource(R.string.update_formats_summary),
+                key = "update_formats",
+                defaultValue = true,
+                showDivider = false,
+                iconRes = R.drawable.ic_format,
+            )
+        }
 
         // Reset
         ResetPreferencesPreference(onReset = onReset)
