@@ -202,10 +202,14 @@ fun SettingsSwitchPreference(
         }
     }
 
+    val view = androidx.compose.ui.platform.LocalView.current
     val isChecked = checked ?: internalChecked
 
-    val toggle = {
+    val toggle = { fromSwitch: Boolean ->
         if (enabled) {
+            if (!fromSwitch) {
+                com.deniscerri.ytdl.util.HapticUtil.performToggle(context, view)
+            }
             val newVal = !isChecked
             if (key != null) {
                 prefs.edit().putBoolean(key, newVal).apply()
@@ -221,11 +225,11 @@ fun SettingsSwitchPreference(
         summary = summary,
         iconRes = iconRes,
         showDivider = showDivider,
-        onClick = if (enabled) toggle else null,
+        onClick = if (enabled) { { toggle(false) } } else null,
         trailing = {
             YtdlSwitch(
                 checked = isChecked,
-                onCheckedChange = if (enabled) { _ -> toggle() } else null,
+                onCheckedChange = if (enabled) { _ -> toggle(true) } else null,
                 enabled = enabled,
             )
         }
@@ -435,9 +439,9 @@ fun SettingsSliderPreference(
             sliderContent()
             if (showDivider) {
                 HorizontalDivider(
-                    modifier = Modifier.padding(start = if (iconRes != null) 72.dp else 16.dp, end = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    thickness = 0.5.dp
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface,
+                    thickness = 2.5.dp
                 )
             }
         }

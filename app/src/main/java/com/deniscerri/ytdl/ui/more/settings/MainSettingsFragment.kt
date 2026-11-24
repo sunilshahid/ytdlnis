@@ -164,6 +164,9 @@ class MainSettingsFragment : ComposeFragment() {
             onTranslatorsClick = {
                 TranslatorsDialog.show(requireContext())
             },
+            onSearchClick = {
+                (activity as? com.deniscerri.ytdl.ui.more.settings.SettingsActivity)?.openSearch()
+            },
         )
     }
 

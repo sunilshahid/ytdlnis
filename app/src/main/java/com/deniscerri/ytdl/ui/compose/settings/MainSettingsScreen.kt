@@ -30,6 +30,7 @@ fun MainSettingsScreen(
     onDiscordClick: () -> Unit = {},
     onTelegramClick: () -> Unit = {},
     onTranslatorsClick: () -> Unit = {},
+    onSearchClick: () -> Unit = {},
 ) {
     MainSettingsContent(
         state = state,
@@ -52,5 +53,6 @@ fun MainSettingsScreen(
         onDiscordClick = onDiscordClick,
         onTelegramClick = onTelegramClick,
         onTranslatorsClick = onTranslatorsClick,
+        onSearchClick = onSearchClick,
     )
 }

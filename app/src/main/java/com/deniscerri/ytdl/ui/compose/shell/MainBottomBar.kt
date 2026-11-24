@@ -25,12 +25,15 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * Model representing a primary navigation tab in the Single-Activity shell.
@@ -54,7 +57,8 @@ fun MainBottomBar(
     modifier: Modifier = Modifier,
     visible: Boolean = true,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val view = LocalView.current
     val prefs = androidx.compose.runtime.remember { androidx.preference.PreferenceManager.getDefaultSharedPreferences(context) }
     val isGlassDock = prefs.getBoolean("glass_dock", false)
 
@@ -79,6 +83,7 @@ fun MainBottomBar(
                 NavigationBarItem(
                     selected = isSelected,
                     onClick = {
+                        HapticUtil.performTabSelect(context, view)
                         if (isSelected) onReselect(tab.id) else onSelect(tab.id)
                     },
                     icon = {
@@ -144,6 +149,9 @@ fun MainNavigationRail(
     modifier: Modifier = Modifier,
     header: (@Composable () -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
     NavigationRail(
         modifier = modifier.fillMaxHeight(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -159,6 +167,7 @@ fun MainNavigationRail(
             NavigationRailItem(
                 selected = isSelected,
                 onClick = {
+                    HapticUtil.performTabSelect(context, view)
                     if (isSelected) onReselect(tab.id) else onSelect(tab.id)
                 },
                 icon = {

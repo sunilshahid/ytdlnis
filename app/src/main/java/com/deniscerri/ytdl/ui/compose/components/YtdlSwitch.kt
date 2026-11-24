@@ -10,9 +10,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * Material 3 Expressive switch with a tick (on) / cross (off) thumb.
@@ -39,15 +42,25 @@ fun YtdlSwitch(
     ),
     interactionSource: MutableInteractionSource? = null,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
     val iconTint = if (checked) {
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val wrappedOnCheckedChange: ((Boolean) -> Unit)? = if (onCheckedChange != null) {
+        { newChecked ->
+            HapticUtil.performToggle(context, view)
+            onCheckedChange(newChecked)
+        }
+    } else null
+
     Switch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = wrappedOnCheckedChange,
         modifier = modifier,
         thumbContent = thumbContent ?: {
             Icon(

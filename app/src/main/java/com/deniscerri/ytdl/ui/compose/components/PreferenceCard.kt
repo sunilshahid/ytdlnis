@@ -187,8 +187,8 @@ fun PreferenceCard(
             if (showDivider) {
                 HorizontalDivider(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                    thickness = 0.5.dp
+                    color = MaterialTheme.colorScheme.surface,
+                    thickness = 2.5.dp
                 )
             }
         }

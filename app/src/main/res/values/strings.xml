@@ -6,6 +6,10 @@
     <string name="worst_quality">Worst quality</string>
     <string name="best_quality">Best quality</string>
     <string name="search">Search</string>
+    <string name="search_settings_hint">Search settings…</string>
+    <string name="quick_shortcuts">Quick shortcuts</string>
+    <string name="no_settings_found">No matching settings</string>
+    <string name="no_settings_found_summary">Try searching for keywords like download, theme, or player</string>
     <string name="remove_all">Remove all</string>
     <string name="remove_results">Clear results</string>
     <string name="download_all">Download all</string>

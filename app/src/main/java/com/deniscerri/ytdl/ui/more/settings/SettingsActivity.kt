@@ -154,6 +154,10 @@ class SettingsActivity : BaseActivity() {
         super.onResume()
     }
 
+    fun openSearch() {
+        isSearchActive = true
+    }
+
     fun closeSearchView() {
         isSearchActive = false
         searchQuery = ""
