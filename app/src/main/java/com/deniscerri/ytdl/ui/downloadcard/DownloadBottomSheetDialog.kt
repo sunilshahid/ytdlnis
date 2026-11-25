@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.os.BundleCompat
@@ -30,7 +31,6 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
-import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.models.ResultItem
 import com.deniscerri.ytdl.database.viewmodel.CommandTemplateViewModel
 import com.deniscerri.ytdl.database.viewmodel.DownloadCardViewModel
@@ -40,8 +40,7 @@ import com.deniscerri.ytdl.receiver.ShareActivity
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigEvent
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigState
-import com.deniscerri.ytdl.ui.compose.downloadcard.FormatDetailsSheet
-import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionSheet
+import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionDialogOverlay
 import com.deniscerri.ytdl.ui.compose.downloadcard.SubtitleLanguageDialog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.UiUtil
@@ -139,7 +138,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                     var activeIncognito by remember { mutableStateOf(incognito) }
                     var activeVaultMode by remember { mutableStateOf(vaultMode) }
                     var showFormatPicker by remember { mutableStateOf(false) }
-                    var detailFormat by remember { mutableStateOf<Format?>(null) }
+                    var formatPillBounds by remember { mutableStateOf<Rect?>(null) }
                     var showSubtitlePicker by remember { mutableStateOf(false) }
                     val sheetScrollState = rememberScrollState()
 
@@ -156,6 +155,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         incognito = activeIncognito,
                         vaultMode = activeVaultMode,
                         scrollState = sheetScrollState,
+                        onFormatPillBoundsChanged = { formatPillBounds = it },
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
@@ -261,9 +261,9 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         }
                     )
 
-                    // Format Selection Bottom Sheet Overlay
+                    // Full-screen animated Format Selection Overlay (expands from / collapses to resolution pill)
                     if (showFormatPicker) {
-                        FormatSelectionSheet(
+                        FormatSelectionDialogOverlay(
                             formats = state.availableFormats,
                             selectedFormat = state.selectedFormat,
                             initialCategory = when (state.downloadType) {
@@ -272,20 +272,11 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                 else -> "ALL"
                             },
                             isLoading = isFormatsUpdating,
+                            sourceBoundsInScreen = formatPillBounds,
                             onFormatSelected = { format ->
                                 state = state.reduce(DownloadConfigEvent.SelectFormat(format))
-                                showFormatPicker = false
                             },
-                            onShowFormatDetails = { format -> detailFormat = format },
-                            onDismiss = { showFormatPicker = false }
-                        )
-                    }
-
-                    // Format Details Sheet Overlay
-                    if (detailFormat != null) {
-                        FormatDetailsSheet(
-                            format = detailFormat!!,
-                            onDismiss = { detailFormat = null }
+                            onDismissFinished = { showFormatPicker = false }
                         )
                     }
 

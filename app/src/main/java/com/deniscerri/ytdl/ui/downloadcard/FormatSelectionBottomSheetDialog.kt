@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,9 +16,12 @@ import androidx.lifecycle.ViewModelProvider
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.viewmodel.FormatViewModel
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
+import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.FormatDetailsSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 
 /**
@@ -62,6 +66,15 @@ class FormatSelectionBottomSheetDialog(
         resultViewModel = ViewModelProvider(this)[ResultViewModel::class.java]
     }
 
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            state = BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -94,10 +107,12 @@ class FormatSelectionBottomSheetDialog(
                     )
 
                     if (detailFormat != null) {
-                        FormatDetailsSheet(
-                            format = detailFormat!!,
-                            onDismiss = { detailFormat = null }
-                        )
+                        YtdlBottomSheet(onDismissRequest = { detailFormat = null }) {
+                            FormatDetailsSheet(
+                                format = detailFormat!!,
+                                onDismiss = { detailFormat = null }
+                            )
+                        }
                     }
                 }
             }

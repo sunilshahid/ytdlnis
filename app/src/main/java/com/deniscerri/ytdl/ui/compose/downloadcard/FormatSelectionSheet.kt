@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.ui.compose.downloadcard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -16,23 +18,30 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
@@ -40,34 +49,56 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.Format
+import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.HapticUtil
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
 
 /**
- * Format selection bottom sheet (Phase 4c / eleXML §5 A9-A14).
+ * Full-bleed edge-to-edge format selection screen matching Settings' layered top-gradient UI.
  *
- * Uses connected M3E ToggleButtons (Audio / Video / All) aligned with the config sheet,
- * uniform segmented result rows (28dp container / 2dp gap / 4dp rows), adaptive surface colors,
- * and tactile spring + haptic feedback.
+ * Uses Settings' Liquid Glass Back button (no bottom Dismiss bar), connected M3E ToggleButtons
+ * (Audio | Video | All), seamless full-bleed LazyColumn (outer 28dp corners applied only to
+ * first/last items so scrolled rows are never sliced by a viewport cutout), and haptics.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -86,11 +117,15 @@ fun FormatSelectionSheet(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val reduceMotion = config.reduceMotion
 
     var categoryFilter by remember(initialCategory) { mutableStateOf(initialCategory) }
     var sortOrder by remember { mutableStateOf("filesize") } // filesize, resolution, codec, id
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+
+    BackHandler(onBack = onDismiss)
 
     val filteredFormats = remember(formats, categoryFilter, sortOrder) {
         val list = when (categoryFilter) {
@@ -111,133 +146,71 @@ fun FormatSelectionSheet(
         }
     }
 
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        Column(
+    val cs = MaterialTheme.colorScheme
+    val surfaceColor = cs.surface
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val headerTopPadding = remember(headerHeightPx, statusBarTop, density) {
+        if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() }
+        else statusBarTop + 126.dp
+    }
+
+    CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
+        Box(
             modifier = modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .fillMaxSize()
+                .background(surfaceColor)
         ) {
-            // Drag handle bar
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.select_format),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ) {
-                    Text(
-                        text = "${filteredFormats.size} formats",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Connected 3-Tab Filter Selector matching DownloadConfigSheet (Audio | Video | All)
-            val categories = listOf(
-                Triple("AUDIO", stringResource(R.string.audio), R.drawable.ic_music_rounded),
-                Triple("VIDEO", stringResource(R.string.video), R.drawable.ic_video_rounded),
-                Triple("ALL", stringResource(R.string.all), null),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            ) {
-                categories.forEachIndexed { index, (catKey, label, iconRes) ->
-                    val isSelected = categoryFilter == catKey
-                    val shapes = when (index) {
-                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        categories.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
-                    ToggleButton(
-                        checked = isSelected,
-                        onCheckedChange = {
-                            HapticUtil.performTabSelect(context, view)
-                            categoryFilter = catKey
-                        },
-                        modifier = Modifier.weight(1f),
-                        shapes = shapes,
-                        colors = ToggleButtonDefaults.colors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                    ) {
-                        if (iconRes != null) {
-                            Icon(
-                                painter = painterResource(iconRes),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(
-                            text = label,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Uniform Settings-style Segmented Format List
+            // Layer 0: Full-bleed scrollable format list (no viewport cutout clip)
             if (isLoading) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(28.dp)),
+                        .fillMaxSize()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = headerTopPadding,
+                            bottom = navBarBottom + 24.dp,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    repeat(4) {
+                    repeat(5) { idx ->
+                        val shape = RoundedCornerShape(
+                            topStart = if (idx == 0) 28.dp else 4.dp,
+                            topEnd = if (idx == 0) 28.dp else 4.dp,
+                            bottomStart = if (idx == 4) 28.dp else 4.dp,
+                            bottomEnd = if (idx == 4) 28.dp else 4.dp,
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(68.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clip(shape)
+                                .background(cs.surfaceContainer)
                         )
                     }
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .clip(RoundedCornerShape(28.dp)),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = headerTopPadding,
+                        bottom = navBarBottom + 28.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(filteredFormats, key = { it.format_id }) { format ->
+                    itemsIndexed(
+                        items = filteredFormats,
+                        key = { _, it -> it.format_id },
+                    ) { index, format ->
                         val isSelected = selectedFormat?.format_id == format.format_id
                         FormatRow(
                             format = format,
                             isSelected = isSelected,
+                            isFirst = index == 0,
+                            isLast = index == filteredFormats.lastIndex,
                             reduceMotion = reduceMotion,
                             onSelect = {
                                 HapticUtil.performToggle(context, view)
@@ -252,20 +225,281 @@ fun FormatSelectionSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+            // Layer 1: Smooth Top-Solid to Bottom-Translucent Gradient Header (Settings style)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .onSizeChanged { headerHeightPx = it.height }
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to surfaceColor,
+                            0.68f to surfaceColor,
+                            0.88f to surfaceColor.copy(alpha = 0.85f),
+                            1.00f to surfaceColor.copy(alpha = 0.00f),
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(bottom = 14.dp)
             ) {
-                OutlinedButton(
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(24.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(stringResource(R.string.dismiss))
+                    GlassIconButton(
+                        onClick = onDismiss,
+                        glowColor = cs.primary,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_back),
+                            contentDescription = stringResource(R.string.back),
+                            modifier = Modifier.size(20.dp),
+                            tint = cs.primary,
+                        )
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Text(
+                        text = stringResource(R.string.select_format),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Spacer(Modifier.width(8.dp))
+
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurfaceVariant,
+                    ) {
+                        Text(
+                            text = "${filteredFormats.size} formats",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Connected 3-Tab Filter Selector matching DownloadConfigSheet (Audio | Video | All)
+                val categories = listOf(
+                    Triple("AUDIO", stringResource(R.string.audio), R.drawable.ic_music_rounded),
+                    Triple("VIDEO", stringResource(R.string.video), R.drawable.ic_video_rounded),
+                    Triple("ALL", stringResource(R.string.all), null),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    categories.forEachIndexed { index, (catKey, label, iconRes) ->
+                        val isSelected = categoryFilter == catKey
+                        val shapes = when (index) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            categories.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        }
+                        ToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = {
+                                HapticUtil.performTabSelect(context, view)
+                                categoryFilter = catKey
+                            },
+                            modifier = Modifier.weight(1f),
+                            shapes = shapes,
+                            colors = ToggleButtonDefaults.colors(
+                                containerColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurfaceVariant,
+                                checkedContainerColor = cs.primaryContainer,
+                                checkedContentColor = cs.onPrimaryContainer,
+                            ),
+                        ) {
+                            if (iconRes != null) {
+                                Icon(
+                                    painter = painterResource(iconRes),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 2: Soft bottom gradient scrim over navigation bar (no Dismiss button bar needed)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .height(navBarBottom + 32.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to surfaceColor.copy(alpha = 0.00f),
+                            0.62f to surfaceColor.copy(alpha = 0.85f),
+                            1.00f to surfaceColor,
+                        )
+                    )
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen Dialog host with smooth M3E container-transform open & reverse close animation
+ * expanding from and collapsing smoothly back into [sourceBoundsInScreen] (the resolution pill).
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun FormatSelectionDialogOverlay(
+    formats: List<Format>,
+    selectedFormat: Format?,
+    initialCategory: String = "ALL",
+    isLoading: Boolean = false,
+    sourceBoundsInScreen: Rect?,
+    onFormatSelected: (Format) -> Unit,
+    onDismissFinished: () -> Unit,
+) {
+    val config by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = config.reduceMotion
+    val motionScheme = MaterialTheme.motionScheme
+    val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    var isClosing by remember { mutableStateOf(false) }
+    var detailFormat by remember { mutableStateOf<Format?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (!reduceMotion) {
+            progress.animateTo(1f, motionScheme.defaultSpatialSpec())
+        }
+    }
+
+    fun closeAnimated() {
+        if (isClosing) return
+        isClosing = true
+        scope.launch {
+            if (!reduceMotion) {
+                progress.animateTo(0f, motionScheme.defaultSpatialSpec())
+            }
+            onDismissFinished()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { closeAnimated() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0f)
+        }
+
+        val rootLoc = remember { IntArray(2) }
+        var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { size ->
+                    containerSize = size
+                    view.rootView.getLocationOnScreen(rootLoc)
+                }
+        ) {
+            val cw = containerSize.width.toFloat().coerceAtLeast(1f)
+            val ch = containerSize.height.toFloat().coerceAtLeast(1f)
+
+            val localStartRect = remember(sourceBoundsInScreen, rootLoc[0], rootLoc[1], cw, ch) {
+                if (sourceBoundsInScreen != null && !sourceBoundsInScreen.isEmpty) {
+                    sourceBoundsInScreen.translate(-rootLoc[0].toFloat(), -rootLoc[1].toFloat())
+                } else {
+                    val fallbackW = (cw * 0.85f).coerceAtLeast(1f)
+                    val fallbackH = with(density) { 58.dp.toPx() }
+                    Rect(
+                        left = (cw - fallbackW) / 2f,
+                        top = ch * 0.42f,
+                        right = (cw + fallbackW) / 2f,
+                        bottom = ch * 0.42f + fallbackH,
+                    )
+                }
+            }
+
+            val p = progress.value.coerceIn(0f, 1f)
+            val curLeft = lerpFloat(localStartRect.left, 0f, p)
+            val curTop = lerpFloat(localStartRect.top, 0f, p)
+            val curW = lerpFloat(localStartRect.width, cw, p).coerceAtLeast(1f)
+            val curH = lerpFloat(localStartRect.height, ch, p).coerceAtLeast(1f)
+            val startCornerPx = (localStartRect.height / 2f).coerceAtMost(with(density) { 32.dp.toPx() })
+            val curCornerDp = with(density) { lerpFloat(startCornerPx, 0f, p).toDp() }
+            val containerBg = lerp(cs.primaryContainer, cs.surface, p)
+            val contentAlpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+
+            // Soft backdrop scrim synchronized with container progress
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f * p))
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(curLeft.roundToInt(), curTop.roundToInt()) }
+                    .width(with(density) { curW.toDp() })
+                    .height(with(density) { curH.toDp() })
+                    .clip(RoundedCornerShape(curCornerDp))
+                    .background(containerBg)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = contentAlpha }
+                ) {
+                    FormatSelectionSheet(
+                        formats = formats,
+                        selectedFormat = selectedFormat,
+                        initialCategory = initialCategory,
+                        isLoading = isLoading,
+                        onFormatSelected = { format ->
+                            if (!isClosing) {
+                                onFormatSelected(format)
+                                closeAnimated()
+                            }
+                        },
+                        onShowFormatDetails = { detailFormat = it },
+                        onDismiss = { closeAnimated() },
+                    )
+                }
+            }
+
+            if (detailFormat != null) {
+                YtdlBottomSheet(
+                    onDismissRequest = { detailFormat = null },
+                ) {
+                    FormatDetailsSheet(
+                        format = detailFormat!!,
+                        onDismiss = { detailFormat = null }
+                    )
                 }
             }
         }
@@ -277,6 +511,8 @@ fun FormatSelectionSheet(
 fun FormatRow(
     format: Format,
     isSelected: Boolean,
+    isFirst: Boolean = false,
+    isLast: Boolean = false,
     reduceMotion: Boolean = false,
     onSelect: () -> Unit,
     onDetails: () -> Unit,
@@ -290,10 +526,23 @@ fun FormatRow(
         animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "formatRowScale",
     )
-    val rowCorner by animateDpAsState(
-        targetValue = if (isSelected) 16.dp else 4.dp,
+    val topCorner by animateDpAsState(
+        targetValue = when {
+            isSelected -> 16.dp
+            isFirst -> 28.dp
+            else -> 4.dp
+        },
         animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "formatRowCorner",
+        label = "formatRowTopCorner",
+    )
+    val bottomCorner by animateDpAsState(
+        targetValue = when {
+            isSelected -> 16.dp
+            isLast -> 28.dp
+            else -> 4.dp
+        },
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "formatRowBottomCorner",
     )
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
@@ -314,13 +563,18 @@ fun FormatRow(
         label = "formatRowFg",
     )
     val dotScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && isSelected) 1f else if (isSelected) 1f else 0f,
+        targetValue = if (isSelected) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "formatDotScale",
     )
 
     Surface(
-        shape = RoundedCornerShape(rowCorner),
+        shape = RoundedCornerShape(
+            topStart = topCorner,
+            topEnd = topCorner,
+            bottomStart = bottomCorner,
+            bottomEnd = bottomCorner,
+        ),
         color = containerColor,
         contentColor = contentColor,
         border = if (isSelected) {
@@ -478,4 +732,5 @@ fun FormatRow(
         }
     }
 }
+
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.ViewModelProvider
@@ -22,13 +23,11 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
-import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigEvent
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigState
-import com.deniscerri.ytdl.ui.compose.downloadcard.FormatDetailsSheet
-import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionSheet
+import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionDialogOverlay
 import com.deniscerri.ytdl.ui.compose.downloadcard.SubtitleLanguageDialog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.UiUtil
@@ -94,7 +93,7 @@ class ConfigureDownloadBottomSheetDialog(
                     var activeIncognito by remember { mutableStateOf(incognito) }
                     var activeVaultMode by remember { mutableStateOf(vaultMode) }
                     var showFormatPicker by remember { mutableStateOf(false) }
-                    var detailFormat by remember { mutableStateOf<Format?>(null) }
+                    var formatPillBounds by remember { mutableStateOf<Rect?>(null) }
                     var showSubtitlePicker by remember { mutableStateOf(false) }
                     val sheetScrollState = rememberScrollState()
 
@@ -109,6 +108,7 @@ class ConfigureDownloadBottomSheetDialog(
                         incognito = activeIncognito,
                         vaultMode = activeVaultMode,
                         scrollState = sheetScrollState,
+                        onFormatPillBoundsChanged = { formatPillBounds = it },
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
@@ -201,7 +201,7 @@ class ConfigureDownloadBottomSheetDialog(
                     )
 
                     if (showFormatPicker) {
-                        FormatSelectionSheet(
+                        FormatSelectionDialogOverlay(
                             formats = state.availableFormats,
                             selectedFormat = state.selectedFormat,
                             initialCategory = when (state.downloadType) {
@@ -209,19 +209,11 @@ class ConfigureDownloadBottomSheetDialog(
                                 DownloadType.audio -> "AUDIO"
                                 else -> "ALL"
                             },
+                            sourceBoundsInScreen = formatPillBounds,
                             onFormatSelected = { format ->
                                 state = state.reduce(DownloadConfigEvent.SelectFormat(format))
-                                showFormatPicker = false
                             },
-                            onShowFormatDetails = { format -> detailFormat = format },
-                            onDismiss = { showFormatPicker = false }
-                        )
-                    }
-
-                    if (detailFormat != null) {
-                        FormatDetailsSheet(
-                            format = detailFormat!!,
-                            onDismiss = { detailFormat = null }
+                            onDismissFinished = { showFormatPicker = false }
                         )
                     }
 

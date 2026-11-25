@@ -54,9 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
@@ -101,6 +104,7 @@ fun DownloadConfigSheet(
     onOpenUrlClick: () -> Unit,
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
+    onFormatPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -276,6 +280,7 @@ fun DownloadConfigSheet(
                     onEvent = onEvent,
                     onPickFormat = onPickFormat,
                     onPickExtraCommands = onPickExtraCommands,
+                    onFormatPillBoundsChanged = onFormatPillBoundsChanged,
                 )
             }
             DownloadType.video -> {
@@ -287,6 +292,7 @@ fun DownloadConfigSheet(
                     onPickCrop = onPickCrop,
                     onPickExtraCommands = onPickExtraCommands,
                     onPickSubtitles = onPickSubtitles,
+                    onFormatPillBoundsChanged = onFormatPillBoundsChanged,
                 )
             }
             DownloadType.command -> {
@@ -543,6 +549,7 @@ private fun AudioOptionsSection(
     onEvent: (DownloadConfigEvent) -> Unit,
     onPickFormat: () -> Unit,
     onPickExtraCommands: () -> Unit,
+    onFormatPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -554,6 +561,7 @@ private fun AudioOptionsSection(
             selectedFormat = state.selectedFormat,
             isAudio = true,
             reduceMotion = reduceMotion,
+            onBoundsChanged = onFormatPillBoundsChanged,
             onClick = {
                 HapticUtil.performTabSelect(context, view)
                 onPickFormat()
@@ -653,6 +661,7 @@ private fun VideoOptionsSection(
     onPickCrop: () -> Unit,
     onPickExtraCommands: () -> Unit,
     onPickSubtitles: () -> Unit,
+    onFormatPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -664,6 +673,7 @@ private fun VideoOptionsSection(
             selectedFormat = state.selectedFormat,
             isAudio = false,
             reduceMotion = reduceMotion,
+            onBoundsChanged = onFormatPillBoundsChanged,
             onClick = {
                 HapticUtil.performTabSelect(context, view)
                 onPickFormat()
@@ -849,8 +859,11 @@ private fun FormatSelectorPill(
     selectedFormat: Format?,
     isAudio: Boolean,
     reduceMotion: Boolean,
+    onBoundsChanged: (Rect) -> Unit = {},
     onClick: () -> Unit,
 ) {
+    val view = LocalView.current
+    val rootLocation = remember { IntArray(2) }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -880,6 +893,11 @@ private fun FormatSelectorPill(
         interactionSource = interactionSource,
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                view.rootView.getLocationOnScreen(rootLocation)
+                val b = coords.boundsInWindow()
+                onBoundsChanged(b.translate(rootLocation[0].toFloat(), rootLocation[1].toFloat()))
+            }
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
