@@ -2,10 +2,13 @@ package com.deniscerri.ytdl.ui.compose.potoken
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
@@ -28,12 +31,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.ripple
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,9 +46,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenPolicy
 import com.deniscerri.ytdl.util.Extensions.isYoutubeURL
 import kotlinx.coroutines.delay
@@ -145,34 +153,34 @@ private fun PolicyCard(
     onPolicyChange: (PoTokenPolicy) -> Unit,
     onRegenerate: () -> Unit,
 ) {
-    Card(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(12.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = stringResource(R.string.po_token_coordination_title),
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = stringResource(R.string.po_token_coordination_summary),
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .alpha(0.8f),
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = state.statusText,
                 modifier = Modifier.padding(top = 10.dp),
                 fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             if (!state.warningText.isNullOrBlank()) {
                 Text(
@@ -236,14 +244,20 @@ private fun PolicyOption(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .selectable(
                 selected = selected,
-                onClick = onClick,
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onClick()
+                },
                 role = Role.RadioButton,
-            ),
+            )
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
@@ -251,6 +265,7 @@ private fun PolicyOption(
             text = label,
             modifier = Modifier.padding(start = 8.dp),
             fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -262,22 +277,38 @@ private fun BgUtilsCard(
     onMethodChange: (String) -> Unit,
     onRedownload: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(5.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             SwitchRow(
                 text = "BgUtils POT Provider",
+                summary = "Generate tokens via local script or server",
+                iconRes = R.drawable.ic_code,
                 checked = state.enabled,
                 onCheckedChange = onToggle,
             )
 
             if (state.enabled) {
-                Column(modifier = Modifier.padding(15.dp)) {
-                    Text(text = stringResource(R.string.bgutils_info))
+                HorizontalDivider(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.8.dp
+                )
+
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.bgutils_info),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
 
                     Column(modifier = Modifier.selectableGroup()) {
                         RadioOption(
@@ -288,7 +319,9 @@ private fun BgUtilsCard(
                         )
                         Text(
                             text = stringResource(R.string.bgutils_pot_generation_script_summary),
-                            modifier = Modifier.padding(start = 35.dp),
+                            modifier = Modifier.padding(start = 36.dp, bottom = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         RadioOption(
                             label = stringResource(R.string.bgutils_pot_generation_server),
@@ -297,7 +330,9 @@ private fun BgUtilsCard(
                         )
                         Text(
                             text = stringResource(R.string.bgutils_pot_server_summary),
-                            modifier = Modifier.padding(start = 35.dp),
+                            modifier = Modifier.padding(start = 36.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -305,7 +340,7 @@ private fun BgUtilsCard(
                         onClick = onRedownload,
                         modifier = Modifier
                             .align(Alignment.End)
-                            .padding(20.dp),
+                            .padding(top = 16.dp),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_retries),
@@ -328,22 +363,29 @@ private fun RadioOption(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .selectable(
                 selected = selected,
                 enabled = enabled,
-                onClick = onClick,
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onClick()
+                },
                 role = Role.RadioButton,
             )
-            .padding(horizontal = 5.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
         Text(
             text = label,
             modifier = Modifier.padding(start = 8.dp),
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -357,21 +399,31 @@ private fun ManualCard(
     onRegenerate: () -> Unit,
     onUseVisitorDataChange: (Boolean) -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(5.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             SwitchRow(
                 text = stringResource(R.string.manual_po_token_generator),
+                summary = "Custom GVS, player, and visitor data",
+                iconRes = R.drawable.baseline_stars_24,
                 checked = state.enabled,
                 onCheckedChange = onToggle,
             )
 
             if (state.enabled) {
-                Column(modifier = Modifier.padding(15.dp)) {
+                HorizontalDivider(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.8.dp
+                )
+
+                Column(modifier = Modifier.padding(16.dp)) {
                     CopyCard(
                         title = stringResource(R.string.potoken_gvs),
                         content = state.gvs,
@@ -402,7 +454,7 @@ private fun ManualCard(
                         onClick = onRegenerate,
                         modifier = Modifier
                             .align(Alignment.End)
-                            .padding(20.dp),
+                            .padding(vertical = 12.dp),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_stars_24),
@@ -418,6 +470,7 @@ private fun ManualCard(
                         checked = state.useVisitorData,
                         onCheckedChange = onUseVisitorDataChange,
                         enabled = true,
+                        summary = "Include visitor data in manual generation",
                     )
                 }
             }
@@ -426,8 +479,7 @@ private fun ManualCard(
 }
 
 /**
- * 70 dp MaterialSwitch row used by both collapsible cards (`colorSurfaceContainer` background,
- * 20 dp horizontal content padding, 16 sp bold label).
+ * Modern Material 3 switch row with haptic feedback, tactile ripple tap animation, and icon badge.
  */
 @Composable
 private fun SwitchRow(
@@ -435,35 +487,76 @@ private fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    summary: String? = null,
+    @DrawableRes iconRes: Int? = null,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
+    val toggle = {
+        if (enabled) {
+            HapticUtil.performToggle(context, view)
+            onCheckedChange(!checked)
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(70.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .toggleable(
-                value = checked,
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(),
                 enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
+                onClick = toggle
             )
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = text,
-            modifier = Modifier.weight(1f),
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-            },
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        if (iconRes != null) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (checked) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer
+                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = text,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!summary.isNullOrBlank()) {
+                Text(
+                    text = summary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.width(8.dp))
+
         YtdlSwitch(
             checked = checked,
-            onCheckedChange = null,
+            onCheckedChange = if (enabled) { _ -> toggle() } else null,
             enabled = enabled,
         )
     }
@@ -478,23 +571,26 @@ private fun CopyCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(5.dp),
-        color = Color.Transparent,
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+        onClick = onClick
     ) {
-        Column(modifier = Modifier.padding(15.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = title,
                 modifier = Modifier.padding(end = 10.dp),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = content,
                 modifier = Modifier
-                    .padding(top = 2.dp, end = 15.dp)
+                    .padding(top = 2.dp)
                     .fillMaxWidth(),
                 fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )

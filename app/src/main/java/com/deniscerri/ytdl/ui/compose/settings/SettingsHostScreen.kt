@@ -333,12 +333,15 @@ fun SettingsHostScreen(
 
                         Spacer(Modifier.width(12.dp))
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             Text(
                                 text = title.ifBlank { stringResource(R.string.settings) },
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 21.sp,
+                                    fontSize = 20.sp,
                                     letterSpacing = (-0.2).sp
                                 ),
                                 maxLines = 1,
@@ -406,6 +409,8 @@ private fun getSettingsSubtitle(title: String, context: Context): String {
         res.getString(R.string.directories) -> "Directories and file templates"
         res.getString(R.string.updating) -> "App updates and channel"
         res.getString(R.string.advanced) -> "PO Token and custom arguments"
+        res.getString(R.string.generate_potokens) -> "Visitor data and session tokens"
+        res.getString(R.string.update_ytdl) -> "Channel and engine updates"
         res.getString(R.string.backup_restore) -> "Export, import and auto backup"
         res.getString(R.string.about) -> "Version, translators and community"
         else -> ""
