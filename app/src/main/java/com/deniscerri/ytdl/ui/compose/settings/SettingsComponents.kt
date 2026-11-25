@@ -5,17 +5,21 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,18 +27,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSliderState
 import com.deniscerri.ytdl.ui.compose.components.LocalInSettingsGroup
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,12 +76,13 @@ fun SettingsScreenColumn(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .verticalScroll(rememberScrollState())
-            .padding(top = 4.dp, bottom = 24.dp)
+            .padding(top = statusBarTop + 82.dp, bottom = 24.dp)
             .navigationBarsPadding(),
         content = content
     )
@@ -96,10 +103,10 @@ fun SettingsCategory(
 }
 
 /**
- * Material 3 Expressive Container for grouped settings under a category.
+ * Material 3 Expressive segmented group container for settings rows.
  *
- * Encloses sub-settings in a continuous rounded card container with 24 dp corners,
- * `surfaceContainer` fill, and a subtle outline, matching modern M3 settings design.
+ * Outer container clips to 28 dp with 2 dp transparent spacing between inner 4 dp rows,
+ * letting the underlying screen surface show cleanly between items without dividers.
  */
 @Composable
 fun SettingsGroup(
@@ -115,19 +122,15 @@ fun SettingsGroup(
         if (!title.isNullOrBlank()) {
             SettingsCategory(title = title)
         }
-        Surface(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(28.dp)),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                CompositionLocalProvider(LocalInSettingsGroup provides true) {
-                    content()
-                }
+            CompositionLocalProvider(LocalInSettingsGroup provides true) {
+                content()
             }
         }
     }
@@ -317,7 +320,7 @@ fun SettingsListPreference(
  *
  * If [key] is supplied and [value] is null, state is automatically wired to [SharedPreferences].
  */
-@Suppress("DEPRECATION")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSliderPreference(
     title: String,
@@ -329,11 +332,12 @@ fun SettingsSliderPreference(
     min: Int = 0,
     max: Int = 100,
     value: Int? = null,
-    showDivider: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") showDivider: Boolean = true,
     enabled: Boolean = true,
     onValueChange: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
     var internalValue by remember(key) {
         mutableIntStateOf(if (key != null) prefs.getInt(key, defaultValue) else defaultValue)
@@ -355,10 +359,22 @@ fun SettingsSliderPreference(
 
     val currentValue = value ?: internalValue
     var sliderValue by remember(currentValue) { mutableFloatStateOf(currentValue.toFloat()) }
-    val inGroup = LocalInSettingsGroup.current
+    var lastTickedStep by remember(currentValue) { mutableIntStateOf(currentValue) }
+    val stepCount = if (max - min > 1) (max - min - 1) else 0
+    val sliderState = rememberSliderState(
+        value = sliderValue,
+        steps = stepCount,
+        trackRange = min.toFloat()..max.toFloat(),
+    )
+    LaunchedEffect(currentValue) {
+        if (sliderState.value.roundToInt() != currentValue) {
+            sliderState.value = currentValue.toFloat()
+        }
+    }
 
-    val shape = if (inGroup) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val inGroup = LocalInSettingsGroup.current
+    val shape = if (inGroup) RoundedCornerShape(4.dp) else RoundedCornerShape(20.dp)
+    val border = if (inGroup) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
     val sliderContent: @Composable () -> Unit = {
         Column(
@@ -412,8 +428,16 @@ fun SettingsSliderPreference(
             }
             if (enabled) {
                 Slider(
-                    value = sliderValue,
-                    onValueChange = { sliderValue = it },
+                    state = sliderState,
+                    onValueChange = { newVal ->
+                        sliderState.value = newVal
+                        sliderValue = newVal
+                        val stepped = newVal.roundToInt()
+                        if (stepped != lastTickedStep) {
+                            lastTickedStep = stepped
+                            com.deniscerri.ytdl.util.HapticUtil.performStepTick(context, view)
+                        }
+                    },
                     onValueChangeFinished = {
                         val intVal = sliderValue.roundToInt()
                         if (key != null) {
@@ -422,42 +446,29 @@ fun SettingsSliderPreference(
                         }
                         onValueChange?.invoke(intVal)
                     },
-                    valueRange = min.toFloat()..max.toFloat(),
-                    steps = if (max - min > 1) (max - min - 1) else 0,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         }
     }
 
-    if (inGroup) {
-        Column(
-            modifier = modifier
+    Surface(
+        modifier = if (inGroup) {
+            modifier
                 .fillMaxWidth()
                 .then(if (enabled) Modifier else Modifier.alpha(0.5f))
-        ) {
-            sliderContent()
-            if (showDivider) {
-                HorizontalDivider(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surface,
-                    thickness = 2.5.dp
-                )
-            }
-        }
-    } else {
-        Surface(
-            modifier = modifier
+        } else {
+            modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 3.5.dp)
-                .then(if (enabled) Modifier else Modifier.alpha(0.5f)),
-            shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = border,
-        ) {
-            sliderContent()
-        }
+                .then(if (enabled) Modifier else Modifier.alpha(0.5f))
+        },
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = border,
+    ) {
+        sliderContent()
     }
 }
 

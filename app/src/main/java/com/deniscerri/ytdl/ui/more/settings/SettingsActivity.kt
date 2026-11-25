@@ -1,24 +1,26 @@
 package com.deniscerri.ytdl.ui.more.settings
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.navigation.NavController
-import androidx.navigation.fragment.NavHostFragment
-import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.SearchSettingsItem
 import com.deniscerri.ytdl.database.viewmodel.SettingsViewModel
 import com.deniscerri.ytdl.ui.BaseActivity
 import com.deniscerri.ytdl.ui.compose.settings.SettingsHostScreen
-import com.deniscerri.ytdl.ui.compose.settings.SettingsNavHost
+import com.deniscerri.ytdl.ui.compose.settings.SettingsRoute
+import com.deniscerri.ytdl.ui.compose.settings.SettingsRouteContent
+import com.deniscerri.ytdl.ui.compose.theme.ThemeRevealHost
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.ApkInstallUtil
 import kotlinx.coroutines.flow.collectLatest
@@ -27,9 +29,9 @@ import kotlinx.coroutines.launch
 class SettingsActivity : BaseActivity() {
     var context: Context? = null
     private lateinit var settingViewModel: SettingsViewModel
+    private lateinit var installLauncher: ActivityResultLauncher<Intent>
 
-    private val navController: NavController?
-        get() = (supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment)?.navController
+    private val routeStack = mutableStateListOf(SettingsRoute.MAIN)
 
     var topBarTitle by mutableStateOf("")
     var isSearchAllowed by mutableStateOf(true)
@@ -45,17 +47,20 @@ class SettingsActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         context = baseContext
         settingViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
+        installLauncher = ApkInstallUtil.registerInstallLauncher(this)
 
-        topBarTitle = getString(R.string.settings)
+        val restored = savedInstanceState?.getStringArrayList(KEY_ROUTE_STACK)
+            ?.mapNotNull { name -> runCatching { SettingsRoute.valueOf(name) }.getOrNull() }
+        if (!restored.isNullOrEmpty()) {
+            routeStack.clear()
+            routeStack.addAll(restored)
+        }
 
         onBackPressedDispatcher.addCallback(this) {
-            if (isSearchActive) {
-                isSearchActive = false
-            } else if (navController?.currentDestination?.id == R.id.mainSettingsFragment) {
-                navController?.popBackStack()
-                finishAndRemoveTask()
-            } else {
-                navController?.navigateUp()
+            when {
+                isSearchActive -> closeSearchView()
+                routeStack.size > 1 -> routeStack.removeAt(routeStack.lastIndex)
+                else -> finishAndRemoveTask()
             }
         }
 
@@ -65,14 +70,11 @@ class SettingsActivity : BaseActivity() {
                     val items = res.first
                     val query = res.second
 
-                    val filtered = items.filter { item ->
-                        val titleMatch = item.title.contains(query, ignoreCase = true)
-                        val summaryMatch = item.summary?.contains(query, ignoreCase = true) == true
-                        val groupMatch = item.groupTitle?.contains(query, ignoreCase = true) == true
-                        titleMatch || summaryMatch || groupMatch
+                    searchResults = items.filter { item ->
+                        item.title.contains(query, ignoreCase = true) ||
+                            item.summary?.contains(query, ignoreCase = true) == true ||
+                            item.groupTitle?.contains(query, ignoreCase = true) == true
                     }
-
-                    searchResults = filtered
                 }
             }
         }
@@ -89,59 +91,61 @@ class SettingsActivity : BaseActivity() {
 
         setContent {
             YtdlnisTheme {
-                SettingsHostScreen(
-                    title = topBarTitle,
-                    isSearchAllowed = isSearchAllowed,
-                    isSearchActive = isSearchActive,
-                    searchQuery = searchQuery,
-                    searchResults = searchResults,
-                    onSearchActiveChange = { active ->
-                        isSearchActive = active
-                        if (!active) {
-                            searchQuery = ""
-                            settingViewModel.setSearchQuery("")
-                        }
-                    },
-                    onSearchQueryChange = { query ->
-                        searchQuery = query
-                        settingViewModel.setSearchQuery(query)
-                    },
-                    onSearchResultClick = { item ->
-                        handleSearchResultClick(item)
-                    },
-                    onSearchResultLongClick = { item ->
-                        handleSearchResultLongClick(item)
-                    },
-                    onBackClick = {
-                        onBackPressedDispatcher.onBackPressed()
-                    },
-                    fragmentContainer = {
-                        SettingsNavHost(
-                            activity = this@SettingsActivity,
-                            onDestinationChanged = { destId ->
-                                if (destId == R.id.mainSettingsFragment) {
-                                    changeTopAppbarTitle(getString(R.string.settings), false)
-                                    settingViewModel.indexSearchSettings()
-                                }
+                ThemeRevealHost {
+                    val currentRoute = routeStack.lastOrNull() ?: SettingsRoute.MAIN
+                    SettingsHostScreen(
+                        title = getString(currentRoute.titleRes),
+                        isSearchAllowed = isSearchAllowed,
+                        isSearchActive = isSearchActive,
+                        searchQuery = searchQuery,
+                        searchResults = searchResults,
+                        onSearchActiveChange = { active ->
+                            isSearchActive = active
+                            if (!active) {
+                                searchQuery = ""
+                                settingViewModel.setSearchQuery("")
                             }
+                        },
+                        onSearchQueryChange = { query ->
+                            searchQuery = query
+                            settingViewModel.setSearchQuery(query)
+                        },
+                        onSearchResultClick = { item ->
+                            val target = SettingsRoute.fromDestinationId(item.destinationId)
+                            closeSearchView()
+                            navigateTo(target)
+                        },
+                        onBackClick = {
+                            onBackPressedDispatcher.onBackPressed()
+                        },
+                    ) {
+                        SettingsRouteContent(
+                            currentRoute = currentRoute,
+                            installLauncher = installLauncher,
+                            onNavigate = { target -> navigateTo(target) },
+                            onOpenSearch = { openSearch() },
                         )
                     }
-                )
+                }
             }
         }
     }
 
-    private fun handleSearchResultClick(item: SearchSettingsItem) {
-        handleSearchResultLongClick(item)
+    private fun navigateTo(target: SettingsRoute) {
+        if (target == SettingsRoute.MAIN) {
+            if (routeStack.size > 1) {
+                routeStack.removeRange(1, routeStack.size)
+            }
+            return
+        }
+        if (routeStack.lastOrNull() != target) {
+            routeStack.add(target)
+        }
     }
 
-    private fun handleSearchResultLongClick(item: SearchSettingsItem) {
-        val bundle = Bundle().apply {
-            putString("highlight_key", item.key)
-        }
-        val destinationId = if (item.destinationId != 0) item.destinationId else R.id.mainSettingsFragment
-        closeSearchView()
-        navController?.navigate(destinationId, bundle)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(KEY_ROUTE_STACK, ArrayList(routeStack.map { it.name }))
     }
 
     override fun onDestroy() {
@@ -164,8 +168,12 @@ class SettingsActivity : BaseActivity() {
         settingViewModel.setSearchQuery("")
     }
 
-    fun changeTopAppbarTitle(text: String, hideSearch: Boolean = true) {
+    fun changeTopAppbarTitle(text: String, hideSearch: Boolean = false) {
         topBarTitle = text
         isSearchAllowed = !hideSearch
+    }
+
+    companion object {
+        private const val KEY_ROUTE_STACK = "settings_route_stack"
     }
 }

@@ -1,55 +1,36 @@
 package com.deniscerri.ytdl.ui.compose.settings.bento
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
+import androidx.graphics.shapes.RoundedPolygon
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 
-private fun scallopedPath(size: Size, lobes: Int, amplitude: Float): Path {
-    val path = Path()
-    val cx = size.width / 2f
-    val cy = size.height / 2f
-    val outer = min(cx, cy)
-    val inner = outer * (1f - amplitude)
-
-    fun point(radius: Float, angle: Float) =
-        Offset(cx + radius * cos(angle), cy + radius * sin(angle))
-
-    val step = (2.0 * PI / lobes).toFloat()
-    val first = point(outer, 0f)
-    path.moveTo(first.x, first.y)
-
-    for (i in 0 until lobes) {
-        val control = point(inner, step * (i + 0.5f))
-        val end = point(outer, step * (i + 1))
-        path.quadraticTo(control.x, control.y, end.x, end.y)
-    }
-    path.close()
-    return path
-}
-
-/** Scalloped pill for the card corner (the mock-up's count bubble). */
+/** Pill badge for a Bento card's top-end corner. */
 @Composable
 fun CountPill(value: Int, colors: BentoColors) {
     Box(
@@ -67,40 +48,56 @@ fun CountPill(value: Int, colors: BentoColors) {
     }
 }
 
-/** 52 dp scalloped disc behind the card's leading icon. */
+/** 48 dp Material 3 Expressive shaped badge wrapping the card's leading icon. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ScallopedIconBadge(@DrawableRes iconRes: Int, colors: BentoColors) {
+fun ScallopedIconBadge(
+    @DrawableRes iconRes: Int,
+    shape: RoundedPolygon,
+    colors: BentoColors,
+) {
     Box(
-        Modifier
-            .size(52.dp)
-            .drawBehind {
-                drawPath(
-                    path = scallopedPath(size, lobes = 9, amplitude = 0.18f),
-                    color = colors.accent.copy(alpha = 0.20f),
-                )
-            },
+        modifier = Modifier
+            .size(48.dp)
+            .background(colors.onContainer.copy(alpha = 0.14f), shape.toShape()),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
-            tint = colors.accent,
-            modifier = Modifier.size(26.dp),
+            tint = colors.onContainer,
+            modifier = Modifier.size(24.dp),
         )
     }
 }
 
-/** The big soft blob anchored to the card's bottom-end corner, clipped by the card shape. */
+/**
+ * Large translucent expressive shape anchored behind the card's bottom-end corner, rotating
+ * continuously at draw phase (`graphicsLayer`) and frozen when reduce-motion is enabled.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun BlobDecoration(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val r = size.minDimension / 2f
-        val cx = size.width - r * 0.55f
-        val cy = size.height - r * 0.45f
-        drawCircle(
-            color = color,
-            radius = r,
-            center = Offset(cx, cy),
-        )
-    }
+fun RotatingCornerShape(
+    shape: RoundedPolygon,
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    periodMs: Int = 24_000,
+) {
+    val config by ThemeController.config.collectAsStateWithLifecycle()
+    val still = config.reduceMotion
+    val transition = rememberInfiniteTransition(label = "bentoCornerSpin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = if (still) 0f else 360f,
+        animationSpec = infiniteRepeatable(tween(periodMs, easing = LinearEasing)),
+        label = "bentoCornerAngle",
+    )
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer { rotationZ = angle }
+            .background(color, shape.toShape())
+    )
 }

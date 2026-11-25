@@ -2,7 +2,6 @@ package com.deniscerri.ytdl.ui.compose.updating
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.text.method.LinkMovementMethod
 import android.text.format.DateFormat
 import android.util.TypedValue
@@ -14,10 +13,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
@@ -34,7 +36,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.GithubRelease
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
@@ -63,21 +64,18 @@ fun ChangelogScreen(
         Markwon.builder(context).usePlugin(object : AbstractMarkwonPlugin() {
             override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                 builder.linkResolver { _, link ->
-                    ContextCompat.startActivity(
-                        context,
-                        Intent(Intent.ACTION_VIEW, Uri.parse(link)),
-                        Bundle(),
-                    )
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                 }
             }
         }).build()
     }
 
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Box(modifier = modifier.fillMaxSize()) {
         when {
             releases.isNotEmpty() -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 96.dp),
+                contentPadding = PaddingValues(top = statusBarTop + 82.dp, bottom = 96.dp),
             ) {
                 items(releases, key = { it.html_url }) { release ->
                     ChangelogItem(release = release, markwon = markwon)
@@ -161,10 +159,8 @@ private fun ChangelogItem(release: GithubRelease, markwon: Markwon) {
                         YtdlActionChip(
                             label = asset.name,
                             onClick = {
-                                ContextCompat.startActivity(
-                                    context,
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(asset.browser_download_url)),
-                                    Bundle(),
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(asset.browser_download_url))
                                 )
                             },
                         )

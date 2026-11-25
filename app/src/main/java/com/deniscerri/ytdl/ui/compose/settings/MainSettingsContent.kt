@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +44,7 @@ import com.deniscerri.ytdl.ui.compose.settings.bento.orderedCards
 /**
  * Root Settings screen rendered as an interactive Material 3 Bento Grid.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MainSettingsContent(
     state: MainSettingsUiState,
@@ -78,6 +81,7 @@ fun MainSettingsContent(
                 subtitle = state.downloadingSummary.ifBlank { null },
                 iconRes = R.drawable.ic_downloads,
                 hue = 250f,
+                shape = MaterialShapes.Cookie9Sided,
                 fullWidth = true,
                 minHeight = 175,
             ),
@@ -87,6 +91,7 @@ fun MainSettingsContent(
                 subtitle = context.getString(R.string.look_and_feel_summary),
                 iconRes = R.drawable.baseline_color_lens_24,
                 hue = 295f,
+                shape = MaterialShapes.Flower,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -96,6 +101,7 @@ fun MainSettingsContent(
                 subtitle = state.playerSummary.ifBlank { null },
                 iconRes = R.drawable.ic_music,
                 hue = 190f,
+                shape = MaterialShapes.Clover4Leaf,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -105,6 +111,7 @@ fun MainSettingsContent(
                 subtitle = state.foldersSummary.ifBlank { null },
                 iconRes = R.drawable.baseline_folder_24,
                 hue = 55f,
+                shape = MaterialShapes.Sunny,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -114,6 +121,7 @@ fun MainSettingsContent(
                 subtitle = state.generalSummary.ifBlank { null },
                 iconRes = R.drawable.ic_settings,
                 hue = 145f,
+                shape = MaterialShapes.Gem,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -123,6 +131,7 @@ fun MainSettingsContent(
                 subtitle = state.processingSummary.ifBlank { null },
                 iconRes = R.drawable.baseline_star_half_24,
                 hue = 20f,
+                shape = MaterialShapes.Cookie6Sided,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -132,6 +141,7 @@ fun MainSettingsContent(
                 subtitle = state.updatingSummary.ifBlank { null },
                 iconRes = R.drawable.ic_update,
                 hue = 320f,
+                shape = MaterialShapes.SoftBurst,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -141,6 +151,7 @@ fun MainSettingsContent(
                 subtitle = state.advancedSummary.ifBlank { null },
                 iconRes = R.drawable.baseline_settings_suggest_24,
                 hue = 220f,
+                shape = MaterialShapes.Pentagon,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -150,6 +161,7 @@ fun MainSettingsContent(
                 subtitle = context.getString(R.string.automatic_backup),
                 iconRes = R.drawable.baseline_save_alt_24,
                 hue = 170f,
+                shape = MaterialShapes.Clover8Leaf,
                 fullWidth = false,
                 minHeight = 150,
             ),
@@ -159,6 +171,7 @@ fun MainSettingsContent(
                 subtitle = "${context.getString(R.string.package_name)}: ${state.packageName}",
                 iconRes = R.drawable.ic_info,
                 hue = 280f,
+                shape = MaterialShapes.Cookie12Sided,
                 fullWidth = true,
                 minHeight = 130,
             ),

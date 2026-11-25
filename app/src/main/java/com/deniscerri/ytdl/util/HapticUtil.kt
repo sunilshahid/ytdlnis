@@ -61,6 +61,26 @@ object HapticUtil {
         }
     }
 
+    /**
+     * Subtle tactile tick when scrubbing across discrete slider steps.
+     */
+    @Suppress("DEPRECATION")
+    fun performStepTick(context: Context, view: View? = null) {
+        if (!isHapticsEnabled(context)) return
+
+        var performed = false
+        if (view != null) {
+            performed = view.performHapticFeedback(
+                HapticFeedbackConstants.CLOCK_TICK,
+                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+            )
+        }
+
+        if (!performed) {
+            vibratePulse(context, 8L)
+        }
+    }
+
     private fun vibratePulse(context: Context, durationMs: Long) {
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

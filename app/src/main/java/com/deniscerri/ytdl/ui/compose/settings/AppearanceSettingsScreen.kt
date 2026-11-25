@@ -44,15 +44,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.SingleChoiceDialog
-import com.deniscerri.ytdl.ui.compose.settings.appearance.CustomColorPickerDialog
+import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteMakerSheet
 import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteSwatch
 import com.deniscerri.ytdl.ui.compose.settings.appearance.ScallopedButton
 import com.deniscerri.ytdl.ui.compose.settings.appearance.ThemePreviewCard
+import com.deniscerri.ytdl.ui.compose.theme.CustomPalette
 import com.deniscerri.ytdl.ui.compose.theme.PaletteCatalog
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.ui.compose.theme.ThemeMode
 import com.deniscerri.ytdl.ui.compose.theme.buildColorScheme
 import com.deniscerri.ytdl.ui.compose.theme.resolveScheme
+import com.deniscerri.ytdl.ui.compose.theme.toDusk
+import com.deniscerri.ytdl.ui.compose.theme.toOled
 import com.deniscerri.ytdl.util.LocaleUtil
 import com.deniscerri.ytdl.util.ThemeUtil
 
@@ -68,7 +71,8 @@ fun AppearanceSettingsScreen(
     val isSystemDark = isSystemInDarkTheme()
 
     var showIconPicker by remember { mutableStateOf(false) }
-    var showCustomColorDialog by remember { mutableStateOf(false) }
+    var showPaletteMaker by remember { mutableStateOf(false) }
+    var editingCustomPalette by remember { mutableStateOf<CustomPalette?>(null) }
     var showFontDialog by remember { mutableStateOf(false) }
 
     val supported = remember { LocaleUtil.supportedLocales(context) }
@@ -130,77 +134,107 @@ fun AppearanceSettingsScreen(
         // Section: Palette
         SettingsCategory(title = stringResource(R.string.palette))
 
+        val swatchDark = when (config.mode) {
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> isSystemDark
+            else -> true
+        }
+
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            items(PaletteCatalog.entries) { entry ->
-                val scheme = buildColorScheme(
-                    seed = entry.seed,
-                    dark = when (config.mode) {
-                        ThemeMode.LIGHT -> false
-                        ThemeMode.SYSTEM -> isSystemDark
-                        else -> true
-                    },
-                    variant = entry.variant,
-                    contrast = if (config.highContrast) 1.0 else 0.0,
-                )
-                val swatchColors = listOf(
-                    scheme.primaryContainer,
-                    scheme.tertiaryContainer,
-                    scheme.primary,
-                    scheme.surfaceContainerHighest,
-                )
+            items(PaletteCatalog.entries, key = { it.id }) { entry ->
+                val scheme = remember(entry.id, swatchDark, config.mode, config.highContrast) {
+                    val base = buildColorScheme(
+                        seed = entry.seed,
+                        dark = swatchDark,
+                        variant = entry.variant,
+                        contrast = if (config.highContrast) 1.0 else 0.0,
+                    )
+                    when (config.mode) {
+                        ThemeMode.DUSK -> base.toDusk(0.0, 0.0)
+                        ThemeMode.OLED -> base.toOled()
+                        else -> base
+                    }
+                }
                 val isSelected = !config.materialYou && config.paletteId == entry.id
                 PaletteSwatch(
-                    colors = swatchColors,
+                    primaryColor = scheme.primary,
+                    secondaryContainerColor = scheme.secondaryContainer,
+                    tertiaryColor = scheme.tertiary,
+                    surfaceColor = scheme.surface,
                     selected = isSelected,
                     label = stringResource(entry.nameRes),
                     onClick = {
                         ThemeController.update {
                             it.copy(paletteId = entry.id, customSeed = null, materialYou = false)
                         }
-                    }
+                    },
                 )
             }
 
-            // Custom palette swatch if selected
-            if (config.paletteId == "custom" && config.customSeed != null) {
-                item {
-                    val customScheme = buildColorScheme(
-                        seed = config.customSeed!!,
-                        dark = when (config.mode) {
-                            ThemeMode.LIGHT -> false
-                            ThemeMode.SYSTEM -> isSystemDark
-                            else -> true
-                        },
+            items(config.customPalettes, key = { it.id }) { custom ->
+                val customScheme = remember(custom, swatchDark, config.mode, config.highContrast) {
+                    val base = buildColorScheme(
+                        seed = custom.primarySeed,
+                        dark = swatchDark,
+                        variant = custom.variant,
                         contrast = if (config.highContrast) 1.0 else 0.0,
+                        secondarySeed = custom.secondarySeed,
+                        tertiarySeed = custom.tertiarySeed,
                     )
-                    val customSwatchColors = listOf(
-                        customScheme.primaryContainer,
-                        customScheme.tertiaryContainer,
-                        customScheme.primary,
-                        customScheme.surfaceContainerHighest,
-                    )
-                    PaletteSwatch(
-                        colors = customSwatchColors,
-                        selected = !config.materialYou,
-                        label = stringResource(R.string.palette_custom),
-                        onClick = {
-                            showCustomColorDialog = true
-                        }
-                    )
+                    when (config.mode) {
+                        ThemeMode.DUSK -> base.toDusk(0.0, 0.0)
+                        ThemeMode.OLED -> base.toOled()
+                        else -> base
+                    }
                 }
+                val isSelected = !config.materialYou && config.paletteId == custom.id
+                PaletteSwatch(
+                    primaryColor = customScheme.primary,
+                    secondaryContainerColor = customScheme.secondaryContainer,
+                    tertiaryColor = customScheme.tertiary,
+                    surfaceColor = customScheme.surface,
+                    selected = isSelected,
+                    label = custom.name,
+                    onClick = {
+                        ThemeController.selectCustomPalette(custom)
+                    },
+                    onLongClick = {
+                        editingCustomPalette = custom
+                        showPaletteMaker = true
+                    },
+                )
             }
 
             // Scalloped Button for "+ Make" custom palette
-            item {
+            item(key = "make_custom_palette") {
                 ScallopedButton(
                     label = stringResource(R.string.palette_make),
                     onClick = {
-                        showCustomColorDialog = true
-                    }
+                        editingCustomPalette = null
+                        showPaletteMaker = true
+                    },
+                )
+            }
+        }
+
+        val activeCustom = config.activeCustomPalette()
+        if (activeCustom != null && !config.materialYou) {
+            Spacer(Modifier.height(6.dp))
+            SettingsGroup {
+                SettingsPreference(
+                    title = "${stringResource(R.string.palette_edit)}: ${activeCustom.name}",
+                    summary = stringResource(R.string.palette_edit_summary),
+                    iconRes = R.drawable.baseline_color_lens_24,
+                    showChevron = true,
+                    showDivider = false,
+                    onClick = {
+                        editingCustomPalette = activeCustom
+                        showPaletteMaker = true
+                    },
                 )
             }
         }
@@ -414,15 +448,20 @@ fun AppearanceSettingsScreen(
         )
     }
 
-    if (showCustomColorDialog) {
-        CustomColorPickerDialog(
-            initialColor = config.customSeed,
-            onSelectColor = { seedColor ->
-                ThemeController.update {
-                    it.copy(paletteId = "custom", customSeed = seedColor, materialYou = false)
-                }
+    if (showPaletteMaker) {
+        PaletteMakerSheet(
+            editing = editingCustomPalette,
+            initialMode = config.mode,
+            onSave = { palette ->
+                ThemeController.upsertCustomPalette(palette, applyImmediately = true)
             },
-            onDismiss = { showCustomColorDialog = false }
+            onDelete = { id ->
+                ThemeController.deleteCustomPalette(id)
+            },
+            onDismiss = {
+                showPaletteMaker = false
+                editingCustomPalette = null
+            },
         )
     }
 

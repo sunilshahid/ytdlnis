@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -75,7 +74,7 @@ fun PreferenceCard(
     badgeColor: Color? = null,
     iconTint: Color? = null,
     showChevron: Boolean = false,
-    showDivider: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") showDivider: Boolean = true,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -85,8 +84,8 @@ fun PreferenceCard(
     val reduceMotion = config.reduceMotion
     val inGroup = LocalInSettingsGroup.current
 
-    val shape = if (inGroup) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val shape = if (inGroup) RoundedCornerShape(4.dp) else RoundedCornerShape(20.dp)
+    val border = if (inGroup) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     val interactionSource = remember { MutableInteractionSource() }
 
     val scale = remember { Animatable(1f) }
@@ -167,31 +166,24 @@ fun PreferenceCard(
     }
 
     if (inGroup) {
-        Column(modifier = outer) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (onClick != null || onLongClick != null) {
-                            Modifier.combinedClickable(
-                                interactionSource = interactionSource,
-                                indication = ripple(),
-                                onClick = { onClick?.invoke() },
-                                onLongClick = onLongClick
-                            )
-                        } else Modifier
-                    )
-            ) {
-                content()
-            }
-            if (showDivider) {
-                HorizontalDivider(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surface,
-                    thickness = 2.5.dp
-                )
-            }
-        }
+        Surface(
+            modifier = outer
+                .clip(shape)
+                .then(
+                    if (onClick != null || onLongClick != null) {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(),
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick
+                        )
+                    } else Modifier
+                ),
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            content = content,
+        )
     } else if (onLongClick != null) {
         Surface(
             modifier = outer

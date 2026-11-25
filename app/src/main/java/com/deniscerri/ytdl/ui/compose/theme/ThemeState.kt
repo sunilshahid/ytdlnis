@@ -10,18 +10,35 @@ import androidx.preference.PreferenceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class CustomPalette(
+    val id: String,
+    val name: String,
+    val primarySeed: Int,
+    val secondarySeed: Int? = null,
+    val tertiarySeed: Int? = null,
+    val variant: PaletteVariant = PaletteVariant.EXPRESSIVE,
+)
 
 data class ThemeConfig(
     val mode: ThemeMode = ThemeMode.SYSTEM,
     val paletteId: String = "blue",
     val customSeed: Int? = null,
+    val customPalettes: List<CustomPalette> = emptyList(),
     val materialYou: Boolean = false,
     val highContrast: Boolean = false,
     val compact: Boolean = false,
     val reduceMotion: Boolean = false,
-)
+) {
+    fun activeCustomPalette(): CustomPalette? =
+        customPalettes.firstOrNull { it.id == paletteId }
+}
 
 object ThemeController {
+    private const val KEY_CUSTOM_PALETTES = "custom_palettes"
+
     private val _config = MutableStateFlow(ThemeConfig())
     val config: StateFlow<ThemeConfig> = _config.asStateFlow()
 
@@ -36,8 +53,8 @@ object ThemeController {
 
         listener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
             when (key) {
-                "ytdlnis_theme", "theme_accent", "custom_palette_seed", "material_you",
-                "high_contrast", "compact_mode", "reduce_motion" -> {
+                "ytdlnis_theme", "theme_accent", "custom_palette_seed", KEY_CUSTOM_PALETTES,
+                "material_you", "high_contrast", "compact_mode", "reduce_motion" -> {
                     _config.value = readConfig(sharedPreferences)
                 }
             }
@@ -56,6 +73,17 @@ object ThemeController {
         }
         val accentStr = sp.getString("theme_accent", "blue") ?: "blue"
         val customSeed = if (sp.contains("custom_palette_seed")) sp.getInt("custom_palette_seed", 0) else null
+        var customPalettes = decodeCustomPalettes(sp.getString(KEY_CUSTOM_PALETTES, null))
+        if (customPalettes.isEmpty() && customSeed != null) {
+            customPalettes = listOf(
+                CustomPalette(
+                    id = "custom",
+                    name = "Custom",
+                    primarySeed = customSeed,
+                )
+            )
+        }
+
         val materialYou = if (sp.contains("material_you")) {
             sp.getBoolean("material_you", false)
         } else {
@@ -69,6 +97,7 @@ object ThemeController {
             mode = mode,
             paletteId = if (accentStr.equals("Default", ignoreCase = true)) "blue" else accentStr,
             customSeed = customSeed,
+            customPalettes = customPalettes,
             materialYou = materialYou,
             highContrast = highContrast,
             compact = compact,
@@ -93,6 +122,11 @@ object ThemeController {
             } else {
                 remove("custom_palette_seed")
             }
+            if (next.customPalettes.isNotEmpty()) {
+                putString(KEY_CUSTOM_PALETTES, encodeCustomPalettes(next.customPalettes))
+            } else {
+                remove(KEY_CUSTOM_PALETTES)
+            }
             putBoolean("material_you", next.materialYou)
             putBoolean("high_contrast", next.highContrast)
             putBoolean("compact_mode", next.compact)
@@ -100,32 +134,111 @@ object ThemeController {
             apply()
         }
     }
+
+    fun upsertCustomPalette(palette: CustomPalette, applyImmediately: Boolean = true) {
+        update { cur ->
+            val updatedList = cur.customPalettes
+                .filterNot { it.id == palette.id }
+                .plus(palette)
+            cur.copy(
+                customPalettes = updatedList,
+                paletteId = if (applyImmediately) palette.id else cur.paletteId,
+                customSeed = if (applyImmediately) palette.primarySeed else cur.customSeed,
+                materialYou = if (applyImmediately) false else cur.materialYou,
+            )
+        }
+    }
+
+    fun deleteCustomPalette(id: String) {
+        update { cur ->
+            val remaining = cur.customPalettes.filterNot { it.id == id }
+            val wasSelected = cur.paletteId == id
+            cur.copy(
+                customPalettes = remaining,
+                paletteId = if (wasSelected) PaletteCatalog.entries.first().id else cur.paletteId,
+                customSeed = if (wasSelected) null else cur.customSeed,
+            )
+        }
+    }
+
+    fun selectCustomPalette(palette: CustomPalette) {
+        update { cur ->
+            cur.copy(
+                paletteId = palette.id,
+                customSeed = palette.primarySeed,
+                materialYou = false,
+            )
+        }
+    }
+
+    private fun encodeCustomPalettes(list: List<CustomPalette>): String {
+        val arr = JSONArray()
+        list.forEach { p ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("primarySeed", p.primarySeed)
+                    if (p.secondarySeed != null) put("secondarySeed", p.secondarySeed)
+                    if (p.tertiarySeed != null) put("tertiarySeed", p.tertiarySeed)
+                    put("variant", p.variant.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeCustomPalettes(raw: String?): List<CustomPalette> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val variantName = obj.optString("variant", PaletteVariant.EXPRESSIVE.name)
+                    val variant = runCatching { PaletteVariant.valueOf(variantName) }
+                        .getOrDefault(PaletteVariant.EXPRESSIVE)
+                    add(
+                        CustomPalette(
+                            id = obj.getString("id"),
+                            name = obj.optString("name", "Custom"),
+                            primarySeed = obj.getInt("primarySeed"),
+                            secondarySeed = if (obj.has("secondarySeed")) obj.getInt("secondarySeed") else null,
+                            tertiarySeed = if (obj.has("tertiarySeed")) obj.getInt("tertiarySeed") else null,
+                            variant = variant,
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 }
 
 fun resolveScheme(context: Context, config: ThemeConfig, dark: Boolean): ColorScheme {
     val dynamic = config.materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val customPalette = config.activeCustomPalette()
+    val entry = PaletteCatalog.byId(config.paletteId)
+    val effectiveSeed = customPalette?.primarySeed ?: config.customSeed ?: entry.seed
+    val effectiveVariant = customPalette?.variant ?: entry.variant
+
     val base = when {
         dynamic && dark -> dynamicDarkColorScheme(context)
         dynamic -> dynamicLightColorScheme(context)
-        else -> {
-            val entry = PaletteCatalog.byId(config.paletteId)
-            val seed = config.customSeed ?: entry.seed
-            buildColorScheme(
-                seed = seed,
-                dark = dark,
-                variant = entry.variant,
-                contrast = if (config.highContrast) 1.0 else 0.0,
-            )
-        }
+        else -> buildColorScheme(
+            seed = effectiveSeed,
+            dark = dark,
+            variant = effectiveVariant,
+            contrast = if (config.highContrast) 1.0 else 0.0,
+            secondarySeed = customPalette?.secondarySeed,
+            tertiarySeed = customPalette?.tertiarySeed,
+        )
     }
     return when (config.mode) {
         ThemeMode.DUSK -> {
-            val entry = PaletteCatalog.byId(config.paletteId)
-            val seed = config.customSeed ?: entry.seed
             val s = schemeFor(
-                seed = seed,
+                seed = effectiveSeed,
                 dark = true,
-                variant = entry.variant,
+                variant = effectiveVariant,
                 contrast = 0.0,
             )
             base.toDusk(s.neutralPalette.hue, s.neutralPalette.chroma)

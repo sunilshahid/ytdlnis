@@ -263,6 +263,8 @@
     <string name="palette_cocoa">Cocoa</string>
     <string name="palette_custom">Custom</string>
     <string name="palette_make">Make</string>
+    <string name="palette_edit">Edit palette</string>
+    <string name="palette_edit_summary">Adjust primary, secondary, tertiary colors and style</string>
     <string name="theme_dusk">Dusk</string>
     <string name="theme_oled">OLED</string>
     <string name="look_and_feel">Look &amp; feel</string>
