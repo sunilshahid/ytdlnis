@@ -96,7 +96,7 @@ fun ScheduledDownloadScreen(
                 ) {
                     IconButton(onClick = onClearSelection) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_close_24),
+                            painter = painterResource(R.drawable.ic_close_rounded),
                             contentDescription = stringResource(R.string.close),
                         )
                     }
@@ -110,7 +110,7 @@ fun ScheduledDownloadScreen(
 
                     IconButton(onClick = onDownloadSelected) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_downloads),
+                            painter = painterResource(R.drawable.ic_download_rounded),
                             contentDescription = stringResource(R.string.download),
                             tint = MaterialTheme.colorScheme.primary,
                         )
@@ -118,7 +118,7 @@ fun ScheduledDownloadScreen(
 
                     IconButton(onClick = onDeleteSelected) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_delete_24),
+                            painter = painterResource(R.drawable.ic_delete_rounded),
                             contentDescription = stringResource(R.string.delete),
                             tint = MaterialTheme.colorScheme.error,
                         )
@@ -128,7 +128,7 @@ fun ScheduledDownloadScreen(
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
@@ -161,7 +161,7 @@ fun ScheduledDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -175,7 +175,7 @@ fun ScheduledDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -189,7 +189,7 @@ fun ScheduledDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_copy),
+                                        painter = painterResource(R.drawable.ic_copy_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -220,7 +220,7 @@ fun ScheduledDownloadScreen(
                 Box {
                     IconButton(onClick = { headerMenuExpanded = true }) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_more_vert_24),
+                            painter = painterResource(R.drawable.ic_more_vert_rounded),
                             contentDescription = stringResource(R.string.more),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -238,7 +238,7 @@ fun ScheduledDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_downloads),
+                                    painter = painterResource(R.drawable.ic_download_rounded),
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -252,7 +252,7 @@ fun ScheduledDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.baseline_delete_24),
+                                    painter = painterResource(R.drawable.ic_delete_rounded),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(20.dp),
@@ -267,7 +267,7 @@ fun ScheduledDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_copy),
+                                    painter = painterResource(R.drawable.ic_copy_rounded),
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -323,7 +323,7 @@ fun ScheduledDownloadScreen(
                                 trailingAction = {
                                     IconButton(onClick = { onDownloadNow(item) }) {
                                         Icon(
-                                            painter = painterResource(R.drawable.ic_downloads),
+                                            painter = painterResource(R.drawable.ic_download_rounded),
                                             contentDescription = stringResource(R.string.download),
                                             tint = MaterialTheme.colorScheme.primary,
                                         )

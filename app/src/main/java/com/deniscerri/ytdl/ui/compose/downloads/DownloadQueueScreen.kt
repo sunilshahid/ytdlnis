@@ -3,24 +3,38 @@ package com.deniscerri.ytdl.ui.compose.downloads
 import android.app.Activity
 import android.content.SharedPreferences
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,11 +43,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.DiffUtil
@@ -42,7 +61,9 @@ import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.database.repository.DownloadRepository
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.Extensions.toListString
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.UiUtil
 import com.deniscerri.ytdl.work.DownloadWorker
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -75,7 +96,7 @@ private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<DownloadItemSimple>()
  *
  * Replaces `fragment_download_queue_main_screen.xml` and `fragment_downloads.xml`.
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DownloadQueueScreen(
     downloadViewModel: DownloadViewModel,
@@ -90,8 +111,12 @@ fun DownloadQueueScreen(
     preferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(LocalContext.current),
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = config.reduceMotion
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialTab.ordinal) { DownloadTab.entries.size }
+    val tabRowState = rememberLazyListState()
 
     // Synchronize programmatic tab switches
     LaunchedEffect(targetTab) {
@@ -101,6 +126,7 @@ fun DownloadQueueScreen(
     }
 
     LaunchedEffect(pagerState.currentPage) {
+        tabRowState.animateScrollToItem(pagerState.currentPage)
         onTabChanged?.invoke(DownloadTab.entries[pagerState.currentPage])
     }
 
@@ -132,26 +158,28 @@ fun DownloadQueueScreen(
             if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.RESUME) {
                 IconButton(
                     onClick = {
+                        HapticUtil.performTabSelect(context, view)
                         coroutineScope.launch {
                             downloadViewModel.resumeAllDownloads()
                         }
                     }
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.exomedia_ic_play_arrow_white),
+                        painter = painterResource(R.drawable.ic_play_rounded),
                         contentDescription = stringResource(R.string.resume_all),
                     )
                 }
             } else if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.PAUSE) {
                 IconButton(
                     onClick = {
+                        HapticUtil.performTabSelect(context, view)
                         coroutineScope.launch {
                             downloadViewModel.pauseAllDownloads()
                         }
                     }
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.exomedia_ic_pause_white),
+                        painter = painterResource(R.drawable.ic_pause_rounded),
                         contentDescription = stringResource(R.string.pause_all),
                     )
                 }
@@ -159,9 +187,12 @@ fun DownloadQueueScreen(
 
             // Overflow menu for Clear Queue / Clear All
             Box {
-                IconButton(onClick = { showMenu = !showMenu }) {
+                IconButton(onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    showMenu = !showMenu
+                }) {
                     Icon(
-                        painter = painterResource(R.drawable.baseline_more_vert_24),
+                        painter = painterResource(R.drawable.ic_more_vert_rounded),
                         contentDescription = stringResource(R.string.more),
                     )
                 }
@@ -172,6 +203,7 @@ fun DownloadQueueScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.remove_downloading)) },
                         onClick = {
+                            HapticUtil.performTabSelect(context, view)
                             showMenu = false
                             UiUtil.showGenericDeleteAllDialog(context) {
                                 downloadViewModel.cancelAllDownloads()
@@ -179,14 +211,16 @@ fun DownloadQueueScreen(
                         },
                         leadingIcon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_delete_all),
+                                painter = painterResource(R.drawable.ic_delete_sweep_rounded),
                                 contentDescription = null,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.remove_all)) },
                         onClick = {
+                            HapticUtil.performTabSelect(context, view)
                             showMenu = false
                             UiUtil.showGenericDeleteAllDialog(context) {
                                 downloadViewModel.deleteAll()
@@ -194,8 +228,9 @@ fun DownloadQueueScreen(
                         },
                         leadingIcon = {
                             Icon(
-                                painter = painterResource(R.drawable.ic_delete_all),
+                                painter = painterResource(R.drawable.ic_delete_sweep_rounded),
                                 contentDescription = null,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     )
@@ -208,14 +243,14 @@ fun DownloadQueueScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            ScrollableTabRow(
-                selectedTabIndex = pagerState.currentPage,
-                edgePadding = 16.dp,
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.fillMaxWidth()
+            LazyRow(
+                state = tabRowState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                DownloadTab.entries.forEachIndexed { index, tab ->
+                itemsIndexed(DownloadTab.entries) { index, tab ->
                     val count = when (tab) {
                         DownloadTab.RUNNING -> activeCount
                         DownloadTab.QUEUED -> queuedCount
@@ -225,35 +260,99 @@ fun DownloadQueueScreen(
                         DownloadTab.SAVED -> savedCount
                     }
                     val isSelected = pagerState.currentPage == index
-                    Tab(
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+
+                    val cornerRadius by animateDpAsState(
+                        targetValue = if (isSelected) 24.dp else 10.dp,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "queueTabCorner",
+                    )
+                    val scale by animateFloatAsState(
+                        targetValue = if (!reduceMotion && isPressed) 0.94f else 1f,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "queueTabScale",
+                    )
+                    val containerColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "queueTabBg",
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "queueTabFg",
+                    )
+
+                    Surface(
                         selected = isSelected,
                         onClick = {
+                            HapticUtil.performTabSelect(context, view)
                             coroutineScope.launch {
                                 pagerState.animateScrollToPage(index)
                             }
                         },
-                        text = {
+                        shape = RoundedCornerShape(cornerRadius),
+                        color = containerColor,
+                        contentColor = contentColor,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            }
+                        ),
+                        interactionSource = interactionSource,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(tab.titleRes),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
                             if (showCounts && count > 0) {
-                                BadgedBox(
-                                    badge = {
-                                        Badge {
-                                            Text(count.toString())
-                                        }
-                                    }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    contentColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
                                 ) {
                                     Text(
-                                        text = stringResource(tab.titleRes),
-                                        maxLines = 1,
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                     )
                                 }
-                            } else {
-                                Text(
-                                    text = stringResource(tab.titleRes),
-                                    maxLines = 1,
-                                )
                             }
                         }
-                    )
+                    }
                 }
             }
 

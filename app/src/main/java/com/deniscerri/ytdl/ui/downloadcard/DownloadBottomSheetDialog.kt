@@ -11,11 +11,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.os.bundleOf
@@ -41,6 +44,7 @@ import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.SubtitleLanguageDialog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.UiUtil
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +107,14 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         incognito = (currentDownloadItem?.incognito ?: sharedPreferences.getBoolean("incognito", false)) || vaultMode
     }
 
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            state = BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -126,6 +138,13 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                     var showFormatPicker by remember { mutableStateOf(false) }
                     var detailFormat by remember { mutableStateOf<Format?>(null) }
                     var showSubtitlePicker by remember { mutableStateOf(false) }
+                    val sheetScrollState = rememberScrollState()
+
+                    LaunchedEffect(sheetScrollState) {
+                        snapshotFlow { sheetScrollState.value == 0 }.collect { isAtTop ->
+                            (dialog as? BottomSheetDialog)?.behavior?.isDraggable = isAtTop
+                        }
+                    }
 
                     val isFormatsUpdating by resultViewModel.updatingFormats.collectAsState()
 
@@ -133,6 +152,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         state = state,
                         incognito = activeIncognito,
                         vaultMode = activeVaultMode,
+                        scrollState = sheetScrollState,
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))

@@ -179,10 +179,10 @@ fun ActiveDownloadCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val typeIconRes = when (item.type) {
-                        DownloadType.audio -> R.drawable.ic_music
-                        DownloadType.video -> R.drawable.ic_video
-                        DownloadType.command -> R.drawable.ic_terminal
-                        else -> R.drawable.ic_music
+                        DownloadType.audio -> R.drawable.ic_music_rounded
+                        DownloadType.video -> R.drawable.ic_video_rounded
+                        DownloadType.command -> R.drawable.ic_terminal_rounded
+                        else -> R.drawable.ic_music_rounded
                     }
 
                     Box(
@@ -271,8 +271,8 @@ fun ActiveDownloadCard(
                         ) {
                             Icon(
                                 painter = painterResource(
-                                    if (isPaused) R.drawable.exomedia_ic_play_arrow_white
-                                    else R.drawable.exomedia_ic_pause_white
+                                    if (isPaused) R.drawable.ic_play_rounded
+                                    else R.drawable.ic_pause_rounded
                                 ),
                                 contentDescription = stringResource(
                                     if (isPaused) R.string.resume else R.string.exo_download_paused
@@ -291,7 +291,7 @@ fun ActiveDownloadCard(
                             ),
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_close_24),
+                                painter = painterResource(R.drawable.ic_close_rounded),
                                 contentDescription = stringResource(R.string.Remove),
                                 modifier = Modifier.size(20.dp),
                             )

@@ -88,7 +88,7 @@ fun SavedDownloadScreen(
                 ) {
                     IconButton(onClick = onClearSelection) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_close_24),
+                            painter = painterResource(R.drawable.ic_close_rounded),
                             contentDescription = stringResource(R.string.close),
                         )
                     }
@@ -102,7 +102,7 @@ fun SavedDownloadScreen(
 
                     IconButton(onClick = onDownloadSelected) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_downloads),
+                            painter = painterResource(R.drawable.ic_download_rounded),
                             contentDescription = stringResource(R.string.download),
                             tint = MaterialTheme.colorScheme.primary,
                         )
@@ -110,7 +110,7 @@ fun SavedDownloadScreen(
 
                     IconButton(onClick = onDeleteSelected) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_delete_24),
+                            painter = painterResource(R.drawable.ic_delete_rounded),
                             contentDescription = stringResource(R.string.delete),
                             tint = MaterialTheme.colorScheme.error,
                         )
@@ -120,7 +120,7 @@ fun SavedDownloadScreen(
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
@@ -153,7 +153,7 @@ fun SavedDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -167,7 +167,7 @@ fun SavedDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -181,7 +181,7 @@ fun SavedDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_copy),
+                                        painter = painterResource(R.drawable.ic_copy_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -212,7 +212,7 @@ fun SavedDownloadScreen(
                 Box {
                     IconButton(onClick = { headerMenuExpanded = true }) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_more_vert_24),
+                            painter = painterResource(R.drawable.ic_more_vert_rounded),
                             contentDescription = stringResource(R.string.more),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -230,7 +230,7 @@ fun SavedDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_downloads),
+                                    painter = painterResource(R.drawable.ic_download_rounded),
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -244,7 +244,7 @@ fun SavedDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.baseline_delete_24),
+                                    painter = painterResource(R.drawable.ic_delete_rounded),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(20.dp),
@@ -259,7 +259,7 @@ fun SavedDownloadScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_copy),
+                                    painter = painterResource(R.drawable.ic_copy_rounded),
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -295,9 +295,9 @@ fun SavedDownloadScreen(
                         val item = items[index]
                         if (item != null) {
                             val actionIcon = if (isErroredTab && item.logID != null && item.logID != 0L) {
-                                R.drawable.ic_terminal
+                                R.drawable.ic_terminal_rounded
                             } else {
-                                R.drawable.ic_refresh
+                                R.drawable.ic_refresh_rounded
                             }
 
                             DownloadItemCard(

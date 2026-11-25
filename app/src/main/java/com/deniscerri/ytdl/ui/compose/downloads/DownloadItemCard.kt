@@ -141,8 +141,8 @@ fun DownloadItemCard(
                         else -> Color.Transparent
                     }
                     val icon = when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> R.drawable.ic_downloads
-                        SwipeToDismissBoxValue.EndToStart -> R.drawable.baseline_delete_24
+                        SwipeToDismissBoxValue.StartToEnd -> R.drawable.ic_download_rounded
+                        SwipeToDismissBoxValue.EndToStart -> R.drawable.ic_delete_rounded
                         else -> null
                     }
                     val iconTint = when (direction) {
@@ -418,10 +418,10 @@ private fun DownloadItemCardContent(
                 ) {
                     // Type pill
                     val typeIcon = when (item.type) {
-                        DownloadType.audio -> R.drawable.ic_music
-                        DownloadType.video -> R.drawable.ic_video
-                        DownloadType.command -> R.drawable.ic_terminal
-                        else -> R.drawable.ic_music
+                        DownloadType.audio -> R.drawable.ic_music_rounded
+                        DownloadType.video -> R.drawable.ic_video_rounded
+                        DownloadType.command -> R.drawable.ic_terminal_rounded
+                        else -> R.drawable.ic_music_rounded
                     }
                     val typeLabel = when (item.type) {
                         DownloadType.audio -> stringResource(R.string.audio)

@@ -179,7 +179,7 @@ fun ActiveDownloadRow(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_more_vert_24),
+                            painter = painterResource(R.drawable.ic_more_vert_rounded),
                             contentDescription = null
                         )
                     }

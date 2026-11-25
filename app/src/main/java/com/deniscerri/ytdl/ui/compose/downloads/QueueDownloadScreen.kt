@@ -94,7 +94,7 @@ fun QueueDownloadScreen(
                 ) {
                     IconButton(onClick = onClearSelection) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_close_24),
+                            painter = painterResource(R.drawable.ic_close_rounded),
                             contentDescription = stringResource(R.string.close),
                         )
                     }
@@ -124,7 +124,7 @@ fun QueueDownloadScreen(
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
@@ -157,7 +157,7 @@ fun QueueDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -171,7 +171,7 @@ fun QueueDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -185,7 +185,7 @@ fun QueueDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_copy),
+                                        painter = painterResource(R.drawable.ic_copy_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -199,7 +199,7 @@ fun QueueDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.baseline_delete_24),
+                                        painter = painterResource(R.drawable.ic_delete_rounded),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(20.dp),
@@ -254,7 +254,7 @@ fun QueueDownloadScreen(
                                     Box {
                                         IconButton(onClick = { itemMenuExpanded = true }) {
                                             Icon(
-                                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                                 contentDescription = stringResource(R.string.more),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -300,7 +300,7 @@ fun QueueDownloadScreen(
                                                 },
                                                 leadingIcon = {
                                                     Icon(
-                                                        painter = painterResource(R.drawable.baseline_delete_24),
+                                                        painter = painterResource(R.drawable.ic_delete_rounded),
                                                         contentDescription = null,
                                                         tint = MaterialTheme.colorScheme.error,
                                                         modifier = Modifier.size(20.dp),

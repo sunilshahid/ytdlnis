@@ -57,6 +57,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +71,9 @@ import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.database.repository.HistoryRepository.HistorySortType
 import com.deniscerri.ytdl.database.viewmodel.HistoryViewModel
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.YtdlActionChip
+import com.deniscerri.ytdl.ui.compose.components.YtdlChip
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.SortCategory
 import com.deniscerri.ytdl.util.SortOrderLabels
 import kotlinx.coroutines.launch
@@ -124,6 +129,8 @@ fun HistoryDownloadScreen(
     onMoveSelectedToVault: () -> Unit = {},
     onRedownloadSelected: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val isSelectionMode = selectedIds.isNotEmpty()
     var isSearchActive by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
@@ -148,9 +155,12 @@ fun HistoryDownloadScreen(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClearSelection) {
+                    IconButton(onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onClearSelection()
+                    }) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_close_24),
+                            painter = painterResource(R.drawable.ic_close_rounded),
                             contentDescription = stringResource(R.string.close),
                         )
                     }
@@ -162,23 +172,32 @@ fun HistoryDownloadScreen(
                         modifier = Modifier.weight(1f),
                     )
 
-                    IconButton(onClick = onRedownloadSelected) {
+                    IconButton(onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onRedownloadSelected()
+                    }) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_refresh),
+                            painter = painterResource(R.drawable.ic_refresh_rounded),
                             contentDescription = stringResource(R.string.redownload),
                         )
                     }
 
-                    IconButton(onClick = onShareSelected) {
+                    IconButton(onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onShareSelected()
+                    }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_share),
                             contentDescription = stringResource(R.string.share),
                         )
                     }
 
-                    IconButton(onClick = { showDeleteSelectedDialog = true }) {
+                    IconButton(onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        showDeleteSelectedDialog = true
+                    }) {
                         Icon(
-                            painter = painterResource(R.drawable.baseline_delete_24),
+                            painter = painterResource(R.drawable.ic_delete_rounded),
                             contentDescription = stringResource(R.string.delete),
                             tint = MaterialTheme.colorScheme.error,
                         )
@@ -186,9 +205,12 @@ fun HistoryDownloadScreen(
 
                     var selectionMenuExpanded by remember { mutableStateOf(false) }
                     Box {
-                        IconButton(onClick = { selectionMenuExpanded = true }) {
+                        IconButton(onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            selectionMenuExpanded = true
+                        }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
@@ -221,7 +243,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -235,7 +257,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_select_all),
+                                        painter = painterResource(R.drawable.ic_select_all_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -249,7 +271,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_copy),
+                                        painter = painterResource(R.drawable.ic_copy_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -300,33 +322,43 @@ fun HistoryDownloadScreen(
                 actions = {
                     if (isSearchActive) {
                         IconButton(onClick = {
+                            HapticUtil.performTabSelect(context, view)
                             isSearchActive = false
                             onSearchQueryChange("")
                         }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_close_24),
+                                painter = painterResource(R.drawable.ic_close_rounded),
                                 contentDescription = stringResource(R.string.close),
                             )
                         }
                     } else {
-                        IconButton(onClick = { isSearchActive = true }) {
+                        IconButton(onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            isSearchActive = true
+                        }) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_search),
+                                painter = painterResource(R.drawable.ic_search_rounded),
                                 contentDescription = stringResource(R.string.search_history_hint),
                             )
                         }
                     }
 
                     if (showDownloadQueueButton) {
-                        IconButton(onClick = onNavigateToQueue) {
+                        IconButton(onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onNavigateToQueue()
+                        }) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_downloads),
+                                painter = painterResource(R.drawable.ic_download_rounded),
                                 contentDescription = stringResource(R.string.downloads),
                             )
                         }
                     }
 
-                    IconButton(onClick = { showFilterSheet = true }) {
+                    IconButton(onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        showFilterSheet = true
+                    }) {
                         BadgedBox(
                             badge = {
                                 if (filterBadgeCount > 0) {
@@ -343,9 +375,12 @@ fun HistoryDownloadScreen(
 
                     var overflowExpanded by remember { mutableStateOf(false) }
                     Box {
-                        IconButton(onClick = { overflowExpanded = true }) {
+                        IconButton(onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            overflowExpanded = true
+                        }) {
                             Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                painter = painterResource(R.drawable.ic_more_vert_rounded),
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
@@ -362,7 +397,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.baseline_delete_24),
+                                        painter = painterResource(R.drawable.ic_delete_sweep_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -376,7 +411,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.baseline_delete_24),
+                                        painter = painterResource(R.drawable.ic_delete_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -390,7 +425,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.baseline_delete_24),
+                                        painter = painterResource(R.drawable.ic_delete_sweep_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -404,7 +439,7 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_copy),
+                                        painter = painterResource(R.drawable.ic_copy_rounded),
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -419,7 +454,7 @@ fun HistoryDownloadScreen(
             )
         }
 
-        // Filter Chips Row
+        // Filter Chips Row (selected = rounded pill, unselected = squarish + haptics)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -437,10 +472,12 @@ fun HistoryDownloadScreen(
             }
             val sortIcon = if (sortOrder == SORTING.DESC) R.drawable.ic_up else R.drawable.ic_down
 
-            FilterChip(
-                selected = true,
-                onClick = { showSortSheet = true },
-                label = { Text(sortLabel) },
+            YtdlActionChip(
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    showSortSheet = true
+                },
+                label = sortLabel,
                 leadingIcon = {
                     Icon(
                         painter = painterResource(sortIcon),
@@ -450,8 +487,14 @@ fun HistoryDownloadScreen(
                 },
             )
 
-            // Format filter chips
-            FilterChip(
+            // All / Format filter chips (selected -> rounded pill, unselected -> squarish)
+            YtdlChip(
+                selected = typeFilter.isEmpty(),
+                onClick = { onTypeFilterChange("") },
+                label = stringResource(R.string.all),
+            )
+
+            YtdlChip(
                 selected = typeFilter == DownloadType.audio.toString(),
                 onClick = {
                     if (typeFilter == DownloadType.audio.toString()) {
@@ -460,17 +503,17 @@ fun HistoryDownloadScreen(
                         onTypeFilterChange(DownloadType.audio.toString())
                     }
                 },
-                label = { Text(stringResource(R.string.audio)) },
+                label = stringResource(R.string.audio),
                 leadingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.ic_music),
+                        painter = painterResource(R.drawable.ic_music_rounded),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                 },
             )
 
-            FilterChip(
+            YtdlChip(
                 selected = typeFilter == DownloadType.video.toString(),
                 onClick = {
                     if (typeFilter == DownloadType.video.toString()) {
@@ -479,17 +522,17 @@ fun HistoryDownloadScreen(
                         onTypeFilterChange(DownloadType.video.toString())
                     }
                 },
-                label = { Text(stringResource(R.string.video)) },
+                label = stringResource(R.string.video),
                 leadingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.ic_video),
+                        painter = painterResource(R.drawable.ic_video_rounded),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                 },
             )
 
-            FilterChip(
+            YtdlChip(
                 selected = typeFilter == DownloadType.command.toString(),
                 onClick = {
                     if (typeFilter == DownloadType.command.toString()) {
@@ -498,10 +541,10 @@ fun HistoryDownloadScreen(
                         onTypeFilterChange(DownloadType.command.toString())
                     }
                 },
-                label = { Text(stringResource(R.string.command)) },
+                label = stringResource(R.string.command),
                 leadingIcon = {
                     Icon(
-                        painter = painterResource(R.drawable.ic_terminal),
+                        painter = painterResource(R.drawable.ic_terminal_rounded),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
@@ -509,10 +552,10 @@ fun HistoryDownloadScreen(
             )
 
             // Card design toggle chip
-            FilterChip(
+            YtdlChip(
                 selected = useDownloadCardDesign,
                 onClick = onToggleCardDesign,
-                label = { Text("Toggle View") },
+                label = "Toggle View",
                 leadingIcon = {
                     Icon(
                         painter = painterResource(R.drawable.ic_view_grid),
