@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +34,7 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +45,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,10 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
+import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
-import com.deniscerri.ytdl.ui.compose.components.YtdlChip
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.HapticUtil
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -106,6 +108,7 @@ fun DownloadConfigSheet(
     val reduceMotion = config.reduceMotion
     val nestedScrollInterop = rememberNestedScrollInteropConnection()
 
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -146,6 +149,7 @@ fun DownloadConfigSheet(
                     text = state.title.ifBlank { stringResource(R.string.download) },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -365,6 +369,7 @@ fun DownloadConfigSheet(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -543,67 +548,53 @@ private fun AudioOptionsSection(
     val view = LocalView.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        ConfigSectionHeader(
-            title = stringResource(R.string.audio),
-            trailing = {
-                FormatPickerBadge(
-                    label = state.selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: "Select Format",
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onPickFormat()
-                    }
-                )
-            }
+        ConfigSectionHeader(title = stringResource(R.string.audio))
+
+        FormatSelectorPill(
+            selectedFormat = state.selectedFormat,
+            isAudio = true,
+            reduceMotion = reduceMotion,
+            onClick = {
+                HapticUtil.performTabSelect(context, view)
+                onPickFormat()
+            },
         )
+        Spacer(modifier = Modifier.height(10.dp))
 
         ConfigSegmentedGroup {
-            // Container row
+            // Container row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
                         text = "Container",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val containers = listOf("mp3", "m4a", "opus", "flac", "wav")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        containers.forEach { container ->
-                            YtdlChip(
-                                selected = state.container == container,
-                                onClick = { onEvent(DownloadConfigEvent.SelectContainer(container)) },
-                                label = container,
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ConnectedOptionGroup(
+                        options = listOf("mp3", "m4a", "opus", "flac", "wav"),
+                        selectedOption = state.container,
+                        labelTransform = { it.uppercase() },
+                        onSelect = { onEvent(DownloadConfigEvent.SelectContainer(it)) },
+                    )
                 }
             }
 
-            // Bitrate row
+            // Bitrate row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
                         text = "Bitrate",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val bitrates = listOf("320", "256", "192", "128")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        bitrates.forEach { bitrate ->
-                            YtdlChip(
-                                selected = state.audioBitrate == bitrate,
-                                onClick = { onEvent(DownloadConfigEvent.SelectAudioBitrate(bitrate)) },
-                                label = "${bitrate}k",
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ConnectedOptionGroup(
+                        options = listOf("320", "256", "192", "128"),
+                        selectedOption = state.audioBitrate,
+                        labelTransform = { "${it}k" },
+                        onSelect = { onEvent(DownloadConfigEvent.SelectAudioBitrate(it)) },
+                    )
                 }
             }
 
@@ -667,42 +658,35 @@ private fun VideoOptionsSection(
     val view = LocalView.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        ConfigSectionHeader(
-            title = stringResource(R.string.video),
-            trailing = {
-                FormatPickerBadge(
-                    label = state.selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: "Select Format",
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onPickFormat()
-                    }
-                )
-            }
+        ConfigSectionHeader(title = stringResource(R.string.video))
+
+        FormatSelectorPill(
+            selectedFormat = state.selectedFormat,
+            isAudio = false,
+            reduceMotion = reduceMotion,
+            onClick = {
+                HapticUtil.performTabSelect(context, view)
+                onPickFormat()
+            },
         )
+        Spacer(modifier = Modifier.height(10.dp))
 
         ConfigSegmentedGroup {
-            // Container row
+            // Container row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
                         text = "Container",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val containers = listOf("mp4", "mkv", "webm")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        containers.forEach { container ->
-                            YtdlChip(
-                                selected = state.container == container,
-                                onClick = { onEvent(DownloadConfigEvent.SelectContainer(container)) },
-                                label = container,
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ConnectedOptionGroup(
+                        options = listOf("mp4", "mkv", "webm"),
+                        selectedOption = state.container,
+                        labelTransform = { it.uppercase() },
+                        onSelect = { onEvent(DownloadConfigEvent.SelectContainer(it)) },
+                    )
                 }
             }
 
@@ -859,25 +843,145 @@ private fun CommandOptionsSection(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun FormatPickerBadge(
-    label: String,
+private fun FormatSelectorPill(
+    selectedFormat: Format?,
+    isAudio: Boolean,
+    reduceMotion: Boolean,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (!reduceMotion && isPressed) 0.965f else 1f,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "formatPillScale",
+    )
+
+    val titleText = selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: "Best / Default Format"
+    val subtitleText = selectedFormat?.let { f ->
+        buildList {
+            if (f.container.isNotBlank()) add(f.container.uppercase())
+            val codec = if (isAudio) f.acodec else f.vcodec.takeIf { it != "none" && it.isNotBlank() } ?: f.acodec
+            if (codec.isNotBlank() && codec != "none") add(codec)
+            val fps = f.fps.orEmpty()
+            if (!isAudio && fps.isNotBlank() && fps != "0") add("${fps}fps")
+            if (f.filesize > 0L) add(FileUtil.convertFileSize(f.filesize))
+        }.joinToString(" · ")
+    }?.takeIf { it.isNotBlank() } ?: "Tap to choose resolution & quality"
+
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        interactionSource = interactionSource,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(if (isAudio) R.drawable.ic_music_rounded else R.drawable.ic_video_rounded),
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ConnectedOptionGroup(
+    options: List<String>,
+    selectedOption: String,
+    labelTransform: (String) -> String = { it.uppercase() },
+    onSelect: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        options.forEachIndexed { index, option ->
+            val isSelected = selectedOption.equals(option, ignoreCase = true)
+            val shapes = when (index) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            ToggleButton(
+                checked = isSelected,
+                onCheckedChange = {
+                    HapticUtil.performTabSelect(context, view)
+                    onSelect(option)
+                },
+                modifier = Modifier.weight(1f),
+                shapes = shapes,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                colors = ToggleButtonDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Text(
+                    text = labelTransform(option),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            }
+        }
     }
 }
 

@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.os.BundleCompat
 import androidx.core.os.bundleOf
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -94,7 +95,9 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         resultItem = downloadCardViewModel.resultItem
         currentDownloadItem = downloadCardViewModel.downloadItem
 
-        downloadType = (arguments?.getSerializable("type") as? DownloadType) ?: DownloadType.video
+        downloadType = arguments?.let {
+            BundleCompat.getSerializable(it, "type", DownloadType::class.java)
+        } ?: DownloadType.video
         disableUpdateData = arguments?.getBoolean("disableUpdateData") == true
         ignoreDuplicates = arguments?.getBoolean("ignore_duplicates") == true
 
@@ -263,6 +266,11 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         FormatSelectionSheet(
                             formats = state.availableFormats,
                             selectedFormat = state.selectedFormat,
+                            initialCategory = when (state.downloadType) {
+                                DownloadType.video -> "VIDEO"
+                                DownloadType.audio -> "AUDIO"
+                                else -> "ALL"
+                            },
                             isLoading = isFormatsUpdating,
                             onFormatSelected = { format ->
                                 state = state.reduce(DownloadConfigEvent.SelectFormat(format))

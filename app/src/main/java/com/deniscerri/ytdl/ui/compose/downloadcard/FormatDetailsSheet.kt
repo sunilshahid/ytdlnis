@@ -1,5 +1,8 @@
 package com.deniscerri.ytdl.ui.compose.downloadcard
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,17 +21,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
@@ -44,15 +47,16 @@ fun FormatDetailsSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val scrollState = rememberScrollState()
 
     fun copy(text: String, label: String) {
-        clipboardManager.setText(AnnotatedString(text))
+        clipboardManager.setPrimaryClip(ClipData.newPlainText(label, text))
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -65,14 +69,15 @@ fun FormatDetailsSheet(
                 .align(Alignment.CenterHorizontally)
                 .size(width = 36.dp, height = 4.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
         )
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
             text = stringResource(R.string.format_details),
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -122,6 +127,7 @@ fun FormatDetailsSheet(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+    }
 }
 
 @Composable
@@ -153,11 +159,12 @@ private fun FormatDetailItem(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Icon(
-                painter = painterResource(R.drawable.ic_copy),
+                painter = painterResource(R.drawable.ic_copy_rounded),
                 contentDescription = "Copy",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)

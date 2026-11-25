@@ -314,6 +314,18 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (state.isSearchActive) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    onSearchActiveChange(false)
+                                }
+                            } else Modifier
+                        )
                         .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -749,6 +761,22 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+
+                // Tap anywhere on Home outside the search bar/suggestions to stop active search & hide suggestions
+                if (state.isSearchActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onSearchActiveChange(false)
+                            }
+                    )
                 }
 
                 // Floating non-blocking search suggestions panel (lets content behind stay visible)

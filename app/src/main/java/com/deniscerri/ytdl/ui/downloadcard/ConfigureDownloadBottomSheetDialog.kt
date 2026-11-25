@@ -204,6 +204,11 @@ class ConfigureDownloadBottomSheetDialog(
                         FormatSelectionSheet(
                             formats = state.availableFormats,
                             selectedFormat = state.selectedFormat,
+                            initialCategory = when (state.downloadType) {
+                                DownloadType.video -> "VIDEO"
+                                DownloadType.audio -> "AUDIO"
+                                else -> "ALL"
+                            },
                             onFormatSelected = { format ->
                                 state = state.reduce(DownloadConfigEvent.SelectFormat(format))
                                 showFormatPicker = false
