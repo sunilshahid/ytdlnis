@@ -1,6 +1,7 @@
 package com.deniscerri.ytdl.ui.compose.settings.bento
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.ui.compose.settings.LocalSettingsSharedTransitionScope
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 
 /** Pill badge for a Bento card's top-end corner. */
@@ -75,7 +77,7 @@ fun ScallopedIconBadge(
  * Large translucent expressive shape anchored behind the card's bottom-end corner, rotating
  * continuously at draw phase (`graphicsLayer`) and frozen when reduce-motion is enabled.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun RotatingCornerShape(
     shape: RoundedPolygon,
@@ -85,7 +87,8 @@ fun RotatingCornerShape(
     periodMs: Int = 24_000,
 ) {
     val config by ThemeController.config.collectAsStateWithLifecycle()
-    val still = config.reduceMotion
+    val transitionActive = LocalSettingsSharedTransitionScope.current?.isTransitionActive == true
+    val still = config.reduceMotion || transitionActive
     val transition = rememberInfiniteTransition(label = "bentoCornerSpin")
     val angle by transition.animateFloat(
         initialValue = 0f,

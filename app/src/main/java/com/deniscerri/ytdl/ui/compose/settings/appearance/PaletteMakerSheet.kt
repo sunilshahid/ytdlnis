@@ -109,7 +109,7 @@ fun PaletteMakerSheet(
     var primarySeed by remember(editing) { mutableIntStateOf(editing?.primarySeed ?: QUICK_SEED_COLORS[1]) }
     var secondarySeed by remember(editing) { mutableStateOf(editing?.secondarySeed) }
     var tertiarySeed by remember(editing) { mutableStateOf(editing?.tertiarySeed) }
-    var variant by remember(editing) { mutableStateOf(editing?.variant ?: PaletteVariant.EXPRESSIVE) }
+    var variant by remember(editing) { mutableStateOf(editing?.variant ?: PaletteVariant.TONAL_SPOT) }
     var activeSlot by remember { mutableStateOf(SeedSlotTarget.PRIMARY) }
 
     var previewMode by remember(initialMode) {
@@ -171,11 +171,10 @@ fun PaletteMakerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = if (editing != null) stringResource(R.string.palette_edit) else stringResource(R.string.palette_make),
@@ -183,14 +182,14 @@ fun PaletteMakerSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            // Live Mini Preview wrapped in the draft ColorScheme
+            // Pinned Live Mini Preview wrapped in the draft ColorScheme (stays visible while scrubbing sliders)
             MaterialTheme(colorScheme = previewScheme) {
                 PaletteLivePreview(
                     paletteName = name.ifBlank { stringResource(R.string.palette_custom) },
                 )
             }
 
-            // Preview theme selector
+            // Pinned Preview theme selector
             val previewModes = listOf(
                 ThemeMode.LIGHT to stringResource(R.string.light),
                 ThemeMode.DUSK to stringResource(R.string.theme_dusk),
@@ -212,7 +211,15 @@ fun PaletteMakerSheet(
                 }
             }
 
-            // 3 Seed Slots
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 3 Seed Slots
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -415,35 +422,36 @@ fun PaletteMakerSheet(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val variantLabels = listOf(
-                    PaletteVariant.EXPRESSIVE to "Expressive",
-                    PaletteVariant.TONAL_SPOT to "Balanced",
-                    PaletteVariant.VIBRANT to "Vivid",
-                    PaletteVariant.NEUTRAL to "Soft",
-                    PaletteVariant.CONTENT to "Content",
-                    PaletteVariant.FIDELITY to "Fidelity",
-                )
-                variantLabels.forEach { (v, label) ->
-                    FilterChip(
-                        selected = variant == v,
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            variant = v
-                        },
-                        label = { Text(label) },
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val variantLabels = listOf(
+                        PaletteVariant.TONAL_SPOT to "Balanced",
+                        PaletteVariant.VIBRANT to "Vivid",
+                        PaletteVariant.EXPRESSIVE to "Expressive",
+                        PaletteVariant.NEUTRAL to "Soft",
+                        PaletteVariant.CONTENT to "Content",
+                        PaletteVariant.FIDELITY to "Fidelity",
                     )
+                    variantLabels.forEach { (v, label) ->
+                        FilterChip(
+                            selected = variant == v,
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                variant = v
+                            },
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
 
-            // Bottom Actions
+            // Pinned Bottom Actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -503,29 +511,33 @@ private fun PaletteLivePreview(paletteName: String) {
         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Mock Search / Header Pill
+            // Mock Top Bar with palette-tinted buttons & title
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CircleShape)
-                    .background(cs.surfaceContainerHigh)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(MaterialShapes.Cookie9Sided.toShape())
-                        .background(cs.primary),
-                )
-                Spacer(Modifier.width(10.dp))
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_back),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = paletteName,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -533,86 +545,117 @@ private fun PaletteLivePreview(paletteName: String) {
                 )
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(cs.tertiary),
-                )
+                        .size(28.dp)
+                        .clip(MaterialShapes.Cookie9Sided.toShape())
+                        .background(cs.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
 
             // Mock Featured Card + Action
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = cs.primaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(MaterialShapes.Sunny.toShape())
                             .background(cs.primary),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Preview Card",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Settings Preview",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = cs.onPrimaryContainer,
                         )
                         Text(
-                            text = "Primary & container harmony",
+                            text = "Cards, toggles & accents",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onPrimaryContainer.copy(alpha = 0.78f),
                         )
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = cs.primary,
-                    ) {
+                    Surface(shape = CircleShape, color = cs.primary) {
                         Text(
                             text = "Apply",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = cs.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                 }
             }
 
-            // Chips Row
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Mock Segmented Setting Row + Toggle + Tertiary Pill
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = cs.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Surface(shape = CircleShape, color = cs.secondaryContainer) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(cs.secondaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(cs.onSecondaryContainer),
+                        )
+                    }
                     Text(
-                        text = "Secondary",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        text = "Container & surface",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                Surface(shape = CircleShape, color = cs.tertiaryContainer) {
-                    Text(
-                        text = "Tertiary",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onTertiaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Surface(shape = CircleShape, color = cs.surfaceContainerHighest) {
-                    Text(
-                        text = "Surface",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    Surface(shape = CircleShape, color = cs.tertiaryContainer) {
+                        Text(
+                            text = "Tertiary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    // Mock active switch pill
+                    Box(
+                        modifier = Modifier
+                            .size(width = 32.dp, height = 18.dp)
+                            .clip(CircleShape)
+                            .background(cs.primary)
+                            .padding(2.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(cs.onPrimary)
+                        )
+                    }
                 }
             }
         }

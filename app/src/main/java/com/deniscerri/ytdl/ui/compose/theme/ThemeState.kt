@@ -19,7 +19,7 @@ data class CustomPalette(
     val primarySeed: Int,
     val secondarySeed: Int? = null,
     val tertiarySeed: Int? = null,
-    val variant: PaletteVariant = PaletteVariant.EXPRESSIVE,
+    val variant: PaletteVariant = PaletteVariant.TONAL_SPOT,
 )
 
 data class ThemeConfig(
@@ -195,9 +195,9 @@ object ThemeController {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val variantName = obj.optString("variant", PaletteVariant.EXPRESSIVE.name)
+                    val variantName = obj.optString("variant", PaletteVariant.TONAL_SPOT.name)
                     val variant = runCatching { PaletteVariant.valueOf(variantName) }
-                        .getOrDefault(PaletteVariant.EXPRESSIVE)
+                        .getOrDefault(PaletteVariant.TONAL_SPOT)
                     add(
                         CustomPalette(
                             id = obj.getString("id"),

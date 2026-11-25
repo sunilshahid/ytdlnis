@@ -17,7 +17,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,11 +41,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -98,21 +100,52 @@ fun GlassIconButton(
         label = "glassScale",
     )
 
-    val isDark = isSystemInDarkTheme()
+    val cs = MaterialTheme.colorScheme
+    val isDark = cs.surface.luminance() < 0.5f
 
-    val rimBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
-            Color.White.copy(alpha = if (isDark) 0.08f else 0.24f),
-            Color.White.copy(alpha = if (isDark) 0.24f else 0.56f),
+    val rimBrush = remember(isDark, glowColor) {
+        Brush.linearGradient(
+            colors = if (isDark) {
+                listOf(
+                    Color.White.copy(alpha = 0.44f),
+                    Color.White.copy(alpha = 0.10f),
+                    glowColor.copy(alpha = 0.42f),
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.96f),
+                    glowColor.copy(alpha = 0.28f),
+                    glowColor.copy(alpha = 0.50f),
+                )
+            }
         )
-    )
+    }
 
-    val glassFillBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = if (isDark) 0.20f else 0.72f),
-        0.55f to Color.White.copy(alpha = if (isDark) 0.10f else 0.44f),
-        1.00f to glowColor.copy(alpha = if (isDark) 0.16f else 0.14f),
-    )
+    val glassFillBrush = remember(isDark, glowColor, cs) {
+        Brush.verticalGradient(
+            if (isDark) {
+                listOf(
+                    cs.surfaceContainerHighest.copy(alpha = 0.80f),
+                    cs.surfaceContainer.copy(alpha = 0.65f),
+                    cs.primaryContainer.copy(alpha = 0.40f),
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.94f),
+                    cs.surfaceContainerLowest.copy(alpha = 0.80f),
+                    cs.primaryContainer.copy(alpha = 0.65f),
+                )
+            }
+        )
+    }
+
+    val glowBrush = remember(isDark, glowColor) {
+        Brush.radialGradient(
+            0.00f to glowColor.copy(alpha = if (isDark) 0.30f else 0.18f),
+            0.60f to glowColor.copy(alpha = if (isDark) 0.10f else 0.06f),
+            1.00f to Color.Transparent,
+        )
+    }
 
     Box(
         modifier = modifier.size(48.dp),
@@ -122,14 +155,7 @@ fun GlassIconButton(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .background(
-                    brush = Brush.radialGradient(
-                        0.00f to glowColor.copy(alpha = if (isDark) 0.34f else 0.24f),
-                        0.62f to glowColor.copy(alpha = if (isDark) 0.12f else 0.08f),
-                        1.00f to Color.Transparent,
-                    ),
-                    shape = CircleShape,
-                )
+                .background(brush = glowBrush, shape = CircleShape)
         )
 
         Box(
@@ -140,14 +166,14 @@ fun GlassIconButton(
                     scaleY = scale
                 }
                 .shadow(
-                    elevation = 8.dp,
+                    elevation = if (isDark) 8.dp else 5.dp,
                     shape = CircleShape,
-                    ambientColor = glowColor.copy(alpha = if (isDark) 0.28f else 0.20f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f),
+                    ambientColor = glowColor.copy(alpha = if (isDark) 0.28f else 0.22f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.12f),
                 )
                 .clip(CircleShape)
                 .background(glassFillBrush)
-                .border(width = 1.dp, brush = rimBrush, shape = CircleShape)
+                .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = ripple(bounded = true),
@@ -196,11 +222,12 @@ fun SettingsHostScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(surfaceColor)
-    ) {
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(surfaceColor)
+        ) {
         // Layer 0: Scrollable Settings content flows edge-to-edge behind the gradient top bar
         Box(modifier = Modifier.fillMaxSize()) {
             content()
@@ -349,7 +376,7 @@ fun SettingsHostScreen(
                             painter = painterResource(R.drawable.ic_back),
                             contentDescription = stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
 
@@ -429,7 +456,7 @@ fun SettingsHostScreen(
                             painter = painterResource(R.drawable.ic_back),
                             contentDescription = stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
 
@@ -458,6 +485,7 @@ fun SettingsHostScreen(
                         ) {
                             Text(
                                 text = targetTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 20.sp,
@@ -496,6 +524,7 @@ fun SettingsHostScreen(
                 }
             }
         }
+    }
     }
 }
 

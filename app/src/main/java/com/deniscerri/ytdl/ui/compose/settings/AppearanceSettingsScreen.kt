@@ -116,7 +116,9 @@ fun AppearanceSettingsScreen(
                     ThemeMode.SYSTEM -> isSystemDark
                     else -> true
                 }
-                val previewScheme = resolveScheme(context, config.copy(mode = mode), previewDark)
+                val previewScheme = remember(mode, previewDark, config) {
+                    resolveScheme(context, config.copy(mode = mode), previewDark)
+                }
                 ThemePreviewCard(
                     title = label,
                     mode = mode,

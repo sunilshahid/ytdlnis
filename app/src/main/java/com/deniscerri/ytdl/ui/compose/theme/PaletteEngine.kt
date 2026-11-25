@@ -81,8 +81,19 @@ fun ColorScheme.toOled(): ColorScheme = copy(
     outlineVariant = Color(0xFF33333E),
 )
 
+private data class SchemeCacheKey(
+    val seed: Int,
+    val dark: Boolean,
+    val variant: PaletteVariant,
+    val contrast: Double,
+    val secondarySeed: Int?,
+    val tertiarySeed: Int?,
+)
+
+private val schemeCache = HashMap<SchemeCacheKey, ColorScheme>(32)
+
 /**
- * Full Material 3 colour scheme from one seed.
+ * Full Material 3 colour scheme from one primary seed and optional secondary/tertiary overrides.
  *
  * Every role is taken from material-color-utilities, including the surface containers and the
  * `*Fixed` roles that `darkColorScheme()` / `lightColorScheme()` would otherwise leave at the
@@ -91,11 +102,16 @@ fun ColorScheme.toOled(): ColorScheme = copy(
 fun buildColorScheme(
     seed: Int,
     dark: Boolean,
-    variant: PaletteVariant = PaletteVariant.EXPRESSIVE,
+    variant: PaletteVariant = PaletteVariant.TONAL_SPOT,
     contrast: Double = 0.0,
     secondarySeed: Int? = null,
     tertiarySeed: Int? = null,
 ): ColorScheme {
+    val key = SchemeCacheKey(seed, dark, variant, contrast, secondarySeed, tertiarySeed)
+    synchronized(schemeCache) {
+        schemeCache[key]?.let { return it }
+    }
+
     val hct = Hct.fromInt(seed)
     val s = schemeFor(seed, dark, variant, contrast)
     val secScheme = secondarySeed?.let { schemeFor(it, dark, variant, contrast) }
@@ -150,34 +166,43 @@ fun buildColorScheme(
         surfaceContainerHighest = roles.surfaceContainerHighest().of(s),
         scrim = Color.Black,
     )
-    if (variant == PaletteVariant.NEUTRAL) return base
-
-    val chroma = if (dark) 12.0.coerceAtMost(hct.chroma * 0.45) else 7.0.coerceAtMost(hct.chroma * 0.25)
-    return if (dark) {
-        base.withSurfaceLadder(
-            hue = hct.hue,
-            chroma = chroma,
-            surface = 7.0,
-            dim = 6.0,
-            bright = 19.0,
-            lowest = 4.0,
-            low = 9.0,
-            container = 14.0,
-            high = 18.0,
-            highest = 22.0,
-        )
+    val result = if (variant == PaletteVariant.NEUTRAL) {
+        base
     } else {
-        base.withSurfaceLadder(
-            hue = hct.hue,
-            chroma = chroma,
-            surface = 98.0,
-            dim = 88.0,
-            bright = 99.0,
-            lowest = 100.0,
-            low = 96.0,
-            container = 94.0,
-            high = 92.0,
-            highest = 90.0,
-        )
+        val neutralHue = s.neutralPalette.hue
+        val chroma = if (dark) 11.0.coerceAtMost(hct.chroma * 0.40) else 6.0.coerceAtMost(hct.chroma * 0.22)
+        if (dark) {
+            base.withSurfaceLadder(
+                hue = neutralHue,
+                chroma = chroma,
+                surface = 7.0,
+                dim = 6.0,
+                bright = 19.0,
+                lowest = 4.0,
+                low = 9.0,
+                container = 14.0,
+                high = 18.0,
+                highest = 22.0,
+            )
+        } else {
+            base.withSurfaceLadder(
+                hue = neutralHue,
+                chroma = chroma,
+                surface = 98.0,
+                dim = 88.0,
+                bright = 99.0,
+                lowest = 100.0,
+                low = 96.0,
+                container = 94.0,
+                high = 92.0,
+                highest = 90.0,
+            )
+        }
     }
+
+    synchronized(schemeCache) {
+        if (schemeCache.size > 48) schemeCache.clear()
+        schemeCache[key] = result
+    }
+    return result
 }
