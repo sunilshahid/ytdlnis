@@ -68,7 +68,7 @@ fun AppearanceSettingsScreen(
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
     val config by ThemeController.config.collectAsStateWithLifecycle()
-    val isSystemDark = isSystemInDarkTheme()
+    val isSystemDark = com.deniscerri.ytdl.ui.compose.theme.isOsInDarkMode(isSystemInDarkTheme())
 
     var showIconPicker by remember { mutableStateOf(false) }
     var showPaletteMaker by remember { mutableStateOf(false) }
@@ -364,21 +364,6 @@ fun AppearanceSettingsScreen(
 
         // Section: Layout
         SettingsGroup(title = stringResource(R.string.appearance)) {
-            // Language
-            SettingsPreference(
-                title = stringResource(R.string.language),
-                summary = currentLanguageSummary,
-                iconRes = R.drawable.baseline_translate_24,
-                showChevron = true,
-                onClick = {
-                    if (LocaleUtil.systemPickerAvailable()) {
-                        runCatching { context.startActivity(LocaleUtil.systemPickerIntent(context)) }
-                    } else {
-                        showLanguageDialog = true
-                    }
-                }
-            )
-
             // Hide thumbnails
             SettingsMultiSelectListPreference(
                 title = stringResource(R.string.hide_thumbnails),
@@ -398,8 +383,23 @@ fun AppearanceSettingsScreen(
                 defaultValue = modifyCardValues.toSet(),
                 entries = modifyCardEntries,
                 entryValues = modifyCardValues,
-                showDivider = false,
                 iconRes = R.drawable.ic_card,
+            )
+
+            // Language (placed at bottom of Appearance group)
+            SettingsPreference(
+                title = stringResource(R.string.language),
+                summary = currentLanguageSummary,
+                iconRes = R.drawable.baseline_translate_24,
+                showChevron = true,
+                showDivider = false,
+                onClick = {
+                    if (LocaleUtil.systemPickerAvailable()) {
+                        runCatching { context.startActivity(LocaleUtil.systemPickerIntent(context)) }
+                    } else {
+                        showLanguageDialog = true
+                    }
+                }
             )
         }
 

@@ -443,7 +443,8 @@ object UiUtil {
                 YtdlnisTheme {
                     FormatDetailsSheet(
                         format = format,
-                        onDismiss = { bottomSheet.dismiss() }
+                        onDismiss = { bottomSheet.dismiss() },
+                        showDragHandle = true,
                     )
                 }
             }
@@ -462,6 +463,7 @@ object UiUtil {
                     SubtitleLanguageDialog(
                         currentValue = currentValue,
                         availableSubtitles = availableSubtitles,
+                        useModalSheet = false,
                         onConfirm = {
                             ok(it)
                             bottomSheet.dismiss()

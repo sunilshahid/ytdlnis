@@ -11,9 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -74,7 +74,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -83,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
@@ -395,7 +395,7 @@ fun FormatSelectionDialogOverlay(
         isClosing = true
         scope.launch {
             if (!reduceMotion) {
-                progress.animateTo(0f, motionScheme.defaultSpatialSpec())
+                progress.animateTo(0f, motionScheme.fastSpatialSpec())
             }
             onDismissFinished()
         }
@@ -417,18 +417,15 @@ fun FormatSelectionDialogOverlay(
         }
 
         val rootLoc = remember { IntArray(2) }
-        var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { size ->
-                    containerSize = size
-                    view.rootView.getLocationOnScreen(rootLoc)
-                }
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize()
         ) {
-            val cw = containerSize.width.toFloat().coerceAtLeast(1f)
-            val ch = containerSize.height.toFloat().coerceAtLeast(1f)
+            SideEffect {
+                view.rootView.getLocationOnScreen(rootLoc)
+            }
+            val cw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val ch = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
             val localStartRect = remember(sourceBoundsInScreen, rootLoc[0], rootLoc[1], cw, ch) {
                 if (sourceBoundsInScreen != null && !sourceBoundsInScreen.isEmpty) {
@@ -453,7 +450,18 @@ fun FormatSelectionDialogOverlay(
             val startCornerPx = (localStartRect.height / 2f).coerceAtMost(with(density) { 32.dp.toPx() })
             val curCornerDp = with(density) { lerpFloat(startCornerPx, 0f, p).toDp() }
             val containerBg = lerp(cs.primaryContainer, cs.surface, p)
-            val contentAlpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+            // Keep content partially visible down into the tail of collapse, and dissolve container
+            // smoothly into the underlying FormatSelectorPill so no blank opaque box lingers.
+            val contentAlpha = if (isClosing) {
+                (p / 0.60f).coerceIn(0f, 1f)
+            } else {
+                ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+            }
+            val containerAlpha = if (isClosing) {
+                (p / 0.28f).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
 
             // Soft backdrop scrim synchronized with container progress
             Box(
@@ -467,6 +475,7 @@ fun FormatSelectionDialogOverlay(
                     .offset { IntOffset(curLeft.roundToInt(), curTop.roundToInt()) }
                     .width(with(density) { curW.toDp() })
                     .height(with(density) { curH.toDp() })
+                    .graphicsLayer { alpha = containerAlpha }
                     .clip(RoundedCornerShape(curCornerDp))
                     .background(containerBg)
             ) {
@@ -519,13 +528,7 @@ fun FormatRow(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
 
-    val pressScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && isPressed) 0.96f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "formatRowScale",
-    )
     val topCorner by animateDpAsState(
         targetValue = when {
             isSelected -> 16.dp
@@ -583,10 +586,7 @@ fun FormatRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 68.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            },
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion),
     ) {
         Row(
             modifier = Modifier

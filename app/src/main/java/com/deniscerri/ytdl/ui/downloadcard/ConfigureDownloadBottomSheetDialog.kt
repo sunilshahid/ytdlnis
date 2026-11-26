@@ -24,10 +24,13 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
+import com.deniscerri.ytdl.database.viewmodel.YTDLPViewModel
+import com.deniscerri.ytdl.ui.compose.dialogs.FilenameTemplateDialog
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigEvent
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigState
 import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionDialogOverlay
+import com.deniscerri.ytdl.ui.compose.downloadcard.SponsorBlockCategoriesDialog
 import com.deniscerri.ytdl.ui.compose.downloadcard.SubtitleLanguageDialog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.UiUtil
@@ -49,6 +52,7 @@ class ConfigureDownloadBottomSheetDialog(
     }
 
     private lateinit var downloadViewModel: DownloadViewModel
+    private lateinit var ytdlpViewModel: YTDLPViewModel
     private lateinit var sharedPreferences: SharedPreferences
     private var vaultMode: Boolean = currentDownloadItem.vaultMode
     private var incognito: Boolean = currentDownloadItem.incognito || vaultMode
@@ -67,6 +71,7 @@ class ConfigureDownloadBottomSheetDialog(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         downloadViewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
+        ytdlpViewModel = ViewModelProvider(requireActivity())[YTDLPViewModel::class.java]
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(requireContext())
     }
 
@@ -95,6 +100,9 @@ class ConfigureDownloadBottomSheetDialog(
                     var showFormatPicker by remember { mutableStateOf(false) }
                     var formatPillBounds by remember { mutableStateOf<Rect?>(null) }
                     var showSubtitlePicker by remember { mutableStateOf(false) }
+                    var showSponsorBlockPicker by remember { mutableStateOf(false) }
+                    var showLyricsPicker by remember { mutableStateOf(false) }
+                    var showFilenameDialog by remember { mutableStateOf(false) }
                     val sheetScrollState = rememberScrollState()
 
                     LaunchedEffect(sheetScrollState) {
@@ -178,6 +186,9 @@ class ConfigureDownloadBottomSheetDialog(
                             extraDialog.show(parentFragmentManager, "addExtraCommands")
                         },
                         onPickSubtitles = { showSubtitlePicker = true },
+                        onPickSponsorBlock = { showSponsorBlockPicker = true },
+                        onPickLyrics = { showLyricsPicker = true },
+                        onPickFilenameTemplate = { showFilenameDialog = true },
                         onScheduleClick = {
                             UiUtil.showDatePicker(parentFragmentManager, sharedPreferences) { calendar ->
                                 val updated = state.applyToDownloadItem(currentDownloadItem.copy())
@@ -226,6 +237,56 @@ class ConfigureDownloadBottomSheetDialog(
                                 showSubtitlePicker = false
                             },
                             onDismiss = { showSubtitlePicker = false }
+                        )
+                    }
+
+                    if (showSponsorBlockPicker) {
+                        SponsorBlockCategoriesDialog(
+                            selectedFilters = state.sponsorBlockFilters,
+                            onConfirm = { filters ->
+                                state = state.reduce(DownloadConfigEvent.SetSponsorBlockFilters(filters))
+                                showSponsorBlockPicker = false
+                            },
+                            onDismiss = { showSponsorBlockPicker = false }
+                        )
+                    }
+
+                    if (showLyricsPicker) {
+                        val lyricsItem = remember(state) { state.applyToDownloadItem(currentDownloadItem.copy()) }
+                        val syncLyricsToState = {
+                            val prefs = lyricsItem.audioPreferences
+                            state = state.reduce(
+                                DownloadConfigEvent.SetLyricsConfig(
+                                    embedLyrics = prefs.embedLyrics,
+                                    embedTtml = prefs.embedTtml,
+                                    saveLrc = prefs.saveLrc,
+                                    lyricsOffset = prefs.lyricsOffset,
+                                    lyricsId = prefs.lyricsId,
+                                    customLyricsFile = prefs.customLyricsFile,
+                                )
+                            )
+                        }
+                        LyricsConfigSheet(
+                            item = lyricsItem,
+                            onChanged = syncLyricsToState,
+                            onDismiss = {
+                                syncLyricsToState()
+                                showLyricsPicker = false
+                            },
+                        )
+                    }
+
+                    if (showFilenameDialog) {
+                        val itemForPreview = remember(state) { state.applyToDownloadItem(currentDownloadItem.copy()) }
+                        FilenameTemplateDialog(
+                            initialFilename = state.customFileNameTemplate,
+                            itemContext = itemForPreview,
+                            ytdlpViewModel = ytdlpViewModel,
+                            onConfirm = { tpl ->
+                                state = state.reduce(DownloadConfigEvent.SetCustomFileNameTemplate(tpl))
+                                showFilenameDialog = false
+                            },
+                            onDismiss = { showFilenameDialog = false },
                         )
                     }
                 }

@@ -1,17 +1,11 @@
 package com.deniscerri.ytdl.ui.compose.components
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,7 +23,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -48,8 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * CompositionLocal indicating whether a preference row is rendered inside a connected
@@ -87,41 +77,7 @@ fun PreferenceCard(
     val shape = if (inGroup) RoundedCornerShape(4.dp) else RoundedCornerShape(20.dp)
     val border = if (inGroup) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     val interactionSource = remember { MutableInteractionSource() }
-
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(interactionSource, reduceMotion) {
-        if (reduceMotion) {
-            scale.snapTo(1f)
-            return@LaunchedEffect
-        }
-        var pressJob: Job? = null
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is PressInteraction.Press -> {
-                    pressJob?.cancel()
-                    pressJob = launch {
-                        scale.animateTo(
-                            targetValue = 0.94f,
-                            animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing)
-                        )
-                    }
-                }
-                is PressInteraction.Release, is PressInteraction.Cancel -> {
-                    val currentJob = pressJob
-                    launch {
-                        currentJob?.join()
-                        scale.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(
-                                dampingRatio = 0.45f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
+    val isInteractive = onClick != null || onLongClick != null
 
     val actualTrailing: (@Composable () -> Unit)? = trailing ?: if (showChevron) {
         {
@@ -139,18 +95,12 @@ fun PreferenceCard(
     val outer = if (inGroup) {
         modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
-            }
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion, enabled = isInteractive)
     } else {
         modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 3.5.dp)
-            .graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
-            }
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion, enabled = isInteractive)
     }
 
     val content: @Composable () -> Unit = {

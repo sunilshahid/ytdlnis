@@ -269,14 +269,20 @@ class DownloadWorker(
                             }
                         }
 
-                        val downloadLocation = downloadItem.downloadPath
+                        val downloadLocation = downloadItem.downloadPath.ifBlank {
+                            when (downloadItem.type) {
+                                DownloadType.audio -> FileUtil.getDefaultAudioPath()
+                                DownloadType.video -> FileUtil.getDefaultVideoPath()
+                                else -> FileUtil.getDefaultCommandPath()
+                            }
+                        }
                         val keepCache = !isVault && sharedPreferences.getBoolean("keep_cache", false)
                         val logDownloads = !isVault && sharedPreferences.getBoolean(
                             "log_downloads",
                             false
                         ) && !downloadItem.incognito
 
-                        val targetDir = File(FileUtil.formatPath(downloadItem.downloadPath))
+                        val targetDir = File(FileUtil.formatPath(downloadLocation))
                         val cacheDownloads = sharedPreferences.getBoolean("cache_downloads", true)
                         val writtenPath = downloadItem.type == DownloadType.command && downloadItem.format.format_note.contains("-P ")
                         val writeDirectly = !isVault && (writtenPath || (!cacheDownloads && targetDir.canWrite()))

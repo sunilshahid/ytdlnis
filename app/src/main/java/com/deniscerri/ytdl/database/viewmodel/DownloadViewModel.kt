@@ -282,9 +282,9 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
         customFileNameTemplate = applySubdirectoryPreferences(customFileNameTemplate)
 
         val downloadPath = when(type){
-            DownloadType.audio -> sharedPreferences.getString("music_path", FileUtil.getDefaultAudioPath())
-            DownloadType.video -> sharedPreferences.getString("video_path",  FileUtil.getDefaultVideoPath())
-            else -> sharedPreferences.getString("command_path", FileUtil.getDefaultCommandPath())
+            DownloadType.audio -> sharedPreferences.getString("music_path", null).orEmpty().ifBlank { FileUtil.getDefaultAudioPath() }
+            DownloadType.video -> sharedPreferences.getString("video_path", null).orEmpty().ifBlank { FileUtil.getDefaultVideoPath() }
+            else -> sharedPreferences.getString("command_path", null).orEmpty().ifBlank { FileUtil.getDefaultCommandPath() }
         }
 
         val container = when(type){
@@ -345,7 +345,7 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
             container!!,
             "",
             resultItem.formats.toMutableList(),
-            downloadPath!!, resultItem.website,
+            downloadPath, resultItem.website,
             "",
             if (resultItem.playlistTitle == resultRepository.YTDLNIS_SEARCH) "" else resultItem.playlistTitle,
             audioPreferences,
@@ -432,15 +432,15 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
 
             when(type){
                 DownloadType.audio -> {
-                    updatedDownloadPath = sharedPreferences.getString("music_path", FileUtil.getDefaultAudioPath())!!
+                    updatedDownloadPath = sharedPreferences.getString("music_path", null).orEmpty().ifBlank { FileUtil.getDefaultAudioPath() }
                     container = sharedPreferences.getString("audio_format", "")!!
                 }
                 DownloadType.video -> {
-                    updatedDownloadPath = sharedPreferences.getString("video_path", FileUtil.getDefaultVideoPath())!!
+                    updatedDownloadPath = sharedPreferences.getString("video_path", null).orEmpty().ifBlank { FileUtil.getDefaultVideoPath() }
                     container = sharedPreferences.getString("video_format", "")!!
                 }
                 DownloadType.command -> {
-                    updatedDownloadPath = sharedPreferences.getString("command_path", FileUtil.getDefaultCommandPath())!!
+                    updatedDownloadPath = sharedPreferences.getString("command_path", null).orEmpty().ifBlank { FileUtil.getDefaultCommandPath() }
                     container = ""
                 }
                 else -> {

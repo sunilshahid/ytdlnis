@@ -11,7 +11,6 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -47,14 +48,14 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -78,6 +79,7 @@ import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.HapticUtil
@@ -97,9 +99,12 @@ fun DownloadConfigSheet(
     onPickCrop: () -> Unit = {},
     onPickExtraCommands: () -> Unit = {},
     onPickSubtitles: () -> Unit = {},
+    onPickSponsorBlock: () -> Unit = {},
+    onPickLyrics: () -> Unit = {},
+    onPickFilenameTemplate: () -> Unit = {},
     onScheduleClick: () -> Unit = {},
     onDownloadClick: () -> Unit,
-    onSaveForLaterClick: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSaveForLaterClick: () -> Unit = {},
     onDismiss: () -> Unit,
     onOpenUrlClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -111,270 +116,282 @@ fun DownloadConfigSheet(
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val reduceMotion = config.reduceMotion
     val nestedScrollInterop = rememberNestedScrollInteropConnection()
+    val cs = MaterialTheme.colorScheme
 
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .nestedScroll(nestedScrollInterop)
-            .verticalScroll(scrollState)
-            .padding(horizontal = 20.dp, vertical = 12.dp)
-    ) {
-        // Drag handle bar
+    CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
         Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Header: Thumbnail + Title + Author
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = modifier
+                .fillMaxWidth()
+                .background(cs.surface)
         ) {
-            if (state.thumbUrl.isNotBlank()) {
-                PicassoImage(
-                    url = state.thumbUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nestedScroll(nestedScrollInterop)
+                    .verticalScroll(scrollState)
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 114.dp)
+            ) {
+                // Drag handle bar
+                Box(
                     modifier = Modifier
-                        .size(width = 84.dp, height = 56.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(cs.primary.copy(alpha = 0.45f))
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-            }
+                Spacer(modifier = Modifier.height(16.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = state.title.ifBlank { stringResource(R.string.download) },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (state.author.isNotBlank()) {
-                    Text(
-                        text = state.author,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Download Type Selector (Audio, Video, Command) — M3E Connected ButtonGroup
-        val types = listOf(DownloadType.audio, DownloadType.video, DownloadType.command)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        ) {
-            types.forEachIndexed { index, type ->
-                val isSelected = state.downloadType == type
-                val label = when (type) {
-                    DownloadType.audio -> stringResource(R.string.audio)
-                    DownloadType.video -> stringResource(R.string.video)
-                    DownloadType.command -> stringResource(R.string.command)
-                    else -> type.name
-                }
-                val iconRes = when (type) {
-                    DownloadType.audio -> R.drawable.ic_music_rounded
-                    DownloadType.video -> R.drawable.ic_video_rounded
-                    else -> R.drawable.ic_terminal_rounded
-                }
-                val shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    types.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                }
-                ToggleButton(
-                    checked = isSelected,
-                    onCheckedChange = {
-                        HapticUtil.performTabSelect(context, view)
-                        onDownloadTypeChange(type)
-                    },
-                    modifier = Modifier.weight(1f),
-                    shapes = shapes,
-                    colors = ToggleButtonDefaults.colors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
+                // Header: Thumbnail + Title + Author
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        painter = painterResource(iconRes),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+                    if (state.thumbUrl.isNotBlank()) {
+                        PicassoImage(
+                            url = state.thumbUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 84.dp, height = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.title.ifBlank { stringResource(R.string.download) },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (state.author.isNotBlank()) {
+                            Text(
+                                text = state.author,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Download Type Selector (Audio, Video, Command) — M3E Connected ButtonGroup
+                val types = listOf(DownloadType.audio, DownloadType.video, DownloadType.command)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    types.forEachIndexed { index, type ->
+                        val isSelected = state.downloadType == type
+                        val label = when (type) {
+                            DownloadType.audio -> stringResource(R.string.audio)
+                            DownloadType.video -> stringResource(R.string.video)
+                            DownloadType.command -> stringResource(R.string.command)
+                            else -> type.name
+                        }
+                        val iconRes = when (type) {
+                            DownloadType.audio -> R.drawable.ic_music_rounded
+                            DownloadType.video -> R.drawable.ic_video_rounded
+                            else -> R.drawable.ic_terminal_rounded
+                        }
+                        val shapes = when (index) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            types.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        }
+                        ToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = {
+                                HapticUtil.performTabSelect(context, view)
+                                onDownloadTypeChange(type)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shapes = shapes,
+                            colors = ToggleButtonDefaults.colors(
+                                containerColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurfaceVariant,
+                                checkedContainerColor = cs.primaryContainer,
+                                checkedContentColor = cs.onPrimaryContainer,
+                            ),
+                        ) {
+                            Icon(
+                                painter = painterResource(iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Icon-Only Quick Tiles: Incognito, Private Vault & Schedule
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ConfigQuickTile(
+                        iconRes = R.drawable.ic_incognito,
+                        contentDesc = stringResource(R.string.incognito),
+                        selected = incognito,
+                        reduceMotion = reduceMotion,
+                        onClick = {
+                            HapticUtil.performToggle(context, view)
+                            onToggleIncognito()
+                        },
+                        modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+
+                    ConfigQuickTile(
+                        iconRes = R.drawable.ic_lock,
+                        contentDesc = stringResource(R.string.private_vault),
+                        selected = vaultMode,
+                        reduceMotion = reduceMotion,
+                        onClick = {
+                            HapticUtil.performToggle(context, view)
+                            onToggleVault()
+                        },
+                        modifier = Modifier.weight(1f),
                     )
+
+                    ConfigQuickTile(
+                        iconRes = R.drawable.ic_schedule_rounded,
+                        contentDesc = stringResource(R.string.schedule),
+                        selected = false,
+                        reduceMotion = reduceMotion,
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onScheduleClick()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Type-specific flat grouped vertical options
+                when (state.downloadType) {
+                    DownloadType.audio -> {
+                        AudioOptionsSection(
+                            state = state,
+                            reduceMotion = reduceMotion,
+                            onEvent = onEvent,
+                            onPickFormat = onPickFormat,
+                            onPickLyrics = onPickLyrics,
+                            onPickSponsorBlock = onPickSponsorBlock,
+                            onPickCut = onPickCut,
+                            onPickExtraCommands = onPickExtraCommands,
+                            onPickFilenameTemplate = onPickFilenameTemplate,
+                            onFormatPillBoundsChanged = onFormatPillBoundsChanged,
+                        )
+                    }
+                    DownloadType.video -> {
+                        VideoOptionsSection(
+                            state = state,
+                            reduceMotion = reduceMotion,
+                            onEvent = onEvent,
+                            onPickFormat = onPickFormat,
+                            onPickSubtitles = onPickSubtitles,
+                            onPickSponsorBlock = onPickSponsorBlock,
+                            onPickCut = onPickCut,
+                            onPickCrop = onPickCrop,
+                            onPickExtraCommands = onPickExtraCommands,
+                            onPickFilenameTemplate = onPickFilenameTemplate,
+                            onFormatPillBoundsChanged = onFormatPillBoundsChanged,
+                        )
+                    }
+                    DownloadType.command -> {
+                        CommandOptionsSection(
+                            state = state,
+                            reduceMotion = reduceMotion,
+                            onEvent = onEvent,
+                            onPickExtraCommands = onPickExtraCommands,
+                            onPickFilenameTemplate = onPickFilenameTemplate,
+                        )
+                    }
+                    else -> {}
+                }
+
+                if (state.url.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onOpenUrlClick()
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = state.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Sticky Settings-style Bottom Gradient Bar (Cancel + Download)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to cs.surface.copy(alpha = 0.00f),
+                            0.32f to cs.surface.copy(alpha = 0.92f),
+                            1.00f to cs.surface,
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onDismiss()
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                    Button(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onDownloadClick()
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1.5f),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_download_rounded),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.download))
+                    }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Icon-Only Quick Tiles: Private Vault, Incognito & Schedule
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ConfigQuickTile(
-                iconRes = R.drawable.ic_incognito,
-                contentDesc = stringResource(R.string.incognito),
-                selected = incognito,
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performToggle(context, view)
-                    onToggleIncognito()
-                },
-                modifier = Modifier.weight(1f),
-            )
-
-            ConfigQuickTile(
-                iconRes = R.drawable.ic_lock,
-                contentDesc = stringResource(R.string.private_vault),
-                selected = vaultMode,
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performToggle(context, view)
-                    onToggleVault()
-                },
-                modifier = Modifier.weight(1f),
-            )
-
-            ConfigQuickTile(
-                iconRes = R.drawable.ic_schedule_rounded,
-                contentDesc = stringResource(R.string.schedule),
-                selected = false,
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onScheduleClick()
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Type-specific options (Settings-style 28dp / 2dp gap / 4dp inner rows)
-        when (state.downloadType) {
-            DownloadType.audio -> {
-                AudioOptionsSection(
-                    state = state,
-                    reduceMotion = reduceMotion,
-                    onEvent = onEvent,
-                    onPickFormat = onPickFormat,
-                    onPickExtraCommands = onPickExtraCommands,
-                    onFormatPillBoundsChanged = onFormatPillBoundsChanged,
-                )
-            }
-            DownloadType.video -> {
-                VideoOptionsSection(
-                    state = state,
-                    reduceMotion = reduceMotion,
-                    onEvent = onEvent,
-                    onPickFormat = onPickFormat,
-                    onPickCrop = onPickCrop,
-                    onPickExtraCommands = onPickExtraCommands,
-                    onPickSubtitles = onPickSubtitles,
-                    onFormatPillBoundsChanged = onFormatPillBoundsChanged,
-                )
-            }
-            DownloadType.command -> {
-                CommandOptionsSection(
-                    state = state,
-                    reduceMotion = reduceMotion,
-                    onEvent = onEvent,
-                    onPickExtraCommands = onPickExtraCommands,
-                )
-            }
-            else -> {}
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Cut / Range Section (collapsible / toggleable)
-        CutRangeSection(
-            cutStart = state.cutStart,
-            cutEnd = state.cutEnd,
-            mergeCuts = state.mergeCuts,
-            reduceMotion = reduceMotion,
-            onRangeChanged = { start, end -> onEvent(DownloadConfigEvent.SetCutRange(start, end)) },
-            onToggleMergeCuts = { onEvent(DownloadConfigEvent.ToggleMergeCuts(it)) },
-            onOpenCutPlayer = onPickCut,
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Action Buttons: Cancel + Download
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
-
-            Button(
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onDownloadClick()
-                },
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.weight(1.5f)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_download_rounded),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.download))
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (state.url.isNotBlank()) {
-            TextButton(
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onOpenUrlClick()
-                },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(
-                    text = state.url,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
     }
 }
 
@@ -389,17 +406,11 @@ private fun ConfigQuickTile(
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
 
     val cornerRadius by animateDpAsState(
         targetValue = if (selected) 32.dp else 14.dp,
         animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "quickTileCorner",
-    )
-    val pressScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && isPressed) 0.94f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "quickTilePress",
     )
     val iconScale by animateFloatAsState(
         targetValue = if (!reduceMotion && selected) 1.1f else 1f,
@@ -420,10 +431,7 @@ private fun ConfigQuickTile(
     Surface(
         modifier = modifier
             .height(52.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion)
             .semantics {
                 contentDescription = contentDesc
                 role = Role.Switch
@@ -469,7 +477,7 @@ private fun ConfigSectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 4.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -497,7 +505,6 @@ private fun ConfigSegmentedGroup(
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ConfigRowSurface(
     reduceMotion: Boolean,
@@ -505,20 +512,15 @@ private fun ConfigRowSurface(
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!reduceMotion && onClick != null && isPressed) 0.96f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "configRowScale",
-    )
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
+            .bouncyPressScale(
+                interactionSource = interactionSource,
+                reduceMotion = reduceMotion,
+                enabled = onClick != null,
+            ),
         shape = RoundedCornerShape(4.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -541,6 +543,107 @@ private fun ConfigRowSurface(
     }
 }
 
+@Composable
+private fun SponsorBlockRow(
+    enabled: Boolean,
+    selectedFilters: List<String>,
+    reduceMotion: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onPickCategories: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    ConfigRowSurface(
+        reduceMotion = reduceMotion,
+        onClick = {
+            HapticUtil.performToggle(context, view)
+            onToggle(!enabled)
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.sponsorblock),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (enabled && selectedFilters.isNotEmpty()) {
+                    Text(
+                        text = "${selectedFilters.size} active",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onPickCategories()
+                    }
+                ) {
+                    Text("Categories")
+                }
+                YtdlSwitch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CutActionRow(
+    cutStart: String,
+    cutEnd: String,
+    reduceMotion: Boolean,
+    onPickCut: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val summary = if (cutStart.isNotBlank() || cutEnd.isNotBlank()) {
+        "${cutStart.ifBlank { "00:00" }} → ${cutEnd.ifBlank { "End" }}"
+    } else null
+
+    ConfigActionRow(
+        title = stringResource(R.string.cut),
+        summary = summary,
+        iconRes = R.drawable.ic_cut,
+        reduceMotion = reduceMotion,
+        onClick = {
+            HapticUtil.performTabSelect(context, view)
+            onPickCut()
+        },
+    )
+}
+
+@Composable
+private fun FilenameTemplateRow(
+    template: String,
+    reduceMotion: Boolean,
+    onPickFilenameTemplate: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    ConfigActionRow(
+        title = stringResource(R.string.file_name_template),
+        summary = template.takeIf { it.isNotBlank() },
+        iconRes = R.drawable.ic_edit,
+        reduceMotion = reduceMotion,
+        onClick = {
+            HapticUtil.performTabSelect(context, view)
+            onPickFilenameTemplate()
+        },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AudioOptionsSection(
@@ -548,7 +651,11 @@ private fun AudioOptionsSection(
     reduceMotion: Boolean,
     onEvent: (DownloadConfigEvent) -> Unit,
     onPickFormat: () -> Unit,
+    onPickLyrics: () -> Unit,
+    onPickSponsorBlock: () -> Unit,
+    onPickCut: () -> Unit,
     onPickExtraCommands: () -> Unit,
+    onPickFilenameTemplate: () -> Unit,
     onFormatPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -569,8 +676,8 @@ private fun AudioOptionsSection(
         )
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Format Card Group
         ConfigSegmentedGroup {
-            // Container row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
@@ -588,11 +695,10 @@ private fun AudioOptionsSection(
                 }
             }
 
-            // Bitrate row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
-                        text = "Bitrate",
+                        text = stringResource(R.string.bitrate),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -605,18 +711,73 @@ private fun AudioOptionsSection(
                     )
                 }
             }
+        }
+
+        // Lyrics & Tags Card Group
+        ConfigSectionHeader(title = "Lyrics & Tags")
+        ConfigSegmentedGroup {
+            ConfigRowSurface(
+                reduceMotion = reduceMotion,
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    onEvent(DownloadConfigEvent.ToggleEmbedLyrics(!state.embedLyrics))
+                },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.embed_lyrics),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        val lyricsDetail = buildList {
+                            if (state.embedTtml) add("TTML")
+                            if (state.saveLrc) add("Save .lrc")
+                            if (state.customLyricsFile.isNotBlank()) add("Custom match")
+                            if (state.lyricsOffset != 0L) add("${state.lyricsOffset}ms")
+                        }.joinToString(" · ")
+                        if (lyricsDetail.isNotBlank()) {
+                            Text(
+                                text = lyricsDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onPickLyrics()
+                            }
+                        ) {
+                            Text("Options")
+                        }
+                        YtdlSwitch(
+                            checked = state.embedLyrics,
+                            onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedLyrics(it)) },
+                        )
+                    }
+                }
+            }
 
             ConfigSwitchRow(
-                title = "Embed Lyrics",
-                checked = state.embedLyrics,
-                reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedLyrics(it)) }
-            )
-            ConfigSwitchRow(
-                title = "Embed Thumbnail",
+                title = stringResource(R.string.embed_thumb),
                 checked = state.embedThumbnail,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedThumbnail(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.save_thumb),
+                checked = state.saveThumbnail,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSaveThumbnail(it)) }
             )
             ConfigSwitchRow(
                 title = "Crop Thumbnail",
@@ -624,19 +785,35 @@ private fun AudioOptionsSection(
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleCropThumbnail(it)) }
             )
+        }
+
+        // Chapters & SponsorBlock Group
+        ConfigSectionHeader(title = "Chapters & SponsorBlock")
+        ConfigSegmentedGroup {
             ConfigSwitchRow(
-                title = "Split by Chapters",
+                title = stringResource(R.string.split_by_chapters),
                 checked = state.splitByChapters,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSplitByChapters(it)) }
             )
-            ConfigSwitchRow(
-                title = "SponsorBlock",
-                checked = state.sponsorBlock,
+            SponsorBlockRow(
+                enabled = state.sponsorBlock,
+                selectedFilters = state.sponsorBlockFilters,
                 reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) }
+                onToggle = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) },
+                onPickCategories = onPickSponsorBlock,
             )
+        }
 
+        // Tools & Output Group
+        ConfigSectionHeader(title = "Tools & Output")
+        ConfigSegmentedGroup {
+            CutActionRow(
+                cutStart = state.cutStart,
+                cutEnd = state.cutEnd,
+                reduceMotion = reduceMotion,
+                onPickCut = onPickCut,
+            )
             ConfigActionRow(
                 title = stringResource(R.string.extra_commands),
                 summary = state.extraCommands.takeIf { it.isNotBlank() },
@@ -646,6 +823,11 @@ private fun AudioOptionsSection(
                     HapticUtil.performTabSelect(context, view)
                     onPickExtraCommands()
                 }
+            )
+            FilenameTemplateRow(
+                template = state.customFileNameTemplate,
+                reduceMotion = reduceMotion,
+                onPickFilenameTemplate = onPickFilenameTemplate,
             )
         }
     }
@@ -658,9 +840,12 @@ private fun VideoOptionsSection(
     reduceMotion: Boolean,
     onEvent: (DownloadConfigEvent) -> Unit,
     onPickFormat: () -> Unit,
+    onPickSubtitles: () -> Unit,
+    onPickSponsorBlock: () -> Unit,
+    onPickCut: () -> Unit,
     onPickCrop: () -> Unit,
     onPickExtraCommands: () -> Unit,
-    onPickSubtitles: () -> Unit,
+    onPickFilenameTemplate: () -> Unit,
     onFormatPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -681,8 +866,8 @@ private fun VideoOptionsSection(
         )
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Container Group
         ConfigSegmentedGroup {
-            // Container row (connected ToggleButtons matching Audio/Video/Command)
             ConfigRowSurface(reduceMotion = reduceMotion) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
@@ -699,8 +884,11 @@ private fun VideoOptionsSection(
                     )
                 }
             }
+        }
 
-            // Subtitles row
+        // Subtitles Group
+        ConfigSectionHeader(title = stringResource(R.string.subtitles))
+        ConfigSegmentedGroup {
             ConfigRowSurface(
                 reduceMotion = reduceMotion,
                 onClick = {
@@ -711,13 +899,13 @@ private fun VideoOptionsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Embed Subtitles",
+                            text = stringResource(R.string.embed_subtitles),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
@@ -745,21 +933,79 @@ private fun VideoOptionsSection(
                     }
                 }
             }
-
             ConfigSwitchRow(
-                title = "Embed Chapters",
-                checked = state.embedChapters,
+                title = stringResource(R.string.save_subs),
+                checked = state.writeSubtitles,
                 reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedChapters(it)) }
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleWriteSubtitles(it)) }
             )
             ConfigSwitchRow(
-                title = "Embed Thumbnail",
+                title = stringResource(R.string.save_auto_subs),
+                checked = state.writeAutoSubtitles,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleWriteAutoSubtitles(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.burn_subs),
+                checked = state.burnSubtitles,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleBurnSubtitles(it)) }
+            )
+        }
+
+        // Thumbnails & Chapters Group
+        ConfigSectionHeader(title = "Thumbnails & Chapters")
+        ConfigSegmentedGroup {
+            ConfigSwitchRow(
+                title = stringResource(R.string.embed_thumb),
                 checked = state.embedThumbnail,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedThumbnail(it)) }
             )
             ConfigSwitchRow(
-                title = "Recode Video",
+                title = stringResource(R.string.save_thumb),
+                checked = state.saveThumbnail,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSaveThumbnail(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.add_chapters),
+                checked = state.embedChapters,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleEmbedChapters(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.split_by_chapters),
+                checked = state.splitByChapters,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSplitByChapters(it)) }
+            )
+        }
+
+        // SponsorBlock & Playback Options Group
+        ConfigSectionHeader(title = "SponsorBlock & Playback")
+        ConfigSegmentedGroup {
+            SponsorBlockRow(
+                enabled = state.sponsorBlock,
+                selectedFilters = state.sponsorBlockFilters,
+                reduceMotion = reduceMotion,
+                onToggle = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) },
+                onPickCategories = onPickSponsorBlock,
+            )
+            ConfigSwitchRow(
+                title = "Also Download As Audio",
+                checked = state.alsoDownloadAsAudio,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleAlsoDownloadAsAudio(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.remove_audio),
+                checked = state.removeAudio,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleRemoveAudio(it)) }
+            )
+            ConfigSwitchRow(
+                title = stringResource(R.string.recode_video),
                 checked = state.recodeVideo,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleRecodeVideo(it)) }
@@ -770,25 +1016,106 @@ private fun VideoOptionsSection(
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleCompatibilityMode(it)) }
             )
-            ConfigSwitchRow(
-                title = "Also Download As Audio",
-                checked = state.alsoDownloadAsAudio,
-                reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleAlsoDownloadAsAudio(it)) }
-            )
-            ConfigSwitchRow(
-                title = "Remove Audio",
-                checked = state.removeAudio,
-                reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleRemoveAudio(it)) }
-            )
-            ConfigSwitchRow(
-                title = "SponsorBlock",
-                checked = state.sponsorBlock,
-                reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) }
-            )
+        }
 
+        // Live Stream Group
+        ConfigSectionHeader(title = stringResource(R.string.live_stream))
+        ConfigSegmentedGroup {
+            ConfigSwitchRow(
+                title = stringResource(R.string.live_from_start),
+                checked = state.liveFromStart,
+                reduceMotion = reduceMotion,
+                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleLiveFromStart(it)) }
+            )
+            val waitEnabled = state.waitForVideoMinutes > 0
+            ConfigRowSurface(
+                reduceMotion = reduceMotion,
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (waitEnabled) 0 else 1))
+                },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.wait_for_video),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (waitEnabled) {
+                                Text(
+                                    text = "${stringResource(R.string.retry_every)} ${state.waitForVideoMinutes} min",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        YtdlSwitch(
+                            checked = waitEnabled,
+                            onCheckedChange = { enabled ->
+                                onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (enabled) 1 else 0))
+                            },
+                        )
+                    }
+
+                    AnimatedVisibility(visible = waitEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    HapticUtil.performStepTick(context, view)
+                                    val next = (state.waitForVideoMinutes - 1).coerceAtLeast(1)
+                                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Text("−", fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "${state.waitForVideoMinutes} min",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                            FilledTonalIconButton(
+                                onClick = {
+                                    HapticUtil.performStepTick(context, view)
+                                    val next = (state.waitForVideoMinutes + 1).coerceAtMost(120)
+                                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Text("+", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tools & Output Group
+        ConfigSectionHeader(title = "Tools & Output")
+        ConfigSegmentedGroup {
+            CutActionRow(
+                cutStart = state.cutStart,
+                cutEnd = state.cutEnd,
+                reduceMotion = reduceMotion,
+                onPickCut = onPickCut,
+            )
             ConfigActionRow(
                 title = stringResource(R.string.crop),
                 summary = if (state.cropValues.isNotBlank()) "Cropped (${state.cropValues})" else null,
@@ -809,6 +1136,11 @@ private fun VideoOptionsSection(
                     onPickExtraCommands()
                 }
             )
+            FilenameTemplateRow(
+                template = state.customFileNameTemplate,
+                reduceMotion = reduceMotion,
+                onPickFilenameTemplate = onPickFilenameTemplate,
+            )
         }
     }
 }
@@ -819,6 +1151,7 @@ private fun CommandOptionsSection(
     reduceMotion: Boolean,
     onEvent: (DownloadConfigEvent) -> Unit,
     onPickExtraCommands: () -> Unit,
+    onPickFilenameTemplate: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -849,6 +1182,11 @@ private fun CommandOptionsSection(
                     onPickExtraCommands()
                 }
             )
+            FilenameTemplateRow(
+                template = state.customFileNameTemplate,
+                reduceMotion = reduceMotion,
+                onPickFilenameTemplate = onPickFilenameTemplate,
+            )
         }
     }
 }
@@ -865,12 +1203,6 @@ private fun FormatSelectorPill(
     val view = LocalView.current
     val rootLocation = remember { IntArray(2) }
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!reduceMotion && isPressed) 0.965f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "formatPillScale",
-    )
 
     val titleText = selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: "Best / Default Format"
     val subtitleText = selectedFormat?.let { f ->
@@ -898,10 +1230,7 @@ private fun FormatSelectorPill(
                 val b = coords.boundsInWindow()
                 onBoundsChanged(b.translate(rootLocation[0].toFloat(), rootLocation[1].toFloat()))
             }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion),
     ) {
         Row(
             modifier = Modifier
@@ -1023,7 +1352,7 @@ private fun ConfigSwitchRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 11.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1103,114 +1432,3 @@ private fun ConfigActionRow(
         }
     }
 }
-
-@Composable
-private fun CutRangeSection(
-    cutStart: String,
-    cutEnd: String,
-    mergeCuts: Boolean,
-    reduceMotion: Boolean,
-    onRangeChanged: (start: String, end: String) -> Unit,
-    onToggleMergeCuts: (Boolean) -> Unit,
-    onOpenCutPlayer: () -> Unit,
-) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    var expanded by remember { mutableStateOf(cutStart.isNotBlank() || cutEnd.isNotBlank()) }
-
-    ConfigSegmentedGroup {
-        ConfigRowSurface(
-            reduceMotion = reduceMotion,
-            onClick = {
-                HapticUtil.performTabSelect(context, view)
-                expanded = !expanded
-            },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_cut),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Cut / Timestamp Range",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-
-                Text(
-                    text = if (expanded) "Hide" else "Show",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                ConfigRowSurface(reduceMotion = reduceMotion) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = cutStart,
-                            onValueChange = { onRangeChanged(it, cutEnd) },
-                            label = { Text("Start (00:00:00)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = cutEnd,
-                            onValueChange = { onRangeChanged(cutStart, it) },
-                            label = { Text("End (00:00:00)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                ConfigSwitchRow(
-                    title = stringResource(R.string.merge_cuts),
-                    checked = mergeCuts,
-                    reduceMotion = reduceMotion,
-                    onCheckedChange = onToggleMergeCuts,
-                )
-
-                ConfigActionRow(
-                    title = "Open Cut Player",
-                    iconRes = R.drawable.ic_cut,
-                    reduceMotion = reduceMotion,
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onOpenCutPlayer()
-                    }
-                )
-            }
-        }
-    }
-}
-

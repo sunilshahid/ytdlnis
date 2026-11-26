@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,148 +35,186 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
-import java.util.Locale
+import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
- * Subtitle language dialog/sheet replacing subtitle_dialog.xml (A21).
+ * Subtitle language picker sheet replacing `subtitle_dialog.xml` (A21).
+ *
+ * Uses [YtdlBottomSheet] by default when hosted inside Compose screens so it opens as an overlay
+ * sheet rather than pushing the underlying config sheet down; [useModalSheet] = false stays supported
+ * for legacy `BottomSheetDialog` callers in `UiUtil`.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SubtitleLanguageDialog(
     currentValue: String,
     availableSubtitles: List<String> = emptyList(),
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useModalSheet: Boolean = true,
 ) {
     val context = LocalContext.current
-    var languages by remember { mutableStateOf(currentValue) }
+    val view = LocalView.current
+    var languages by remember(currentValue) { mutableStateOf(currentValue) }
     val scrollState = rememberScrollState()
 
     val commonPresets = remember {
         listOf(".*-orig", "en", "es", "fr", "de", "it", "pt", "ru", "ja", "ko", "zh", "all")
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 20.dp, vertical = 12.dp)
-            .verticalScroll(scrollState)
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    val sheetBody: @Composable () -> Unit = {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .verticalScroll(scrollState)
         ) {
-            Text(
-                text = stringResource(R.string.subtitle_languages),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            TextButton(
-                onClick = {
-                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yt-dlp/yt-dlp#subtitle-options"))
-                    context.startActivity(browserIntent)
-                }
-            ) {
-                Text("Help (?)")
+            if (!useModalSheet) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                )
+                Spacer(modifier = Modifier.height(16.dp))
             }
-        }
 
-        Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.subtitle_languages),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        val browserIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/yt-dlp/yt-dlp#subtitle-options")
+                        )
+                        context.startActivity(browserIntent)
+                    }
+                ) {
+                    Text("Help (?)")
+                }
+            }
 
-        OutlinedTextField(
-            value = languages,
-            onValueChange = { languages = it },
-            label = { Text(stringResource(R.string.subtitle_languages)) },
-            modifier = Modifier.fillMaxWidth()
-        )
+            Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = languages,
+                onValueChange = { languages = it },
+                label = { Text(stringResource(R.string.subtitle_languages)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
 
-        if (availableSubtitles.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (availableSubtitles.isNotEmpty()) {
+                Text(
+                    text = "Available Subtitles",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    availableSubtitles.forEach { sub ->
+                        FilterChip(
+                            selected = languages.contains(sub),
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                languages = if (languages.isBlank() || languages == ".*-orig") {
+                                    sub
+                                } else if (!languages.contains(sub)) {
+                                    "$languages,$sub"
+                                } else {
+                                    languages
+                                }
+                            },
+                            label = { Text(sub) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             Text(
-                text = "Available Subtitles",
+                text = "Presets",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
             )
             Spacer(modifier = Modifier.height(4.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                availableSubtitles.forEach { sub ->
+                commonPresets.forEach { preset ->
                     FilterChip(
-                        selected = languages.contains(sub),
+                        selected = languages == preset,
                         onClick = {
-                            languages = if (languages.isBlank() || languages == ".*-orig") {
-                                sub
-                            } else if (!languages.contains(sub)) {
-                                "$languages,$sub"
-                            } else {
-                                languages
-                            }
+                            HapticUtil.performTabSelect(context, view)
+                            languages = if (preset == "all") "all" else preset
                         },
-                        label = { Text(sub) }
+                        label = { Text(preset) }
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
-        }
 
-        Text(
-            text = "Presets",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            commonPresets.forEach { preset ->
-                FilterChip(
-                    selected = languages == preset,
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
                     onClick = {
-                        languages = if (preset == "all") "all" else preset
+                        HapticUtil.performTabSelect(context, view)
+                        onDismiss()
                     },
-                    label = { Text(preset) }
-                )
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+                Button(
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onConfirm(languages.trim())
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
-            Button(
-                onClick = { onConfirm(languages.trim()) },
-                modifier = Modifier.weight(1.5f)
-            ) {
-                Text(stringResource(R.string.ok))
-            }
+    if (useModalSheet) {
+        YtdlBottomSheet(onDismissRequest = onDismiss) {
+            sheetBody()
         }
+    } else {
+        sheetBody()
     }
 }

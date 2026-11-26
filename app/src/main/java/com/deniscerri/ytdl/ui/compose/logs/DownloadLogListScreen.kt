@@ -1,17 +1,19 @@
 package com.deniscerri.ytdl.ui.compose.logs
 
 import android.text.format.DateFormat
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,7 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,10 +34,12 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,31 +50,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.LogItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
 import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 /**
- * Download-log list (Phase 3). Replaces `fragment_download_log_list.xml`, `log_card.xml` and
- * `DownloadLogsAdapter`.
+ * Download-log list styled with Settings' M3 Expressive segmented containers.
  *
- * Behaviour kept 1:1: tap opens the log, long-press starts multi-select, tap while selecting toggles
- * the item, swipe-left deletes with an undo snackbar, and the overflow action clears everything.
- * Fast scroll has no Compose equivalent and is intentionally dropped (same as the other list ports).
+ * Uses opaque `surfaceContainer` segmented cards (`28 dp` outer, `4 dp` inner seams) and only
+ * draws the tonal swipe-delete background while actively swiping so red never bleeds behind rows.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,6 +92,9 @@ fun DownloadLogListScreen(
     onUndoDelete: (LogItem) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = config.reduceMotion
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -97,28 +107,48 @@ fun DownloadLogListScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(padding),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                items(logs, key = { it.id }) { item ->
+                itemsIndexed(logs, key = { _, item -> item.id }) { index, item ->
+                    val isFirst = index == 0
+                    val isLast = index == logs.lastIndex
+                    val selected = selectedIds.contains(item.id)
+                    val shape = RoundedCornerShape(
+                        topStart = if (selected) 16.dp else if (isFirst) 28.dp else 4.dp,
+                        topEnd = if (selected) 16.dp else if (isFirst) 28.dp else 4.dp,
+                        bottomStart = if (selected) 16.dp else if (isLast) 28.dp else 4.dp,
+                        bottomEnd = if (selected) 16.dp else if (isLast) 28.dp else 4.dp,
+                    )
+
                     val card: @Composable () -> Unit = {
                         LogCard(
                             item = item,
-                            selected = selectedIds.contains(item.id),
+                            selected = selected,
+                            shape = shape,
+                            reduceMotion = reduceMotion,
                             onClick = {
+                                HapticUtil.performTabSelect(context, view)
                                 if (selectedIds.isEmpty()) onOpen(item) else onToggleSelection(item)
                             },
-                            onLongClick = { onToggleSelection(item) },
+                            onLongClick = {
+                                HapticUtil.performToggle(context, view)
+                                onToggleSelection(item)
+                            },
                         )
                     }
 
                     if (swipeGestures) {
+                        @Suppress("DEPRECATION")
                         val dismissState = rememberSwipeToDismissBoxState(
                             confirmValueChange = { value ->
                                 if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    HapticUtil.performToggle(context, view)
                                     onDelete(item)
                                     scope.launch {
                                         val result = snackbarHostState.showSnackbar(
@@ -134,10 +164,11 @@ fun DownloadLogListScreen(
                                 }
                             },
                         )
+                        val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
                         SwipeToDismissBox(
                             state = dismissState,
                             enableDismissFromStartToEnd = false,
-                            backgroundContent = { SwipeDeleteBackground() },
+                            backgroundContent = { SwipeDeleteBackground(visible = isSwiping, shape = shape) },
                         ) {
                             card()
                         }
@@ -160,9 +191,14 @@ fun DownloadLogListScreen(
 
 @Composable
 private fun LogListOverflow(onDeleteAll: () -> Unit) {
+    val context = LocalContext.current
+    val view = LocalView.current
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { expanded = true }) {
+        IconButton(onClick = {
+            HapticUtil.performTabSelect(context, view)
+            expanded = true
+        }) {
             Icon(
                 painter = painterResource(R.drawable.baseline_more_vert_24),
                 contentDescription = null,
@@ -186,74 +222,87 @@ private fun LogListOverflow(onDeleteAll: () -> Unit) {
     }
 }
 
-/** Red swipe background with the delete icon, matching the old `RecyclerViewSwipeDecorator`. */
 @Composable
-private fun SwipeDeleteBackground() {
+private fun SwipeDeleteBackground(
+    visible: Boolean,
+    shape: RoundedCornerShape,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Red)
+            .clip(shape)
+            .background(if (visible) MaterialTheme.colorScheme.errorContainer else Color.Transparent)
             .padding(end = 24.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.baseline_delete_24),
-            contentDescription = stringResource(R.string.delete),
-            tint = Color.White,
-        )
+        if (visible) {
+            Icon(
+                painter = painterResource(R.drawable.baseline_delete_24),
+                contentDescription = stringResource(R.string.delete),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
     }
 }
 
-/**
- * 1:1 with `log_card.xml`: transparent card, 5 dp corners, 5 dp primary stroke while checked,
- * 20Ãƒâ€”10 dp content padding, 30 dp file icon, 15 sp bold title, 12 sp chips.
- */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun LogCard(
     item: LogItem,
     selected: Boolean,
+    shape: RoundedCornerShape,
+    reduceMotion: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(5.dp)
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val onSecondary = MaterialTheme.colorScheme.onSecondary
+    val interactionSource = remember { MutableInteractionSource() }
+    val cs = MaterialTheme.colorScheme
 
-    Column(
+    Surface(
+        shape = shape,
+        color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+        contentColor = if (selected) cs.onPrimaryContainer else cs.onSurface,
+        border = if (selected) BorderStroke(1.5.dp, cs.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion)
             .clip(shape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .then(if (selected) Modifier.border(5.dp, primary, shape) else Modifier),
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(R.drawable.ic_baseline_file_open_24),
-                contentDescription = null,
+            Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(5.dp)),
-                contentScale = ContentScale.Crop,
-            )
-            Spacer(Modifier.width(20.dp))
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(cs.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_baseline_file_open_24),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = cs.onSecondaryContainer,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = item.title,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 5.dp),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -271,20 +320,21 @@ private fun LogCard(
                         else -> null
                     }
                     if (typeIcon != null && typeLabel != null) {
+                        Spacer(Modifier.width(8.dp))
                         Icon(
                             painter = painterResource(typeIcon),
                             contentDescription = stringResource(typeLabel),
-                            modifier = Modifier.size(24.dp),
-                            tint = secondary,
+                            modifier = Modifier.size(20.dp),
+                            tint = cs.primary,
                         )
                     }
                 }
 
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(6.dp))
 
-                Row(
-                    modifier = Modifier.padding(start = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val time = remember(item.downloadTime) {
                         SimpleDateFormat(
@@ -295,16 +345,18 @@ private fun LogCard(
                             Locale.getDefault(),
                         ).format(item.downloadTime)
                     }
-                    LogChip(text = time, container = primary, content = onPrimary)
-                    Spacer(Modifier.width(5.dp))
+                    LogChip(
+                        text = time,
+                        container = cs.primaryContainer,
+                        content = cs.onPrimaryContainer,
+                    )
 
                     if (item.format.format_note != "?" && item.format.format_note != "") {
                         LogChip(
                             text = item.format.format_note.uppercase(),
-                            container = secondary,
-                            content = onSecondary,
+                            container = cs.secondaryContainer,
+                            content = cs.onSecondaryContainer,
                         )
-                        Spacer(Modifier.width(5.dp))
                     }
 
                     val codecText = when {
@@ -314,13 +366,20 @@ private fun LogCard(
                         else -> item.format.acodec.uppercase()
                     }
                     if (codecText != "" && codecText != "none") {
-                        LogChip(text = codecText, container = secondary, content = onSecondary)
-                        Spacer(Modifier.width(5.dp))
+                        LogChip(
+                            text = codecText,
+                            container = cs.secondaryContainer,
+                            content = cs.onSecondaryContainer,
+                        )
                     }
 
                     val fileSize = FileUtil.convertFileSize(item.format.filesize)
                     if (fileSize != "?") {
-                        LogChip(text = fileSize, container = secondary, content = onSecondary)
+                        LogChip(
+                            text = fileSize,
+                            container = cs.secondaryContainer,
+                            content = cs.onSecondaryContainer,
+                        )
                     }
                 }
             }
@@ -328,22 +387,20 @@ private fun LogCard(
     }
 }
 
-/** `rounded_corner.xml` is a 5 dp rounded background; the TextView styles supply 12 sp bold text. */
 @Composable
 private fun LogChip(text: String, container: Color, content: Color) {
     Box(
         modifier = Modifier
-            .defaultMinSize(minWidth = 30.dp)
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(container)
-            .padding(horizontal = 5.dp, vertical = 1.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = content,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

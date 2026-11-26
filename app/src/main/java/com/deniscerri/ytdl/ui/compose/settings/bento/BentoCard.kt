@@ -2,11 +2,9 @@ package com.deniscerri.ytdl.ui.compose.settings.bento
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,14 +26,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.ui.compose.components.PulsingStatusDot
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.settings.LocalSettingsAnimatedVisibilityScope
 import com.deniscerri.ytdl.ui.compose.settings.LocalSettingsSharedTransitionScope
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
 
 @OptIn(
@@ -52,16 +53,11 @@ fun BentoCard(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
     val colors = bentoColors(spec.hue)
     val shape = RoundedCornerShape(28.dp)
 
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "bentoPressScale",
-    )
 
     val sharedScope = LocalSettingsSharedTransitionScope.current
     val animScope = LocalSettingsAnimatedVisibilityScope.current
@@ -85,10 +81,7 @@ fun BentoCard(
             .then(sharedModifier)
             .fillMaxWidth()
             .heightIn(min = spec.minHeight.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            },
+            .bouncyPressScale(interactionSource, reduceMotion = config.reduceMotion),
         shape = shape,
         color = colors.container,
         contentColor = colors.onContainer,
@@ -146,6 +139,16 @@ fun BentoCard(
                         color = colors.onContainer.copy(alpha = 0.9f),
                     )
                 }
+            }
+
+            spec.statusHealthy?.let { healthy ->
+                PulsingStatusDot(
+                    healthy = healthy,
+                    reduceMotion = config.reduceMotion,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 12.dp),
+                )
             }
         }
     }

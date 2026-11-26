@@ -4,18 +4,23 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.database.models.ChapterItem
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
 import com.deniscerri.ytdl.ui.compose.downloadcard.CutVideoSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -26,7 +31,7 @@ typealias VideoCutListener = CutVideoBottomSheetDialog.VideoCutListener
 
 /**
  * CutVideoBottomSheetDialog migrated to Jetpack Compose (eleXML §5 A19).
- * Replaces cut_video_sheet.xml.
+ * Restores streaming media extraction + chapter loading via [ResultViewModel.getStreamingUrlAndChapters].
  */
 class CutVideoBottomSheetDialog(
     private val _item: DownloadItem? = null,
@@ -41,12 +46,18 @@ class CutVideoBottomSheetDialog(
     private var item: DownloadItem? = _item
     private var listener: VideoCutListener? = _listener
     private lateinit var resultViewModel: ResultViewModel
-    private var streamingUrl: String = ""
-    private var chapters: List<ChapterItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         resultViewModel = ViewModelProvider(this)[ResultViewModel::class.java]
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            state = BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
     }
 
     override fun onCreateView(
@@ -68,8 +79,28 @@ class CutVideoBottomSheetDialog(
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
+                    var streamUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+                    var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
+                    var isStreamLoading by remember { mutableStateOf(currentItem.url.isNotBlank()) }
+
+                    LaunchedEffect(currentItem.url) {
+                        if (currentItem.url.isNotBlank()) {
+                            isStreamLoading = true
+                            val data = withContext(Dispatchers.IO) {
+                                runCatching { resultViewModel.getStreamingUrlAndChapters(currentItem.url) }.getOrNull()
+                            }
+                            if (data != null) {
+                                streamUrls = data.first.filter { it.isNotBlank() }
+                                chapters = data.second.orEmpty()
+                            }
+                            isStreamLoading = false
+                        }
+                    }
+
                     CutVideoSheet(
-                        videoUrl = streamingUrl.ifBlank { currentItem.url },
+                        videoUrl = streamUrls.firstOrNull().orEmpty(),
+                        streamUrls = streamUrls,
+                        isStreamLoading = isStreamLoading,
                         initialStart = cutPair.first,
                         initialEnd = cutPair.second,
                         chapters = chapters,

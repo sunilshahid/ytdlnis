@@ -13,6 +13,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
@@ -244,9 +246,9 @@ fun HomeScreen(
             ) {
                 // Copied URL FAB
                 AnimatedVisibility(
-                    visible = !state.copiedUrl.isNullOrBlank() && !state.isSearchActive,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    visible = !state.copiedUrl.isNullOrBlank() && !state.isSearchActive && state.searchQuery.trim() != state.copiedUrl.trim(),
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleIn(initialScale = 0.88f, animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()) + expandVertically(),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) + scaleOut(targetScale = 0.88f, animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) + shrinkVertically(),
                 ) {
                     ExtendedFloatingActionButton(
                         onClick = { state.copiedUrl?.let { onCopiedUrlClick(it) } },
@@ -371,7 +373,7 @@ fun HomeScreen(
                     label = "homeSearchBarScale",
                 )
 
-                val rimBrush = remember(isDark, paletteGlow, state.isSearchActive) {
+                val rimBrush = remember(isDark, cs, paletteGlow, state.isSearchActive) {
                     val activeBoost = if (state.isSearchActive) 0.72f else 0.42f
                     Brush.linearGradient(
                         colors = if (isDark) {
@@ -382,8 +384,8 @@ fun HomeScreen(
                             )
                         } else {
                             listOf(
-                                Color.White.copy(alpha = 0.95f),
-                                paletteGlow.copy(alpha = activeBoost * 0.6f),
+                                cs.outlineVariant.copy(alpha = 0.78f),
+                                paletteGlow.copy(alpha = activeBoost * 0.65f),
                                 paletteGlow.copy(alpha = activeBoost),
                             )
                         }
@@ -400,9 +402,9 @@ fun HomeScreen(
                             )
                         } else {
                             listOf(
-                                Color.White.copy(alpha = 0.96f),
-                                cs.surfaceContainerLowest.copy(alpha = 0.88f),
-                                cs.primaryContainer.copy(alpha = if (state.isSearchActive) 0.42f else 0.28f),
+                                cs.surfaceContainerLow.copy(alpha = 0.96f),
+                                cs.surfaceContainerLowest.copy(alpha = 0.94f),
+                                cs.primaryContainer.copy(alpha = if (state.isSearchActive) 0.42f else 0.26f),
                             )
                         }
                     )

@@ -50,6 +50,7 @@ data class BentoCardSpec(
     val shape: RoundedPolygon = MaterialShapes.Cookie9Sided,
     val fullWidth: Boolean = false,
     val minHeight: Int = 150, // dp
+    val statusHealthy: Boolean? = null,
 )
 
 fun orderedCards(all: List<BentoCardSpec>, saved: String?): List<BentoCardSpec> {
@@ -65,19 +66,21 @@ fun BentoGrid(
     onCardClick: (BentoCardSpec) -> Unit,
     onCardLongClick: (BentoCardSpec) -> Unit,
     modifier: Modifier = Modifier,
+    contentPadding: PaddingValues? = null,
     header: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val resolvedPadding = contentPadding ?: PaddingValues(
+        start = 14.dp,
+        end = 14.dp,
+        top = statusBarTop + 82.dp,
+        bottom = 24.dp,
+    )
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 14.dp,
-            end = 14.dp,
-            top = statusBarTop + 82.dp,
-            bottom = 24.dp,
-        ),
+        contentPadding = resolvedPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalItemSpacing = 12.dp,
     ) {

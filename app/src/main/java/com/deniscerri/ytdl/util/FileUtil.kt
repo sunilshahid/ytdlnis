@@ -195,6 +195,9 @@ object FileUtil {
 
     @Throws(Exception::class)
      suspend fun moveFile(originDir: File, context: Context, destDir: String, keepCache: Boolean, progress: (p: Int) -> Unit) : List<String> {
+        if (destDir.isBlank()) {
+            return emptyList()
+        }
         if (isForeignProvider(destDir)) {
             return moveToProvider(originDir, context, destDir, keepCache, progress)
         }
@@ -230,13 +233,18 @@ object FileUtil {
                                         counter++
                                     }
 
-                                    fileList.add(Files.move(
-                                        ff.toPath(),
-                                        File(newFileName).toPath(),
-                                        StandardCopyOption.REPLACE_EXISTING
-                                    ).absolutePathString())
-                                    ff.delete()
-                                    fileList.add(newFileName)
+                                    val movedPath = try {
+                                        Files.move(
+                                            ff.toPath(),
+                                            File(newFileName).toPath(),
+                                            StandardCopyOption.REPLACE_EXISTING
+                                        ).absolutePathString()
+                                    } catch (_: Exception) {
+                                        ff.copyTo(File(newFileName), overwrite = true)
+                                        ff.delete()
+                                        newFileName
+                                    }
+                                    fileList.add(movedPath)
                                 }else{
                                     var newFileName = newFile.absolutePath
                                     var counter = 1
@@ -340,7 +348,7 @@ object FileUtil {
                 }
 
             }
-            if (!keepCache){
+            if (!keepCache && fileList.isNotEmpty()) {
                 originDir.deleteRecursively()
             }
             return@withContext scanMedia(fileList, context)

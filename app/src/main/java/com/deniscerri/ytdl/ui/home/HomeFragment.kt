@@ -208,9 +208,11 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
     }
 
     private fun startSearch(query: String) {
+        val trimmed = query.trim()
         uiState = uiState.copy(
             searchQuery = query,
             isSearchActive = false,
+            copiedUrl = if (trimmed.isNotEmpty() && trimmed == uiState.copiedUrl?.trim()) null else uiState.copiedUrl,
         )
         if (query.isBlank()) return
 
@@ -291,7 +293,12 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         HomeScreen(
             state = uiState,
             onSearchQueryChange = { query ->
-                uiState = uiState.copy(searchQuery = query)
+                val copied = uiState.copiedUrl?.trim()
+                val pasted = !copied.isNullOrBlank() && (query.trim() == copied || query.contains(copied))
+                uiState = uiState.copy(
+                    searchQuery = query,
+                    copiedUrl = if (pasted) null else uiState.copiedUrl,
+                )
                 updateSearchSuggestions(query)
             },
             onSearch = { query ->
@@ -410,6 +417,7 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
                 }
             },
             onCopiedUrlClick = { url ->
+                uiState = uiState.copy(copiedUrl = null)
                 startSearch(url)
             },
             onCloseSelectionMode = {

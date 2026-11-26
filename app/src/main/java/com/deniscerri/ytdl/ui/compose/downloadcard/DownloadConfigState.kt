@@ -41,6 +41,9 @@ data class DownloadConfigState(
     val embedLyrics: Boolean = true,
     val embedTtml: Boolean = true,
     val saveLrc: Boolean = false,
+    val lyricsId: Long = 0L,
+    val lyricsOffset: Long = 0L,
+    val customLyricsFile: String = "",
     val sponsorBlock: Boolean = false,
     val sponsorBlockFilters: List<String> = emptyList(),
     val cutStart: String = "",
@@ -82,6 +85,14 @@ data class DownloadConfigState(
         is DownloadConfigEvent.ToggleEmbedLyrics -> copy(embedLyrics = event.enabled)
         is DownloadConfigEvent.ToggleEmbedTtml -> copy(embedTtml = event.enabled)
         is DownloadConfigEvent.ToggleSaveLrc -> copy(saveLrc = event.enabled)
+        is DownloadConfigEvent.SetLyricsConfig -> copy(
+            embedLyrics = event.embedLyrics,
+            embedTtml = event.embedTtml,
+            saveLrc = event.saveLrc,
+            lyricsOffset = event.lyricsOffset,
+            lyricsId = event.lyricsId,
+            customLyricsFile = event.customLyricsFile,
+        )
         is DownloadConfigEvent.ToggleSponsorBlock -> copy(
             sponsorBlock = event.enabled,
             sponsorBlockFilters = if (event.enabled && sponsorBlockFilters.isEmpty()) {
@@ -113,6 +124,13 @@ data class DownloadConfigState(
         }
         if (availableFormats.isNotEmpty()) {
             item.allFormats = availableFormats.toMutableList()
+        }
+        if (item.downloadPath.isBlank()) {
+            item.downloadPath = when (downloadType) {
+                DownloadType.audio -> com.deniscerri.ytdl.util.FileUtil.getDefaultAudioPath()
+                DownloadType.video -> com.deniscerri.ytdl.util.FileUtil.getDefaultVideoPath()
+                else -> com.deniscerri.ytdl.util.FileUtil.getDefaultCommandPath()
+            }
         }
 
         // Cut / sections
@@ -162,6 +180,9 @@ data class DownloadConfigState(
         item.audioPreferences.embedLyrics = embedLyrics
         item.audioPreferences.embedTtml = embedTtml
         item.audioPreferences.saveLrc = saveLrc
+        item.audioPreferences.lyricsId = lyricsId
+        item.audioPreferences.lyricsOffset = lyricsOffset
+        item.audioPreferences.customLyricsFile = customLyricsFile
         item.audioPreferences.splitByChapters = splitByChapters
         item.audioPreferences.sponsorBlockFilters = ArrayList(sponsorBlockFilters)
 
@@ -218,6 +239,9 @@ data class DownloadConfigState(
                 embedLyrics = item.audioPreferences.embedLyrics,
                 embedTtml = item.audioPreferences.embedTtml,
                 saveLrc = item.audioPreferences.saveLrc,
+                lyricsId = item.audioPreferences.lyricsId,
+                lyricsOffset = item.audioPreferences.lyricsOffset,
+                customLyricsFile = item.audioPreferences.customLyricsFile,
                 sponsorBlock = item.videoPreferences.sponsorBlockFilters.isNotEmpty() || item.audioPreferences.sponsorBlockFilters.isNotEmpty(),
                 sponsorBlockFilters = if (isAudio) item.audioPreferences.sponsorBlockFilters else item.videoPreferences.sponsorBlockFilters,
                 cutStart = cutPair.first,
@@ -263,6 +287,14 @@ sealed interface DownloadConfigEvent {
     data class ToggleEmbedLyrics(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleEmbedTtml(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleSaveLrc(val enabled: Boolean) : DownloadConfigEvent
+    data class SetLyricsConfig(
+        val embedLyrics: Boolean,
+        val embedTtml: Boolean,
+        val saveLrc: Boolean,
+        val lyricsOffset: Long,
+        val lyricsId: Long,
+        val customLyricsFile: String,
+    ) : DownloadConfigEvent
     data class ToggleSponsorBlock(val enabled: Boolean) : DownloadConfigEvent
     data class SetSponsorBlockFilters(val filters: List<String>) : DownloadConfigEvent
     data class SetCutRange(val start: String, val end: String) : DownloadConfigEvent

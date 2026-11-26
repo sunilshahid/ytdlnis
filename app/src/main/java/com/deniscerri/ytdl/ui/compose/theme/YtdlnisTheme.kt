@@ -1,5 +1,7 @@
 package com.deniscerri.ytdl.ui.compose.theme
 
+import android.content.res.Configuration
+import android.content.res.Resources
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -25,6 +27,19 @@ private val InstantMotion = object : MotionScheme {
 }
 
 /**
+ * Resolves the true OS night mode directly from system resources so an in-app
+ * [AppCompatDelegate] override (e.g. from previously picking Dark/Dusk/OLED)
+ * does not trick Compose's [isSystemInDarkTheme] into treating the OS as dark.
+ */
+fun isOsInDarkMode(fallbackSystemDark: Boolean): Boolean {
+    return when (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
+        Configuration.UI_MODE_NIGHT_YES -> true
+        Configuration.UI_MODE_NIGHT_NO -> false
+        else -> fallbackSystemDark
+    }
+}
+
+/**
  * Root Material 3 Expressive theme for every Compose screen.
  *
  * Driven dynamically by [ThemeController] and [PaletteEngine], providing live palette,
@@ -37,7 +52,8 @@ fun YtdlnisTheme(
 ) {
     val context = LocalContext.current
     val config by ThemeController.config.collectAsStateWithLifecycle()
-    val systemDark = isSystemInDarkTheme()
+    val composeSystemDark = isSystemInDarkTheme()
+    val systemDark = isOsInDarkMode(composeSystemDark)
     val dark = when (config.mode) {
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false

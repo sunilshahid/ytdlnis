@@ -45,7 +45,8 @@ import com.deniscerri.ytdl.util.FileUtil
 fun FormatDetailsSheet(
     format: Format,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showDragHandle: Boolean = false,
 ) {
     val context = LocalContext.current
     val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -64,14 +65,16 @@ fun FormatDetailsSheet(
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .verticalScroll(scrollState)
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        )
-        Spacer(modifier = Modifier.height(16.dp))
+        if (showDragHandle) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
 
         Text(
             text = stringResource(R.string.format_details),

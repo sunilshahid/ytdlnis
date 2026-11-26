@@ -153,6 +153,8 @@ fun SettingsPreference(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     PreferenceCard(
         title = title,
         modifier = if (enabled) modifier else modifier.alpha(0.5f),
@@ -162,7 +164,12 @@ fun SettingsPreference(
         iconTint = iconTint,
         showChevron = showChevron,
         showDivider = showDivider,
-        onClick = if (enabled) onClick else null,
+        onClick = if (enabled && onClick != null) {
+            {
+                com.deniscerri.ytdl.util.HapticUtil.performTabSelect(context, view)
+                onClick()
+            }
+        } else null,
         trailing = trailing,
     )
 }
@@ -281,6 +288,7 @@ fun SettingsListPreference(
     }
 
     val currentValue = value ?: internalValue
+    val view = androidx.compose.ui.platform.LocalView.current
     var showDialog by remember { mutableStateOf(false) }
 
     val selectedIndex = entryValues.indexOf(currentValue).let { if (it >= 0) it else 0 }
@@ -293,7 +301,12 @@ fun SettingsListPreference(
         iconRes = iconRes,
         showChevron = true,
         showDivider = showDivider,
-        onClick = if (enabled) { { showDialog = true } } else null,
+        onClick = if (enabled) {
+            {
+                com.deniscerri.ytdl.util.HapticUtil.performTabSelect(context, view)
+                showDialog = true
+            }
+        } else null,
     )
 
     if (showDialog) {
@@ -514,6 +527,7 @@ fun SettingsMultiSelectListPreference(
     }
 
     val currentValues = values ?: internalValues
+    val view = androidx.compose.ui.platform.LocalView.current
     var showDialog by remember { mutableStateOf(false) }
 
     val displaySummary = summary ?: if (currentValues.isEmpty()) {
@@ -532,7 +546,12 @@ fun SettingsMultiSelectListPreference(
         iconRes = iconRes,
         showChevron = true,
         showDivider = showDivider,
-        onClick = if (enabled) { { showDialog = true } } else null,
+        onClick = if (enabled) {
+            {
+                com.deniscerri.ytdl.util.HapticUtil.performTabSelect(context, view)
+                showDialog = true
+            }
+        } else null,
     )
 
     if (showDialog) {

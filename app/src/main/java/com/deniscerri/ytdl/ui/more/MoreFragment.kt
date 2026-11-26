@@ -73,6 +73,25 @@ class MoreFragment : ComposeFragment() {
 
         val appIconTintPrimary = mainSharedPreferences.getString("theme_accent", "blue") == "Default" && Build.VERSION.SDK_INT >= 32
         val showPrivateVault = !com.deniscerri.ytdl.vault.VaultRepository.isStealthEnabled(requireContext())
+        val useCookies = mainSharedPreferences.getBoolean(
+            com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_USE_COOKIES,
+            false,
+        )
+        val ytCookies = mainSharedPreferences.getBoolean(
+            com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES,
+            false,
+        )
+        val youtubeCookieHealthy = if (useCookies && ytCookies) {
+            when (mainSharedPreferences.getString(com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_STATUS, null)) {
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.COOKIE_STATUS_HEALTHY -> true
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.COOKIE_STATUS_EXPIRED,
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.COOKIE_STATUS_SIGNED_OUT,
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.COOKIE_STATUS_ERROR -> false
+                else -> null
+            }
+        } else {
+            null
+        }
 
         uiState = MoreUiState(
             showTerminal = !showingTerminal,
@@ -80,6 +99,7 @@ class MoreFragment : ComposeFragment() {
             showDownloadQueue = !showingDownloadQueue,
             showPrivateVault = showPrivateVault,
             appIconTintPrimary = appIconTintPrimary,
+            youtubeCookieHealthy = youtubeCookieHealthy,
         )
     }
 
