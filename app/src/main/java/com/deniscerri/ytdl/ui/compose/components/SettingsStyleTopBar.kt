@@ -115,13 +115,19 @@ fun SettingsStyleTopBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.00f to surfaceColor,
-                    0.58f to surfaceColor,
-                    0.82f to surfaceColor.copy(alpha = 0.82f),
-                    1.00f to surfaceColor.copy(alpha = 0.00f),
-                )
+            .then(
+                if (surfaceColor.alpha > 0f) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0.00f to surfaceColor,
+                            0.58f to surfaceColor,
+                            0.82f to surfaceColor.copy(alpha = surfaceColor.alpha * 0.82f),
+                            1.00f to surfaceColor.copy(alpha = 0.00f),
+                        )
+                    )
+                } else {
+                    Modifier
+                }
             )
             .statusBarsPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp)
