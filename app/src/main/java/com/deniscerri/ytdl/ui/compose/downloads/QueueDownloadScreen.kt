@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 
 /**
  * Screen displaying the Queued Downloads tab (Phase 5).
@@ -54,6 +55,7 @@ fun QueueDownloadScreen(
     isReorderMode: Boolean,
     enableSwipe: Boolean,
     modifier: Modifier = Modifier,
+    useBigCardDesign: Boolean = false,
     onCardClick: (DownloadItemSimple) -> Unit = {},
     onCardLongClick: (DownloadItemSimple) -> Unit = {},
     onSelectToggle: (Long) -> Unit = {},
@@ -227,7 +229,7 @@ fun QueueDownloadScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
                 ) {
                     items(
                         count = items.itemCount,
@@ -243,6 +245,8 @@ fun QueueDownloadScreen(
                                 isSelected = selectedIds.contains(item.id),
                                 isSelectionMode = isSelectionMode,
                                 isReorderMode = isReorderMode,
+                                useBigCardDesign = useBigCardDesign,
+                                segmentedShape = segmentedItemShape(index, items.itemCount),
                                 enableSwipeLeft = enableSwipe,
                                 onSwipeLeft = { onSwipeLeft(item) },
                                 onClick = { onCardClick(item) },

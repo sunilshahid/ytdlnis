@@ -10,8 +10,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.widget.NestedScrollView
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -21,11 +27,12 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.model.PlaybackChapter
 import com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
-import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.Locale
 
 object VideoPlayerOverlays {
@@ -413,11 +420,22 @@ object VideoPlayerOverlays {
             setTextColor(mutedColor)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val embeddedStylesSwitch = MaterialSwitch(context).apply {
-            isChecked = prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true)
-            setOnCheckedChangeListener { _, isChecked ->
-                prefs.edit().putBoolean(PREF_SUB_EMBEDDED_STYLES, isChecked).apply()
-                applySubtitleStyle(playerView, context)
+        val embeddedStylesSwitch = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                YtdlnisTheme {
+                    var checked by remember {
+                        mutableStateOf(prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true))
+                    }
+                    YtdlSwitch(
+                        checked = checked,
+                        onCheckedChange = { isChecked ->
+                            checked = isChecked
+                            prefs.edit().putBoolean(PREF_SUB_EMBEDDED_STYLES, isChecked).apply()
+                            applySubtitleStyle(playerView, context)
+                        },
+                    )
+                }
             }
         }
         embeddedStylesRow.addView(embeddedStylesLabel)
@@ -435,6 +453,7 @@ object VideoPlayerOverlays {
         onChapterSelected: (PlaybackChapter) -> Unit
     ) {
         val dialog = BottomSheetDialog(context)
+        dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val container = LinearLayout(context).apply {
@@ -463,7 +482,13 @@ object VideoPlayerOverlays {
             return
         }
 
-        val scroll = ScrollView(context)
+        val scroll = NestedScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            isNestedScrollingEnabled = true
+        }
         val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
         container.addView(scroll)

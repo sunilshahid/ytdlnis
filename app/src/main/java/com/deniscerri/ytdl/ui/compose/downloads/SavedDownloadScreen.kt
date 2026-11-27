@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 
 /**
  * Screen displaying Saved, Cancelled, or Errored Downloads tabs (Phase 5).
@@ -49,6 +50,7 @@ fun SavedDownloadScreen(
     tabTitle: String,
     enableSwipe: Boolean,
     modifier: Modifier = Modifier,
+    useBigCardDesign: Boolean = false,
     isErroredTab: Boolean = false,
     onDownloadAll: () -> Unit = {},
     onDeleteAll: () -> Unit = {},
@@ -285,7 +287,7 @@ fun SavedDownloadScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
                 ) {
                     items(
                         count = items.itemCount,
@@ -304,6 +306,8 @@ fun SavedDownloadScreen(
                                 item = item,
                                 isSelected = selectedIds.contains(item.id),
                                 isSelectionMode = isSelectionMode,
+                                useBigCardDesign = useBigCardDesign,
+                                segmentedShape = segmentedItemShape(index, items.itemCount),
                                 enableSwipeLeft = enableSwipe,
                                 enableSwipeRight = enableSwipe,
                                 onSwipeLeft = { onDeleteItem(item) },

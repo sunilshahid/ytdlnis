@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,6 +54,7 @@ fun ScheduledDownloadScreen(
     selectedIds: Set<Long>,
     enableSwipe: Boolean,
     modifier: Modifier = Modifier,
+    useBigCardDesign: Boolean = false,
     onDownloadNowForAll: () -> Unit = {},
     onDeleteAll: () -> Unit = {},
     onCopyAllUrls: () -> Unit = {},
@@ -293,7 +295,7 @@ fun ScheduledDownloadScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
                 ) {
                     items(
                         count = items.itemCount,
@@ -312,6 +314,8 @@ fun ScheduledDownloadScreen(
                                 item = item,
                                 isSelected = selectedIds.contains(item.id),
                                 isSelectionMode = isSelectionMode,
+                                useBigCardDesign = useBigCardDesign,
+                                segmentedShape = segmentedItemShape(index, items.itemCount),
                                 scheduledTimeText = scheduledDate,
                                 enableSwipeLeft = enableSwipe,
                                 enableSwipeRight = enableSwipe,

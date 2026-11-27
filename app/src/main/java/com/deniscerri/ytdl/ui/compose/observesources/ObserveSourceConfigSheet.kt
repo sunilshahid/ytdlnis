@@ -4,38 +4,44 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.text.format.DateFormat
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -44,13 +50,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.fragment.app.FragmentManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
@@ -61,7 +73,13 @@ import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesWeeklyCo
 import com.deniscerri.ytdl.database.repository.ObserveSourcesRepository
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.UiUtil
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -108,7 +126,25 @@ fun ObserveSourceConfigContent(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = themeConfig.reduceMotion
     val sharedPreferences = remember { PreferenceManager.getDefaultSharedPreferences(context) }
+    val scrollState = rememberScrollState()
+    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+
+    LaunchedEffect(scrollState.canScrollBackward, view) {
+        var parentView = view.parent
+        while (parentView is android.view.View) {
+            val lp = parentView.layoutParams as? CoordinatorLayout.LayoutParams
+            val behavior = lp?.behavior as? BottomSheetBehavior<*>
+            if (behavior != null) {
+                behavior.isDraggable = !scrollState.canScrollBackward
+                break
+            }
+            parentView = parentView.parent
+        }
+    }
 
     var title by remember { mutableStateOf(currentItem?.name ?: "") }
     var url by remember { mutableStateOf(currentItem?.url ?: "") }
@@ -197,7 +233,9 @@ fun ObserveSourceConfigContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .nestedScroll(nestedScrollInterop)
+            .verticalScroll(scrollState)
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         // Header Row
@@ -330,7 +368,7 @@ fun ObserveSourceConfigContent(
                             when (type) {
                                 DownloadType.audio -> stringResource(R.string.audio)
                                 DownloadType.video -> stringResource(R.string.video)
-                                else -> stringResource(R.string.command)
+                                else -> "CMD"
                             }
                         )
                     }
@@ -532,35 +570,60 @@ fun ObserveSourceConfigContent(
             }
         }
 
-        // Switches
+        // Switches — Settings/Logs segmented group with wrapped labels so YtdlSwitch never clips
         Spacer(modifier = Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        val switchItems = listOf(
+            Triple(stringResource(R.string.retry_missing_downloads), retryMissingDownloads) { v: Boolean -> retryMissingDownloads = v },
+            Triple(stringResource(R.string.get_new_uploads), getOnlyNewUploads) { v: Boolean -> getOnlyNewUploads = v },
+            Triple(stringResource(R.string.sync_with_source), syncWithSource) { v: Boolean -> syncWithSource = v },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp)),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(text = stringResource(R.string.retry_missing_downloads), style = MaterialTheme.typography.bodyMedium)
-            YtdlSwitch(checked = retryMissingDownloads, onCheckedChange = { retryMissingDownloads = it })
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = stringResource(R.string.get_new_uploads), style = MaterialTheme.typography.bodyMedium)
-            YtdlSwitch(checked = getOnlyNewUploads, onCheckedChange = { getOnlyNewUploads = it })
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = stringResource(R.string.sync_with_source), style = MaterialTheme.typography.bodyMedium)
-            YtdlSwitch(checked = syncWithSource, onCheckedChange = { syncWithSource = it })
+            switchItems.forEachIndexed { idx, (label, checked, onChanged) ->
+                val shape = segmentedItemShape(idx, switchItems.size)
+                val interaction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = shape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bouncyPressScale(interaction, reduceMotion = reduceMotion)
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = ripple(bounded = true),
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onChanged(!checked)
+                            },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                        )
+                        YtdlSwitch(
+                            checked = checked,
+                            onCheckedChange = onChanged,
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(20.dp))

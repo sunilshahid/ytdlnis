@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -16,10 +17,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,7 +63,9 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.database.repository.DownloadRepository
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
-import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.Extensions.toListString
 import com.deniscerri.ytdl.util.HapticUtil
@@ -142,106 +147,27 @@ fun DownloadQueueScreen(
         preferences.getBoolean("show_count_downloads", false)
     }
 
+    var useBigCardDesign by remember(preferences) {
+        mutableStateOf(preferences.getBoolean("queue_use_big_card_design", false))
+    }
+
     var showMenu by remember { mutableStateOf(false) }
 
     // Pause / Resume All state
     val pausedAllState by downloadViewModel.pausedAllDownloadsFlow.collectAsStateWithLifecycle(
         DownloadViewModel.PausedAllDownloadsState.HIDDEN
     )
+    val headerTop = rememberGradientHeaderTopPadding()
 
-    YtdlScaffold(
-        title = stringResource(R.string.download_queue),
-        modifier = modifier,
-        onBack = onBack,
-        actions = {
-            // Pause/Resume All button
-            if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.RESUME) {
-                IconButton(
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        coroutineScope.launch {
-                            downloadViewModel.resumeAllDownloads()
-                        }
-                    }
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_play_rounded),
-                        contentDescription = stringResource(R.string.resume_all),
-                    )
-                }
-            } else if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.PAUSE) {
-                IconButton(
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        coroutineScope.launch {
-                            downloadViewModel.pauseAllDownloads()
-                        }
-                    }
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pause_rounded),
-                        contentDescription = stringResource(R.string.pause_all),
-                    )
-                }
-            }
-
-            // Overflow menu for Clear Queue / Clear All
-            Box {
-                IconButton(onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    showMenu = !showMenu
-                }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_more_vert_rounded),
-                        contentDescription = stringResource(R.string.more),
-                    )
-                }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.remove_downloading)) },
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            showMenu = false
-                            UiUtil.showGenericDeleteAllDialog(context) {
-                                downloadViewModel.cancelAllDownloads()
-                            }
-                        },
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_delete_sweep_rounded),
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.remove_all)) },
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            showMenu = false
-                            UiUtil.showGenericDeleteAllDialog(context) {
-                                downloadViewModel.deleteAll()
-                            }
-                        },
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_delete_sweep_rounded),
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    )
-                }
-            }
-        }
-    ) { paddingValues ->
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(top = headerTop),
         ) {
             LazyRow(
                 state = tabRowState,
@@ -391,6 +317,7 @@ fun DownloadQueueScreen(
                         QueuedTabContent(
                             downloadViewModel = downloadViewModel,
                             preferences = preferences,
+                            useBigCardDesign = useBigCardDesign,
                             onShowDetailsCard = onShowDetailsCard,
                         )
                     }
@@ -400,6 +327,7 @@ fun DownloadQueueScreen(
                             downloadViewModel = downloadViewModel,
                             scheduledCount = scheduledCount,
                             preferences = preferences,
+                            useBigCardDesign = useBigCardDesign,
                             onShowDetailsCard = onShowDetailsCard,
                         )
                     }
@@ -409,6 +337,7 @@ fun DownloadQueueScreen(
                             downloadViewModel = downloadViewModel,
                             cancelledCount = cancelledCount,
                             preferences = preferences,
+                            useBigCardDesign = useBigCardDesign,
                             onShowDetailsCard = onShowDetailsCard,
                         )
                     }
@@ -418,6 +347,7 @@ fun DownloadQueueScreen(
                             downloadViewModel = downloadViewModel,
                             erroredCount = erroredCount,
                             preferences = preferences,
+                            useBigCardDesign = useBigCardDesign,
                             onShowDetailsCard = onShowDetailsCard,
                         )
                     }
@@ -427,12 +357,109 @@ fun DownloadQueueScreen(
                             downloadViewModel = downloadViewModel,
                             savedCount = savedCount,
                             preferences = preferences,
+                            useBigCardDesign = useBigCardDesign,
                             onShowDetailsCard = onShowDetailsCard,
                         )
                     }
                 }
             }
         }
+
+        SettingsStyleTopBar(
+            title = stringResource(R.string.download_queue),
+            onBack = onBack,
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.RESUME) {
+                    Spacer(Modifier.width(8.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.ic_play_rounded,
+                        contentDescription = stringResource(R.string.resume_all),
+                        onClick = {
+                            coroutineScope.launch { downloadViewModel.resumeAllDownloads() }
+                        },
+                    )
+                } else if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.PAUSE) {
+                    Spacer(Modifier.width(8.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.ic_pause_rounded,
+                        contentDescription = stringResource(R.string.pause_all),
+                        onClick = {
+                            coroutineScope.launch { downloadViewModel.pauseAllDownloads() }
+                        },
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    GlassActionButton(
+                        iconRes = R.drawable.ic_more_vert_rounded,
+                        contentDescription = stringResource(R.string.more),
+                        onClick = { showMenu = !showMenu },
+                    )
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (useBigCardDesign) "Switch to Segmented Rows"
+                                    else "Switch to 16:9 Full Card"
+                                )
+                            },
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                showMenu = false
+                                useBigCardDesign = !useBigCardDesign
+                                preferences.edit().putBoolean("queue_use_big_card_design", useBigCardDesign).apply()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_view_grid),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.remove_downloading)) },
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                showMenu = false
+                                UiUtil.showGenericDeleteAllDialog(context) {
+                                    downloadViewModel.cancelAllDownloads()
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete_sweep_rounded),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.remove_all)) },
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                showMenu = false
+                                UiUtil.showGenericDeleteAllDialog(context) {
+                                    downloadViewModel.deleteAll()
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete_sweep_rounded),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        )
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -468,6 +495,7 @@ fun DownloadsMainScreen(
 private fun QueuedTabContent(
     downloadViewModel: DownloadViewModel,
     preferences: SharedPreferences,
+    useBigCardDesign: Boolean,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -490,6 +518,7 @@ private fun QueuedTabContent(
         selectedIds = selectedIds,
         isReorderMode = isReorderMode,
         enableSwipe = enableSwipe,
+        useBigCardDesign = useBigCardDesign,
         onCardClick = { item ->
             onShowDetailsCard(item.id)
         },
@@ -624,6 +653,7 @@ private fun ScheduledTabContent(
     downloadViewModel: DownloadViewModel,
     scheduledCount: Int,
     preferences: SharedPreferences,
+    useBigCardDesign: Boolean,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -645,6 +675,7 @@ private fun ScheduledTabContent(
         totalCount = scheduledCount,
         selectedIds = selectedIds,
         enableSwipe = enableSwipe,
+        useBigCardDesign = useBigCardDesign,
         onDownloadNowForAll = {
             coroutineScope.launch(Dispatchers.IO) {
                 downloadViewModel.resetScheduleItemForAllScheduledItemsAndStartDownload()
@@ -678,7 +709,7 @@ private fun ScheduledTabContent(
             coroutineScope.launch {
                 val deletedItem = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
-                } ?: return@launch
+                }
                 downloadViewModel.deleteDownload(deletedItem.id)
             }
         },
@@ -775,6 +806,7 @@ private fun CancelledTabContent(
     downloadViewModel: DownloadViewModel,
     cancelledCount: Int,
     preferences: SharedPreferences,
+    useBigCardDesign: Boolean,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -797,6 +829,7 @@ private fun CancelledTabContent(
         selectedIds = selectedIds,
         tabTitle = stringResource(R.string.cancelled),
         enableSwipe = enableSwipe,
+        useBigCardDesign = useBigCardDesign,
         onDownloadAll = {
             coroutineScope.launch {
                 val ids = withContext(Dispatchers.IO) {
@@ -823,18 +856,14 @@ private fun CancelledTabContent(
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
                 }
-                if (itm != null) {
-                    downloadViewModel.queueDownloads(listOf(itm))
-                } else {
-                    Toast.makeText(context, context.getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
-                }
+                downloadViewModel.queueDownloads(listOf(itm))
             }
         },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
-                } ?: return@launch
+                }
                 downloadViewModel.deleteDownload(itm.id)
             }
         },
@@ -925,6 +954,7 @@ private fun ErroredTabContent(
     downloadViewModel: DownloadViewModel,
     erroredCount: Int,
     preferences: SharedPreferences,
+    useBigCardDesign: Boolean,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -947,6 +977,7 @@ private fun ErroredTabContent(
         selectedIds = selectedIds,
         tabTitle = stringResource(R.string.errored),
         enableSwipe = enableSwipe,
+        useBigCardDesign = useBigCardDesign,
         isErroredTab = true,
         onDownloadAll = {
             coroutineScope.launch {
@@ -974,18 +1005,14 @@ private fun ErroredTabContent(
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
                 }
-                if (itm != null) {
-                    downloadViewModel.queueDownloads(listOf(itm))
-                } else {
-                    Toast.makeText(context, context.getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
-                }
+                downloadViewModel.queueDownloads(listOf(itm))
             }
         },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
-                } ?: return@launch
+                }
                 downloadViewModel.deleteDownload(itm.id)
             }
         },
@@ -1076,6 +1103,7 @@ private fun SavedTabContent(
     downloadViewModel: DownloadViewModel,
     savedCount: Int,
     preferences: SharedPreferences,
+    useBigCardDesign: Boolean,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1098,6 +1126,7 @@ private fun SavedTabContent(
         selectedIds = selectedIds,
         tabTitle = stringResource(R.string.saved),
         enableSwipe = enableSwipe,
+        useBigCardDesign = useBigCardDesign,
         onDownloadAll = {
             coroutineScope.launch {
                 val ids = withContext(Dispatchers.IO) {
@@ -1124,18 +1153,14 @@ private fun SavedTabContent(
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
                 }
-                if (itm != null) {
-                    downloadViewModel.queueDownloads(listOf(itm))
-                } else {
-                    Toast.makeText(context, context.getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
-                }
+                downloadViewModel.queueDownloads(listOf(itm))
             }
         },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
                     downloadViewModel.getItemByID(item.id)
-                } ?: return@launch
+                }
                 downloadViewModel.deleteDownload(itm.id)
             }
         },

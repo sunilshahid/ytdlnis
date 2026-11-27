@@ -1,9 +1,12 @@
 package com.deniscerri.ytdl.ui.compose.downloadcard
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,11 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
@@ -65,6 +70,8 @@ fun SponsorBlockCategoriesDialog(
 
     var activeFilters by remember(selectedFilters) { mutableStateOf(selectedFilters.toSet()) }
 
+    val sheetSurface = MaterialTheme.colorScheme.surfaceContainerLow
+
     YtdlBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -78,9 +85,11 @@ fun SponsorBlockCategoriesDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.select_sponsorblock_filtering),
+                    text = "Select SponsorBlock",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
@@ -96,70 +105,98 @@ fun SponsorBlockCategoriesDialog(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                itemsIndexed(entries) { idx, label ->
-                    val filterValue = values.getOrNull(idx) ?: return@itemsIndexed
-                    val checked = activeFilters.contains(filterValue)
-                    val isFirst = idx == 0
-                    val isLast = idx == entries.lastIndex
-                    val shape = RoundedCornerShape(
-                        topStart = if (isFirst) 28.dp else 4.dp,
-                        topEnd = if (isFirst) 28.dp else 4.dp,
-                        bottomStart = if (isLast) 28.dp else 4.dp,
-                        bottomEnd = if (isLast) 28.dp else 4.dp,
-                    )
-                    val interaction = remember { MutableInteractionSource() }
-                    val toggle = {
-                        HapticUtil.performToggle(context, view)
-                        activeFilters = if (checked) activeFilters - filterValue else activeFilters + filterValue
-                    }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    itemsIndexed(entries) { idx, label ->
+                        val filterValue = values.getOrNull(idx) ?: return@itemsIndexed
+                        val checked = activeFilters.contains(filterValue)
+                        val isFirst = idx == 0
+                        val isLast = idx == entries.lastIndex
+                        val shape = RoundedCornerShape(
+                            topStart = if (isFirst) 28.dp else 4.dp,
+                            topEnd = if (isFirst) 28.dp else 4.dp,
+                            bottomStart = if (isLast) 28.dp else 4.dp,
+                            bottomEnd = if (isLast) 28.dp else 4.dp,
+                        )
+                        val interaction = remember { MutableInteractionSource() }
+                        val toggle = {
+                            HapticUtil.performToggle(context, view)
+                            activeFilters = if (checked) activeFilters - filterValue else activeFilters + filterValue
+                        }
 
-                    Surface(
-                        shape = shape,
-                        color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .bouncyPressScale(interaction, reduceMotion = reduceMotion)
-                            .clip(shape)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = ripple(bounded = true),
-                                onClick = toggle,
-                            ),
-                    ) {
-                        Row(
+                        Surface(
+                            shape = shape,
+                            color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .bouncyPressScale(interaction, reduceMotion = reduceMotion)
+                                .clip(shape)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = ripple(bounded = true),
+                                    onClick = toggle,
+                                ),
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp),
-                            )
-                            YtdlSwitch(
-                                checked = checked,
-                                onCheckedChange = { toggle() },
-                            )
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                )
+                                YtdlSwitch(
+                                    checked = checked,
+                                    onCheckedChange = { toggle() },
+                                )
+                            }
                         }
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to sheetSurface,
+                                1.0f to sheetSurface.copy(alpha = 0f),
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(16.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to sheetSurface.copy(alpha = 0f),
+                                1.0f to sheetSurface,
+                            )
+                        )
+                )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

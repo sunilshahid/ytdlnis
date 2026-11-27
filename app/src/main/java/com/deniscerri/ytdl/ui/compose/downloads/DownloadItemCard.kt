@@ -3,14 +3,11 @@
 package com.deniscerri.ytdl.ui.compose.downloads
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,20 +38,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * Material 3 Download Item Card (Phase 5).
@@ -76,6 +84,8 @@ fun DownloadItemCard(
     isSelected: Boolean = false,
     isSelectionMode: Boolean = false,
     isReorderMode: Boolean = false,
+    useBigCardDesign: Boolean = false,
+    segmentedShape: Shape = RoundedCornerShape(20.dp),
     scheduledTimeText: String? = null,
     enableSwipeLeft: Boolean = false,
     enableSwipeRight: Boolean = false,
@@ -88,6 +98,8 @@ fun DownloadItemCard(
     onMoveDown: (() -> Unit)? = null,
     trailingAction: @Composable (() -> Unit)? = null,
 ) {
+    val activeShape = if (useBigCardDesign) RoundedCornerShape(14.dp) else segmentedShape
+
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -129,18 +141,21 @@ fun DownloadItemCard(
                 enableDismissFromStartToEnd = enableSwipeRight,
                 enableDismissFromEndToStart = enableSwipeLeft,
                 backgroundContent = {
+                    val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
                     val direction = dismissState.dismissDirection
                     val alignment = when (direction) {
                         SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
                         SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
                         else -> Alignment.Center
                     }
-                    val color = when (direction) {
+                    val color = if (!isSwiping) {
+                        Color.Transparent
+                    } else when (direction) {
                         SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
                         SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
                         else -> Color.Transparent
                     }
-                    val icon = when (direction) {
+                    val icon = if (!isSwiping) null else when (direction) {
                         SwipeToDismissBoxValue.StartToEnd -> R.drawable.ic_download_rounded
                         SwipeToDismissBoxValue.EndToStart -> R.drawable.ic_delete_rounded
                         else -> null
@@ -154,7 +169,7 @@ fun DownloadItemCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(activeShape)
                             .background(color)
                             .padding(horizontal = 24.dp),
                         contentAlignment = alignment,
@@ -170,33 +185,67 @@ fun DownloadItemCard(
                     }
                 },
                 content = {
-                    DownloadItemCardContent(
-                        item = item,
-                        isSelected = isSelected,
-                        isSelectionMode = isSelectionMode,
-                        isReorderMode = isReorderMode,
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                        onSelectToggle = onSelectToggle,
-                        onMoveUp = onMoveUp,
-                        onMoveDown = onMoveDown,
-                        trailingAction = trailingAction,
-                    )
+                    if (useBigCardDesign) {
+                        DownloadItemBigCardContent(
+                            item = item,
+                            shape = activeShape,
+                            isSelected = isSelected,
+                            isSelectionMode = isSelectionMode,
+                            isReorderMode = isReorderMode,
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                            onSelectToggle = onSelectToggle,
+                            onMoveUp = onMoveUp,
+                            onMoveDown = onMoveDown,
+                            trailingAction = trailingAction,
+                        )
+                    } else {
+                        DownloadItemCardContent(
+                            item = item,
+                            shape = activeShape,
+                            isSelected = isSelected,
+                            isSelectionMode = isSelectionMode,
+                            isReorderMode = isReorderMode,
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                            onSelectToggle = onSelectToggle,
+                            onMoveUp = onMoveUp,
+                            onMoveDown = onMoveDown,
+                            trailingAction = trailingAction,
+                        )
+                    }
                 }
             )
         } else {
-            DownloadItemCardContent(
-                item = item,
-                isSelected = isSelected,
-                isSelectionMode = isSelectionMode,
-                isReorderMode = isReorderMode,
-                onClick = onClick,
-                onLongClick = onLongClick,
-                onSelectToggle = onSelectToggle,
-                onMoveUp = onMoveUp,
-                onMoveDown = onMoveDown,
-                trailingAction = trailingAction,
-            )
+            if (useBigCardDesign) {
+                DownloadItemBigCardContent(
+                    item = item,
+                    shape = activeShape,
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    isReorderMode = isReorderMode,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    onSelectToggle = onSelectToggle,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
+                    trailingAction = trailingAction,
+                )
+            } else {
+                DownloadItemCardContent(
+                    item = item,
+                    shape = activeShape,
+                    isSelected = isSelected,
+                    isSelectionMode = isSelectionMode,
+                    isReorderMode = isReorderMode,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    onSelectToggle = onSelectToggle,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
+                    trailingAction = trailingAction,
+                )
+            }
         }
     }
 }
@@ -205,6 +254,7 @@ fun DownloadItemCard(
 @Composable
 private fun DownloadItemCardContent(
     item: DownloadItemSimple,
+    shape: Shape,
     isSelected: Boolean,
     isSelectionMode: Boolean,
     isReorderMode: Boolean,
@@ -215,28 +265,22 @@ private fun DownloadItemCardContent(
     onMoveDown: (() -> Unit)?,
     trailingAction: @Composable (() -> Unit)?,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isPressed by cardInteractionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-        label = "cardScale",
-    )
 
-    val shape = RoundedCornerShape(16.dp)
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         } else {
-            MaterialTheme.colorScheme.surface
+            MaterialTheme.colorScheme.surfaceContainer
         },
         label = "cardColor",
     )
     val borderStroke = if (isSelected) {
-        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    }
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else null
 
     val displayTitle = item.title.ifEmpty { item.playlistTitle.ifEmpty { item.url } }
 
@@ -259,14 +303,13 @@ private fun DownloadItemCardContent(
         border = borderStroke,
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
+            .bouncyPressScale(cardInteractionSource, reduceMotion = themeConfig.reduceMotion)
+            .clip(shape)
             .combinedClickable(
                 interactionSource = cardInteractionSource,
-                indication = null,
+                indication = androidx.compose.material3.ripple(bounded = true),
                 onClick = {
+                    HapticUtil.performTabSelect(context, view)
                     if (isSelectionMode) {
                         onSelectToggle()
                     } else {
@@ -274,6 +317,7 @@ private fun DownloadItemCardContent(
                     }
                 },
                 onLongClick = {
+                    HapticUtil.performToggle(context, view)
                     onLongClick()
                 },
             ),
@@ -281,7 +325,7 @@ private fun DownloadItemCardContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Reorder actions or Multi-select checkbox
@@ -329,10 +373,10 @@ private fun DownloadItemCardContent(
             // Thumbnail with 16:9 ratio + duration badge
             Box(
                 modifier = Modifier
-                    .width(108.dp)
+                    .width(96.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 PicassoImage(
                     url = item.thumb,
@@ -426,7 +470,7 @@ private fun DownloadItemCardContent(
                     val typeLabel = when (item.type) {
                         DownloadType.audio -> stringResource(R.string.audio)
                         DownloadType.video -> stringResource(R.string.video)
-                        DownloadType.command -> stringResource(R.string.command)
+                        DownloadType.command -> "CMD"
                         else -> stringResource(R.string.audio)
                     }
 
@@ -477,6 +521,225 @@ private fun DownloadItemCardContent(
             // Trailing action
             if (trailingAction != null) {
                 trailingAction()
+            }
+        }
+    }
+}
+
+/**
+ * 16:9 Full Card design for Queue, Scheduled, Cancelled, Errored, and Saved tabs.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DownloadItemBigCardContent(
+    item: DownloadItemSimple,
+    shape: Shape,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    isReorderMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onSelectToggle: () -> Unit,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
+    trailingAction: @Composable (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val interactionSource = remember { MutableInteractionSource() }
+    val displayTitle = item.title.ifEmpty { item.playlistTitle.ifEmpty { item.url } }
+    val borderStroke = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+
+    val typeLabel = when (item.type) {
+        DownloadType.audio -> stringResource(R.string.audio)
+        DownloadType.video -> stringResource(R.string.video)
+        DownloadType.command -> "CMD"
+        else -> stringResource(R.string.audio)
+    }
+    val sizeText = remember(item.format) {
+        FileUtil.convertFileSize(item.format.filesize).takeIf { it.isNotEmpty() && it != "?" }
+    }
+
+    Surface(
+        shape = shape,
+        border = borderStroke,
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .bouncyPressScale(interactionSource, reduceMotion = themeConfig.reduceMotion)
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    if (isSelectionMode) onSelectToggle() else onClick()
+                },
+                onLongClick = {
+                    HapticUtil.performToggle(context, view)
+                    onLongClick()
+                },
+            ),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            PicassoImage(
+                url = item.thumb,
+                contentDescription = displayTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                placeholderRes = R.drawable.ic_video,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.6f),
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Black.copy(alpha = 0.85f),
+                            )
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    if (isReorderMode) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) {
+                            if (onMoveUp != null) {
+                                IconButton(onClick = onMoveUp, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_up),
+                                        contentDescription = stringResource(R.string.lyrics_move_up),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (onMoveDown != null) {
+                                IconButton(onClick = onMoveDown, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_down),
+                                        contentDescription = stringResource(R.string.lyrics_move_down),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else if (isSelectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onSelectToggle() },
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            color = Color.White,
+                            style = TextStyle(
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                shadow = Shadow(Color.Black, Offset(2f, 2f), 3f),
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.author.isNotEmpty()) {
+                            Text(
+                                text = item.author,
+                                color = Color.White.copy(alpha = 0.9f),
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    shadow = Shadow(Color.Black, Offset(2f, 2f), 3f),
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+
+                    if (trailingAction != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        ) {
+                            trailingAction()
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                text = typeLabel,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (sizeText != null) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = sizeText,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (item.duration.isNotEmpty() && item.duration != "-1") {
+                        Text(
+                            text = item.duration,
+                            color = Color.White.copy(alpha = 0.95f),
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                shadow = Shadow(Color.Black, Offset(2f, 2f), 3f),
+                            ),
+                        )
+                    }
+                }
             }
         }
     }

@@ -63,8 +63,10 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.LogItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
-import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.HapticUtil
@@ -97,24 +99,23 @@ fun DownloadLogListScreen(
     val reduceMotion = config.reduceMotion
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val headerTop = rememberGradientHeaderTopPadding()
 
-    YtdlScaffold(
-        title = stringResource(R.string.logs),
-        onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = { LogListOverflow(onDeleteAll) },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(padding),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = headerTop + 4.dp,
+                bottom = 96.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
                 itemsIndexed(logs, key = { _, item -> item.id }) { index, item ->
                     val isFirst = index == 0
                     val isLast = index == logs.lastIndex
@@ -178,14 +179,30 @@ fun DownloadLogListScreen(
                 }
             }
 
-            if (logs.isEmpty()) {
-                EmptyState(
-                    title = stringResource(R.string.no_results),
-                    iconRes = R.drawable.ic_no_results,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
+        if (logs.isEmpty()) {
+            EmptyState(
+                title = stringResource(R.string.no_results),
+                iconRes = R.drawable.ic_no_results,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
+
+        SettingsStyleTopBar(
+            title = stringResource(R.string.logs),
+            onBack = onBack,
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                Spacer(Modifier.width(8.dp))
+                LogListOverflow(onDeleteAll)
+            },
+        )
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
     }
 }
 
@@ -195,15 +212,14 @@ private fun LogListOverflow(onDeleteAll: () -> Unit) {
     val view = LocalView.current
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = {
-            HapticUtil.performTabSelect(context, view)
-            expanded = true
-        }) {
-            Icon(
-                painter = painterResource(R.drawable.baseline_more_vert_24),
-                contentDescription = null,
-            )
-        }
+        GlassActionButton(
+            iconRes = R.drawable.baseline_more_vert_24,
+            contentDescription = stringResource(R.string.more),
+            onClick = {
+                HapticUtil.performTabSelect(context, view)
+                expanded = true
+            },
+        )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.remove_all)) },

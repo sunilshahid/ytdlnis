@@ -28,6 +28,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -40,7 +41,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +61,7 @@ import androidx.webkit.WebViewFeature
 import com.deniscerri.ytdl.MainActivity
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.viewmodel.LogViewModel
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.compose.host.ComposeFragment
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.WorkerEventBus
@@ -150,29 +151,14 @@ class DownloadLogFragment : ComposeFragment() {
             contentWindowInsets = WindowInsets(0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    windowInsets = WindowInsets(0),
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                    title = {
-                        Text(
-                            text = logTitle,
-                            modifier = Modifier.clickable {
-                                if (::webView.isInitialized) {
-                                    webView.evaluateJavascript("window.scrollTo(0, 0);", null)
-                                }
-                                scrollDownVisible = true
-                            },
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { mainActivity.onBackPressedDispatcher.onBackPressed() }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_back),
-                                contentDescription = stringResource(R.string.back),
-                            )
+                SettingsStyleTopBar(
+                    title = logTitle,
+                    onBack = { mainActivity.onBackPressedDispatcher.onBackPressed() },
+                    modifier = Modifier.clickable {
+                        if (::webView.isInitialized) {
+                            webView.evaluateJavascript("window.scrollTo(0, 0);", null)
                         }
+                        scrollDownVisible = true
                     },
                 )
             },
@@ -301,33 +287,36 @@ class DownloadLogFragment : ComposeFragment() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun FontSizeDialog(
         initial: Float,
         onPreview: (Float) -> Unit,
         onDismiss: () -> Unit,
     ) {
-        var zoom by remember { mutableFloatStateOf(initial) }
+        val sliderState = rememberSliderState(
+            value = initial,
+            trackRange = 0f..10f,
+        )
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.text_size)) },
             text = {
                 Slider(
-                    value = zoom,
-                    onValueChange = {
-                        zoom = it
-                        onPreview(it)
+                    state = sliderState,
+                    onValueChange = { newVal ->
+                        sliderState.value = newVal
+                        onPreview(newVal)
                     },
                     onValueChangeFinished = {
-                        sharedPreferences.edit().putFloat("log_zoom", zoom).apply()
+                        sharedPreferences.edit().putFloat("log_zoom", sliderState.value).apply()
                     },
-                    valueRange = 0f..10f,
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        sharedPreferences.edit().putFloat("log_zoom", zoom).apply()
+                        sharedPreferences.edit().putFloat("log_zoom", sliderState.value).apply()
                         onDismiss()
                     },
                 ) {

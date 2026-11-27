@@ -69,7 +69,7 @@ fun ActiveDownloadCard(
     onCancelClick: () -> Unit = {},
     onOutputClick: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(14.dp)
     val cardInteractionSource = remember { MutableInteractionSource() }
     val isPressed by cardInteractionSource.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
@@ -120,7 +120,7 @@ fun ActiveDownloadCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f)
+                .aspectRatio(16f / 9f)
         ) {
             // Background thumbnail with subtle darkening overlay
             PicassoImage(

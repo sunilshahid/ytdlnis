@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -60,6 +61,8 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.viewmodel.CommandTemplateViewModel
 import com.deniscerri.ytdl.database.viewmodel.TerminalViewModel
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.more.terminal.virtualkeys.VirtualKeysConstants
 import com.deniscerri.ytdl.ui.more.terminal.virtualkeys.VirtualKeysInfo
 import com.deniscerri.ytdl.ui.more.terminal.virtualkeys.VirtualKeysListener
@@ -96,6 +99,7 @@ fun TerminalScreen(
 
     var activeSessionId by remember(initialSessionId) { mutableStateOf(initialSessionId) }
     var activeSession by remember { mutableStateOf<TerminalSession?>(null) }
+    var hasCreatedSession by remember(initialSessionId, isNewSession) { mutableStateOf(false) }
     var termView by remember { mutableStateOf<TerminalView?>(null) }
     var vkView by remember { mutableStateOf<VirtualKeysView?>(null) }
 
@@ -172,7 +176,7 @@ fun TerminalScreen(
         val view = termView ?: return
         view.requestFocus()
         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+        imm?.showSoftInput(view, 0)
     }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
@@ -207,13 +211,15 @@ fun TerminalScreen(
             activeSessionId = initialSessionId
         }
 
-        val currentSession = sessionBinder.getSession(service.currentSession.value)
-        val s = if (isNewSession || currentSession == null) {
+        val existingId = activeSessionId ?: initialSessionId ?: service.currentSession.value
+        val currentSession = sessionBinder.getSession(existingId)
+        val s = if ((isNewSession && !hasCreatedSession) || currentSession == null) {
             val newId = KeyShortcutHandler.generateUniqueSessionId(activity)
             activeSessionId = newId
+            hasCreatedSession = true
             sessionBinder.createSession(newId, client)
         } else {
-            if (activeSessionId.isNullOrBlank()) activeSessionId = service.currentSession.value
+            if (activeSessionId.isNullOrBlank()) activeSessionId = currentSession.mHandle
             currentSession
         }
         activeSession = s
@@ -263,48 +269,35 @@ fun TerminalScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = activeSessionId ?: stringResource(R.string.terminal),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_back),
-                            contentDescription = stringResource(R.string.back)
-                        )
-                    }
-                },
+            SettingsStyleTopBar(
+                title = activeSessionId ?: stringResource(R.string.terminal),
+                onBack = onBack,
                 actions = {
-                    IconButton(onClick = { clearTerminal() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.baseline_delete_24),
-                            contentDescription = stringResource(R.string.clear)
-                        )
-                    }
-                    IconButton(onClick = { toggleKeyboard() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_textformat),
-                            contentDescription = stringResource(R.string.textformat)
-                        )
-                    }
-                    IconButton(onClick = { exitTerminal() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.baseline_exit_to_app_24),
-                            contentDescription = stringResource(R.string.exit)
-                        )
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.baseline_delete_24,
+                        contentDescription = stringResource(R.string.clear),
+                        onClick = { clearTerminal() },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.ic_textformat,
+                        contentDescription = stringResource(R.string.textformat),
+                        onClick = { toggleKeyboard() },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.baseline_exit_to_app_24,
+                        contentDescription = stringResource(R.string.exit),
+                        onClick = { exitTerminal() },
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.baseline_more_vert_24),
-                                contentDescription = stringResource(R.string.more)
-                            )
-                        }
+                        GlassActionButton(
+                            iconRes = R.drawable.baseline_more_vert_24,
+                            contentDescription = stringResource(R.string.more),
+                            onClick = { showMoreMenu = true },
+                        )
                         DropdownMenu(
                             expanded = showMoreMenu,
                             onDismissRequest = { showMoreMenu = false }
@@ -332,9 +325,6 @@ fun TerminalScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
             )
         },
         bottomBar = {
@@ -360,14 +350,18 @@ fun TerminalScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.width(8.dp))
-                            Slider(
+                            val sliderState = rememberSliderState(
                                 value = textSize,
+                                trackRange = 10f..37f,
+                            )
+                            Slider(
+                                state = sliderState,
                                 onValueChange = { newZoom ->
+                                    sliderState.value = newZoom
                                     textSize = newZoom
                                     termView?.setTextSize(newZoom.toInt())
                                     sharedPreferences.edit { putFloat("terminal_text_zoom", newZoom) }
                                 },
-                                valueRange = 10f..37f,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(8.dp))

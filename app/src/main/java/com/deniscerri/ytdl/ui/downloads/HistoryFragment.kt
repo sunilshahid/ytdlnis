@@ -106,6 +106,7 @@ class HistoryFragment : ComposeFragment() {
         val sortType by historyViewModel.sortType.collectAsStateWithLifecycle(HistorySortType.DATE)
         val statusFilter by historyViewModel.statusFilter.collectAsStateWithLifecycle(HistoryViewModel.HistoryStatus.ALL)
         val websiteFilter by historyViewModel.websiteFilter.collectAsStateWithLifecycle("")
+        val typeFilter by historyViewModel.typeFilter.collectAsStateWithLifecycle("")
         val filterBadgeCount by historyViewModel.filterCount.collectAsStateWithLifecycle(0)
         val websitesRaw by historyViewModel.websites.collectAsStateWithLifecycle(emptyList())
 
@@ -134,7 +135,7 @@ class HistoryFragment : ComposeFragment() {
             searchQuery = searchQuery,
             sortType = sortType,
             sortOrder = sortOrder,
-            typeFilter = "",
+            typeFilter = typeFilter,
             statusFilter = statusFilter,
             websiteFilter = websiteFilter,
             websiteList = websiteList,

@@ -4,14 +4,11 @@ package com.deniscerri.ytdl.ui.compose.downloads
 
 import android.text.format.DateFormat
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -45,12 +41,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -58,10 +54,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.util.HapticUtil
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,6 +80,7 @@ fun DismissibleHistoryCard(
     useDownloadCardDesign: Boolean,
     enableSwipe: Boolean,
     modifier: Modifier = Modifier,
+    segmentedShape: Shape = RoundedCornerShape(20.dp),
     onSwipeLeft: () -> Unit = {},
     onSwipeRight: () -> Unit = {},
     onClick: () -> Unit = {},
@@ -87,6 +88,8 @@ fun DismissibleHistoryCard(
     onSelectToggle: () -> Unit = {},
     onActionClick: () -> Unit = {},
 ) {
+    val activeShape = if (useDownloadCardDesign) segmentedShape else RoundedCornerShape(14.dp)
+
     if (enableSwipe) {
         val dismissState = rememberSwipeToDismissBoxState(
             confirmValueChange = { value ->
@@ -110,18 +113,21 @@ fun DismissibleHistoryCard(
             enableDismissFromEndToStart = true,
             modifier = modifier,
             backgroundContent = {
+                val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
                 val direction = dismissState.dismissDirection
                 val alignment = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
                     SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
                     else -> Alignment.Center
                 }
-                val color = when (direction) {
+                val color = if (!isSwiping) {
+                    Color.Transparent
+                } else when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
                     SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
                     else -> Color.Transparent
                 }
-                val icon = when (direction) {
+                val icon = if (!isSwiping) null else when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> R.drawable.ic_refresh
                     SwipeToDismissBoxValue.EndToStart -> R.drawable.baseline_delete_24
                     else -> null
@@ -135,7 +141,7 @@ fun DismissibleHistoryCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(activeShape)
                         .background(color)
                         .padding(horizontal = 24.dp),
                     contentAlignment = alignment,
@@ -156,6 +162,7 @@ fun DismissibleHistoryCard(
                         item = item,
                         isSelected = isSelected,
                         isSelectionMode = isSelectionMode,
+                        shape = activeShape,
                         onClick = onClick,
                         onLongClick = onLongClick,
                         onSelectToggle = onSelectToggle,
@@ -166,6 +173,7 @@ fun DismissibleHistoryCard(
                         item = item,
                         isSelected = isSelected,
                         isSelectionMode = isSelectionMode,
+                        shape = activeShape,
                         onClick = onClick,
                         onLongClick = onLongClick,
                         onSelectToggle = onSelectToggle,
@@ -180,6 +188,7 @@ fun DismissibleHistoryCard(
                 item = item,
                 isSelected = isSelected,
                 isSelectionMode = isSelectionMode,
+                shape = activeShape,
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onSelectToggle = onSelectToggle,
@@ -191,6 +200,7 @@ fun DismissibleHistoryCard(
                 item = item,
                 isSelected = isSelected,
                 isSelectionMode = isSelectionMode,
+                shape = activeShape,
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onSelectToggle = onSelectToggle,
@@ -202,7 +212,7 @@ fun DismissibleHistoryCard(
 }
 
 /**
- * Standard hero-backdrop history card.
+ * 16:9 Full Card history design preserving the previous hero overlay style.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -210,6 +220,7 @@ private fun HistoryStandardCardDesign(
     item: HistoryItem,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    shape: Shape,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSelectToggle: () -> Unit,
@@ -217,26 +228,14 @@ private fun HistoryStandardCardDesign(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
     val dateTimeFormat = remember(context) {
         val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "ddMMMyyyy - HHmm")
         SimpleDateFormat(pattern, Locale.getDefault())
     }
 
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isPressed by cardInteractionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-        label = "historyStandardScale",
-    )
-
-    val filePresent = remember(item.downloadPath) {
-        item.downloadPath.isNotEmpty() && item.downloadPath.any { path ->
-            path.isNotBlank() && File(path).exists()
-        }
-    }
-
-    val shape = RoundedCornerShape(20.dp)
     val borderStroke = if (isSelected) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else null
@@ -251,10 +250,16 @@ private fun HistoryStandardCardDesign(
     }
 
     val typeIcon = when (item.type) {
-        DownloadType.audio -> if (filePresent) R.drawable.ic_music_downloaded else R.drawable.ic_music
-        DownloadType.video -> if (filePresent) R.drawable.ic_video_downloaded else R.drawable.ic_video
-        DownloadType.command -> if (filePresent) R.drawable.ic_terminal else R.drawable.baseline_code_off_24
-        else -> if (filePresent) R.drawable.ic_video_downloaded else R.drawable.ic_video
+        DownloadType.audio -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_music_downloaded else R.drawable.ic_music
+        DownloadType.video -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_video_downloaded else R.drawable.ic_video
+        DownloadType.command -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_terminal else R.drawable.baseline_code_off_24
+        else -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_video_downloaded else R.drawable.ic_video
+    }
+
+    val filePresent = remember(item.downloadPath) {
+        item.downloadPath.isNotEmpty() && item.downloadPath.any { path ->
+            path.isNotBlank() && File(path).exists()
+        }
     }
 
     Surface(
@@ -262,18 +267,20 @@ private fun HistoryStandardCardDesign(
         border = borderStroke,
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(2.5f)
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
+            .aspectRatio(16f / 9f)
+            .bouncyPressScale(cardInteractionSource, reduceMotion = config.reduceMotion)
+            .clip(shape)
             .combinedClickable(
                 interactionSource = cardInteractionSource,
                 indication = null,
                 onClick = {
+                    HapticUtil.performTabSelect(context, view)
                     if (isSelectionMode) onSelectToggle() else onClick()
                 },
-                onLongClick = onLongClick,
+                onLongClick = {
+                    HapticUtil.performToggle(context, view)
+                    onLongClick()
+                },
             ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -436,7 +443,7 @@ private fun HistoryStandardCardDesign(
 }
 
 /**
- * Compact download-card history design.
+ * M3 Expressive Segmented Row (mini view) history card matching Settings & Logs.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -444,6 +451,7 @@ private fun HistoryDownloadCardDesign(
     item: HistoryItem,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    shape: Shape,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSelectToggle: () -> Unit,
@@ -451,18 +459,14 @@ private fun HistoryDownloadCardDesign(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
     val dateTimeFormat = remember(context) {
         val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "ddMMMyyyy - HHmm")
         SimpleDateFormat(pattern, Locale.getDefault())
     }
 
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isPressed by cardInteractionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-        label = "historyCompactScale",
-    )
 
     val filePresent = remember(item.downloadPath) {
         item.downloadPath.isNotEmpty() && item.downloadPath.any { path ->
@@ -470,20 +474,17 @@ private fun HistoryDownloadCardDesign(
         }
     }
 
-    val shape = RoundedCornerShape(16.dp)
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         } else {
-            MaterialTheme.colorScheme.surface
+            MaterialTheme.colorScheme.surfaceContainer
         },
         label = "historyCardColor",
     )
     val borderStroke = if (isSelected) {
-        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    }
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else null
 
     val displayTitle = item.title.ifEmpty { item.url }
     val dateFormatted = remember(item.time) { dateTimeFormat.format(Date(item.time * 1000L)) }
@@ -494,6 +495,12 @@ private fun HistoryDownloadCardDesign(
         DownloadType.command -> if (filePresent) R.drawable.ic_terminal else R.drawable.baseline_code_off_24
         else -> if (filePresent) R.drawable.ic_video_downloaded else R.drawable.ic_video
     }
+    val typeLabel = when (item.type) {
+        DownloadType.audio -> stringResource(R.string.audio)
+        DownloadType.video -> stringResource(R.string.video)
+        DownloadType.command -> "CMD"
+        else -> stringResource(R.string.video)
+    }
 
     Surface(
         shape = shape,
@@ -501,23 +508,25 @@ private fun HistoryDownloadCardDesign(
         border = borderStroke,
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
+            .bouncyPressScale(cardInteractionSource, reduceMotion = config.reduceMotion)
+            .clip(shape)
             .combinedClickable(
                 interactionSource = cardInteractionSource,
-                indication = null,
+                indication = androidx.compose.material3.ripple(bounded = true),
                 onClick = {
+                    HapticUtil.performTabSelect(context, view)
                     if (isSelectionMode) onSelectToggle() else onClick()
                 },
-                onLongClick = onLongClick,
+                onLongClick = {
+                    HapticUtil.performToggle(context, view)
+                    onLongClick()
+                },
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isSelectionMode) {
@@ -528,26 +537,28 @@ private fun HistoryDownloadCardDesign(
                 )
             }
 
-            // Thumbnail
+            // 16:9 thumbnail with rounded 12 dp corners
             Box(
                 modifier = Modifier
-                    .width(108.dp)
+                    .width(96.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 PicassoImage(
                     url = item.thumb,
                     contentDescription = displayTitle,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (filePresent) 1f else 0.6f },
                     placeholderRes = R.drawable.ic_video,
                 )
 
                 if (item.duration.isNotEmpty() && item.duration != "-1") {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(4.dp),
+                        color = Color.Black.copy(alpha = 0.74f),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(4.dp),
@@ -557,7 +568,7 @@ private fun HistoryDownloadCardDesign(
                             color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
                 }
@@ -568,11 +579,11 @@ private fun HistoryDownloadCardDesign(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 4.dp),
+                    .padding(end = 6.dp),
             ) {
                 Text(
                     text = displayTitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
@@ -590,20 +601,53 @@ private fun HistoryDownloadCardDesign(
                     )
                 }
 
-                Text(
-                    text = dateFormatted,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = typeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = dateFormatted,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
-            IconButton(onClick = onActionClick) {
-                Icon(
-                    painter = painterResource(typeIcon),
-                    contentDescription = stringResource(R.string.share),
-                    tint = if (filePresent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                )
+            Surface(
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onActionClick()
+                },
+                shape = CircleShape,
+                color = if (filePresent) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(typeIcon),
+                        contentDescription = stringResource(R.string.share),
+                        tint = if (filePresent) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

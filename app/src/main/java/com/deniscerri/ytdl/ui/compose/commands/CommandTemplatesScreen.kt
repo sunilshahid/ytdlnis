@@ -1,9 +1,10 @@
 package com.deniscerri.ytdl.ui.compose.commands
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,30 +17,28 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,25 +48,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.DBManager.SORTING
 import com.deniscerri.ytdl.database.models.CommandTemplate
 import com.deniscerri.ytdl.database.repository.CommandTemplateRepository.CommandTemplateSortType
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
-import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * Command templates (Phase 3). Replaces `fragment_command_templates.xml`,
@@ -98,114 +104,144 @@ fun CommandTemplatesScreen(
     onExportToClipboard: () -> Unit,
     onImportFromClipboard: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val config by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = config.reduceMotion
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showSortSheet by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val headerTop = rememberGradientHeaderTopPadding()
 
     fun closeSearch() {
         searchActive = false
         keyboard?.hide()
     }
 
-    YtdlScaffold(
-        title = stringResource(R.string.command_templates),
-        onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = {
-            IconButton(onClick = { searchActive = true }) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_search),
-                    contentDescription = stringResource(R.string.search),
-                )
-            }
-            TemplatesOverflowMenu(
-                onImport = onImportFromClipboard,
-                onExport = onExportToClipboard,
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding(),
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = headerTop + 4.dp,
+                bottom = 96.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (searchActive) {
-                SearchField(
-                    query = query,
-                    onQueryChange = {
-                        query = it
-                        onSearchQueryChanged(it)
-                    },
-                    onClose = {
-                        query = ""
-                        onSearchQueryChanged("")
-                        closeSearch()
-                    },
-                    onSearch = { closeSearch() },
+            item(key = "actions_strip") {
+                TemplatesActionStrip(
+                    sortType = sortType,
+                    sortOrder = sortOrder,
+                    onNewTemplate = onNewTemplate,
+                    onOpenShortcuts = onOpenShortcuts,
+                    onSortClick = { showSortSheet = true },
                 )
             }
 
-            TemplatesChipRow(
-                sortType = sortType,
-                sortOrder = sortOrder,
-                onNewTemplate = onNewTemplate,
-                onOpenShortcuts = onOpenShortcuts,
-                onSortClick = { showSortSheet = true },
-            )
+            itemsIndexed(templates, key = { _, item -> item.id }) { index, item ->
+                val isFirst = index == 0
+                val isLast = index == templates.lastIndex
+                val selected = selectedIds.contains(item.id)
+                val shape = RoundedCornerShape(
+                    topStart = if (selected) 18.dp else if (isFirst) 28.dp else 4.dp,
+                    topEnd = if (selected) 18.dp else if (isFirst) 28.dp else 4.dp,
+                    bottomStart = if (selected) 18.dp else if (isLast) 28.dp else 4.dp,
+                    bottomEnd = if (selected) 18.dp else if (isLast) 28.dp else 4.dp,
+                )
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 8.dp),
-                ) {
-                    items(templates, key = { it.id }) { item ->
-                        val card: @Composable () -> Unit = {
-                            CommandTemplateCard(
-                                item = item,
-                                selected = selectedIds.contains(item.id),
-                                onClick = {
-                                    if (selectedIds.isEmpty()) onOpenTemplate(item)
-                                    else onToggleSelection(item)
-                                },
-                                onLongClick = { onToggleSelection(item) },
-                            )
-                        }
-
-                        if (swipeGestures) {
-                            val dismissState = rememberSwipeToDismissBoxState(
-                                confirmValueChange = { value ->
-                                    // The old ItemTouchHelper restored the row and showed the
-                                    // confirmation dialog, so refuse the dismissal and ask instead.
-                                    if (value == SwipeToDismissBoxValue.EndToStart) {
-                                        onDeleteTemplate(item)
-                                    }
-                                    false
-                                },
-                            )
-                            SwipeToDismissBox(
-                                state = dismissState,
-                                enableDismissFromStartToEnd = false,
-                                backgroundContent = { SwipeDeleteBackground() },
-                            ) {
-                                card()
-                            }
-                        } else {
-                            card()
-                        }
-                    }
+                val card: @Composable () -> Unit = {
+                    CommandTemplateCard(
+                        item = item,
+                        selected = selected,
+                        shape = shape,
+                        reduceMotion = reduceMotion,
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            if (selectedIds.isEmpty()) onOpenTemplate(item)
+                            else onToggleSelection(item)
+                        },
+                        onLongClick = {
+                            HapticUtil.performToggle(context, view)
+                            onToggleSelection(item)
+                        },
+                    )
                 }
 
-                // `no_results` was only shown when the table had no rows at all, not per filter.
-                if (isTableEmpty) {
-                    EmptyState(
-                        title = stringResource(R.string.no_results),
-                        iconRes = R.drawable.ic_no_results,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                if (swipeGestures) {
+                    val dismissState = rememberSwipeToDismissBoxState()
+                    LaunchedEffect(dismissState.currentValue) {
+                        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+                            HapticUtil.performToggle(context, view)
+                            onDeleteTemplate(item)
+                            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                        }
+                    }
+                    val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        backgroundContent = { SwipeDeleteBackground(visible = isSwiping, shape = shape) },
+                    ) {
+                        card()
+                    }
+                } else {
+                    card()
                 }
             }
         }
+
+        // `no_results` is only shown when the table had no rows at all, not per filter.
+        if (isTableEmpty) {
+            EmptyState(
+                title = stringResource(R.string.no_results),
+                iconRes = R.drawable.ic_no_results,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        SettingsStyleTopBar(
+            title = "CMD templates",
+            onBack = onBack,
+            isSearchAllowed = true,
+            isSearchActive = searchActive,
+            searchQuery = query,
+            searchHint = stringResource(R.string.search_command_hint),
+            onSearchActiveChange = { active ->
+                if (!active) {
+                    query = ""
+                    onSearchQueryChanged("")
+                    closeSearch()
+                } else {
+                    searchActive = true
+                }
+            },
+            onSearchQueryChange = { newQuery ->
+                query = newQuery
+                onSearchQueryChanged(newQuery)
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                Spacer(Modifier.width(8.dp))
+                TemplatesOverflowMenu(
+                    onImport = onImportFromClipboard,
+                    onExport = onExportToClipboard,
+                )
+            },
+        )
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
     }
 
     if (showSortSheet) {
@@ -225,12 +261,11 @@ private fun TemplatesOverflowMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(
-                painter = painterResource(R.drawable.baseline_more_vert_24),
-                contentDescription = null,
-            )
-        }
+        GlassActionButton(
+            iconRes = R.drawable.baseline_more_vert_24,
+            contentDescription = stringResource(R.string.more),
+            onClick = { expanded = true },
+        )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.import_from_clipboard)) },
@@ -250,106 +285,83 @@ private fun TemplatesOverflowMenu(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClose: () -> Unit,
-    onSearch: () -> Unit,
-) {
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-
-    TextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, top = 4.dp)
-            .focusRequester(focusRequester),
-        placeholder = { Text(stringResource(R.string.search_command_hint)) },
-        leadingIcon = {
-            Icon(
-                painter = painterResource(R.drawable.ic_search),
-                contentDescription = null,
-            )
-        },
-        trailingIcon = {
-            IconButton(onClick = onClose) {
-                Icon(
-                    painter = painterResource(R.drawable.baseline_close_24),
-                    contentDescription = stringResource(R.string.cancel),
-                )
-            }
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-        colors = TextFieldDefaults.colors(
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-        ),
-    )
-}
-
-@Composable
-private fun TemplatesChipRow(
+private fun TemplatesActionStrip(
     sortType: CommandTemplateSortType,
     sortOrder: SORTING,
     onNewTemplate: () -> Unit,
     onOpenShortcuts: () -> Unit,
     onSortClick: () -> Unit,
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AssistChip(
+        FilledTonalButton(
             onClick = onNewTemplate,
-            label = { Text(stringResource(R.string.new_template)) },
-            leadingIcon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_plus),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-        )
-        AssistChip(
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_plus),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.new_template), maxLines = 1)
+        }
+        Surface(
             onClick = onOpenShortcuts,
-            label = { Text(stringResource(R.string.shortcuts)) },
-            leadingIcon = {
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_shortcut),
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
                 )
-            },
-        )
-
-        // `Divider.Vertical`: 1 dp light grey, 10 dp top/bottom margins.
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 5.dp)
-                .width(1.dp)
-                .height(12.dp)
-                .background(Color(0xFFA6A6A6)),
-        )
-
-        AssistChip(
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.shortcuts),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+            }
+        }
+        Surface(
             onClick = onSortClick,
-            label = { Text(sortTypeLabel(sortType)) },
-            leadingIcon = {
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     painter = painterResource(sortOrderIcon(sortOrder)),
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(16.dp),
                 )
-            },
-        )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = sortTypeLabel(sortType),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -374,31 +386,40 @@ private fun SortTemplatesSheet(
     onDismiss: () -> Unit,
 ) {
     YtdlBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
             Text(
                 text = stringResource(R.string.sort_by),
-                modifier = Modifier.padding(20.dp),
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 12.dp),
             )
-            SortRow(
-                text = stringResource(R.string.date_added),
-                selected = sortType == CommandTemplateSortType.DATE,
-                sortOrder = sortOrder,
-                onClick = { onSortTypeSelected(CommandTemplateSortType.DATE) },
+            val sortOptions = listOf(
+                CommandTemplateSortType.DATE to stringResource(R.string.date_added),
+                CommandTemplateSortType.TITLE to stringResource(R.string.title),
+                CommandTemplateSortType.LENGTH to stringResource(R.string.length),
             )
-            SortRow(
-                text = stringResource(R.string.title),
-                selected = sortType == CommandTemplateSortType.TITLE,
-                sortOrder = sortOrder,
-                onClick = { onSortTypeSelected(CommandTemplateSortType.TITLE) },
-            )
-            SortRow(
-                text = stringResource(R.string.length),
-                selected = sortType == CommandTemplateSortType.LENGTH,
-                sortOrder = sortOrder,
-                onClick = { onSortTypeSelected(CommandTemplateSortType.LENGTH) },
-            )
-            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                sortOptions.forEachIndexed { idx, (type, label) ->
+                    SortRow(
+                        text = label,
+                        selected = sortType == type,
+                        sortOrder = sortOrder,
+                        shape = segmentedItemShape(idx, sortOptions.size),
+                        onClick = { onSortTypeSelected(type) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -408,99 +429,130 @@ private fun SortRow(
     text: String,
     selected: Boolean,
     sortOrder: SORTING,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        if (selected) {
-            Icon(
-                painter = painterResource(sortOrderIcon(sortOrder)),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(30.dp))
+            if (selected) {
+                Icon(
+                    painter = painterResource(sortOrderIcon(sortOrder)),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
-        Text(text = text, fontSize = 15.sp)
     }
 }
 
 /**
- * 1:1 with `command_template_item.xml`: transparent 5 dp card, 15 dp content padding, 15 sp bold
- * title, 12 sp three-line command preview and a wrapping badge row.
+ * M3 Expressive segmented card matching Settings & Logs: opaque `surfaceContainer`,
+ * `28 dp` outer corners, `4 dp` inner seams, and bouncy press physics.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CommandTemplateCard(
     item: CommandTemplate,
     selected: Boolean,
+    shape: Shape,
+    reduceMotion: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    // Preserves the old `View.popup()` bind animation (0.75 → 1, 300 ms, ease-out quint).
     var appeared by remember(item.id) { mutableStateOf(false) }
     val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (appeared) 1f else 0.75f,
+        targetValue = if (appeared) 1f else 0.92f,
         animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = 300,
+            durationMillis = 260,
             easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
         ),
         label = "commandTemplatePop",
     )
     LaunchedEffect(item.id) { appeared = true }
+    val interactionSource = remember { MutableInteractionSource() }
 
-    val shape = RoundedCornerShape(5.dp)
-
-    Column(
+    Surface(
+        shape = shape,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        else MaterialTheme.colorScheme.surfaceContainer,
+        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .clip(shape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .then(
-                if (selected) {
-                    Modifier.border(5.dp, MaterialTheme.colorScheme.primary, shape)
-                } else {
-                    Modifier
-                }
-            )
-            .padding(15.dp),
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
-        Text(
-            text = item.title,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 10.dp),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-        )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = item.title,
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
 
-        Text(
-            text = item.content,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = 15.dp),
-            fontSize = 12.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+            Spacer(Modifier.height(4.dp))
 
-        TemplatesBadgeRow(item = item)
+            Text(
+                text = item.content,
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            TemplatesBadgeRow(item = item)
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplatesBadgeRow(item: CommandTemplate) {
+    val hasAny = item.preferredCommandTemplate ||
+        item.useAsExtraCommand ||
+        item.useAsExtraCommandDataFetching ||
+        item.urlRegex.isNotEmpty()
+    if (!hasAny) return
+
+    Spacer(Modifier.height(8.dp))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (item.preferredCommandTemplate) {
             TemplateBadge(
@@ -559,20 +611,26 @@ private fun TemplateBadge(text: String, container: Color, content: Color) {
     }
 }
 
-/** Red swipe background with the delete icon, matching the old `RecyclerViewSwipeDecorator`. */
+/** Tonal swipe-to-delete background shown ONLY while actively swiping. */
 @Composable
-private fun SwipeDeleteBackground() {
+private fun SwipeDeleteBackground(
+    visible: Boolean,
+    shape: Shape,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Red)
+            .clip(shape)
+            .background(if (visible) MaterialTheme.colorScheme.errorContainer else Color.Transparent)
             .padding(end = 24.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.baseline_delete_24),
-            contentDescription = stringResource(R.string.delete),
-            tint = Color.White,
-        )
+        if (visible) {
+            Icon(
+                painter = painterResource(R.drawable.baseline_delete_24),
+                contentDescription = stringResource(R.string.delete),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
     }
 }

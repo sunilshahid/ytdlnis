@@ -1,23 +1,28 @@
 package com.deniscerri.ytdl.ui.more.terminal
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.viewmodel.TerminalViewModel
-import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 
 sealed interface TerminalScreenState {
     data object SessionList : TerminalScreenState
@@ -77,27 +82,39 @@ fun TerminalActivityScreen(
             BackHandler {
                 onFinish()
             }
-            YtdlScaffold(
-                title = stringResource(R.string.terminal),
-                onBack = onFinish,
-                actions = {
-                    IconButton(onClick = {
-                        screenState = TerminalScreenState.Terminal(isNew = true)
-                    }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_plus),
-                            contentDescription = stringResource(R.string.add),
-                        )
-                    }
-                }
-            ) { padding ->
+            val headerTop = rememberGradientHeaderTopPadding()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surface),
+            ) {
                 TerminalSessionListContent(
                     terminalViewModel = terminalViewModel,
                     onOpen = { session ->
                         screenState = TerminalScreenState.Terminal(sessionId = session)
                     },
                     onBackPressed = onFinish,
-                    modifier = Modifier.padding(padding)
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = headerTop + 4.dp,
+                        bottom = 24.dp,
+                    ),
+                )
+                SettingsStyleTopBar(
+                    title = stringResource(R.string.terminal),
+                    onBack = onFinish,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    actions = {
+                        Spacer(Modifier.width(8.dp))
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_plus,
+                            contentDescription = stringResource(R.string.add),
+                            onClick = {
+                                screenState = TerminalScreenState.Terminal(isNew = true)
+                            },
+                        )
+                    },
                 )
             }
         }
