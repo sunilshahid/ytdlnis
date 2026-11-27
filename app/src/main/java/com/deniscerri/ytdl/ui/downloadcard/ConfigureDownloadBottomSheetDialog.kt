@@ -39,6 +39,8 @@ import com.deniscerri.ytdl.util.UiUtil
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * ConfigureDownloadBottomSheetDialog migrated to Jetpack Compose (eleXML §5 A2).
@@ -110,8 +112,7 @@ class ConfigureDownloadBottomSheetDialog(
                         else downloadViewModel.getFormat(currentDownloadItem.allFormats, DownloadType.audio, currentDownloadItem.url)
                     }
                     val defaultCmdFmt = remember(currentDownloadItem) {
-                        if (currentDownloadItem.type == DownloadType.command) currentDownloadItem.format
-                        else downloadViewModel.getFormat(currentDownloadItem.allFormats, DownloadType.command, currentDownloadItem.url)
+                        if (currentDownloadItem.type == DownloadType.command) currentDownloadItem.format else null
                     }
                     val prefVideoCont = remember {
                         sharedPreferences.getString("video_format", "mp4").orEmpty().lowercase()
@@ -132,6 +133,13 @@ class ConfigureDownloadBottomSheetDialog(
                                 defaultAudioContainer = prefAudioCont,
                             )
                         )
+                    }
+
+                    LaunchedEffect(currentDownloadItem.url) {
+                        val cmdFmt = withContext(Dispatchers.IO) {
+                            downloadViewModel.getFormat(currentDownloadItem.allFormats, DownloadType.command, currentDownloadItem.url)
+                        }
+                        state = state.reduce(DownloadConfigEvent.SetCommandFormat(cmdFmt))
                     }
                     var activeIncognito by remember { mutableStateOf(incognito) }
                     var activeVaultMode by remember { mutableStateOf(vaultMode) }

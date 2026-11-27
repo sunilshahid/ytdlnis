@@ -160,6 +160,10 @@ data class DownloadConfigState(
             commandFormat = if (downloadType == DownloadType.command) event.format else commandFormat,
         )
         is DownloadConfigEvent.SelectAudioFormat -> copy(selectedAudioFormat = event.format)
+        is DownloadConfigEvent.SetCommandFormat -> copy(
+            commandFormat = event.format,
+            selectedFormat = if (downloadType == DownloadType.command) event.format else selectedFormat,
+        )
         is DownloadConfigEvent.UpdateAvailableFormats -> {
             val audioList = event.formats.filter { it.isAudioOnlyFormat() }
             val nextVideo = event.preferredVideoFormat ?: videoFormat ?: selectedFormat
@@ -464,6 +468,7 @@ sealed interface DownloadConfigEvent {
     data class SelectDownloadType(val type: DownloadType) : DownloadConfigEvent
     data class SelectFormat(val format: Format) : DownloadConfigEvent
     data class SelectAudioFormat(val format: Format) : DownloadConfigEvent
+    data class SetCommandFormat(val format: Format) : DownloadConfigEvent
     data class UpdateAvailableFormats(
         val formats: List<Format>,
         val preferredVideoFormat: Format? = null,

@@ -129,10 +129,15 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        val initialGivenType = if (currentDownloadItem == null && downloadType == DownloadType.command) {
+            DownloadType.video
+        } else {
+            downloadType
+        }
         val baseItem = currentDownloadItem ?: downloadViewModel.createDownloadItemFromResult(
             result = resultItem,
             url = resultItem?.url ?: "",
-            givenType = downloadType
+            givenType = initialGivenType
         )
 
         return ComposeView(requireContext()).apply {
@@ -155,8 +160,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         else downloadViewModel.getFormat(baseItem.allFormats, DownloadType.audio, baseItem.url)
                     }
                     val defaultCmdFmt = remember(baseItem) {
-                        if (baseItem.type == DownloadType.command) baseItem.format
-                        else downloadViewModel.getFormat(baseItem.allFormats, DownloadType.command, baseItem.url)
+                        if (baseItem.type == DownloadType.command) baseItem.format else null
                     }
                     val prefVideoCont = remember {
                         sharedPreferences.getString("video_format", "mp4").orEmpty().lowercase()
@@ -177,6 +181,16 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                 defaultAudioContainer = prefAudioCont,
                             )
                         )
+                    }
+
+                    LaunchedEffect(baseItem.url) {
+                        val cmdFmt = withContext(Dispatchers.IO) {
+                            downloadViewModel.getFormat(baseItem.allFormats, DownloadType.command, baseItem.url)
+                        }
+                        state = state.reduce(DownloadConfigEvent.SetCommandFormat(cmdFmt))
+                        if (currentDownloadItem == null && downloadType == DownloadType.command) {
+                            state = state.reduce(DownloadConfigEvent.SelectDownloadType(DownloadType.command))
+                        }
                     }
                     var activeIncognito by remember { mutableStateOf(incognito) }
                     var activeVaultMode by remember { mutableStateOf(vaultMode) }
