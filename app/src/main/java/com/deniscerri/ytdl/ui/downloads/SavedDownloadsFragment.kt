@@ -105,12 +105,8 @@ class SavedDownloadsFragment : ComposeFragment() {
                     val itm = withContext(Dispatchers.IO) {
                         downloadViewModel.getItemByID(item.id)
                     }
-                    if (itm != null) {
-                        runBlocking {
-                            downloadViewModel.queueDownloads(listOf(itm))
-                        }
-                    } else {
-                        Toast.makeText(requireContext(), getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
+                    runBlocking {
+                        downloadViewModel.queueDownloads(listOf(itm))
                     }
                 }
             },
@@ -118,7 +114,7 @@ class SavedDownloadsFragment : ComposeFragment() {
                 coroutineScope.launch {
                     val itm = withContext(Dispatchers.IO) {
                         downloadViewModel.getItemByID(item.id)
-                    } ?: return@launch
+                    }
                     removeItem(itm, null)
                 }
             },
@@ -189,14 +185,12 @@ class SavedDownloadsFragment : ComposeFragment() {
                             val itm = withContext(Dispatchers.IO) {
                                 downloadViewModel.getItemByID(toDownload.first())
                             }
-                            itm?.let {
-                                downloadCardViewModel.setResultItem(downloadViewModel.createResultItemFromDownload(it))
-                                downloadCardViewModel.setDownloadItem(it)
-                                findNavController().navigate(
-                                    R.id.downloadBottomSheetDialog,
-                                    bundleOf(Pair("type", it.type))
-                                )
-                            }
+                            downloadCardViewModel.setResultItem(downloadViewModel.createResultItemFromDownload(itm))
+                            downloadCardViewModel.setDownloadItem(itm)
+                            findNavController().navigate(
+                                R.id.downloadBottomSheetDialog,
+                                bundleOf(Pair("type", itm.type))
+                            )
                         }
                     } else {
                         CoroutineScope(SupervisorJob()).launch(Dispatchers.IO) {
@@ -243,7 +237,7 @@ class SavedDownloadsFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(itemId)
-            } ?: return@launch
+            }
 
             UiUtil.showDownloadItemDetailsCard(
                 item,

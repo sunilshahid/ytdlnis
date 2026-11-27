@@ -110,12 +110,8 @@ class ErroredDownloadsFragment : ComposeFragment() {
                         val itm = withContext(Dispatchers.IO) {
                             downloadViewModel.getItemByID(item.id)
                         }
-                        if (itm != null) {
-                            runBlocking {
-                                downloadViewModel.queueDownloads(listOf(itm))
-                            }
-                        } else {
-                            Toast.makeText(requireContext(), getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
+                        runBlocking {
+                            downloadViewModel.queueDownloads(listOf(itm))
                         }
                     }
                 }
@@ -124,7 +120,7 @@ class ErroredDownloadsFragment : ComposeFragment() {
                 coroutineScope.launch {
                     val itm = withContext(Dispatchers.IO) {
                         downloadViewModel.getItemByID(item.id)
-                    } ?: return@launch
+                    }
                     removeItem(itm, null)
                 }
             },
@@ -222,7 +218,7 @@ class ErroredDownloadsFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(itemId)
-            } ?: return@launch
+            }
 
             UiUtil.showDownloadItemDetailsCard(
                 item,

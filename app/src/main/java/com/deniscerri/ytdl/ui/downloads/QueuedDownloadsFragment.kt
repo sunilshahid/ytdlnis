@@ -230,7 +230,7 @@ class QueuedDownloadsFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(itemId)
-            } ?: return@launch
+            }
 
             UiUtil.showDownloadItemDetailsCard(
                 item,
@@ -280,7 +280,7 @@ class QueuedDownloadsFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(id)
-            } ?: return@launch
+            }
 
             val deleteDialog = MaterialAlertDialogBuilder(requireContext())
             deleteDialog.setTitle(getString(R.string.you_are_going_to_delete) + " \"" + item.title.ifEmpty { item.url } + "\"!")

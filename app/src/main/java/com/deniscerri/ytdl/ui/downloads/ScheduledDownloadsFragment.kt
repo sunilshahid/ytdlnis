@@ -113,7 +113,7 @@ class ScheduledDownloadsFragment : ComposeFragment() {
                 coroutineScope.launch {
                     val deletedItem = withContext(Dispatchers.IO) {
                         downloadViewModel.getItemByID(item.id)
-                    } ?: return@launch
+                    }
 
                     downloadViewModel.deleteDownload(deletedItem.id)
                     view?.let { v ->
@@ -219,7 +219,7 @@ class ScheduledDownloadsFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(itemId)
-            } ?: return@launch
+            }
 
             UiUtil.showDownloadItemDetailsCard(
                 item,
