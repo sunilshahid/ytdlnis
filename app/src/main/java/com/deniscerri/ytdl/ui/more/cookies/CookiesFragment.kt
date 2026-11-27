@@ -57,7 +57,6 @@ class CookiesFragment : ComposeFragment() {
     private var checkYoutubeCookies by mutableStateOf(true)
     private var youtubeAccountSummary by mutableStateOf("")
     private var youtubeCookieStatusText by mutableStateOf<String?>(null)
-    private var youtubeCookieHealthy by mutableStateOf<Boolean?>(null)
     private var swipeGestures by mutableStateOf(false)
 
     private var activeSheetItem by mutableStateOf<CookieItem?>(null)
@@ -116,13 +115,6 @@ class CookiesFragment : ComposeFragment() {
 
         if (ytAccountEnabled) {
             val status = preferences.getString(YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_STATUS, null)
-            youtubeCookieHealthy = when (status) {
-                YouTubeSessionEngine.COOKIE_STATUS_HEALTHY -> true
-                YouTubeSessionEngine.COOKIE_STATUS_EXPIRED,
-                YouTubeSessionEngine.COOKIE_STATUS_SIGNED_OUT,
-                YouTubeSessionEngine.COOKIE_STATUS_ERROR -> false
-                else -> null
-            }
             val lastCheckTime = preferences.getLong(YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_TIMESTAMP, 0L)
             if (status != null && lastCheckTime > 0) {
                 val statusString = when (status) {
@@ -143,7 +135,6 @@ class CookiesFragment : ComposeFragment() {
             }
         } else {
             youtubeCookieStatusText = null
-            youtubeCookieHealthy = null
         }
 
         val sessionActive = YouTubeSessionEngine.hasValidSession()
@@ -191,7 +182,6 @@ class CookiesFragment : ComposeFragment() {
             },
             youtubeAccountSummary = youtubeAccountSummary,
             youtubeCookieStatusText = youtubeCookieStatusText,
-            youtubeCookieHealthy = youtubeCookieHealthy,
             onCheckSessionNow = { checkYoutubeSessionNow() },
             onManageYoutubeAccount = { showYoutubeAccountDialog() },
             swipeGestures = swipeGestures,

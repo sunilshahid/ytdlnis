@@ -9,11 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -68,7 +69,8 @@ fun SponsorBlockCategoriesDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -96,16 +98,14 @@ fun SponsorBlockCategoriesDialog(
 
             Spacer(Modifier.height(10.dp))
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .verticalScroll(rememberScrollState()),
+                    .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                entries.forEachIndexed { idx, label ->
-                    val filterValue = values.getOrNull(idx) ?: return@forEachIndexed
+                itemsIndexed(entries) { idx, label ->
+                    val filterValue = values.getOrNull(idx) ?: return@itemsIndexed
                     val checked = activeFilters.contains(filterValue)
                     val isFirst = idx == 0
                     val isLast = idx == entries.lastIndex

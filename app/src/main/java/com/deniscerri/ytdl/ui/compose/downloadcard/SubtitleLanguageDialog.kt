@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -59,11 +60,23 @@ fun SubtitleLanguageDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     useModalSheet: Boolean = true,
+    isUnfetched: Boolean = availableSubtitles.isEmpty(),
+    onAutoSubtitleSelected: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     var languages by remember(currentValue) { mutableStateOf(currentValue) }
+    var pickedAutoSub by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
+
+    val manualSubtitles = remember(availableSubtitles) {
+        availableSubtitles.filter { !it.startsWith("auto:") }
+    }
+    val autoSubtitles = remember(availableSubtitles) {
+        availableSubtitles
+            .filter { it.startsWith("auto:") }
+            .map { it.removePrefix("auto:") }
+    }
 
     val commonPresets = remember {
         listOf(".*-orig", "en", "es", "fr", "de", "it", "pt", "ru", "ja", "ko", "zh", "all")
@@ -73,8 +86,14 @@ fun SubtitleLanguageDialog(
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .then(if (useModalSheet) Modifier else Modifier.background(MaterialTheme.colorScheme.surface))
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = if (useModalSheet) 2.dp else 12.dp,
+                    bottom = 12.dp,
+                )
+                .then(if (useModalSheet) Modifier.navigationBarsPadding() else Modifier)
                 .verticalScroll(scrollState)
         ) {
             if (!useModalSheet) {
@@ -125,9 +144,93 @@ fun SubtitleLanguageDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (availableSubtitles.isNotEmpty()) {
+            if (manualSubtitles.isNotEmpty() || autoSubtitles.isNotEmpty()) {
+                val selectedTokens = languages
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+
+                fun toggleLangChip(code: String, isAuto: Boolean) {
+                    HapticUtil.performTabSelect(context, view)
+                    val isSelected = selectedTokens.contains(code)
+                    val current = languages
+                        .split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it != ".*-orig" && it != "all" }
+                        .toMutableList()
+                    if (isSelected) {
+                        current.remove(code)
+                        languages = if (current.isEmpty()) ".*-orig" else current.joinToString(",")
+                    } else {
+                        current.add(code)
+                        languages = current.joinToString(",")
+                        if (isAuto) pickedAutoSub = true
+                    }
+                }
+
+                if (manualSubtitles.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Available Subtitles",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        TextButton(
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                languages = if (languages.trim() == "all") ".*-orig" else "all"
+                            }
+                        ) {
+                            Text(if (languages.trim() == "all") "Reset" else "All")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        manualSubtitles.forEach { sub ->
+                            FilterChip(
+                                selected = selectedTokens.contains(sub),
+                                onClick = { toggleLangChip(sub, isAuto = false) },
+                                label = { Text(sub) }
+                            )
+                        }
+                    }
+                }
+
+                if (autoSubtitles.isNotEmpty()) {
+                    if (manualSubtitles.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    Text(
+                        text = "Auto-generated",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        autoSubtitles.forEach { sub ->
+                            FilterChip(
+                                selected = selectedTokens.contains(sub),
+                                onClick = { toggleLangChip(sub, isAuto = true) },
+                                label = { Text(sub) }
+                            )
+                        }
+                    }
+                }
+            } else if (isUnfetched) {
                 Text(
-                    text = "Available Subtitles",
+                    text = "Presets",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
@@ -137,47 +240,23 @@ fun SubtitleLanguageDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    availableSubtitles.forEach { sub ->
+                    commonPresets.forEach { preset ->
                         FilterChip(
-                            selected = languages.contains(sub),
+                            selected = languages == preset,
                             onClick = {
                                 HapticUtil.performTabSelect(context, view)
-                                languages = if (languages.isBlank() || languages == ".*-orig") {
-                                    sub
-                                } else if (!languages.contains(sub)) {
-                                    "$languages,$sub"
-                                } else {
-                                    languages
-                                }
+                                languages = if (preset == "all") "all" else preset
                             },
-                            label = { Text(sub) }
+                            label = { Text(preset) }
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            Text(
-                text = "Presets",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                commonPresets.forEach { preset ->
-                    FilterChip(
-                        selected = languages == preset,
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            languages = if (preset == "all") "all" else preset
-                        },
-                        label = { Text(preset) }
-                    )
-                }
+            } else {
+                Text(
+                    text = "No subtitles available for this video",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -199,6 +278,9 @@ fun SubtitleLanguageDialog(
                 Button(
                     onClick = {
                         HapticUtil.performTabSelect(context, view)
+                        if (pickedAutoSub) {
+                            onAutoSubtitleSelected()
+                        }
                         onConfirm(languages.trim())
                     },
                     shape = CircleShape,

@@ -77,6 +77,7 @@ class CropVideoBottomSheetDialog(
 
                     CropVideoSheet(
                         videoUrl = streamUrls.firstOrNull().orEmpty(),
+                        thumbUrl = currentItem.thumb,
                         streamUrls = streamUrls,
                         isStreamLoading = isStreamLoading,
                         initialCropValues = currentItem.videoPreferences.cropValues,

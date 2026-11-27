@@ -95,6 +95,7 @@ fun DownloadConfigSheet(
     onToggleIncognito: () -> Unit,
     onToggleVault: () -> Unit,
     onPickFormat: () -> Unit = {},
+    onPickAudioFormat: () -> Unit = {},
     onPickCut: () -> Unit = {},
     onPickCrop: () -> Unit = {},
     onPickExtraCommands: () -> Unit = {},
@@ -110,6 +111,7 @@ fun DownloadConfigSheet(
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
     onFormatPillBoundsChanged: (Rect) -> Unit = {},
+    onAudioPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -192,7 +194,7 @@ fun DownloadConfigSheet(
                         val label = when (type) {
                             DownloadType.audio -> stringResource(R.string.audio)
                             DownloadType.video -> stringResource(R.string.video)
-                            DownloadType.command -> stringResource(R.string.command)
+                            DownloadType.command -> "CMD"
                             else -> type.name
                         }
                         val iconRes = when (type) {
@@ -229,6 +231,7 @@ fun DownloadConfigSheet(
                             Text(
                                 text = label,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -303,6 +306,7 @@ fun DownloadConfigSheet(
                             reduceMotion = reduceMotion,
                             onEvent = onEvent,
                             onPickFormat = onPickFormat,
+                            onPickAudioFormat = onPickAudioFormat,
                             onPickSubtitles = onPickSubtitles,
                             onPickSponsorBlock = onPickSponsorBlock,
                             onPickCut = onPickCut,
@@ -310,6 +314,7 @@ fun DownloadConfigSheet(
                             onPickExtraCommands = onPickExtraCommands,
                             onPickFilenameTemplate = onPickFilenameTemplate,
                             onFormatPillBoundsChanged = onFormatPillBoundsChanged,
+                            onAudioPillBoundsChanged = onAudioPillBoundsChanged,
                         )
                     }
                     DownloadType.command -> {
@@ -603,14 +608,21 @@ private fun SponsorBlockRow(
 private fun CutActionRow(
     cutStart: String,
     cutEnd: String,
+    cutSections: String = "",
     reduceMotion: Boolean,
     onPickCut: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val summary = if (cutStart.isNotBlank() || cutEnd.isNotBlank()) {
-        "${cutStart.ifBlank { "00:00" }} → ${cutEnd.ifBlank { "End" }}"
-    } else null
+    val summary = when {
+        cutSections.isNotBlank() -> {
+            val sections = cutSections.split(";").filter { it.isNotBlank() }
+            if (sections.size > 1) "${sections.size} cuts · ${sections.first()}"
+            else sections.firstOrNull()?.replace("-", " → ")
+        }
+        cutStart.isNotBlank() || cutEnd.isNotBlank() -> "${cutStart.ifBlank { "00:00" }} → ${cutEnd.ifBlank { "End" }}"
+        else -> null
+    }
 
     ConfigActionRow(
         title = stringResource(R.string.cut),
@@ -811,6 +823,7 @@ private fun AudioOptionsSection(
             CutActionRow(
                 cutStart = state.cutStart,
                 cutEnd = state.cutEnd,
+                cutSections = state.cutSections,
                 reduceMotion = reduceMotion,
                 onPickCut = onPickCut,
             )
@@ -840,6 +853,7 @@ private fun VideoOptionsSection(
     reduceMotion: Boolean,
     onEvent: (DownloadConfigEvent) -> Unit,
     onPickFormat: () -> Unit,
+    onPickAudioFormat: () -> Unit = {},
     onPickSubtitles: () -> Unit,
     onPickSponsorBlock: () -> Unit,
     onPickCut: () -> Unit,
@@ -847,6 +861,7 @@ private fun VideoOptionsSection(
     onPickExtraCommands: () -> Unit,
     onPickFilenameTemplate: () -> Unit,
     onFormatPillBoundsChanged: (Rect) -> Unit = {},
+    onAudioPillBoundsChanged: (Rect) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -864,6 +879,23 @@ private fun VideoOptionsSection(
                 onPickFormat()
             },
         )
+        AnimatedVisibility(visible = !state.removeAudio) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                FormatSelectorPill(
+                    selectedFormat = state.selectedAudioFormat,
+                    isAudio = true,
+                    reduceMotion = reduceMotion,
+                    fallbackTitle = stringResource(R.string.best_quality),
+                    fallbackSubtitle = "Best audio · Tap to choose track",
+                    onBoundsChanged = onAudioPillBoundsChanged,
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onPickAudioFormat()
+                    },
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
 
         // Container Group
@@ -1113,6 +1145,7 @@ private fun VideoOptionsSection(
             CutActionRow(
                 cutStart = state.cutStart,
                 cutEnd = state.cutEnd,
+                cutSections = state.cutSections,
                 reduceMotion = reduceMotion,
                 onPickCut = onPickCut,
             )
@@ -1197,6 +1230,8 @@ private fun FormatSelectorPill(
     selectedFormat: Format?,
     isAudio: Boolean,
     reduceMotion: Boolean,
+    fallbackTitle: String = "Best / Default Format",
+    fallbackSubtitle: String = "Tap to choose resolution & quality",
     onBoundsChanged: (Rect) -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -1204,17 +1239,8 @@ private fun FormatSelectorPill(
     val rootLocation = remember { IntArray(2) }
     val interactionSource = remember { MutableInteractionSource() }
 
-    val titleText = selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: "Best / Default Format"
-    val subtitleText = selectedFormat?.let { f ->
-        buildList {
-            if (f.container.isNotBlank()) add(f.container.uppercase())
-            val codec = if (isAudio) f.acodec else f.vcodec.takeIf { it != "none" && it.isNotBlank() } ?: f.acodec
-            if (codec.isNotBlank() && codec != "none") add(codec)
-            val fps = f.fps.orEmpty()
-            if (!isAudio && fps.isNotBlank() && fps != "0") add("${fps}fps")
-            if (f.filesize > 0L) add(FileUtil.convertFileSize(f.filesize))
-        }.joinToString(" · ")
-    }?.takeIf { it.isNotBlank() } ?: "Tap to choose resolution & quality"
+    val titleText = selectedFormat?.let { f -> f.format_note.ifBlank { f.format_id } } ?: fallbackTitle
+    val subtitleText = selectedFormat?.toFormatSubtitle(isAudio)?.takeIf { it.isNotBlank() } ?: fallbackSubtitle
 
     Surface(
         onClick = onClick,

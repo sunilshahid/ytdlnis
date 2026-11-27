@@ -62,7 +62,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.CookieItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
-import com.deniscerri.ytdl.ui.compose.components.PulsingStatusDot
 import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
@@ -85,7 +84,6 @@ fun CookiesScreen(
     onCheckYoutubeCookiesChanged: (Boolean) -> Unit,
     youtubeAccountSummary: String,
     youtubeCookieStatusText: String?,
-    youtubeCookieHealthy: Boolean? = null,
     onCheckSessionNow: () -> Unit,
     onManageYoutubeAccount: () -> Unit,
     swipeGestures: Boolean,
@@ -242,48 +240,36 @@ fun CookiesScreen(
                             } else Modifier
                         ),
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .weight(1f)
+                                .padding(end = 16.dp),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 16.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.youtube_account_cookies),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = youtubeAccountSummary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            YtdlSwitch(
-                                checked = youtubeAccountCookies,
-                                onCheckedChange = onYoutubeAccountCookiesChanged,
-                                enabled = useCookies,
+                            Text(
+                                text = stringResource(R.string.youtube_account_cookies),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = youtubeAccountSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-
-                        if (useCookies && youtubeAccountCookies && youtubeCookieHealthy != null) {
-                            PulsingStatusDot(
-                                healthy = youtubeCookieHealthy,
-                                reduceMotion = reduceMotion,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 10.dp, bottom = 6.dp),
-                            )
-                        }
+                        YtdlSwitch(
+                            checked = youtubeAccountCookies,
+                            onCheckedChange = onYoutubeAccountCookiesChanged,
+                            enabled = useCookies,
+                        )
                     }
                 }
 

@@ -86,6 +86,7 @@ import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.FormatUtil
 import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -111,6 +112,7 @@ fun FormatSelectionSheet(
     modifier: Modifier = Modifier,
     initialCategory: String = "ALL",
     isLoading: Boolean = false,
+    onFetchFormats: (() -> Unit)? = null,
     canMultiSelectAudio: Boolean = false,
     selectedAudioFormats: List<Format> = emptyList(),
     onAudioFormatsSelected: ((List<Format>) -> Unit)? = null
@@ -127,15 +129,22 @@ fun FormatSelectionSheet(
 
     BackHandler(onBack = onDismiss)
 
-    val filteredFormats = remember(formats, categoryFilter, sortOrder) {
+    val usingGenericPresets = formats.isEmpty()
+    val effectiveFormats = remember(formats, context) {
+        if (formats.isNotEmpty()) {
+            formats
+        } else {
+            val formatUtil = FormatUtil(context)
+            formatUtil.getGenericVideoFormats(context.resources) +
+                formatUtil.getGenericAudioFormats(context.resources)
+        }
+    }
+
+    val filteredFormats = remember(effectiveFormats, categoryFilter, sortOrder) {
         val list = when (categoryFilter) {
-            "VIDEO" -> formats.filter {
-                !it.format_note.contains("audio", ignoreCase = true) && it.vcodec != "none"
-            }
-            "AUDIO" -> formats.filter {
-                it.format_note.contains("audio", ignoreCase = true) || it.vcodec == "none"
-            }
-            else -> formats
+            "VIDEO" -> effectiveFormats.filter { !it.isAudioOnlyFormat() }
+            "AUDIO" -> effectiveFormats.filter { it.isAudioOnlyFormat() }
+            else -> effectiveFormats
         }
         when (sortOrder) {
             "filesize" -> list.sortedByDescending { it.filesize }
@@ -201,9 +210,76 @@ fun FormatSelectionSheet(
                     ),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (usingGenericPresets && onFetchFormats != null) {
+                        item(key = "generic_presets_fetch_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = cs.secondaryContainer,
+                                contentColor = cs.onSecondaryContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Generic quality presets",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Fetch live streams if you want exact tracks",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSecondaryContainer.copy(alpha = 0.8f),
+                                        )
+                                    }
+                                    val fetchInteraction = remember { MutableInteractionSource() }
+                                    Surface(
+                                        onClick = {
+                                            HapticUtil.performTabSelect(context, view)
+                                            onFetchFormats()
+                                        },
+                                        shape = CircleShape,
+                                        color = cs.primary,
+                                        contentColor = cs.onPrimary,
+                                        interactionSource = fetchInteraction,
+                                        modifier = Modifier.bouncyPressScale(fetchInteraction, reduceMotion = reduceMotion),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_refresh_rounded),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "Fetch",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     itemsIndexed(
                         items = filteredFormats,
-                        key = { _, it -> it.format_id },
+                        key = { index, it -> "${it.format_id}_$index" },
                     ) { index, format ->
                         val isSelected = selectedFormat?.format_id == format.format_id
                         FormatRow(
@@ -279,11 +355,33 @@ fun FormatSelectionSheet(
                         contentColor = cs.onSurfaceVariant,
                     ) {
                         Text(
-                            text = "${filteredFormats.size} formats",
+                            text = when {
+                                isLoading -> "Fetching..."
+                                usingGenericPresets -> "${filteredFormats.size} presets"
+                                else -> "${filteredFormats.size} formats"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
+                    }
+
+                    if (onFetchFormats != null && !isLoading) {
+                        Spacer(Modifier.width(6.dp))
+                        GlassIconButton(
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onFetchFormats()
+                            },
+                            glowColor = cs.primary,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_refresh_rounded),
+                                contentDescription = stringResource(R.string.update_formats),
+                                modifier = Modifier.size(18.dp),
+                                tint = cs.primary,
+                            )
+                        }
                     }
                 }
 
@@ -369,6 +467,7 @@ fun FormatSelectionDialogOverlay(
     selectedFormat: Format?,
     initialCategory: String = "ALL",
     isLoading: Boolean = false,
+    onFetchFormats: (() -> Unit)? = null,
     sourceBoundsInScreen: Rect?,
     onFormatSelected: (Format) -> Unit,
     onDismissFinished: () -> Unit,
@@ -489,6 +588,7 @@ fun FormatSelectionDialogOverlay(
                         selectedFormat = selectedFormat,
                         initialCategory = initialCategory,
                         isLoading = isLoading,
+                        onFetchFormats = onFetchFormats,
                         onFormatSelected = { format ->
                             if (!isClosing) {
                                 onFormatSelected(format)
@@ -674,7 +774,12 @@ fun FormatRow(
                         }
                     }
 
-                    val codec = format.vcodec.takeIf { it != "none" && it.isNotBlank() } ?: format.acodec
+                    val isAudioRow = format.isAudioOnlyFormat()
+                    val codec = if (isAudioRow) {
+                        format.acodec
+                    } else {
+                        format.vcodec.takeIf { it != "none" && it.isNotBlank() } ?: format.acodec
+                    }
                     if (codec.isNotBlank() && codec != "none") {
                         Text(
                             text = codec,
@@ -690,19 +795,50 @@ fun FormatRow(
                         )
                     }
 
-                    val fps = format.fps.orEmpty()
-                    if (fps.isNotBlank() && fps != "0") {
-                        Text(
-                            text = "${fps}fps",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isSelected) {
-                                contentColor.copy(alpha = 0.85f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    if (isAudioRow) {
+                        val bitrateLabel = format.formattedAudioBitrate()
+                        if (bitrateLabel != null && !format.format_note.contains("kbps", ignoreCase = true)) {
+                            Text(
+                                text = bitrateLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSelected) {
+                                    contentColor.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        val langCode = format.lang.orEmpty()
+                        if (langCode.isNotBlank() && !langCode.equals("None", ignoreCase = true)) {
+                            Text(
+                                text = langCode,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSelected) {
+                                    contentColor.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        val fps = format.fps.orEmpty()
+                        if (fps.isNotBlank() && fps != "0") {
+                            Text(
+                                text = "${fps}fps",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSelected) {
+                                    contentColor.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
 
                     if (format.filesize > 0L) {

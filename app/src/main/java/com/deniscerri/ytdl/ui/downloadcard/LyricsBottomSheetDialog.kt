@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -120,13 +121,8 @@ fun LyricsConfigSheet(
     var offset by remember { mutableLongStateOf(prefs.lyricsOffset) }
     var customLyricsFile by remember { mutableStateOf(prefs.customLyricsFile) }
 
-    var searchQuery by remember(item.title, item.author) {
-        mutableStateOf(
-            listOf(item.author, item.title)
-                .filter { it.isNotBlank() }
-                .joinToString(" - ")
-        )
-    }
+    var trackQuery by remember(item.title) { mutableStateOf(item.title) }
+    var artistQuery by remember(item.author) { mutableStateOf(item.author) }
     var candidates by remember { mutableStateOf<List<LyricsCandidate>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var selectedCandidate by remember { mutableStateOf<LyricsCandidate?>(null) }
@@ -153,16 +149,15 @@ fun LyricsConfigSheet(
     }
 
     fun runSearch() {
-        if (searchQuery.isBlank() || isSearching) return
+        val parsedTrack = trackQuery.trim()
+        val parsedArtist = artistQuery.trim()
+        if ((parsedTrack.isBlank() && parsedArtist.isBlank()) || isSearching) return
         HapticUtil.performTabSelect(context, view)
         isSearching = true
         scope.launch {
-            val parts = searchQuery.split(" - ", limit = 2)
-            val parsedArtist = if (parts.size == 2) parts[0].trim() else item.author
-            val parsedTrack = if (parts.size == 2) parts[1].trim() else searchQuery.trim()
             val query = LyricsQuery(
                 mediaId = item.url.ifBlank { parsedTrack },
-                title = parsedTrack,
+                title = parsedTrack.ifBlank { parsedArtist },
                 artist = parsedArtist.ifBlank { null },
                 durationMs = item.duration.convertToTimestamp(),
             )
@@ -176,8 +171,9 @@ fun LyricsConfigSheet(
         Column(
             modifier = modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 14.dp)
         ) {
             // Header
             Row(
@@ -284,9 +280,15 @@ fun LyricsConfigSheet(
                             onChanged()
                         },
                         shape = CircleShape,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("${label}ms", maxLines = 1)
+                        Text(
+                            text = "${label}ms",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -299,23 +301,32 @@ fun LyricsConfigSheet(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = trackQuery,
+                onValueChange = { trackQuery = it },
+                label = { Text("Track title") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Artist - Track") },
+                    value = artistQuery,
+                    onValueChange = { artistQuery = it },
+                    label = { Text("Artist (optional)") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
                 )
                 FilledTonalButton(
                     onClick = { runSearch() },
-                    enabled = !isSearching && searchQuery.isNotBlank(),
+                    enabled = !isSearching && (trackQuery.isNotBlank() || artistQuery.isNotBlank()),
                     shape = CircleShape,
                 ) {
                     if (isSearching) {

@@ -42,10 +42,12 @@ import com.deniscerri.ytdl.ui.compose.dialogs.FilenameTemplateDialog
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigEvent
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigSheet
 import com.deniscerri.ytdl.ui.compose.downloadcard.DownloadConfigState
+import com.deniscerri.ytdl.ui.compose.downloadcard.FormatPickerTarget
 import com.deniscerri.ytdl.ui.compose.downloadcard.FormatSelectionDialogOverlay
 import com.deniscerri.ytdl.ui.compose.downloadcard.SponsorBlockCategoriesDialog
 import com.deniscerri.ytdl.ui.compose.downloadcard.SubtitleLanguageDialog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
+import com.deniscerri.ytdl.util.FormatUtil
 import com.deniscerri.ytdl.util.UiUtil
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -137,13 +139,51 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
+                    val formatUtil = remember { FormatUtil(requireContext()) }
+                    val genericAudioFormats = remember { formatUtil.getGenericAudioFormats(resources) }
+                    val initialBestAudio = remember(baseItem) {
+                        if (baseItem.allFormats.isNotEmpty()) {
+                            downloadViewModel.getFormat(baseItem.allFormats, DownloadType.audio, forVideoDownload = true)
+                        } else null
+                    }
+                    val defaultVideoFmt = remember(baseItem) {
+                        if (baseItem.type == DownloadType.video) baseItem.format
+                        else downloadViewModel.getFormat(baseItem.allFormats, DownloadType.video, baseItem.url)
+                    }
+                    val defaultAudioFmt = remember(baseItem) {
+                        if (baseItem.type == DownloadType.audio) baseItem.format
+                        else downloadViewModel.getFormat(baseItem.allFormats, DownloadType.audio, baseItem.url)
+                    }
+                    val defaultCmdFmt = remember(baseItem) {
+                        if (baseItem.type == DownloadType.command) baseItem.format
+                        else downloadViewModel.getFormat(baseItem.allFormats, DownloadType.command, baseItem.url)
+                    }
+                    val prefVideoCont = remember {
+                        sharedPreferences.getString("video_format", "mp4").orEmpty().lowercase()
+                    }
+                    val prefAudioCont = remember {
+                        sharedPreferences.getString("audio_format", "mp3").orEmpty().lowercase()
+                    }
                     var state by remember {
-                        mutableStateOf(DownloadConfigState.fromDownloadItem(baseItem))
+                        mutableStateOf(
+                            DownloadConfigState.fromDownloadItem(
+                                item = baseItem,
+                                genericAudioFormats = genericAudioFormats,
+                                bestFetchedAudio = initialBestAudio,
+                                defaultVideoFormat = defaultVideoFmt,
+                                defaultAudioFormat = defaultAudioFmt,
+                                defaultCommandFormat = defaultCmdFmt,
+                                defaultVideoContainer = prefVideoCont,
+                                defaultAudioContainer = prefAudioCont,
+                            )
+                        )
                     }
                     var activeIncognito by remember { mutableStateOf(incognito) }
                     var activeVaultMode by remember { mutableStateOf(vaultMode) }
-                    var showFormatPicker by remember { mutableStateOf(false) }
+                    var formatPickerTarget by remember { mutableStateOf(FormatPickerTarget.NONE) }
                     var formatPillBounds by remember { mutableStateOf<Rect?>(null) }
+                    var audioPillBounds by remember { mutableStateOf<Rect?>(null) }
+                    var fetchRequested by remember { mutableStateOf(false) }
                     var showSubtitlePicker by remember { mutableStateOf(false) }
                     var showSponsorBlockPicker by remember { mutableStateOf(false) }
                     var showLyricsPicker by remember { mutableStateOf(false) }
@@ -158,12 +198,49 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
 
                     val isFormatsUpdating by resultViewModel.updatingFormats.collectAsState()
 
+                    LaunchedEffect(resultViewModel) {
+                        resultViewModel.updateFormatsResultData.collectLatest { fetched ->
+                            if (!fetched.isNullOrEmpty()) {
+                                val prefVideo = downloadViewModel.getFormat(
+                                    fetched,
+                                    DownloadType.video,
+                                    state.url,
+                                    downloadItemContext = baseItem,
+                                )
+                                val prefAudio = downloadViewModel.getFormat(
+                                    fetched,
+                                    DownloadType.audio,
+                                    forVideoDownload = true,
+                                )
+                                state = state.reduce(
+                                    DownloadConfigEvent.UpdateAvailableFormats(
+                                        formats = fetched,
+                                        preferredVideoFormat = prefVideo,
+                                        preferredAudioFormat = prefAudio,
+                                        genericAudioFormats = genericAudioFormats,
+                                    )
+                                )
+                                fetchRequested = false
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(isFormatsUpdating) {
+                        if (!isFormatsUpdating && fetchRequested) {
+                            fetchRequested = false
+                            if (state.availableFormats.isEmpty()) {
+                                Toast.makeText(requireContext(), R.string.no_results, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
                     DownloadConfigSheet(
                         state = state,
                         incognito = activeIncognito,
                         vaultMode = activeVaultMode,
                         scrollState = sheetScrollState,
                         onFormatPillBoundsChanged = { formatPillBounds = it },
+                        onAudioPillBoundsChanged = { audioPillBounds = it },
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
@@ -191,7 +268,8 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                 state = state.reduce(DownloadConfigEvent.ToggleVaultMode(activeVaultMode))
                             }
                         },
-                        onPickFormat = { showFormatPicker = true },
+                        onPickFormat = { formatPickerTarget = FormatPickerTarget.VIDEO },
+                        onPickAudioFormat = { formatPickerTarget = FormatPickerTarget.AUDIO },
                         onPickCut = {
                             val cutDialog = CutVideoBottomSheetDialog(
                                 _item = state.applyToDownloadItem(baseItem.copy()),
@@ -200,8 +278,12 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                         state = state.reduce(DownloadConfigEvent.SetCutRange(cutStart, cutEnd))
                                             .reduce(DownloadConfigEvent.ToggleMergeCuts(mergeCuts))
                                     }
+                                    override fun onSaveSections(sections: String, mergeCuts: Boolean) {
+                                        state = state.reduce(DownloadConfigEvent.SetCutSections(sections))
+                                            .reduce(DownloadConfigEvent.ToggleMergeCuts(mergeCuts))
+                                    }
                                     override fun onClearCut() {
-                                        state = state.reduce(DownloadConfigEvent.SetCutRange("", ""))
+                                        state = state.reduce(DownloadConfigEvent.SetCutSections(""))
                                     }
                                 }
                             )
@@ -272,30 +354,57 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         }
                     )
 
-                    // Full-screen animated Format Selection Overlay (expands from / collapses to resolution pill)
-                    if (showFormatPicker) {
+                    // Full-screen animated Format Selection Overlay (expands from / collapses to resolution or audio pill)
+                    if (formatPickerTarget != FormatPickerTarget.NONE) {
+                        val isPickingAudioTrack = formatPickerTarget == FormatPickerTarget.AUDIO
                         FormatSelectionDialogOverlay(
                             formats = state.availableFormats,
-                            selectedFormat = state.selectedFormat,
-                            initialCategory = when (state.downloadType) {
-                                DownloadType.video -> "VIDEO"
-                                DownloadType.audio -> "AUDIO"
+                            selectedFormat = if (isPickingAudioTrack) state.selectedAudioFormat else state.selectedFormat,
+                            initialCategory = when {
+                                isPickingAudioTrack -> "AUDIO"
+                                state.downloadType == DownloadType.video -> "VIDEO"
+                                state.downloadType == DownloadType.audio -> "AUDIO"
                                 else -> "ALL"
                             },
                             isLoading = isFormatsUpdating,
-                            sourceBoundsInScreen = formatPillBounds,
+                            onFetchFormats = if (state.url.isNotBlank()) {
+                                {
+                                    fetchRequested = true
+                                    val targetResult = resultItem ?: downloadViewModel.createResultItemFromDownload(
+                                        state.applyToDownloadItem(baseItem.copy())
+                                    )
+                                    lifecycleScope.launch {
+                                        resultViewModel.updateFormatItemData(targetResult)
+                                    }
+                                }
+                            } else null,
+                            sourceBoundsInScreen = if (isPickingAudioTrack) audioPillBounds else formatPillBounds,
                             onFormatSelected = { format ->
-                                state = state.reduce(DownloadConfigEvent.SelectFormat(format))
+                                state = if (isPickingAudioTrack) {
+                                    state.reduce(DownloadConfigEvent.SelectAudioFormat(format))
+                                } else {
+                                    state.reduce(DownloadConfigEvent.SelectFormat(format))
+                                }
                             },
-                            onDismissFinished = { showFormatPicker = false }
+                            onDismissFinished = { formatPickerTarget = FormatPickerTarget.NONE }
                         )
                     }
 
                     // Subtitle Picker Overlay
                     if (showSubtitlePicker) {
+                        val isUnfetchedSubtitles = baseItem.availableSubtitles.isEmpty() && (
+                            disableUpdateData ||
+                                (sharedPreferences.getBoolean("quick_download", false) &&
+                                    baseItem.title.isBlank() &&
+                                    state.availableFormats.isEmpty())
+                            )
                         SubtitleLanguageDialog(
                             currentValue = state.subtitleLanguages,
                             availableSubtitles = baseItem.availableSubtitles,
+                            isUnfetched = isUnfetchedSubtitles,
+                            onAutoSubtitleSelected = {
+                                state = state.reduce(DownloadConfigEvent.ToggleWriteAutoSubtitles(true))
+                            },
                             onConfirm = { langs ->
                                 state = state.reduce(DownloadConfigEvent.SetSubtitleLanguages(langs))
                                 showSubtitlePicker = false

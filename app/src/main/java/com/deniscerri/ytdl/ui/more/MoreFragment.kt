@@ -40,6 +40,18 @@ class MoreFragment : ComposeFragment() {
 
     private var uiState by mutableStateOf(MoreUiState())
 
+    private val cookiePrefListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_USE_COOKIES,
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES,
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_STATUS,
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_TIMESTAMP -> {
+                    view?.post { updateState() }
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         mainActivity = activity as MainActivity
@@ -50,7 +62,13 @@ class MoreFragment : ComposeFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        mainSharedPreferences.registerOnSharedPreferenceChangeListener(cookiePrefListener)
         updateState()
+    }
+
+    override fun onDestroyView() {
+        mainSharedPreferences.unregisterOnSharedPreferenceChangeListener(cookiePrefListener)
+        super.onDestroyView()
     }
 
     override fun onResume() {

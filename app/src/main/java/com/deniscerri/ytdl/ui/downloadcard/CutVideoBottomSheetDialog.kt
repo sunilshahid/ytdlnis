@@ -40,6 +40,10 @@ class CutVideoBottomSheetDialog(
 
     interface VideoCutListener {
         fun onSaveCut(cutStart: String, cutEnd: String, mergeCuts: Boolean)
+        fun onSaveSections(sections: String, mergeCuts: Boolean) {
+            val parts = sections.split(";").firstOrNull()?.split("-").orEmpty()
+            onSaveCut(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }, mergeCuts)
+        }
         fun onClearCut()
     }
 
@@ -79,6 +83,7 @@ class CutVideoBottomSheetDialog(
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
+                    val prefs = remember { androidx.preference.PreferenceManager.getDefaultSharedPreferences(requireContext()) }
                     var streamUrls by remember { mutableStateOf<List<String>>(emptyList()) }
                     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
                     var isStreamLoading by remember { mutableStateOf(currentItem.url.isNotBlank()) }
@@ -99,17 +104,32 @@ class CutVideoBottomSheetDialog(
 
                     CutVideoSheet(
                         videoUrl = streamUrls.firstOrNull().orEmpty(),
+                        thumbUrl = currentItem.thumb,
+                        durationStr = currentItem.duration,
+                        initialSections = currentItem.downloadSections,
                         streamUrls = streamUrls,
                         isStreamLoading = isStreamLoading,
                         initialStart = cutPair.first,
                         initialEnd = cutPair.second,
                         chapters = chapters,
                         initialMergeCuts = currentItem.mergeCuts,
+                        initialForceKeyframes = prefs.getBoolean("force_keyframes", false),
+                        onForceKeyframesChanged = { enabled ->
+                            prefs.edit().putBoolean("force_keyframes", enabled).apply()
+                        },
                         onConfirm = { start, end, mergeCuts ->
                             if (start.isBlank() && end.isBlank()) {
                                 listener?.onClearCut()
                             } else {
                                 listener?.onSaveCut(start, end, mergeCuts)
+                            }
+                            dismiss()
+                        },
+                        onConfirmSections = { sections, mergeCuts ->
+                            if (sections.isBlank()) {
+                                listener?.onClearCut()
+                            } else {
+                                listener?.onSaveSections(sections, mergeCuts)
                             }
                             dismiss()
                         },

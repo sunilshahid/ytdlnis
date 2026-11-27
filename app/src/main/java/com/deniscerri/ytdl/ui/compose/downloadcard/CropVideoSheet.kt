@@ -8,13 +8,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,11 +47,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.downloadcard.crop.CropOverlayView
 import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.VideoPlayerUtil
@@ -55,7 +62,8 @@ import kotlin.math.roundToInt
 
 /**
  * Crop video sheet replacing `crop_video_sheet.xml` (A20).
- * Wraps [VideoPlayerUtil.buildPlayer] + [CropOverlayView] with stream extraction and pause/play preview.
+ * Wraps [VideoPlayerUtil.buildPlayer] + [CropOverlayView] with stream extraction, thumbnail fallback,
+ * and pause/play preview.
  */
 @OptIn(ExperimentalLayoutApi::class, UnstableApi::class)
 @Composable
@@ -67,6 +75,7 @@ fun CropVideoSheet(
     onConfirm: (cropValues: String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    thumbUrl: String = "",
     streamUrls: List<String> = emptyList(),
     isStreamLoading: Boolean = false,
 ) {
@@ -76,6 +85,7 @@ fun CropVideoSheet(
     var selectedAspect by remember { mutableStateOf("Free") }
     var overlayRef by remember { mutableStateOf<CropOverlayView?>(null) }
     var isPlaying by remember { mutableStateOf(true) }
+    var hasRenderedFrame by remember { mutableStateOf(false) }
 
     val resolvedUrls = remember(streamUrls, videoUrl) {
         if (streamUrls.isNotEmpty()) streamUrls
@@ -87,8 +97,27 @@ fun CropVideoSheet(
         VideoPlayerUtil.buildPlayer(context)
     }
 
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFrame = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                hasRenderedFrame = true
+                isPlaying = false
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
     LaunchedEffect(resolvedUrls) {
         if (resolvedUrls.isEmpty()) return@LaunchedEffect
+        hasRenderedFrame = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         if (resolvedUrls.size >= 2) {
@@ -102,12 +131,6 @@ fun CropVideoSheet(
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         isPlaying = true
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.release()
-        }
     }
 
     fun computeCrop(): String {
@@ -135,6 +158,7 @@ fun CropVideoSheet(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .verticalScroll(scrollState)
     ) {
@@ -145,7 +169,7 @@ fun CropVideoSheet(
                 .clip(RoundedCornerShape(2.dp))
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -158,28 +182,48 @@ fun CropVideoSheet(
                 fontWeight = FontWeight.Bold
             )
 
-            if (resolvedUrls.isNotEmpty()) {
-                FilledTonalButton(
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
                     onClick = {
                         HapticUtil.performTabSelect(context, view)
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
-                            isPlaying = false
-                        } else {
-                            exoPlayer.play()
-                            isPlaying = true
+                        selectedAspect = "Free"
+                        overlayRef?.let { overlay ->
+                            overlay.aspectRatio = null
+                            overlay.setCrop(0f, 0f, overlay.width.toFloat(), overlay.height.toFloat())
                         }
-                    },
-                    shape = CircleShape,
+                        cropValues = ""
+                    }
                 ) {
-                    Text(if (isPlaying) "Pause" else "Play")
+                    Text(stringResource(R.string.reset), maxLines = 1, softWrap = false)
+                }
+
+                if (resolvedUrls.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                                isPlaying = false
+                            } else {
+                                exoPlayer.play()
+                                isPlaying = true
+                            }
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(if (isPlaying) "Pause" else "Play", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Video Player + CropOverlayView stack
+        // Video Player + Thumbnail Fallback + CropOverlayView stack
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -188,6 +232,14 @@ fun CropVideoSheet(
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
+            if (thumbUrl.isNotBlank()) {
+                PicassoImage(
+                    url = thumbUrl,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+
             if (resolvedUrls.isNotEmpty()) {
                 AndroidView(
                     factory = { ctx ->
@@ -200,7 +252,7 @@ fun CropVideoSheet(
                 )
             }
 
-            if (isStreamLoading) {
+            if (isStreamLoading || (resolvedUrls.isNotEmpty() && !hasRenderedFrame)) {
                 CircularProgressIndicator(modifier = Modifier.size(32.dp))
             }
 
@@ -267,21 +319,8 @@ fun CropVideoSheet(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    overlayRef?.let { overlay ->
-                        overlay.setCrop(0f, 0f, overlay.width.toFloat(), overlay.height.toFloat())
-                    }
-                    cropValues = ""
-                },
-                shape = CircleShape,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.reset))
-            }
             OutlinedButton(
                 onClick = {
                     HapticUtil.performTabSelect(context, view)
@@ -290,7 +329,7 @@ fun CropVideoSheet(
                 shape = CircleShape,
                 modifier = Modifier.weight(1f)
             ) {
-                Text(stringResource(R.string.cancel))
+                Text(stringResource(R.string.cancel), maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = {
@@ -299,9 +338,9 @@ fun CropVideoSheet(
                     onConfirm(finalCrop)
                 },
                 shape = CircleShape,
-                modifier = Modifier.weight(1.4f)
+                modifier = Modifier.weight(1.5f)
             ) {
-                Text(stringResource(R.string.ok))
+                Text(stringResource(R.string.ok), maxLines = 1, softWrap = false)
             }
         }
     }

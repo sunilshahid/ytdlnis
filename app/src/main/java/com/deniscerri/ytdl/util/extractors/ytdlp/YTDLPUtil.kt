@@ -426,9 +426,32 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
 
             val availableSubtitles = mutableListOf<String>()
+            val manualSet = HashSet<String>()
             if (jsonObject.has("subtitles")) {
                 runCatching {
-                    availableSubtitles.addAll(jsonObject.getJSONObject("subtitles").keys().asSequence().toList())
+                    jsonObject.getJSONObject("subtitles").keys().asSequence().forEach { lang ->
+                        if (!lang.equals("live_chat", ignoreCase = true) && lang.isNotBlank() && manualSet.add(lang)) {
+                            availableSubtitles.add(lang)
+                        }
+                    }
+                }
+            }
+            if (jsonObject.has("automatic_captions")) {
+                runCatching {
+                    val autoObj = jsonObject.getJSONObject("automatic_captions")
+                    val deviceLang = Locale.getDefault().language.lowercase(Locale.ROOT)
+                    val sortedAutoKeys = autoObj.keys().asSequence()
+                        .filter { !it.equals("live_chat", ignoreCase = true) && it.isNotBlank() }
+                        .sortedWith(
+                            compareByDescending<String> { it.endsWith("-orig", ignoreCase = true) }
+                                .thenByDescending { it.substringBefore('-').lowercase(Locale.ROOT) == deviceLang }
+                                .thenByDescending { it.equals("en", ignoreCase = true) || it.startsWith("en-", ignoreCase = true) }
+                                .thenBy { it }
+                        )
+                        .take(20)
+                    sortedAutoKeys.forEach { lang ->
+                        availableSubtitles.add("auto:$lang")
+                    }
                 }
             }
 
