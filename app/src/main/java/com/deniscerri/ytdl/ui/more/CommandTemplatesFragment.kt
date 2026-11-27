@@ -5,11 +5,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.SharedPreferences
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
-import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.view.ActionMode
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -41,8 +37,8 @@ import kotlinx.serialization.json.Json
 /**
  * Command templates screen (Phase 3).
  *
- * Hosts [CommandTemplatesScreen] inside [ComposeFragment]. Multi-select keeps the AppCompat
- * [ActionMode] so the contextual bar remains consistent with the other lists.
+ * Hosts [CommandTemplatesScreen] inside [ComposeFragment] with in-Compose M3 Expressive
+ * selection actions.
  *
  * Replaces `fragment_command_templates.xml`, `command_templates_sort_sheet.xml` and `TemplatesAdapter`.
  */
@@ -53,7 +49,6 @@ class CommandTemplatesFragment : ComposeFragment() {
     private lateinit var preferences: SharedPreferences
 
     private var selectedIds by mutableStateOf<Set<Long>>(emptySet())
-    private var actionMode: ActionMode? = null
     private var currentItems: List<CommandTemplate> = emptyList()
     private val jsonFormat = Json { prettyPrint = true }
 
@@ -132,6 +127,58 @@ class CommandTemplatesFragment : ComposeFragment() {
                 )
             },
             onToggleSelection = ::toggleSelection,
+            onClearSelection = { selectedIds = emptySet() },
+            onSelectAll = {
+                selectedIds = currentItems.map { it.id }.toSet()
+            },
+            onInvertSelection = {
+                selectedIds = currentItems.filter { it.id !in selectedIds }.map { it.id }.toSet()
+            },
+            onSelectBetween = {
+                if (selectedIds.size == 2) {
+                    val sorted = selectedIds.sorted()
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        val resultsInMiddle = withContext(Dispatchers.IO) {
+                            commandTemplateViewModel.getRecordsBetweenTwoItems(sorted.first(), sorted.last())
+                        }
+                        if (resultsInMiddle.isNotEmpty()) {
+                            selectedIds = selectedIds + resultsInMiddle.map { it.id }.toSet()
+                        }
+                    }
+                }
+            },
+            onDeleteSelected = {
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(getString(R.string.you_are_going_to_delete_multiple_items))
+                    .setNegativeButton(getString(R.string.cancel)) { dialogInterface: DialogInterface, _: Int ->
+                        dialogInterface.cancel()
+                    }
+                    .setPositiveButton(getString(R.string.ok)) { _: DialogInterface?, _: Int ->
+                        val toDelete = currentItems.filter { it.id in selectedIds }
+                        selectedIds = emptySet()
+                        for (obj in toDelete) {
+                            commandTemplateViewModel.delete(obj)
+                        }
+                    }
+                    .show()
+            },
+            onExportSelectedToClipboard = {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val selectedObjects = currentItems.filter { it.id in selectedIds }
+                    val output = jsonFormat.encodeToString(
+                        CommandTemplateExport(
+                            templates = selectedObjects,
+                            shortcuts = listOf()
+                        )
+                    )
+                    val clipboard =
+                        requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    @Suppress("DEPRECATION")
+                    clipboard.text = output
+                    selectedIds = emptySet()
+                    snackbarHostState.showSnackbar(getString(R.string.copied_to_clipboard))
+                }
+            },
             onDeleteTemplate = { template ->
                 UiUtil.showGenericDeleteDialog(requireContext(), template.title) {
                     commandTemplateViewModel.delete(template)
@@ -160,150 +207,5 @@ class CommandTemplatesFragment : ComposeFragment() {
         val next = selectedIds.toMutableSet()
         if (!next.add(item.id)) next.remove(item.id)
         selectedIds = next
-
-        if (next.isEmpty()) {
-            actionMode?.finish()
-            actionMode = null
-            return
-        }
-
-        if (actionMode == null) {
-            actionMode = (requireActivity() as AppCompatActivity).startSupportActionMode(contextualActionBar)
-        } else {
-            actionMode?.title = "${next.size} ${getString(R.string.selected)}"
-        }
-        updateSelectBetweenVisibility()
-    }
-
-    private fun updateSelectBetweenVisibility() {
-        val selectBetweenItem = actionMode?.menu?.findItem(R.id.select_between) ?: return
-        selectBetweenItem.isVisible = false
-        if (selectedIds.size == 2) {
-            val sorted = selectedIds.sorted()
-            viewLifecycleOwner.lifecycleScope.launch {
-                val resultsInMiddle = withContext(Dispatchers.IO) {
-                    commandTemplateViewModel.getRecordsBetweenTwoItems(sorted.first(), sorted.last())
-                }
-                selectBetweenItem.isVisible = resultsInMiddle.isNotEmpty()
-            }
-        }
-    }
-
-    private val contextualActionBar = object : ActionMode.Callback {
-        override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
-            menu?.add(Menu.NONE, R.id.select_between, Menu.NONE, R.string.select_between)?.apply {
-                setIcon(R.drawable.baseline_compare_arrows_24)
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            }
-            menu?.add(Menu.NONE, R.id.select_all, Menu.NONE, R.string.select_all)?.apply {
-                setIcon(R.drawable.ic_select_all)
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            }
-            menu?.add(Menu.NONE, R.id.delete, Menu.NONE, R.string.delete)?.apply {
-                setIcon(R.drawable.baseline_delete_24)
-                setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            }
-            mode?.title = "${selectedIds.size} ${getString(R.string.selected)}"
-            return true
-        }
-
-        override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
-            val selectBetweenItem = menu?.findItem(R.id.select_between)
-            selectBetweenItem?.isVisible = false
-            if (selectedIds.size == 2) {
-                val sorted = selectedIds.sorted()
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val resultsInMiddle = withContext(Dispatchers.IO) {
-                        commandTemplateViewModel.getRecordsBetweenTwoItems(sorted.first(), sorted.last())
-                    }
-                    selectBetweenItem?.isVisible = resultsInMiddle.isNotEmpty()
-                }
-            }
-            return true
-        }
-
-        override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
-            return when (item!!.itemId) {
-                R.id.select_between -> {
-                    viewLifecycleOwner.lifecycleScope.launch {
-                        val sorted = selectedIds.sorted()
-                        if (sorted.size >= 2) {
-                            val resultsInMiddle = withContext(Dispatchers.IO) {
-                                commandTemplateViewModel.getRecordsBetweenTwoItems(sorted.first(), sorted.last())
-                            }
-                            if (resultsInMiddle.isNotEmpty()) {
-                                selectedIds = selectedIds + resultsInMiddle.map { it.id }.toSet()
-                                mode?.title = "${selectedIds.size} ${getString(R.string.selected)}"
-                            }
-                        }
-                        mode?.menu?.findItem(R.id.select_between)?.isVisible = false
-                    }
-                    true
-                }
-
-                R.id.delete_results -> {
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle(getString(R.string.you_are_going_to_delete_multiple_items))
-                        .setNegativeButton(getString(R.string.cancel)) { dialogInterface: DialogInterface, _: Int ->
-                            dialogInterface.cancel()
-                        }
-                        .setPositiveButton(getString(R.string.ok)) { _: DialogInterface?, _: Int ->
-                            val toDelete = currentItems.filter { it.id in selectedIds }
-                            for (obj in toDelete) {
-                                commandTemplateViewModel.delete(obj)
-                            }
-                            selectedIds = emptySet()
-                            mode?.finish()
-                        }
-                        .show()
-                    true
-                }
-
-                R.id.select_all -> {
-                    selectedIds = currentItems.map { it.id }.toSet()
-                    mode?.title = "(${selectedIds.size}) ${resources.getString(R.string.all_items_selected)}"
-                    true
-                }
-
-                R.id.invert_selected -> {
-                    selectedIds = currentItems.filter { it.id !in selectedIds }.map { it.id }.toSet()
-                    mode?.title = "${selectedIds.size} ${getString(R.string.selected)}"
-                    if (selectedIds.isEmpty()) mode?.finish()
-                    true
-                }
-
-                R.id.export_clipboard -> {
-                    viewLifecycleOwner.lifecycleScope.launch {
-                        val selectedObjects = currentItems.filter { it.id in selectedIds }
-                        val output = jsonFormat.encodeToString(
-                            CommandTemplateExport(
-                                templates = selectedObjects,
-                                shortcuts = listOf()
-                            )
-                        )
-                        val clipboard: ClipboardManager =
-                            requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.text = output
-                        view?.let {
-                            com.google.android.material.snackbar.Snackbar.make(
-                                it,
-                                getString(R.string.copied_to_clipboard),
-                                com.google.android.material.snackbar.Snackbar.LENGTH_LONG
-                            ).show()
-                        }
-                        selectedIds = emptySet()
-                        mode?.finish()
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
-
-        override fun onDestroyActionMode(mode: ActionMode?) {
-            actionMode = null
-            selectedIds = emptySet()
-        }
     }
 }

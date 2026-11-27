@@ -5,12 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -261,7 +261,7 @@ private fun SwipeDeleteBackground(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LogCard(
     item: LogItem,
@@ -319,7 +319,7 @@ private fun LogCard(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
 
@@ -340,7 +340,7 @@ private fun LogCard(
                         Icon(
                             painter = painterResource(typeIcon),
                             contentDescription = stringResource(typeLabel),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                             tint = cs.primary,
                         )
                     }
@@ -348,9 +348,12 @@ private fun LogCard(
 
                 Spacer(Modifier.height(6.dp))
 
-                FlowRow(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val time = remember(item.downloadTime) {
                         SimpleDateFormat(
@@ -375,6 +378,15 @@ private fun LogCard(
                         )
                     }
 
+                    val fileSize = FileUtil.convertFileSize(item.format.filesize)
+                    if (fileSize != "?") {
+                        LogChip(
+                            text = fileSize,
+                            container = cs.secondaryContainer,
+                            content = cs.onSecondaryContainer,
+                        )
+                    }
+
                     val codecText = when {
                         item.format.encoding != "" -> item.format.encoding.uppercase()
                         item.format.vcodec != "none" && item.format.vcodec != "" ->
@@ -384,15 +396,6 @@ private fun LogCard(
                     if (codecText != "" && codecText != "none") {
                         LogChip(
                             text = codecText,
-                            container = cs.secondaryContainer,
-                            content = cs.onSecondaryContainer,
-                        )
-                    }
-
-                    val fileSize = FileUtil.convertFileSize(item.format.filesize)
-                    if (fileSize != "?") {
-                        LogChip(
-                            text = fileSize,
                             container = cs.secondaryContainer,
                             content = cs.onSecondaryContainer,
                         )

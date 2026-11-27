@@ -325,7 +325,7 @@ private fun DownloadItemCardContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Reorder actions or Multi-select checkbox
@@ -333,31 +333,25 @@ private fun DownloadItemCardContent(
                 Column(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(end = 8.dp),
+                    modifier = Modifier.padding(end = 6.dp),
                 ) {
                     if (onMoveUp != null) {
-                        IconButton(onClick = onMoveUp, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onMoveUp, modifier = Modifier.size(26.dp)) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_up),
                                 contentDescription = stringResource(R.string.lyrics_move_up),
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
-                    Icon(
-                        painter = painterResource(R.drawable.ic_drag_handle),
-                        contentDescription = stringResource(R.string.reorder_queue),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
                     if (onMoveDown != null) {
-                        IconButton(onClick = onMoveDown, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onMoveDown, modifier = Modifier.size(26.dp)) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_down),
                                 contentDescription = stringResource(R.string.lyrics_move_down),
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -366,16 +360,16 @@ private fun DownloadItemCardContent(
                 Checkbox(
                     checked = isSelected,
                     onCheckedChange = { onSelectToggle() },
-                    modifier = Modifier.padding(end = 8.dp),
+                    modifier = Modifier.padding(end = 6.dp),
                 )
             }
 
-            // Thumbnail with 16:9 ratio + duration badge
+            // Compact 16:9 thumbnail tightly matching Option A row height
             Box(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(106.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 PicassoImage(
@@ -392,14 +386,16 @@ private fun DownloadItemCardContent(
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(4.dp),
+                            .padding(3.dp),
                     ) {
                         Text(
                             text = item.duration,
                             color = Color.White,
-                            fontSize = 10.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                         )
                     }
                 }
@@ -410,23 +406,23 @@ private fun DownloadItemCardContent(
                         shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(4.dp),
+                            .padding(3.dp),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_nightly),
                             contentDescription = stringResource(R.string.incognito),
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(15.dp)
                                 .padding(2.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
-            // Title + Metadata Pills
+            // Title + Metadata Pills (strictly single-line pills so row stays compact)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -438,7 +434,7 @@ private fun DownloadItemCardContent(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
@@ -449,18 +445,16 @@ private fun DownloadItemCardContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                // Pills row
+                // Pills row — capped to 1 line with ellipsis
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Type pill
                     val typeIcon = when (item.type) {
                         DownloadType.audio -> R.drawable.ic_music_rounded
                         DownloadType.video -> R.drawable.ic_video_rounded
@@ -476,7 +470,7 @@ private fun DownloadItemCardContent(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -495,15 +489,17 @@ private fun DownloadItemCardContent(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
 
-                    // Remaining pills (file size, resolution/note)
-                    formatPills.take(2).forEach { pillText ->
+                    formatPills.firstOrNull()?.let { pillText ->
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Text(
                                 text = pillText,
@@ -511,6 +507,9 @@ private fun DownloadItemCardContent(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }

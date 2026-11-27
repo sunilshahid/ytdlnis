@@ -36,8 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -45,12 +48,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.repository.DownloadRepository
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
+import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * Material 3 Active Download Card (Phase 5).
@@ -64,19 +71,17 @@ fun ActiveDownloadCard(
     progress: Int,
     output: String?,
     modifier: Modifier = Modifier,
+    useBigCardDesign: Boolean = true,
+    segmentedShape: Shape = RoundedCornerShape(20.dp),
     onPauseClick: () -> Unit = {},
     onResumeClick: () -> Unit = {},
     onCancelClick: () -> Unit = {},
     onOutputClick: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val context = LocalContext.current
+    val view = LocalView.current
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isPressed by cardInteractionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-        label = "activeCardScale",
-    )
 
     val isPaused = item.status == DownloadRepository.Status.Paused.toString()
     val displayTitle = item.title.ifEmpty { item.playlistTitle.ifEmpty { item.url } }
@@ -103,6 +108,160 @@ fun ActiveDownloadCard(
         }
         sideDetails.filter { it.isNotBlank() }.joinToString("  ·  ")
     }
+
+    if (!useBigCardDesign) {
+        val statusText = when {
+            isPaused -> stringResource(R.string.exo_download_paused)
+            !output.isNullOrBlank() -> output
+            progress > 0 -> "$progress%"
+            else -> "..."
+        }
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .bouncyPressScale(cardInteractionSource, reduceMotion = themeConfig.reduceMotion)
+                .clip(segmentedShape)
+                .clickable(
+                    interactionSource = cardInteractionSource,
+                    indication = androidx.compose.material3.ripple(bounded = true),
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onOutputClick()
+                    },
+                ),
+            shape = segmentedShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 0.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(106.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    PicassoImage(
+                        url = item.thumb,
+                        contentDescription = displayTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        placeholderRes = R.drawable.ic_video,
+                    )
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!isPaused && progress > 0) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                    } else if (!isPaused) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (progress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = MaterialTheme.colorScheme.outline,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            if (isPaused) onResumeClick() else onPauseClick()
+                        },
+                        modifier = Modifier.size(34.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(if (isPaused) R.drawable.ic_play_rounded else R.drawable.ic_pause_rounded),
+                            contentDescription = stringResource(if (isPaused) R.string.resume else R.string.exo_download_paused),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            HapticUtil.performToggle(context, view)
+                            onCancelClick()
+                        },
+                        modifier = Modifier.size(34.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close_rounded),
+                            contentDescription = stringResource(R.string.Remove),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val shape = RoundedCornerShape(14.dp)
+    val isPressed by cardInteractionSource.collectIsPressedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "activeCardScale",
+    )
 
     Surface(
         modifier = modifier

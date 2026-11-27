@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.work.DownloadWorker
 
 /**
@@ -25,6 +26,7 @@ fun ActiveDownloadsContent(
     items: List<DownloadItem>,
     progressEvents: Map<Long, DownloadWorker.WorkerProgress>,
     modifier: Modifier = Modifier,
+    useBigCardDesign: Boolean = true,
     onPauseClick: (Long) -> Unit = {},
     onResumeClick: (Long) -> Unit = {},
     onCancelClick: (Long) -> Unit = {},
@@ -44,18 +46,20 @@ fun ActiveDownloadsContent(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = items,
-                    key = { "${it.id}_${it.url}" },
-                    contentType = { "active_download" },
-                ) { item ->
+                    key = { _, item -> "${item.id}_${item.url}" },
+                    contentType = { _, _ -> "active_download" },
+                ) { index, item ->
                     val event = progressEvents[item.id]
                     ActiveDownloadCard(
                         item = item,
                         progress = event?.progress ?: 0,
                         output = event?.output,
+                        useBigCardDesign = useBigCardDesign,
+                        segmentedShape = segmentedItemShape(index, items.size),
                         onPauseClick = { onPauseClick(item.id) },
                         onResumeClick = { onResumeClick(item.id) },
                         onCancelClick = { onCancelClick(item.id) },

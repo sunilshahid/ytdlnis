@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -100,6 +102,12 @@ fun CommandTemplatesScreen(
     onSortTypeSelected: (CommandTemplateSortType) -> Unit,
     onOpenTemplate: (CommandTemplate) -> Unit,
     onToggleSelection: (CommandTemplate) -> Unit,
+    onClearSelection: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onInvertSelection: () -> Unit = {},
+    onSelectBetween: () -> Unit = {},
+    onDeleteSelected: () -> Unit = {},
+    onExportSelectedToClipboard: () -> Unit = {},
     onDeleteTemplate: (CommandTemplate) -> Unit,
     onExportToClipboard: () -> Unit,
     onImportFromClipboard: () -> Unit,
@@ -108,11 +116,14 @@ fun CommandTemplatesScreen(
     val view = LocalView.current
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val reduceMotion = config.reduceMotion
+    val isSelectionMode = selectedIds.isNotEmpty()
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showSortSheet by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val headerTop = rememberGradientHeaderTopPadding()
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val cs = MaterialTheme.colorScheme
 
     fun closeSearch() {
         searchActive = false
@@ -122,7 +133,7 @@ fun CommandTemplatesScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(surfaceColor)
             .navigationBarsPadding(),
     ) {
         LazyColumn(
@@ -137,11 +148,8 @@ fun CommandTemplatesScreen(
         ) {
             item(key = "actions_strip") {
                 TemplatesActionStrip(
-                    sortType = sortType,
-                    sortOrder = sortOrder,
                     onNewTemplate = onNewTemplate,
                     onOpenShortcuts = onOpenShortcuts,
-                    onSortClick = { showSortSheet = true },
                 )
             }
 
@@ -206,35 +214,131 @@ fun CommandTemplatesScreen(
             )
         }
 
-        SettingsStyleTopBar(
-            title = "CMD templates",
-            onBack = onBack,
-            isSearchAllowed = true,
-            isSearchActive = searchActive,
-            searchQuery = query,
-            searchHint = stringResource(R.string.search_command_hint),
-            onSearchActiveChange = { active ->
-                if (!active) {
-                    query = ""
-                    onSearchQueryChanged("")
-                    closeSearch()
-                } else {
-                    searchActive = true
-                }
-            },
-            onSearchQueryChange = { newQuery ->
-                query = newQuery
-                onSearchQueryChanged(newQuery)
-            },
-            modifier = Modifier.align(Alignment.TopCenter),
-            actions = {
-                Spacer(Modifier.width(8.dp))
-                TemplatesOverflowMenu(
-                    onImport = onImportFromClipboard,
-                    onExport = onExportToClipboard,
+        if (isSelectionMode) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to surfaceColor,
+                            0.72f to surfaceColor.copy(alpha = 0.88f),
+                            0.90f to surfaceColor.copy(alpha = 0.40f),
+                            1.00f to surfaceColor.copy(alpha = 0.00f),
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassActionButton(
+                    iconRes = R.drawable.ic_close_rounded,
+                    contentDescription = stringResource(R.string.close),
+                    onClick = onClearSelection,
                 )
-            },
-        )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "${selectedIds.size} ${stringResource(R.string.selected)}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                GlassActionButton(
+                    iconRes = R.drawable.ic_select_all_rounded,
+                    contentDescription = stringResource(R.string.select_all),
+                    onClick = onSelectAll,
+                )
+                Spacer(Modifier.width(6.dp))
+                GlassActionButton(
+                    iconRes = R.drawable.ic_delete_rounded,
+                    contentDescription = stringResource(R.string.delete),
+                    iconTint = cs.error,
+                    onClick = onDeleteSelected,
+                )
+                Spacer(Modifier.width(6.dp))
+                var selectionMenuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    GlassActionButton(
+                        iconRes = R.drawable.ic_more_vert_rounded,
+                        contentDescription = stringResource(R.string.more),
+                        onClick = { selectionMenuExpanded = true },
+                    )
+                    DropdownMenu(
+                        expanded = selectionMenuExpanded,
+                        onDismissRequest = { selectionMenuExpanded = false },
+                    ) {
+                        if (selectedIds.size == 2) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.select_between)) },
+                                onClick = {
+                                    selectionMenuExpanded = false
+                                    onSelectBetween()
+                                },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_select_between), null, Modifier.size(20.dp))
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.invert_selected)) },
+                            onClick = {
+                                selectionMenuExpanded = false
+                                onInvertSelection()
+                            },
+                            leadingIcon = {
+                                Icon(painterResource(R.drawable.ic_select_all_rounded), null, Modifier.size(20.dp))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export_from_clipboard)) },
+                            onClick = {
+                                selectionMenuExpanded = false
+                                onExportSelectedToClipboard()
+                            },
+                            leadingIcon = {
+                                Icon(painterResource(R.drawable.ic_copy_rounded), null, Modifier.size(20.dp))
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            SettingsStyleTopBar(
+                title = "CMD templates",
+                onBack = onBack,
+                isSearchAllowed = true,
+                isSearchActive = searchActive,
+                searchQuery = query,
+                searchHint = stringResource(R.string.search_command_hint),
+                onSearchActiveChange = { active ->
+                    if (!active) {
+                        query = ""
+                        onSearchQueryChanged("")
+                        closeSearch()
+                    } else {
+                        searchActive = true
+                    }
+                },
+                onSearchQueryChange = { newQuery ->
+                    query = newQuery
+                    onSearchQueryChanged(newQuery)
+                },
+                modifier = Modifier.align(Alignment.TopCenter),
+                actions = {
+                    Spacer(Modifier.width(8.dp))
+                    TemplatesOverflowMenu(
+                        sortType = sortType,
+                        sortOrder = sortOrder,
+                        onSortClick = { showSortSheet = true },
+                        onImport = onImportFromClipboard,
+                        onExport = onExportToClipboard,
+                    )
+                },
+            )
+        }
 
         SnackbarHost(
             hostState = snackbarHostState,
@@ -256,6 +360,9 @@ fun CommandTemplatesScreen(
 
 @Composable
 private fun TemplatesOverflowMenu(
+    sortType: CommandTemplateSortType,
+    sortOrder: SORTING,
+    onSortClick: () -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
 ) {
@@ -267,6 +374,20 @@ private fun TemplatesOverflowMenu(
             onClick = { expanded = true },
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("${stringResource(R.string.sort_by)}: ${sortTypeLabel(sortType)}") },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(sortOrderIcon(sortOrder)),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onSortClick()
+                },
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.import_from_clipboard)) },
                 onClick = {
@@ -285,21 +406,17 @@ private fun TemplatesOverflowMenu(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplatesActionStrip(
-    sortType: CommandTemplateSortType,
-    sortOrder: SORTING,
     onNewTemplate: () -> Unit,
     onOpenShortcuts: () -> Unit,
-    onSortClick: () -> Unit,
 ) {
-    FlowRow(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         FilledTonalButton(
             onClick = onNewTemplate,
@@ -334,30 +451,6 @@ private fun TemplatesActionStrip(
                 Text(
                     text = stringResource(R.string.shortcuts),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                )
-            }
-        }
-        Surface(
-            onClick = onSortClick,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(sortOrderIcon(sortOrder)),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = sortTypeLabel(sortType),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = 1,
                 )
             }

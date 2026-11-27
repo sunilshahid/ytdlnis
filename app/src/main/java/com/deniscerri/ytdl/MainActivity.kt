@@ -342,6 +342,13 @@ class MainActivity : BaseActivity() {
 
     fun enableBottomNavigation() {}
 
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.deniscerri.ytdl.core.SessionOrchestrator.runStartupCookieCheck(applicationContext)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isIncognito = preferences.getBoolean("incognito", false)

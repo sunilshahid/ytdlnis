@@ -12,31 +12,40 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.unit.dp
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -146,132 +155,182 @@ class DownloadLogFragment : ComposeFragment() {
             }
         }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                SettingsStyleTopBar(
-                    title = logTitle,
-                    onBack = { mainActivity.onBackPressedDispatcher.onBackPressed() },
-                    modifier = Modifier.clickable {
+        val headerTop = rememberGradientHeaderTopPadding()
+        val surfaceColor = MaterialTheme.colorScheme.surface
+        val cs = MaterialTheme.colorScheme
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(surfaceColor),
+        ) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(
+                        top = (headerTop - 8.dp).coerceAtLeast(0.dp),
+                        bottom = 80.dp,
+                    ),
+                factory = { ctx ->
+                    createWebView(ctx).also { webView = it }
+                },
+                update = {},
+                onRelease = { it.destroy() },
+            )
+
+            if (progress < 100) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(top = (headerTop - 8.dp).coerceAtLeast(0.dp)),
+                )
+            }
+
+            SettingsStyleTopBar(
+                title = logTitle,
+                onBack = { mainActivity.onBackPressedDispatcher.onBackPressed() },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .clickable {
                         if (::webView.isInitialized) {
                             webView.evaluateJavascript("window.scrollTo(0, 0);", null)
                         }
                         scrollDownVisible = true
                     },
-                )
-            },
-            bottomBar = {
-                BottomAppBar(
-                    actions = {
-                        IconButton(onClick = ::toggleWrap) {
-                            Icon(
-                                painter = painterResource(R.drawable.baseline_wrap_text_24),
-                                contentDescription = stringResource(R.string.wrap_text),
-                            )
-                        }
-                        if (scrollDownVisible) {
-                            IconButton(
-                                onClick = {
-                                    scrollDownVisible = false
-                                    autoScroll = true
-                                    if (::webView.isInitialized) {
-                                        webView.evaluateJavascript("scrollToBottom();", null)
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_down),
-                                    contentDescription = stringResource(R.string.scroll_down),
-                                )
-                            }
-                        }
-                        IconButton(onClick = { showFontDialog = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.baseline_format_size_24),
-                                contentDescription = stringResource(R.string.text_size),
-                            )
-                        }
-                        IconButton(
+            )
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = CircleShape,
+                color = cs.surfaceContainerHigh,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val iconColors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = cs.secondaryContainer.copy(alpha = 0.72f),
+                        contentColor = cs.onSecondaryContainer,
+                    )
+                    FilledTonalIconButton(
+                        onClick = ::toggleWrap,
+                        shape = CircleShape,
+                        colors = iconColors,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_wrap_text_24),
+                            contentDescription = stringResource(R.string.wrap_text),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (scrollDownVisible) {
+                        FilledTonalIconButton(
                             onClick = {
-                                logViewModel.exportToFile(logID) { file ->
-                                    scope.launch {
-                                        if (file == null) {
-                                            snackbarHostState.showSnackbar(
-                                                message = context.getString(R.string.couldnt_parse_file),
-                                                duration = SnackbarDuration.Long,
+                                scrollDownVisible = false
+                                autoScroll = true
+                                if (::webView.isInitialized) {
+                                    webView.evaluateJavascript("scrollToBottom();", null)
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = iconColors,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_down),
+                                contentDescription = stringResource(R.string.scroll_down),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    FilledTonalIconButton(
+                        onClick = { showFontDialog = true },
+                        shape = CircleShape,
+                        colors = iconColors,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_format_size_24),
+                            contentDescription = stringResource(R.string.text_size),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = {
+                            logViewModel.exportToFile(logID) { file ->
+                                scope.launch {
+                                    if (file == null) {
+                                        snackbarHostState.showSnackbar(
+                                            message = context.getString(R.string.couldnt_parse_file),
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                    } else {
+                                        val result = snackbarHostState.showSnackbar(
+                                            message = context.getString(R.string.backup_created_successfully),
+                                            actionLabel = context.getString(R.string.share),
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            FileUtil.shareFileIntent(
+                                                context,
+                                                listOf(file.absolutePath),
                                             )
-                                        } else {
-                                            val result = snackbarHostState.showSnackbar(
-                                                message = context.getString(R.string.backup_created_successfully),
-                                                actionLabel = context.getString(R.string.share),
-                                                duration = SnackbarDuration.Long,
-                                            )
-                                            if (result == SnackbarResult.ActionPerformed) {
-                                                FileUtil.shareFileIntent(
-                                                    context,
-                                                    listOf(file.absolutePath),
-                                                )
-                                            }
                                         }
                                     }
                                 }
-                            },
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.baseline_save_24),
-                                contentDescription = stringResource(R.string.export_file),
-                            )
-                        }
-                    },
-                    floatingActionButton = {
-                        ExtendedFloatingActionButton(
-                            text = { Text(stringResource(R.string.copy_log)) },
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_copy),
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("log", rawLogContent))
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        message = context.getString(R.string.copied_to_clipboard),
-                                        duration = SnackbarDuration.Long,
-                                    )
-                                }
-                            },
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = iconColors,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_save_24),
+                            contentDescription = stringResource(R.string.export_file),
+                            modifier = Modifier.size(20.dp),
                         )
-                    },
-                    windowInsets = WindowInsets(0),
-                )
-            },
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        createWebView(ctx).also { webView = it }
-                    },
-                    update = {},
-                    onRelease = { it.destroy() },
-                )
+                    }
 
-                if (progress < 100) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter),
-                    )
+                    Spacer(Modifier.width(4.dp))
+
+                    Button(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("log", rawLogContent))
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = context.getString(R.string.copied_to_clipboard),
+                                    duration = SnackbarDuration.Long,
+                                )
+                            }
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.copy_log))
+                    }
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp),
+            )
         }
 
         if (showFontDialog) {

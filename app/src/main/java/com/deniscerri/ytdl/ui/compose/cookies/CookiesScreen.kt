@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +31,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -38,7 +38,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -62,9 +61,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.CookieItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
-import com.deniscerri.ytdl.ui.compose.components.YtdlScaffold
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
 
@@ -104,195 +105,100 @@ fun CookiesScreen(
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val reduceMotion = config.reduceMotion
     var menuExpanded by remember { mutableStateOf(false) }
+    val headerTop = rememberGradientHeaderTopPadding()
 
-    YtdlScaffold(
-        title = stringResource(R.string.cookies),
-        modifier = modifier,
-        onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = {
-            if (useCookies && youtubeAccountCookies) {
-                IconButton(onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onManageYoutubeAccount()
-                }) {
-                    Icon(
-                        painter = painterResource(R.drawable.baseline_person_24),
-                        contentDescription = stringResource(R.string.select_youtube_account),
-                    )
-                }
-            }
-
-            IconButton(onClick = {
-                HapticUtil.performTabSelect(context, view)
-                menuExpanded = true
-            }) {
-                Icon(
-                    painter = painterResource(R.drawable.baseline_more_vert_24),
-                    contentDescription = stringResource(R.string.more),
-                )
-            }
-
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.delete_all_cookies)) },
-                    onClick = {
-                        menuExpanded = false
-                        onDeleteAllCookies()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.import_from_clipboard)) },
-                    onClick = {
-                        menuExpanded = false
-                        onImportClipboard()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.export_from_clipboard)) },
-                    onClick = {
-                        menuExpanded = false
-                        onExportClipboard()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.export_file)) },
-                    onClick = {
-                        menuExpanded = false
-                        onExportFile()
-                    },
-                )
-            }
-        },
-    ) { paddingValues ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(paddingValues),
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding(),
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = headerTop + 4.dp,
+                bottom = 28.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Settings-style Segmented Controls Container (28 dp outer, 4 dp inner seams, 2 dp gaps)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(28.dp)),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                // Master Use Cookies Row
-                val masterInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+            item(key = "cookies_settings_group") {
+                val ytBottomCorner = if (useCookies && youtubeAccountCookies) 4.dp else 28.dp
+                // Settings-style Segmented Controls Container (28 dp outer, 4 dp inner seams, 2 dp gaps)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .bouncyPressScale(masterInteraction, reduceMotion = reduceMotion)
-                        .combinedClickable(
-                            interactionSource = masterInteraction,
-                            indication = ripple(bounded = true),
-                            onClick = {
-                                HapticUtil.performToggle(context, view)
-                                onUseCookiesChanged(!useCookies)
-                            },
-                        ),
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(28.dp)),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.use_cookies),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        YtdlSwitch(
-                            checked = useCookies,
-                            onCheckedChange = onUseCookiesChanged,
-                        )
-                    }
-                }
-
-                // YouTube Account Cookies Row
-                val ytInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(if (useCookies) 1.0f else 0.45f)
-                        .bouncyPressScale(ytInteraction, reduceMotion = reduceMotion, enabled = useCookies)
-                        .then(
-                            if (useCookies) {
-                                Modifier.combinedClickable(
-                                    interactionSource = ytInteraction,
-                                    indication = ripple(bounded = true),
-                                    onClick = {
-                                        HapticUtil.performToggle(context, view)
-                                        onYoutubeAccountCookiesChanged(!youtubeAccountCookies)
-                                    },
-                                )
-                            } else Modifier
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 16.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.youtube_account_cookies),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = youtubeAccountSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        YtdlSwitch(
-                            checked = youtubeAccountCookies,
-                            onCheckedChange = onYoutubeAccountCookiesChanged,
-                            enabled = useCookies,
-                        )
-                    }
-                }
-
-                // Check YouTube Cookies Section
-                AnimatedVisibility(
-                    visible = useCookies && youtubeAccountCookies,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    val checkInteraction = remember { MutableInteractionSource() }
+                    // Master Use Cookies Row
+                    val masterInteraction = remember { MutableInteractionSource() }
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(
+                            topStart = 28.dp,
+                            topEnd = 28.dp,
+                            bottomStart = 4.dp,
+                            bottomEnd = 4.dp,
+                        ),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .bouncyPressScale(checkInteraction, reduceMotion = reduceMotion)
+                            .bouncyPressScale(masterInteraction, reduceMotion = reduceMotion)
                             .combinedClickable(
-                                interactionSource = checkInteraction,
+                                interactionSource = masterInteraction,
                                 indication = ripple(bounded = true),
                                 onClick = {
                                     HapticUtil.performToggle(context, view)
-                                    onCheckYoutubeCookiesChanged(!checkYoutubeCookies)
+                                    onUseCookiesChanged(!useCookies)
                                 },
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.use_cookies),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            YtdlSwitch(
+                                checked = useCookies,
+                                onCheckedChange = onUseCookiesChanged,
+                            )
+                        }
+                    }
+
+                    // YouTube Account Cookies Row
+                    val ytInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 4.dp,
+                            topEnd = 4.dp,
+                            bottomStart = ytBottomCorner,
+                            bottomEnd = ytBottomCorner,
+                        ),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (useCookies) 1.0f else 0.45f)
+                            .bouncyPressScale(ytInteraction, reduceMotion = reduceMotion, enabled = useCookies)
+                            .then(
+                                if (useCookies) {
+                                    Modifier.combinedClickable(
+                                        interactionSource = ytInteraction,
+                                        indication = ripple(bounded = true),
+                                        onClick = {
+                                            HapticUtil.performToggle(context, view)
+                                            onYoutubeAccountCookiesChanged(!youtubeAccountCookies)
+                                        },
+                                    )
+                                } else Modifier
                             ),
                     ) {
                         Row(
@@ -308,150 +214,287 @@ fun CookiesScreen(
                                     .padding(end = 16.dp),
                             ) {
                                 Text(
-                                    text = stringResource(R.string.check_youtube_cookies_on_open),
+                                    text = stringResource(R.string.youtube_account_cookies),
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = stringResource(R.string.check_youtube_cookies_on_open_summary),
+                                    text = youtubeAccountSummary,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            YtdlSwitch(
+                                checked = youtubeAccountCookies,
+                                onCheckedChange = onYoutubeAccountCookiesChanged,
+                                enabled = useCookies,
+                            )
+                        }
+                    }
 
-                                if (youtubeCookieStatusText != null) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = youtubeCookieStatusText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-
-                                Spacer(Modifier.height(4.dp))
-                                TextButton(
+                    // Check YouTube Cookies Section
+                    AnimatedVisibility(
+                        visible = useCookies && youtubeAccountCookies,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        val checkInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 4.dp,
+                                topEnd = 4.dp,
+                                bottomStart = 28.dp,
+                                bottomEnd = 28.dp,
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bouncyPressScale(checkInteraction, reduceMotion = reduceMotion)
+                                .combinedClickable(
+                                    interactionSource = checkInteraction,
+                                    indication = ripple(bounded = true),
                                     onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        onCheckSessionNow()
+                                        HapticUtil.performToggle(context, view)
+                                        onCheckYoutubeCookiesChanged(!checkYoutubeCookies)
                                     },
-                                    contentPadding = PaddingValues(0.dp),
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 16.dp),
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.check_now),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        text = stringResource(R.string.check_youtube_cookies_on_open),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
-                                }
-                            }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = stringResource(R.string.check_youtube_cookies_on_open_summary),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
 
-                            YtdlSwitch(
-                                checked = checkYoutubeCookies,
-                                onCheckedChange = onCheckYoutubeCookiesChanged,
-                            )
+                                    if (youtubeCookieStatusText != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = youtubeCookieStatusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(8.dp))
+                                    FilledTonalButton(
+                                        onClick = {
+                                            HapticUtil.performTabSelect(context, view)
+                                            onCheckSessionNow()
+                                        },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_refresh_rounded),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.check_now),
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+
+                                YtdlSwitch(
+                                    checked = checkYoutubeCookies,
+                                    onCheckedChange = onCheckYoutubeCookiesChanged,
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // New Cookie Action Pill
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onNewCookie()
-                    },
-                    enabled = useCookies,
-                    shape = CircleShape,
+            item(key = "new_cookie_action") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_plus),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.new_cookie))
+                    FilledTonalButton(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onNewCookie()
+                        },
+                        enabled = useCookies,
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_plus),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.new_cookie))
+                    }
                 }
             }
 
-            // Cookie Items List (segmented outer 28 dp, inner 4 dp seams)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                if (cookies.isEmpty()) {
-                    EmptyState(
-                        title = stringResource(R.string.no_results),
-                        iconRes = R.drawable.ic_no_results,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+            if (cookies.isEmpty()) {
+                item(key = "cookies_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        itemsIndexed(
-                            items = cookies,
-                            key = { _, item -> item.id },
-                        ) { index, item ->
-                            val isFirst = index == 0
-                            val isLast = index == cookies.lastIndex
-                            val shape = RoundedCornerShape(
-                                topStart = if (isFirst) 28.dp else 4.dp,
-                                topEnd = if (isFirst) 28.dp else 4.dp,
-                                bottomStart = if (isLast) 28.dp else 4.dp,
-                                bottomEnd = if (isLast) 28.dp else 4.dp,
-                            )
-                            val cardContent = @Composable {
-                                CookieCard(
-                                    item = item,
-                                    shape = shape,
-                                    reduceMotion = reduceMotion,
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        onCookieClick(item)
-                                    },
-                                    onLongClick = {
-                                        HapticUtil.performToggle(context, view)
-                                        onDeleteCookie(item)
-                                    },
-                                    onEnabledChange = { isEnabled ->
-                                        onCookieEnabledChanged(item, isEnabled)
-                                    },
-                                )
-                            }
+                        EmptyState(
+                            title = stringResource(R.string.no_results),
+                            iconRes = R.drawable.ic_no_results,
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = cookies,
+                    key = { _, item -> item.id },
+                ) { index, item ->
+                    val isFirst = index == 0
+                    val isLast = index == cookies.lastIndex
+                    val shape = RoundedCornerShape(
+                        topStart = if (isFirst) 28.dp else 4.dp,
+                        topEnd = if (isFirst) 28.dp else 4.dp,
+                        bottomStart = if (isLast) 28.dp else 4.dp,
+                        bottomEnd = if (isLast) 28.dp else 4.dp,
+                    )
+                    val cardContent = @Composable {
+                        CookieCard(
+                            item = item,
+                            shape = shape,
+                            reduceMotion = reduceMotion,
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onCookieClick(item)
+                            },
+                            onLongClick = {
+                                HapticUtil.performToggle(context, view)
+                                onDeleteCookie(item)
+                            },
+                            onEnabledChange = { isEnabled ->
+                                onCookieEnabledChanged(item, isEnabled)
+                            },
+                        )
+                    }
 
-                            if (swipeGestures) {
-                                @Suppress("DEPRECATION")
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    confirmValueChange = { value ->
-                                        if (value == SwipeToDismissBoxValue.EndToStart) {
-                                            onDeleteCookie(item)
-                                        }
-                                        false
-                                    },
-                                )
-                                val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
-                                SwipeToDismissBox(
-                                    state = dismissState,
-                                    enableDismissFromStartToEnd = false,
-                                    backgroundContent = { SwipeDeleteBackground(visible = isSwiping, shape = shape) },
-                                ) {
-                                    cardContent()
+                    if (swipeGestures) {
+                        @Suppress("DEPRECATION")
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    onDeleteCookie(item)
                                 }
-                            } else {
-                                cardContent()
-                            }
+                                false
+                            },
+                        )
+                        val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = false,
+                            backgroundContent = { SwipeDeleteBackground(visible = isSwiping, shape = shape) },
+                        ) {
+                            cardContent()
                         }
+                    } else {
+                        cardContent()
                     }
                 }
             }
         }
+
+        SettingsStyleTopBar(
+            title = stringResource(R.string.cookies),
+            onBack = onBack,
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                if (useCookies && youtubeAccountCookies) {
+                    Spacer(Modifier.width(8.dp))
+                    GlassActionButton(
+                        iconRes = R.drawable.baseline_person_24,
+                        contentDescription = stringResource(R.string.select_youtube_account),
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onManageYoutubeAccount()
+                        },
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    GlassActionButton(
+                        iconRes = R.drawable.baseline_more_vert_24,
+                        contentDescription = stringResource(R.string.more),
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            menuExpanded = true
+                        },
+                    )
+
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete_all_cookies)) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteAllCookies()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.import_from_clipboard)) },
+                            onClick = {
+                                menuExpanded = false
+                                onImportClipboard()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export_from_clipboard)) },
+                            onClick = {
+                                menuExpanded = false
+                                onExportClipboard()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export_file)) },
+                            onClick = {
+                                menuExpanded = false
+                                onExportFile()
+                            },
+                        )
+                    }
+                }
+            },
+        )
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
     }
 }
 

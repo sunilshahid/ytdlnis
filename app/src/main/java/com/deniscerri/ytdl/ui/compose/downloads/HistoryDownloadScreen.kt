@@ -149,14 +149,6 @@ fun HistoryDownloadScreen(
     val surfaceColor = MaterialTheme.colorScheme.surface
     val cs = MaterialTheme.colorScheme
 
-    val sortLabel = when (sortType) {
-        HistorySortType.DATE -> stringResource(R.string.date_added)
-        HistorySortType.TITLE -> stringResource(R.string.title)
-        HistorySortType.AUTHOR -> stringResource(R.string.author)
-        HistorySortType.FILESIZE -> stringResource(R.string.file_size)
-    }
-    val sortIcon = if (sortOrder == SORTING.DESC) R.drawable.ic_up else R.drawable.ic_down
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -233,137 +225,74 @@ fun HistoryDownloadScreen(
                             }
                         }
 
-                        // Compact utility row: Filters & Sort + Quick View Switch + Active Filter Pills
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                onClick = {
-                                    HapticUtil.performTabSelect(context, view)
-                                    showFilterSortSheet = true
-                                },
-                                shape = CircleShape,
-                                color = if (filterBadgeCount > 0) cs.secondaryContainer else cs.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                        // Compact active filter clear strip ONLY when status or website filters are active
+                        if (statusFilter != HistoryViewModel.HistoryStatus.ALL || websiteFilter.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(sortIcon),
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = if (filterBadgeCount > 0) "$sortLabel · $filterBadgeCount" else sortLabel,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                    Icon(
-                                        painter = painterResource(R.drawable.baseline_filter_alt_24),
-                                        contentDescription = null,
-                                        tint = if (filterBadgeCount > 0) cs.primary else cs.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                onClick = {
-                                    HapticUtil.performTabSelect(context, view)
-                                    onToggleCardDesign()
-                                },
-                                shape = CircleShape,
-                                color = if (useDownloadCardDesign) cs.tertiaryContainer else cs.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_view_grid),
-                                        contentDescription = null,
-                                        tint = if (useDownloadCardDesign) cs.onTertiaryContainer else cs.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = if (useDownloadCardDesign) "Segmented" else "16:9 Card",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (useDownloadCardDesign) cs.onTertiaryContainer else cs.onSurface,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-
-                            if (statusFilter != HistoryViewModel.HistoryStatus.ALL) {
-                                val statusLabel = if (statusFilter == HistoryViewModel.HistoryStatus.NOT_DELETED) {
-                                    stringResource(R.string.not_deleted)
-                                } else {
-                                    stringResource(R.string.deleted)
-                                }
-                                Surface(
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        onStatusFilterChange(HistoryViewModel.HistoryStatus.ALL)
-                                    },
-                                    shape = CircleShape,
-                                    color = cs.primaryContainer,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                if (statusFilter != HistoryViewModel.HistoryStatus.ALL) {
+                                    val statusLabel = if (statusFilter == HistoryViewModel.HistoryStatus.NOT_DELETED) {
+                                        stringResource(R.string.not_deleted)
+                                    } else {
+                                        stringResource(R.string.deleted)
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            HapticUtil.performTabSelect(context, view)
+                                            onStatusFilterChange(HistoryViewModel.HistoryStatus.ALL)
+                                        },
+                                        shape = CircleShape,
+                                        color = cs.primaryContainer,
                                     ) {
-                                        Text(
-                                            text = statusLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = cs.onPrimaryContainer,
-                                        )
-                                        Icon(
-                                            painter = painterResource(R.drawable.baseline_close_24),
-                                            contentDescription = stringResource(R.string.clear),
-                                            tint = cs.onPrimaryContainer,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = cs.onPrimaryContainer,
+                                            )
+                                            Icon(
+                                                painter = painterResource(R.drawable.baseline_close_24),
+                                                contentDescription = stringResource(R.string.clear),
+                                                tint = cs.onPrimaryContainer,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            if (websiteFilter.isNotEmpty()) {
-                                Surface(
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        onWebsiteFilterChange("")
-                                    },
-                                    shape = CircleShape,
-                                    color = cs.primaryContainer,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                if (websiteFilter.isNotEmpty()) {
+                                    Surface(
+                                        onClick = {
+                                            HapticUtil.performTabSelect(context, view)
+                                            onWebsiteFilterChange("")
+                                        },
+                                        shape = CircleShape,
+                                        color = cs.primaryContainer,
                                     ) {
-                                        Text(
-                                            text = websiteFilter,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = cs.onPrimaryContainer,
-                                            maxLines = 1,
-                                        )
-                                        Icon(
-                                            painter = painterResource(R.drawable.baseline_close_24),
-                                            contentDescription = stringResource(R.string.clear),
-                                            tint = cs.onPrimaryContainer,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = websiteFilter,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = cs.onPrimaryContainer,
+                                                maxLines = 1,
+                                            )
+                                            Icon(
+                                                painter = painterResource(R.drawable.baseline_close_24),
+                                                contentDescription = stringResource(R.string.clear),
+                                                tint = cs.onPrimaryContainer,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -564,18 +493,6 @@ fun HistoryDownloadScreen(
                                 },
                                 leadingIcon = {
                                     Icon(painterResource(R.drawable.baseline_filter_alt_24), null, Modifier.size(20.dp))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (useDownloadCardDesign) "Switch to 16:9 Full Card" else "Switch to Segmented Rows")
-                                },
-                                onClick = {
-                                    overflowExpanded = false
-                                    onToggleCardDesign()
-                                },
-                                leadingIcon = {
-                                    Icon(painterResource(R.drawable.ic_view_grid), null, Modifier.size(20.dp))
                                 },
                             )
                             DropdownMenuItem(
@@ -830,8 +747,8 @@ private fun HistoryFilterSortSheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             val layoutOptions = listOf(
-                true to "Segmented Rows",
-                false to "16:9 Full Card",
+                false to "Card view",
+                true to "Segmented view",
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),

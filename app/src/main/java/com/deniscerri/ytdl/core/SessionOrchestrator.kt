@@ -1,6 +1,7 @@
 package com.deniscerri.ytdl.core
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.auth.YouTubeSessionEngine
@@ -21,8 +22,14 @@ import java.io.File
 object SessionOrchestrator {
     private const val TAG = "SessionOrchestrator"
 
-    /** Minimum interval between automatic health probes (app open and download pre-flight). */
+    /** Minimum interval between automatic health probes during repeated downloads. */
     private const val HEALTH_CHECK_INTERVAL_MS = 30 * 60 * 1000L
+
+    /** Short cooldown so rapid activity recreates / cold+start don't double-probe on app open. */
+    private const val APP_OPEN_COOLDOWN_MS = 60_000L
+
+    @Volatile
+    private var lastAppOpenCheckElapsedMs: Long = -APP_OPEN_COOLDOWN_MS
 
     // Only one silent rotation may run across all concurrent downloads.
     private val sessionMutex = Mutex()
@@ -153,10 +160,14 @@ object SessionOrchestrator {
     }
 
     /**
-     * Background task for App.onCreate: gated by the user pref, throttled by
-     * [checkAndHealYoutubeSessionIfNeeded], and never clears a healthy session.
+     * Background task for app open / foreground: gated by the user pref, deduplicated over a
+     * short per-process cooldown so app open reliably probes YouTube cookies without spamming on
+     * configuration changes, and never clears a healthy session.
      */
-    suspend fun runStartupCookieCheck(context: Context) {
+    suspend fun runStartupCookieCheck(
+        context: Context,
+        isAppOpen: Boolean = true,
+    ) {
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         if (!preferences.getBoolean(
                 YouTubeSessionEngine.PREF_CHECK_YOUTUBE_COOKIES_ON_OPEN,
@@ -165,7 +176,12 @@ object SessionOrchestrator {
         ) {
             return
         }
-        checkAndHealYoutubeSessionIfNeeded(context)
+        val elapsedNow = SystemClock.elapsedRealtime()
+        if (isAppOpen && elapsedNow - lastAppOpenCheckElapsedMs < APP_OPEN_COOLDOWN_MS) {
+            return
+        }
+        lastAppOpenCheckElapsedMs = elapsedNow
+        checkAndHealYoutubeSessionIfNeeded(context, force = isAppOpen)
     }
 
     /**

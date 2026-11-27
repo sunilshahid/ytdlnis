@@ -8,11 +8,25 @@ import android.os.Bundle
 import android.text.format.DateUtils
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,7 +35,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
@@ -32,6 +50,7 @@ import com.deniscerri.ytdl.core.SessionOrchestrator
 import com.deniscerri.ytdl.database.models.CookieItem
 import com.deniscerri.ytdl.database.viewmodel.CookieViewModel
 import com.deniscerri.ytdl.ui.compose.components.ConfirmDialog
+import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.ui.compose.cookies.CookieBottomSheet
 import com.deniscerri.ytdl.ui.compose.cookies.CookiesScreen
 import com.deniscerri.ytdl.ui.compose.host.ComposeFragment
@@ -147,16 +166,34 @@ class CookiesFragment : ComposeFragment() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     override fun Content() {
         var cookies by remember { mutableStateOf<List<CookieItem>>(emptyList()) }
         DisposableEffect(cookiesViewModel, viewLifecycleOwner) {
             val observer = androidx.lifecycle.Observer<List<CookieItem>> { list ->
-                cookies = list ?: emptyList()
+                cookies = list
             }
             cookiesViewModel.items.observe(viewLifecycleOwner, observer)
             onDispose {
                 cookiesViewModel.items.removeObserver(observer)
+            }
+        }
+        DisposableEffect(preferences) {
+            val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_TIMESTAMP ||
+                    key == YouTubeSessionEngine.PREF_LAST_COOKIE_CHECK_STATUS ||
+                    key == YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES ||
+                    key == YouTubeSessionEngine.PREF_USE_COOKIES
+                ) {
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        if (isAdded) updateYoutubeAccountCookiesState(useCookies)
+                    }
+                }
+            }
+            preferences.registerOnSharedPreferenceChangeListener(prefListener)
+            onDispose {
+                preferences.unregisterOnSharedPreferenceChangeListener(prefListener)
             }
         }
         val coroutineScope = rememberCoroutineScope()
@@ -179,6 +216,9 @@ class CookiesFragment : ComposeFragment() {
             onCheckYoutubeCookiesChanged = { isChecked ->
                 checkYoutubeCookies = isChecked
                 preferences.edit().putBoolean(YouTubeSessionEngine.PREF_CHECK_YOUTUBE_COOKIES_ON_OPEN, isChecked).apply()
+                if (isChecked && useCookies && youtubeAccountCookies) {
+                    checkYoutubeSessionNow()
+                }
             },
             youtubeAccountSummary = youtubeAccountSummary,
             youtubeCookieStatusText = youtubeCookieStatusText,
@@ -297,36 +337,75 @@ class CookiesFragment : ComposeFragment() {
             )
         }
 
-        // YouTube Account management dialog
+        // YouTube Account management M3 Expressive bottom sheet
         if (showAccountDialog) {
             val email = YouTubeSessionEngine.getCachedEmail(requireContext())
             val accountLabel = email ?: stringResource(R.string.select_youtube_account)
 
-            AlertDialog(
+            YtdlBottomSheet(
                 onDismissRequest = { showAccountDialog = false },
-                title = { Text(stringResource(R.string.manage_youtube_account)) },
-                text = { Text(stringResource(R.string.signed_in_as, accountLabel)) },
-                confirmButton = {
-                    TextButton(
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.manage_youtube_account),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = stringResource(R.string.signed_in_as, accountLabel),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    FilledTonalButton(
                         onClick = {
                             showAccountDialog = false
                             refreshYoutubeSession()
                         },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh_rounded),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.refresh_session))
                     }
-                },
-                dismissButton = {
-                    TextButton(
+
+                    Button(
                         onClick = {
                             showAccountDialog = false
                             showRemoveAccountConfirm = true
                         },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete_rounded),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.remove_youtube_account))
                     }
-                },
-            )
+
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
         }
 
         // Confirm Remove YouTube Account dialog
