@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -58,6 +60,7 @@ fun ScheduledDownloadScreen(
     useBigCardDesign: Boolean = false,
     showSelectionBar: Boolean = true,
     topContentPadding: Dp = 8.dp,
+    listState: LazyListState = rememberLazyListState(),
     onDownloadNowForAll: () -> Unit = {},
     onDeleteAll: () -> Unit = {},
     onCopyAllUrls: () -> Unit = {},
@@ -219,6 +222,7 @@ fun ScheduledDownloadScreen(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),

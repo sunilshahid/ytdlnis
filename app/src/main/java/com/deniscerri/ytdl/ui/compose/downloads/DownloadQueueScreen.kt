@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,14 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -70,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.DiffUtil
@@ -165,31 +158,14 @@ fun DownloadQueueScreen(
     var showMenu by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    // Collapsible tab row driven by vertical scroll inside the pager lists
+    // Scroll state per tab so the tab strip stays attached 1:1 to the top of each tab's list
     var tabBarHeightPx by remember { mutableIntStateOf(0) }
-    var tabCollapseOffsetPx by remember { mutableFloatStateOf(0f) }
+    val tabListStates = remember { DownloadTab.entries.associateWith { LazyListState() } }
 
     LaunchedEffect(pagerState.currentPage) {
         selectedIds = emptySet()
         tabRowState.animateScrollToItem(pagerState.currentPage)
-        tabCollapseOffsetPx = 0f
         onTabChanged?.invoke(DownloadTab.entries[pagerState.currentPage])
-    }
-
-    val tabCollapseConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val maxHide = tabBarHeightPx.toFloat()
-                if (maxHide <= 0f) return Offset.Zero
-                val delta = available.y
-                if (delta == 0f) return Offset.Zero
-                val previous = tabCollapseOffsetPx
-                val updated = (previous + delta).coerceIn(-maxHide, 0f)
-                val consumed = updated - previous
-                tabCollapseOffsetPx = updated
-                return Offset(0f, consumed)
-            }
-        }
     }
 
     // Pause / Resume All state
@@ -201,9 +177,11 @@ fun DownloadQueueScreen(
     val tabBarHeightDp = with(density) {
         if (tabBarHeightPx > 0) tabBarHeightPx.toDp() else 48.dp
     }
-    val listTopPadding = headerTop + tabBarHeightDp + 4.dp
+    val tabBarTop = (headerTop - 8.dp).coerceAtLeast(0.dp)
+    val listTopPadding = tabBarTop + tabBarHeightDp + 4.dp
     val surfaceColor = MaterialTheme.colorScheme.surface
     val currentTab = DownloadTab.entries[pagerState.currentPage]
+    val activeListState = tabListStates.getValue(currentTab)
     val activeStatuses = when (currentTab) {
         DownloadTab.RUNNING -> emptyList()
         DownloadTab.QUEUED -> listOf(DownloadRepository.Status.Queued, DownloadRepository.Status.QueuedPaused)
@@ -216,14 +194,15 @@ fun DownloadQueueScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(surfaceColor)
-            .nestedScroll(tabCollapseConnection),
+            .background(surfaceColor),
     ) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            when (DownloadTab.entries[page]) {
+            val pageTab = DownloadTab.entries[page]
+            val pageListState = tabListStates.getValue(pageTab)
+            when (pageTab) {
                 DownloadTab.RUNNING -> {
                     val activeDownloads by downloadViewModel.activePausedDownloads.collectAsStateWithLifecycle(emptyList())
                     ActiveDownloadsContent(
@@ -231,6 +210,7 @@ fun DownloadQueueScreen(
                         progressEvents = progressEvents,
                         useBigCardDesign = useBigCardDesign,
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onPauseClick = { itemId ->
                             coroutineScope.launch(Dispatchers.IO) {
                                 downloadViewModel.pauseDownload(itemId)
@@ -261,6 +241,7 @@ fun DownloadQueueScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
                     )
                 }
@@ -274,6 +255,7 @@ fun DownloadQueueScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
                     )
                 }
@@ -287,6 +269,7 @@ fun DownloadQueueScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
                     )
                 }
@@ -300,6 +283,7 @@ fun DownloadQueueScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
                     )
                 }
@@ -313,464 +297,43 @@ fun DownloadQueueScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
+                        listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
                     )
                 }
             }
         }
 
-        // Unified Gradient Top Header + Collapsible Tab Strip
-        Column(
+        // Collapsible Tab Strip locked 1:1 to the active tab's top list scroll (just like Downloads)
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to surfaceColor,
-                        0.62f to surfaceColor.copy(alpha = 0.94f),
-                        0.86f to surfaceColor.copy(alpha = 0.72f),
-                        1.00f to surfaceColor.copy(alpha = 0.00f),
-                    )
-                )
-                .padding(bottom = 10.dp),
+                .padding(top = tabBarTop)
+                .clipToBounds(),
         ) {
-            if (selectedIds.isNotEmpty() && currentTab != DownloadTab.RUNNING) {
-                QueueSelectionHeaderBar(
-                    selectedCount = selectedIds.size,
-                    currentTab = currentTab,
-                    onClearSelection = { selectedIds = emptySet() },
-                    onMoveSelectedToTop = {
-                        val toMove = selectedIds.toList()
-                        selectedIds = emptySet()
-                        coroutineScope.launch(Dispatchers.IO) {
-                            downloadViewModel.putAtTopOfQueue(toMove)
-                        }
-                    },
-                    onMoveSelectedToBottom = {
-                        val toMove = selectedIds.toList()
-                        selectedIds = emptySet()
-                        coroutineScope.launch(Dispatchers.IO) {
-                            downloadViewModel.putAtBottomOfQueue(toMove)
-                        }
-                    },
-                    onPrimarySelectedAction = {
-                        val toDownload = selectedIds.toList()
-                        selectedIds = emptySet()
-                        if (currentTab == DownloadTab.SCHEDULED) {
-                            coroutineScope.launch {
-                                runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        downloadViewModel.resetScheduleTimeForItemsAndStartDownload(toDownload)
-                                    }
-                                }.onFailure {
-                                    Toast.makeText(context, it.message, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        } else {
-                            coroutineScope.launch {
-                                downloadViewModel.reQueueDownloadItems(toDownload)
-                            }
-                        }
-                    },
-                    onDeleteSelected = {
-                        val toDelete = selectedIds.toList()
-                        selectedIds = emptySet()
-                        val deleteDialog = MaterialAlertDialogBuilder(context)
-                        deleteDialog.setTitle(context.getString(R.string.you_are_going_to_delete_multiple_items))
-                        deleteDialog.setNegativeButton(context.getString(R.string.cancel)) { d, _ -> d.cancel() }
-                        deleteDialog.setPositiveButton(context.getString(R.string.ok)) { _, _ ->
-                            coroutineScope.launch {
-                                if (currentTab == DownloadTab.QUEUED) {
-                                    for (id in toDelete) {
-                                        downloadViewModel.cancelDownloadOnly(id)
-                                    }
-                                }
-                                downloadViewModel.deleteAllWithID(toDelete)
-                            }
-                        }
-                        deleteDialog.show()
-                    },
-                    onSelectBetween = {
-                        if (selectedIds.size == 2 && activeStatuses.isNotEmpty()) {
-                            coroutineScope.launch {
-                                val sorted = selectedIds.sorted()
-                                val middle = withContext(Dispatchers.IO) {
-                                    downloadViewModel.getIDsBetweenTwoItems(
-                                        sorted.first(),
-                                        sorted.last(),
-                                        activeStatuses.toListString(),
-                                    )
-                                }
-                                selectedIds = selectedIds + middle
-                            }
-                        }
-                    },
-                    onSelectAll = {
-                        if (activeStatuses.isNotEmpty()) {
-                            coroutineScope.launch {
-                                val allIds = withContext(Dispatchers.IO) {
-                                    downloadViewModel.getItemIDsNotPresentIn(emptyList(), activeStatuses)
-                                }
-                                selectedIds = allIds.toSet()
-                            }
-                        }
-                    },
-                    onInvertSelection = {
-                        if (activeStatuses.isNotEmpty()) {
-                            coroutineScope.launch {
-                                val inverted = withContext(Dispatchers.IO) {
-                                    downloadViewModel.getItemIDsNotPresentIn(selectedIds.toList(), activeStatuses)
-                                }
-                                selectedIds = inverted.toSet()
-                            }
-                        }
-                    },
-                    onCopySelectedUrls = {
-                        val toCopy = selectedIds.toList()
-                        selectedIds = emptySet()
-                        coroutineScope.launch {
-                            val urls = withContext(Dispatchers.IO) {
-                                downloadViewModel.getURLsByIds(toCopy)
-                            }
-                            (context as? Activity)?.let { UiUtil.copyToClipboard(urls.joinToString("\n"), it) }
-                        }
-                    },
-                )
-            } else {
-                SettingsStyleTopBar(
-                    title = stringResource(R.string.download_queue),
-                    onBack = onBack,
-                    surfaceColor = Color.Transparent,
-                    actions = {
-                        if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.RESUME) {
-                            Spacer(Modifier.width(8.dp))
-                            GlassActionButton(
-                                iconRes = R.drawable.ic_play_rounded,
-                                contentDescription = stringResource(R.string.resume_all),
-                                onClick = {
-                                    coroutineScope.launch { downloadViewModel.resumeAllDownloads() }
-                                },
-                            )
-                        } else if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.PAUSE) {
-                            Spacer(Modifier.width(8.dp))
-                            GlassActionButton(
-                                iconRes = R.drawable.ic_pause_rounded,
-                                contentDescription = stringResource(R.string.pause_all),
-                                onClick = {
-                                    coroutineScope.launch { downloadViewModel.pauseAllDownloads() }
-                                },
-                            )
-                        }
-
-                        Spacer(Modifier.width(8.dp))
-                        Box {
-                            GlassActionButton(
-                                iconRes = R.drawable.ic_more_vert_rounded,
-                                contentDescription = stringResource(R.string.more),
-                                onClick = { showMenu = !showMenu },
-                            )
-                            DropdownMenu(
-                                expanded = showMenu,
-                                onDismissRequest = { showMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (useBigCardDesign) "Segmented view"
-                                            else "Card view"
-                                        )
-                                    },
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        showMenu = false
-                                        useBigCardDesign = !useBigCardDesign
-                                        preferences.edit().putBoolean("queue_use_big_card_design", useBigCardDesign).apply()
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_view_grid),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    },
-                                )
-
-                                when (currentTab) {
-                                    DownloadTab.RUNNING -> {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.remove_downloading)) },
-                                            onClick = {
-                                                HapticUtil.performTabSelect(context, view)
-                                                showMenu = false
-                                                UiUtil.showGenericDeleteAllDialog(context) {
-                                                    downloadViewModel.cancelAllDownloads()
-                                                }
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_delete_sweep_rounded),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            },
-                                        )
-                                    }
-
-                                    DownloadTab.QUEUED -> {
-                                        if (queuedCount > 0) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        if (reorderQueuedMode) "Done reordering"
-                                                        else "Reorder"
-                                                    )
-                                                },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    reorderQueuedMode = !reorderQueuedMode
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_up),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.copy_urls)) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    coroutineScope.launch {
-                                                        val urls = withContext(Dispatchers.IO) {
-                                                            downloadViewModel.getURLsByStatus(
-                                                                listOf(
-                                                                    DownloadRepository.Status.Queued,
-                                                                    DownloadRepository.Status.QueuedPaused,
-                                                                )
-                                                            )
-                                                        }
-                                                        (context as? Activity)?.let {
-                                                            UiUtil.copyToClipboard(urls.joinToString("\n"), it)
-                                                        }
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_copy_rounded),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    DownloadTab.SCHEDULED -> {
-                                        if (scheduledCount > 0) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.download_now)) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    coroutineScope.launch(Dispatchers.IO) {
-                                                        downloadViewModel.resetScheduleItemForAllScheduledItemsAndStartDownload()
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_download_rounded),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.copy_urls)) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    coroutineScope.launch {
-                                                        val urls = withContext(Dispatchers.IO) {
-                                                            downloadViewModel.getURLsByStatus(listOf(DownloadRepository.Status.Scheduled))
-                                                        }
-                                                        (context as? Activity)?.let {
-                                                            UiUtil.copyToClipboard(urls.joinToString("\n"), it)
-                                                        }
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_copy_rounded),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    UiUtil.showGenericDeleteAllDialog(context) {
-                                                        downloadViewModel.deleteScheduled()
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_delete_rounded),
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    DownloadTab.CANCELLED,
-                                    DownloadTab.ERRORED,
-                                    DownloadTab.SAVED -> {
-                                        val tabCount = when (currentTab) {
-                                            DownloadTab.CANCELLED -> cancelledCount
-                                            DownloadTab.ERRORED -> erroredCount
-                                            DownloadTab.SAVED -> savedCount
-                                        }
-                                        val tabStatus = when (currentTab) {
-                                            DownloadTab.CANCELLED -> DownloadRepository.Status.Cancelled
-                                            DownloadTab.ERRORED -> DownloadRepository.Status.Error
-                                            DownloadTab.SAVED -> DownloadRepository.Status.Saved
-                                        }
-                                        if (tabCount > 0) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        if (currentTab == DownloadTab.ERRORED) "Retry all"
-                                                        else stringResource(R.string.download_all)
-                                                    )
-                                                },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    coroutineScope.launch {
-                                                        val ids = withContext(Dispatchers.IO) {
-                                                            downloadViewModel.getIDsByStatus(listOf(tabStatus))
-                                                        }
-                                                        downloadViewModel.reQueueDownloadItems(ids)
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(
-                                                            if (currentTab == DownloadTab.ERRORED) R.drawable.ic_refresh_rounded
-                                                            else R.drawable.ic_download_rounded
-                                                        ),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.copy_urls)) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    coroutineScope.launch {
-                                                        val urls = withContext(Dispatchers.IO) {
-                                                            downloadViewModel.getURLsByStatus(listOf(tabStatus))
-                                                        }
-                                                        (context as? Activity)?.let {
-                                                            UiUtil.copyToClipboard(urls.joinToString("\n"), it)
-                                                        }
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_copy_rounded),
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
-                                                onClick = {
-                                                    HapticUtil.performTabSelect(context, view)
-                                                    showMenu = false
-                                                    UiUtil.showGenericDeleteAllDialog(context) {
-                                                        when (currentTab) {
-                                                            DownloadTab.CANCELLED -> downloadViewModel.deleteCancelled()
-                                                            DownloadTab.ERRORED -> downloadViewModel.deleteErrored()
-                                                            DownloadTab.SAVED -> downloadViewModel.deleteSaved()
-                                                        }
-                                                    }
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_delete_rounded),
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.remove_all)) },
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        showMenu = false
-                                        UiUtil.showGenericDeleteAllDialog(context) {
-                                            downloadViewModel.deleteAll()
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_delete_sweep_rounded),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    },
-                )
-            }
-
             LazyRow(
                 state = tabRowState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clipToBounds()
                     .onSizeChanged { size ->
-                        if (size.height > 0 && tabBarHeightPx == 0) {
+                        if (size.height > 0 && tabBarHeightPx != size.height) {
                             tabBarHeightPx = size.height
                         }
                     }
-                    .layout { measurable, constraints ->
-                        val placeable = measurable.measure(constraints)
-                        if (placeable.height > 0) {
-                            tabBarHeightPx = placeable.height
-                        }
-                        val visibleHeight = (placeable.height + tabCollapseOffsetPx)
-                            .roundToInt()
-                            .coerceIn(0, placeable.height)
-                        layout(placeable.width, visibleHeight) {
-                            placeable.placeRelative(0, tabCollapseOffsetPx.roundToInt())
-                        }
-                    }
                     .graphicsLayer {
-                        alpha = if (tabBarHeightPx > 0) {
-                            (1f + tabCollapseOffsetPx / tabBarHeightPx).coerceIn(0f, 1f)
-                        } else 1f
+                        val maxHide = tabBarHeightPx.toFloat()
+                        val hide = if (maxHide <= 0f || activeListState.layoutInfo.totalItemsCount == 0) {
+                            0f
+                        } else if (activeListState.firstVisibleItemIndex > 0) {
+                            maxHide
+                        } else {
+                            activeListState.firstVisibleItemScrollOffset.toFloat().coerceIn(0f, maxHide)
+                        }
+                        translationY = -hide
+                        alpha = if (maxHide > 0f) (1f - (hide / maxHide)).coerceIn(0f, 1f) else 1f
                     },
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -880,6 +443,418 @@ fun DownloadQueueScreen(
                 }
             }
         }
+
+        // Settings-style Gradient Top Bar or Selection Header on top of scrolling tabs & cards
+        if (selectedIds.isNotEmpty() && currentTab != DownloadTab.RUNNING) {
+            QueueSelectionHeaderBar(
+                selectedCount = selectedIds.size,
+                currentTab = currentTab,
+                surfaceColor = surfaceColor,
+                modifier = Modifier.align(Alignment.TopCenter),
+                onClearSelection = { selectedIds = emptySet() },
+                onMoveSelectedToTop = {
+                    val toMove = selectedIds.toList()
+                    selectedIds = emptySet()
+                    coroutineScope.launch(Dispatchers.IO) {
+                        downloadViewModel.putAtTopOfQueue(toMove)
+                    }
+                },
+                onMoveSelectedToBottom = {
+                    val toMove = selectedIds.toList()
+                    selectedIds = emptySet()
+                    coroutineScope.launch(Dispatchers.IO) {
+                        downloadViewModel.putAtBottomOfQueue(toMove)
+                    }
+                },
+                onPrimarySelectedAction = {
+                    val toDownload = selectedIds.toList()
+                    selectedIds = emptySet()
+                    if (currentTab == DownloadTab.SCHEDULED) {
+                        coroutineScope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    downloadViewModel.resetScheduleTimeForItemsAndStartDownload(toDownload)
+                                }
+                            }.onFailure {
+                                Toast.makeText(context, it.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    } else {
+                        coroutineScope.launch {
+                            downloadViewModel.reQueueDownloadItems(toDownload)
+                        }
+                    }
+                },
+                onDeleteSelected = {
+                    val toDelete = selectedIds.toList()
+                    selectedIds = emptySet()
+                    val deleteDialog = MaterialAlertDialogBuilder(context)
+                    deleteDialog.setTitle(context.getString(R.string.you_are_going_to_delete_multiple_items))
+                    deleteDialog.setNegativeButton(context.getString(R.string.cancel)) { d, _ -> d.cancel() }
+                    deleteDialog.setPositiveButton(context.getString(R.string.ok)) { _, _ ->
+                        coroutineScope.launch {
+                            if (currentTab == DownloadTab.QUEUED) {
+                                for (id in toDelete) {
+                                    downloadViewModel.cancelDownloadOnly(id)
+                                }
+                            }
+                            downloadViewModel.deleteAllWithID(toDelete)
+                        }
+                    }
+                    deleteDialog.show()
+                },
+                onSelectBetween = {
+                    if (selectedIds.size == 2 && activeStatuses.isNotEmpty()) {
+                        coroutineScope.launch {
+                            val sorted = selectedIds.sorted()
+                            val middle = withContext(Dispatchers.IO) {
+                                downloadViewModel.getIDsBetweenTwoItems(
+                                    sorted.first(),
+                                    sorted.last(),
+                                    activeStatuses.toListString(),
+                                )
+                            }
+                            selectedIds = selectedIds + middle
+                        }
+                    }
+                },
+                onSelectAll = {
+                    if (activeStatuses.isNotEmpty()) {
+                        coroutineScope.launch {
+                            val allIds = withContext(Dispatchers.IO) {
+                                downloadViewModel.getItemIDsNotPresentIn(emptyList(), activeStatuses)
+                            }
+                            selectedIds = allIds.toSet()
+                        }
+                    }
+                },
+                onInvertSelection = {
+                    if (activeStatuses.isNotEmpty()) {
+                        coroutineScope.launch {
+                            val inverted = withContext(Dispatchers.IO) {
+                                downloadViewModel.getItemIDsNotPresentIn(selectedIds.toList(), activeStatuses)
+                            }
+                            selectedIds = inverted.toSet()
+                        }
+                    }
+                },
+                onCopySelectedUrls = {
+                    val toCopy = selectedIds.toList()
+                    selectedIds = emptySet()
+                    coroutineScope.launch {
+                        val urls = withContext(Dispatchers.IO) {
+                            downloadViewModel.getURLsByIds(toCopy)
+                        }
+                        (context as? Activity)?.let { UiUtil.copyToClipboard(urls.joinToString("\n"), it) }
+                    }
+                },
+            )
+        } else {
+            SettingsStyleTopBar(
+                title = stringResource(R.string.download_queue),
+                onBack = onBack,
+                modifier = Modifier.align(Alignment.TopCenter),
+                actions = {
+                    if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.RESUME) {
+                        Spacer(Modifier.width(8.dp))
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_play_rounded,
+                            contentDescription = stringResource(R.string.resume_all),
+                            onClick = {
+                                coroutineScope.launch { downloadViewModel.resumeAllDownloads() }
+                            },
+                        )
+                    } else if (pausedAllState == DownloadViewModel.PausedAllDownloadsState.PAUSE) {
+                        Spacer(Modifier.width(8.dp))
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_pause_rounded,
+                            contentDescription = stringResource(R.string.pause_all),
+                            onClick = {
+                                coroutineScope.launch { downloadViewModel.pauseAllDownloads() }
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+                    Box {
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_more_vert_rounded,
+                            contentDescription = stringResource(R.string.more),
+                            onClick = { showMenu = !showMenu },
+                        )
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (useBigCardDesign) "Segmented view"
+                                        else "Card view"
+                                    )
+                                },
+                                onClick = {
+                                    HapticUtil.performTabSelect(context, view)
+                                    showMenu = false
+                                    useBigCardDesign = !useBigCardDesign
+                                    preferences.edit().putBoolean("queue_use_big_card_design", useBigCardDesign).apply()
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_view_grid),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                            )
+
+                            when (currentTab) {
+                                DownloadTab.RUNNING -> {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.remove_downloading)) },
+                                        onClick = {
+                                            HapticUtil.performTabSelect(context, view)
+                                            showMenu = false
+                                            UiUtil.showGenericDeleteAllDialog(context) {
+                                                downloadViewModel.cancelAllDownloads()
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_delete_sweep_rounded),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        },
+                                    )
+                                }
+
+                                DownloadTab.QUEUED -> {
+                                    if (queuedCount > 0) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (reorderQueuedMode) "Done reordering"
+                                                    else "Reorder"
+                                                )
+                                            },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                reorderQueuedMode = !reorderQueuedMode
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_up),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.copy_urls)) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                coroutineScope.launch {
+                                                    val urls = withContext(Dispatchers.IO) {
+                                                        downloadViewModel.getURLsByStatus(
+                                                            listOf(
+                                                                DownloadRepository.Status.Queued,
+                                                                DownloadRepository.Status.QueuedPaused,
+                                                            )
+                                                        )
+                                                    }
+                                                    (context as? Activity)?.let {
+                                                        UiUtil.copyToClipboard(urls.joinToString("\n"), it)
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_copy_rounded),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+
+                                DownloadTab.SCHEDULED -> {
+                                    if (scheduledCount > 0) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.download_now)) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                coroutineScope.launch(Dispatchers.IO) {
+                                                    downloadViewModel.resetScheduleItemForAllScheduledItemsAndStartDownload()
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_download_rounded),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.copy_urls)) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                coroutineScope.launch {
+                                                    val urls = withContext(Dispatchers.IO) {
+                                                        downloadViewModel.getURLsByStatus(listOf(DownloadRepository.Status.Scheduled))
+                                                    }
+                                                    (context as? Activity)?.let {
+                                                        UiUtil.copyToClipboard(urls.joinToString("\n"), it)
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_copy_rounded),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                UiUtil.showGenericDeleteAllDialog(context) {
+                                                    downloadViewModel.deleteScheduled()
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_delete_rounded),
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+
+                                DownloadTab.CANCELLED,
+                                DownloadTab.ERRORED,
+                                DownloadTab.SAVED -> {
+                                    val tabCount = when (currentTab) {
+                                        DownloadTab.CANCELLED -> cancelledCount
+                                        DownloadTab.ERRORED -> erroredCount
+                                        DownloadTab.SAVED -> savedCount
+                                    }
+                                    val tabStatus = when (currentTab) {
+                                        DownloadTab.CANCELLED -> DownloadRepository.Status.Cancelled
+                                        DownloadTab.ERRORED -> DownloadRepository.Status.Error
+                                        DownloadTab.SAVED -> DownloadRepository.Status.Saved
+                                    }
+                                    if (tabCount > 0) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (currentTab == DownloadTab.ERRORED) "Retry all"
+                                                    else stringResource(R.string.download_all)
+                                                )
+                                            },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                coroutineScope.launch {
+                                                    val ids = withContext(Dispatchers.IO) {
+                                                        downloadViewModel.getIDsByStatus(listOf(tabStatus))
+                                                    }
+                                                    downloadViewModel.reQueueDownloadItems(ids)
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(
+                                                        if (currentTab == DownloadTab.ERRORED) R.drawable.ic_refresh_rounded
+                                                        else R.drawable.ic_download_rounded
+                                                    ),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.copy_urls)) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                coroutineScope.launch {
+                                                    val urls = withContext(Dispatchers.IO) {
+                                                        downloadViewModel.getURLsByStatus(listOf(tabStatus))
+                                                    }
+                                                    (context as? Activity)?.let {
+                                                        UiUtil.copyToClipboard(urls.joinToString("\n"), it)
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_copy_rounded),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                showMenu = false
+                                                UiUtil.showGenericDeleteAllDialog(context) {
+                                                    when (currentTab) {
+                                                        DownloadTab.CANCELLED -> downloadViewModel.deleteCancelled()
+                                                        DownloadTab.ERRORED -> downloadViewModel.deleteErrored()
+                                                        DownloadTab.SAVED -> downloadViewModel.deleteSaved()
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_delete_rounded),
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.remove_all)) },
+                                onClick = {
+                                    HapticUtil.performTabSelect(context, view)
+                                    showMenu = false
+                                    UiUtil.showGenericDeleteAllDialog(context) {
+                                        downloadViewModel.deleteAll()
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_delete_sweep_rounded),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            )
+                        }
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -887,6 +862,8 @@ fun DownloadQueueScreen(
 private fun QueueSelectionHeaderBar(
     selectedCount: Int,
     currentTab: DownloadTab,
+    surfaceColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
     onClearSelection: () -> Unit,
     onMoveSelectedToTop: () -> Unit,
     onMoveSelectedToBottom: () -> Unit,
@@ -898,8 +875,16 @@ private fun QueueSelectionHeaderBar(
     onCopySelectedUrls: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0.00f to surfaceColor,
+                    0.58f to surfaceColor,
+                    0.82f to surfaceColor.copy(alpha = 0.82f),
+                    1.00f to surfaceColor.copy(alpha = 0.00f),
+                )
+            )
             .statusBarsPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .padding(bottom = 14.dp)
@@ -1042,6 +1027,7 @@ private fun QueuedTabContent(
     selectedIds: Set<Long>,
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1064,6 +1050,7 @@ private fun QueuedTabContent(
         useBigCardDesign = useBigCardDesign,
         showSelectionBar = false,
         topContentPadding = topContentPadding,
+        listState = listState,
         onCardClick = { item ->
             onShowDetailsCard(item.id)
         },
@@ -1162,6 +1149,7 @@ private fun ScheduledTabContent(
     selectedIds: Set<Long>,
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1184,6 +1172,7 @@ private fun ScheduledTabContent(
         useBigCardDesign = useBigCardDesign,
         showSelectionBar = false,
         topContentPadding = topContentPadding,
+        listState = listState,
         onDownloadNowForAll = {
             coroutineScope.launch(Dispatchers.IO) {
                 downloadViewModel.resetScheduleItemForAllScheduledItemsAndStartDownload()
@@ -1245,6 +1234,7 @@ private fun CancelledTabContent(
     selectedIds: Set<Long>,
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1268,6 +1258,7 @@ private fun CancelledTabContent(
         useBigCardDesign = useBigCardDesign,
         showSelectionBar = false,
         topContentPadding = topContentPadding,
+        listState = listState,
         onActionClick = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
@@ -1308,6 +1299,7 @@ private fun ErroredTabContent(
     selectedIds: Set<Long>,
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1332,6 +1324,7 @@ private fun ErroredTabContent(
         isErroredTab = true,
         showSelectionBar = false,
         topContentPadding = topContentPadding,
+        listState = listState,
         onActionClick = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
@@ -1372,6 +1365,7 @@ private fun SavedTabContent(
     selectedIds: Set<Long>,
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1395,6 +1389,7 @@ private fun SavedTabContent(
         useBigCardDesign = useBigCardDesign,
         showSelectionBar = false,
         topContentPadding = topContentPadding,
+        listState = listState,
         onActionClick = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {

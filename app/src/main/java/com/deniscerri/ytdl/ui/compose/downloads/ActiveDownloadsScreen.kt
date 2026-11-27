@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +31,7 @@ fun ActiveDownloadsContent(
     modifier: Modifier = Modifier,
     useBigCardDesign: Boolean = true,
     topContentPadding: Dp = 12.dp,
+    listState: LazyListState = rememberLazyListState(),
     onPauseClick: (Long) -> Unit = {},
     onResumeClick: (Long) -> Unit = {},
     onCancelClick: (Long) -> Unit = {},
@@ -46,6 +49,7 @@ fun ActiveDownloadsContent(
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +61,7 @@ fun QueueDownloadScreen(
     useBigCardDesign: Boolean = false,
     showSelectionBar: Boolean = true,
     topContentPadding: Dp = 12.dp,
+    listState: LazyListState = rememberLazyListState(),
     onCardClick: (DownloadItemSimple) -> Unit = {},
     onCardLongClick: (DownloadItemSimple) -> Unit = {},
     onSelectToggle: (Long) -> Unit = {},
@@ -230,6 +233,7 @@ fun QueueDownloadScreen(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
