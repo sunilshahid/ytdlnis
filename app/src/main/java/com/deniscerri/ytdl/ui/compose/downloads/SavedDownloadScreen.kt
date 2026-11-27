@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItemSimple
@@ -52,6 +53,8 @@ fun SavedDownloadScreen(
     modifier: Modifier = Modifier,
     useBigCardDesign: Boolean = false,
     isErroredTab: Boolean = false,
+    showSelectionBar: Boolean = true,
+    topContentPadding: Dp = 8.dp,
     onDownloadAll: () -> Unit = {},
     onDeleteAll: () -> Unit = {},
     onCopyAllUrls: () -> Unit = {},
@@ -71,9 +74,9 @@ fun SavedDownloadScreen(
     val isSelectionMode = selectedIds.isNotEmpty()
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Selection Action Bar
+        // Selection Action Bar (shown only when hosted outside DownloadQueueScreen)
         AnimatedVisibility(
-            visible = isSelectionMode,
+            visible = showSelectionBar && isSelectionMode,
             enter = slideInVertically() + fadeIn(),
             exit = slideOutVertically() + fadeOut(),
         ) {
@@ -204,12 +207,12 @@ fun SavedDownloadScreen(
                     message = stringResource(R.string.queue_empty),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .padding(top = topContentPadding, start = 24.dp, end = 24.dp, bottom = 24.dp),
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
                 ) {
                     items(

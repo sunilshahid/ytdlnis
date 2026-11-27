@@ -44,6 +44,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import androidx.compose.runtime.Composable
@@ -205,7 +206,7 @@ class DownloadLogFragment : ComposeFragment() {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 shape = CircleShape,
                 color = cs.surfaceContainerHigh,
                 tonalElevation = 4.dp,
@@ -213,8 +214,8 @@ class DownloadLogFragment : ComposeFragment() {
                 border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val iconColors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -223,13 +224,14 @@ class DownloadLogFragment : ComposeFragment() {
                     )
                     FilledTonalIconButton(
                         onClick = ::toggleWrap,
+                        modifier = Modifier.size(38.dp),
                         shape = CircleShape,
                         colors = iconColors,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_wrap_text_24),
                             contentDescription = stringResource(R.string.wrap_text),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     if (scrollDownVisible) {
@@ -241,25 +243,27 @@ class DownloadLogFragment : ComposeFragment() {
                                     webView.evaluateJavascript("scrollToBottom();", null)
                                 }
                             },
+                            modifier = Modifier.size(38.dp),
                             shape = CircleShape,
                             colors = iconColors,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_down),
                                 contentDescription = stringResource(R.string.scroll_down),
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                     FilledTonalIconButton(
                         onClick = { showFontDialog = true },
+                        modifier = Modifier.size(38.dp),
                         shape = CircleShape,
                         colors = iconColors,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_format_size_24),
                             contentDescription = stringResource(R.string.text_size),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     FilledTonalIconButton(
@@ -287,17 +291,16 @@ class DownloadLogFragment : ComposeFragment() {
                                 }
                             }
                         },
+                        modifier = Modifier.size(38.dp),
                         shape = CircleShape,
                         colors = iconColors,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.baseline_save_24),
                             contentDescription = stringResource(R.string.export_file),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-
-                    Spacer(Modifier.width(4.dp))
 
                     Button(
                         onClick = {
@@ -311,15 +314,20 @@ class DownloadLogFragment : ComposeFragment() {
                             }
                         },
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_copy),
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.copy_log))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.copy_log),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

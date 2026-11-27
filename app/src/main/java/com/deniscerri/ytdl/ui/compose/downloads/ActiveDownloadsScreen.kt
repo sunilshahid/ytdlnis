@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.DownloadItem
@@ -27,6 +28,7 @@ fun ActiveDownloadsContent(
     progressEvents: Map<Long, DownloadWorker.WorkerProgress>,
     modifier: Modifier = Modifier,
     useBigCardDesign: Boolean = true,
+    topContentPadding: Dp = 12.dp,
     onPauseClick: (Long) -> Unit = {},
     onResumeClick: (Long) -> Unit = {},
     onCancelClick: (Long) -> Unit = {},
@@ -40,12 +42,12 @@ fun ActiveDownloadsContent(
                 message = stringResource(R.string.queue_empty),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
+                    .padding(top = topContentPadding, start = 24.dp, end = 24.dp, bottom = 24.dp),
             )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(if (useBigCardDesign) 12.dp else 2.dp),
             ) {
                 itemsIndexed(
