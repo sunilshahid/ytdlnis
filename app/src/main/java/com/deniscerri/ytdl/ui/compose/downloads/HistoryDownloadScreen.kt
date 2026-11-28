@@ -154,28 +154,18 @@ fun HistoryDownloadScreen(
             .fillMaxSize()
             .background(surfaceColor),
     ) {
-        if (totalCount == 0 && items.itemCount == 0) {
-            EmptyState(
-                iconRes = R.drawable.ic_no_results,
-                title = stringResource(R.string.history_is_empty),
-                message = stringResource(R.string.no_downloads_yet),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp, vertical = 72.dp),
-            )
-        } else {
-            LazyColumn(
-                state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = headerTop + 4.dp,
-                    bottom = 24.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(if (useDownloadCardDesign) 2.dp else 12.dp),
-            ) {
-                item(key = "m3e_filter_bar") {
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = headerTop + 4.dp,
+                bottom = 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (useDownloadCardDesign) 2.dp else 12.dp),
+        ) {
+            item(key = "m3e_filter_bar") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -300,6 +290,18 @@ fun HistoryDownloadScreen(
                     }
                 }
 
+            if (totalCount == 0 && items.itemCount == 0) {
+                item(key = "history_empty_state") {
+                    EmptyState(
+                        iconRes = R.drawable.ic_no_results,
+                        title = stringResource(R.string.history_is_empty),
+                        message = stringResource(R.string.no_downloads_yet),
+                        modifier = Modifier
+                            .fillParentMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 64.dp),
+                    )
+                }
+            } else {
                 items(
                     count = items.itemCount,
                     key = { index -> val item = items[index]; if (item != null && item.id != 0L) "${item.id}_$index" else "$index" },

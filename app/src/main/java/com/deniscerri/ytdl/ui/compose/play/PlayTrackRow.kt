@@ -2,7 +2,6 @@ package com.deniscerri.ytdl.ui.compose.play
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -33,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -45,10 +45,8 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 
 /**
- * Material 3 Expressive Play Track Row (Phase 6a).
- *
- * 16dp rounded corners, 54dp artwork with 14dp radius, title, subtitle + format badge,
- * playing equalizer indicator, duration, tactile press animation, and overflow menu button.
+ * Compact M3 Expressive Play Track Row styled for Settings-like segmented containers
+ * (`28.dp` outer corners, `4.dp` inner seams, `2.dp` gaps).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -61,23 +59,22 @@ fun PlayTrackRow(
     formatBadge: String? = null,
     isVideo: Boolean = false,
     isPlaying: Boolean = false,
+    shape: Shape = RoundedCornerShape(16.dp),
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
     onMenuClick: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(16.dp)
     val cardInteractionSource = remember { MutableInteractionSource() }
     val isPressed by cardInteractionSource.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
         label = "trackCardScale",
     )
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.dp)
             .graphicsLayer {
                 scaleX = cardScale
                 scaleY = cardScale
@@ -90,25 +87,24 @@ fun PlayTrackRow(
                 onLongClick = onLongClick,
             ),
         shape = shape,
-        color = if (isPlaying) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            1.dp,
-            if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
-        ),
-        tonalElevation = if (isPlaying) 4.dp else 1.dp,
+        color = if (isPlaying) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Artwork (54dp x 54dp, 14dp corners)
+            // Compact Artwork (46dp x 46dp, 12dp corners)
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!artworkUri.isNullOrEmpty()) {
@@ -117,7 +113,7 @@ fun PlayTrackRow(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        placeholderRes = if (isVideo) R.drawable.ic_video else R.drawable.ic_music
+                        placeholderRes = if (isVideo) R.drawable.ic_video else R.drawable.ic_music,
                     )
                 } else {
                     Icon(
@@ -126,26 +122,25 @@ fun PlayTrackRow(
                         ),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
-                // Type badge overlay if video
                 if (isVideo) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(3.dp)
+                            .padding(2.dp)
                             .size(16.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.7f)),
+                            .background(Color.Black.copy(alpha = 0.72f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_video),
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(10.dp),
+                            modifier = Modifier.size(9.dp),
                         )
                     }
                 }
@@ -162,19 +157,21 @@ fun PlayTrackRow(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.SemiBold,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                if (!subtitle.isNullOrEmpty() || !formatBadge.isNullOrEmpty()) {
+                val displaySubtitle = subtitle?.takeIf { it.isNotBlank() }
+                    ?: if (isVideo) stringResource(R.string.video) else null
+                if (!displaySubtitle.isNullOrEmpty() || !formatBadge.isNullOrEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!subtitle.isNullOrEmpty()) {
+                        if (!displaySubtitle.isNullOrEmpty()) {
                             Text(
-                                text = subtitle,
+                                text = displaySubtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -186,20 +183,24 @@ fun PlayTrackRow(
                         }
 
                         if (!formatBadge.isNullOrEmpty()) {
-                            Spacer(Modifier.width(6.dp))
+                            if (!displaySubtitle.isNullOrEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
                             ) {
                                 Text(
                                     text = formatBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     ),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -214,7 +215,7 @@ fun PlayTrackRow(
                     painter = painterResource(R.drawable.ic_equalizer),
                     contentDescription = stringResource(R.string.now_playing),
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
 
@@ -227,19 +228,21 @@ fun PlayTrackRow(
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
 
             // More / Menu action
             IconButton(
                 onClick = onMenuClick,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(34.dp),
             ) {
                 Icon(
                     painter = painterResource(R.drawable.baseline_more_vert_24),
                     contentDescription = stringResource(R.string.more),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

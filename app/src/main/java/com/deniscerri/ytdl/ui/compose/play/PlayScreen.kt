@@ -1,10 +1,6 @@
 package com.deniscerri.ytdl.ui.compose.play
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,29 +17,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,16 +39,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.model.PlaybackItem
+import com.deniscerri.ytdl.playback.model.PlaybackType
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
+import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.play.device.DeviceFolder
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
@@ -75,7 +63,6 @@ enum class PlayDestination {
 /**
  * Full Compose Play & Media Library Screen (Phase 6a).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayScreen(
     destination: PlayDestination,
@@ -184,119 +171,71 @@ fun PlayScreen(
         },
         modifier = modifier
     ) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        if (searchActive) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = onSearchQueryChange,
-                                placeholder = { Text(stringResource(R.string.search)) },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 8.dp),
-                                trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { onSearchQueryChange("") }) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.baseline_close_24),
-                                                contentDescription = stringResource(R.string.close)
-                                            )
-                                        }
-                                    }
-                                }
-                            )
-                        } else {
-                            Text(
-                                text = when (destination) {
-                                    PlayDestination.HOME -> stringResource(R.string.play)
-                                    PlayDestination.LIKED -> stringResource(R.string.liked)
-                                    PlayDestination.RECENT -> stringResource(R.string.recently_played)
-                                    PlayDestination.DEVICE -> stringResource(R.string.device_files_title)
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        if (searchActive) {
-                            IconButton(onClick = {
-                                searchActive = false
-                                onSearchQueryChange("")
-                            }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_back),
-                                    contentDescription = stringResource(R.string.back)
-                                )
-                            }
-                        } else {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.baseline_more_vert_24),
-                                    contentDescription = stringResource(R.string.more)
-                                )
-                            }
-                        }
-                    },
-                    actions = {
-                        if (!searchActive) {
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_search),
-                                    contentDescription = stringResource(R.string.search)
-                                )
-                            }
-                            IconButton(onClick = onToggleLayoutMode) {
-                                Icon(
-                                    painter = painterResource(if (isGrid) R.drawable.ic_chapter_list else R.drawable.ic_view_grid),
-                                    contentDescription = null
-                                )
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    )
+        val headerTop = rememberGradientHeaderTopPadding()
+        val contentTopPadding = headerTop + 4.dp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
+            if (destination == PlayDestination.DEVICE) {
+                DeviceContent(
+                    hasPermission = hasDevicePermission,
+                    folders = deviceFolders,
+                    media = deviceMedia,
+                    selectedFolder = selectedFolder,
+                    currentPlayingId = nowPlayingItem?.mediaId,
+                    topContentPadding = contentTopPadding,
+                    onRequestPermission = onRequestDevicePermission,
+                    onSelectFolder = onDeviceFolderSelect,
+                    onMediaClick = onDeviceMediaClick,
+                    onMediaMenuClick = onDeviceMediaMenuClick,
+                )
+            } else {
+                LibraryContent(
+                    destination = destination,
+                    items = items,
+                    isGrid = isGrid && destination != PlayDestination.HOME,
+                    nowPlayingItem = nowPlayingItem,
+                    isPlaying = isPlaying,
+                    topContentPadding = contentTopPadding,
+                    onShuffle = onShuffle,
+                    onPlayAll = onPlayAll,
+                    onTrackClick = onTrackClick,
+                    onTrackMenuClick = onTrackMenuClick,
                 )
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (destination == PlayDestination.DEVICE) {
-                    DeviceContent(
-                        hasPermission = hasDevicePermission,
-                        folders = deviceFolders,
-                        media = deviceMedia,
-                        selectedFolder = selectedFolder,
-                        isGrid = isGrid,
-                        currentPlayingId = nowPlayingItem?.mediaId,
-                        onRequestPermission = onRequestDevicePermission,
-                        onSelectFolder = onDeviceFolderSelect,
-                        onMediaClick = onDeviceMediaClick,
-                        onMediaMenuClick = onDeviceMediaMenuClick,
-                    )
-                } else {
-                    LibraryContent(
-                        destination = destination,
-                        items = items,
-                        recentItems = recentItems,
-                        isGrid = isGrid,
-                        nowPlayingItem = nowPlayingItem,
-                        isPlaying = isPlaying,
-                        onShuffle = onShuffle,
-                        onPlayAll = onPlayAll,
-                        onTrackClick = onTrackClick,
-                        onTrackMenuClick = onTrackMenuClick,
-                        onOpenPlayer = onOpenPlayer,
-                    )
+
+            SettingsStyleTopBar(
+                title = when (destination) {
+                    PlayDestination.HOME -> stringResource(R.string.play)
+                    PlayDestination.LIKED -> stringResource(R.string.liked)
+                    PlayDestination.RECENT -> stringResource(R.string.recently_played)
+                    PlayDestination.DEVICE -> stringResource(R.string.device_files_title)
+                },
+                onBack = { scope.launch { drawerState.open() } },
+                navigationIconRes = R.drawable.ic_menu,
+                navigationContentDescription = stringResource(R.string.more),
+                isSearchAllowed = true,
+                isSearchActive = searchActive,
+                searchQuery = searchQuery,
+                searchHint = stringResource(R.string.search),
+                onSearchActiveChange = { active ->
+                    searchActive = active
+                    if (!active) onSearchQueryChange("")
+                },
+                onSearchQueryChange = onSearchQueryChange,
+                modifier = Modifier.align(Alignment.TopCenter),
+                actions = {
+                    if (!searchActive && destination != PlayDestination.HOME && destination != PlayDestination.DEVICE) {
+                        GlassActionButton(
+                            iconRes = if (isGrid) R.drawable.ic_chapter_list else R.drawable.ic_view_grid,
+                            contentDescription = null,
+                            onClick = onToggleLayoutMode
+                        )
+                    }
                 }
-            }
+            )
         }
     }
 }
@@ -305,19 +244,20 @@ fun PlayScreen(
 private fun LibraryContent(
     destination: PlayDestination,
     items: List<PlaybackItem>,
-    recentItems: List<PlaybackItem>,
     isGrid: Boolean,
     nowPlayingItem: PlaybackItem?,
     isPlaying: Boolean,
+    topContentPadding: Dp,
     onShuffle: () -> Unit,
     onPlayAll: () -> Unit,
     onTrackClick: (PlaybackItem) -> Unit,
     onTrackMenuClick: (PlaybackItem) -> Unit,
-    onOpenPlayer: () -> Unit,
 ) {
-    if (items.isEmpty() && (destination != PlayDestination.HOME || recentItems.isEmpty())) {
+    if (items.isEmpty()) {
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topContentPadding),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -345,7 +285,12 @@ private fun LibraryContent(
     if (isGrid) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 150.dp),
-            contentPadding = PaddingValues(8.dp),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = topContentPadding,
+                bottom = 24.dp
+            ),
             modifier = Modifier.fillMaxSize()
         ) {
             items(items.size, key = { index -> "${items[index].mediaId}_$index" }) { index ->
@@ -361,17 +306,87 @@ private fun LibraryContent(
                 )
             }
         }
-    } else {
+    } else if (destination == PlayDestination.HOME) {
+        val videoItems = remember(items) { items.filter { it.type == PlaybackType.VIDEO } }
+        val audioItems = remember(items) { items.filter { it.type == PlaybackType.AUDIO } }
         LazyColumn(
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topContentPadding,
+                bottom = 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Quick actions
-            item {
+            if (videoItems.isNotEmpty()) {
+                item(key = "home_video_header") {
+                    PlaySectionHeader(
+                        title = stringResource(R.string.video),
+                        count = videoItems.size
+                    )
+                }
+                itemsIndexed(videoItems, key = { index, item -> "video_${item.mediaId}_$index" }) { index, item ->
+                    PlayTrackRow(
+                        title = item.title,
+                        subtitle = item.artist,
+                        artworkUri = item.artworkUri,
+                        durationText = item.durationMs?.toStringTimeStamp(),
+                        formatBadge = extractFormatBadge(item.localUri),
+                        isVideo = true,
+                        isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                        shape = segmentedItemShape(index, videoItems.size),
+                        onClick = { onTrackClick(item) },
+                        onMenuClick = { onTrackMenuClick(item) }
+                    )
+                }
+            }
+
+            if (videoItems.isNotEmpty() && audioItems.isNotEmpty()) {
+                item(key = "home_section_spacer") {
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
+            if (audioItems.isNotEmpty()) {
+                item(key = "home_audio_header") {
+                    PlaySectionHeader(
+                        title = stringResource(R.string.audio),
+                        count = audioItems.size
+                    )
+                }
+                itemsIndexed(audioItems, key = { index, item -> "audio_${item.mediaId}_$index" }) { index, item ->
+                    PlayTrackRow(
+                        title = item.title,
+                        subtitle = item.artist,
+                        artworkUri = item.artworkUri,
+                        durationText = item.durationMs?.toStringTimeStamp(),
+                        formatBadge = extractFormatBadge(item.localUri),
+                        isVideo = false,
+                        isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                        shape = segmentedItemShape(index, audioItems.size),
+                        onClick = { onTrackClick(item) },
+                        onMenuClick = { onTrackMenuClick(item) }
+                    )
+                }
+            }
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topContentPadding,
+                bottom = 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "library_quick_actions") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     FilledTonalButton(
@@ -394,53 +409,27 @@ private fun LibraryContent(
                 }
             }
 
-            // Recent shelf if in HOME destination
-            if (destination == PlayDestination.HOME && recentItems.isNotEmpty()) {
-                item {
-                    PlaySectionHeader(title = stringResource(R.string.recently_played), count = recentItems.size)
-                }
-                item {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                    ) {
-                        itemsIndexed(recentItems, key = { index, item -> "recent_${item.mediaId}_$index" }) { _, item ->
-                            Box(modifier = Modifier.width(130.dp)) {
-                                PlayTrackGridItem(
-                                    title = item.title,
-                                    subtitle = item.artist,
-                                    artworkUri = item.artworkUri,
-                                    durationText = item.durationMs?.toStringTimeStamp(),
-                                    isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
-                                    onClick = { onTrackClick(item) },
-                                    onMenuClick = { onTrackMenuClick(item) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
+            item(key = "library_section_header") {
                 PlaySectionHeader(
                     title = when (destination) {
-                        PlayDestination.HOME -> stringResource(R.string.play)
                         PlayDestination.LIKED -> stringResource(R.string.liked)
                         PlayDestination.RECENT -> stringResource(R.string.recently_played)
-                        PlayDestination.DEVICE -> stringResource(R.string.device_files_title)
+                        else -> stringResource(R.string.play)
                     },
                     count = items.size
                 )
             }
 
-            itemsIndexed(items, key = { index, item -> "${item.mediaId}_$index" }) { _, item ->
+            itemsIndexed(items, key = { index, item -> "${item.mediaId}_$index" }) { index, item ->
                 PlayTrackRow(
                     title = item.title,
                     subtitle = item.artist,
                     artworkUri = item.artworkUri,
                     durationText = item.durationMs?.toStringTimeStamp(),
+                    formatBadge = extractFormatBadge(item.localUri),
+                    isVideo = item.type == PlaybackType.VIDEO,
                     isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                    shape = segmentedItemShape(index, items.size),
                     onClick = { onTrackClick(item) },
                     onMenuClick = { onTrackMenuClick(item) }
                 )
@@ -455,8 +444,8 @@ private fun DeviceContent(
     folders: List<DeviceFolder>,
     media: List<DeviceMedia>,
     selectedFolder: String?,
-    isGrid: Boolean,
     currentPlayingId: String?,
+    topContentPadding: Dp,
     onRequestPermission: () -> Unit,
     onSelectFolder: (String?) -> Unit,
     onMediaClick: (DeviceMedia) -> Unit,
@@ -464,7 +453,9 @@ private fun DeviceContent(
 ) {
     if (!hasPermission) {
         Box(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topContentPadding, start = 24.dp, end = 24.dp, bottom = 24.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -489,10 +480,14 @@ private fun DeviceContent(
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = topContentPadding)
+    ) {
         if (folders.isNotEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -526,22 +521,46 @@ private fun DeviceContent(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(vertical = 8.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(media, key = { index, item -> "${item.storeId}_$index" }) { _, item ->
+                itemsIndexed(media, key = { index, item -> "${item.storeId}_$index" }) { index, item ->
                     PlayTrackRow(
                         title = item.title,
                         subtitle = item.artist ?: item.album,
                         artworkUri = item.albumArtUri?.toString() ?: item.filePath ?: item.contentUri.toString(),
                         durationText = item.durationMs.toStringTimeStamp(),
-                        isVideo = item.type == com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO,
+                        formatBadge = extractFormatBadge(item.filePath ?: item.displayName, item.mimeType),
+                        isVideo = item.type == PlaybackType.VIDEO,
                         isPlaying = currentPlayingId == item.mediaId,
+                        shape = segmentedItemShape(index, media.size),
                         onClick = { onMediaClick(item) },
                         onMenuClick = { onMediaMenuClick(item) }
                     )
                 }
             }
         }
+    }
+}
+
+private fun extractFormatBadge(pathOrUri: String?, mimeType: String? = null): String? {
+    val clean = pathOrUri?.substringBefore('?')?.substringBefore('#')
+    val ext = clean?.substringAfterLast('/', clean)?.substringAfterLast('.', "")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= 5 && it.all { ch -> ch.isLetterOrDigit() } }
+        ?.uppercase()
+    if (ext != null) return ext
+    val mimeSub = mimeType?.substringAfter('/', "")?.substringBefore(';')
+        ?.trim()?.uppercase()
+    return when (mimeSub) {
+        "MPEG" -> "MP3"
+        "MP4" -> "MP4"
+        "WEBM" -> "WEBM"
+        "X-MATROSKA", "MATROSKA" -> "MKV"
+        "OGG", "OPUS" -> "OPUS"
+        "FLAC" -> "FLAC"
+        "AAC", "MP4A-LATM" -> "M4A"
+        else -> null
     }
 }

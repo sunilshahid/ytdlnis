@@ -93,6 +93,8 @@ fun SettingsStyleTopBar(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    @DrawableRes navigationIconRes: Int = R.drawable.ic_back,
+    navigationContentDescription: String? = null,
     isSearchAllowed: Boolean = false,
     isSearchActive: Boolean = false,
     searchQuery: String = "",
@@ -228,8 +230,8 @@ fun SettingsStyleTopBar(
                         glowColor = paletteGlow,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_back),
-                            contentDescription = stringResource(R.string.back),
+                            painter = painterResource(navigationIconRes),
+                            contentDescription = navigationContentDescription ?: stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.primary,
                         )
