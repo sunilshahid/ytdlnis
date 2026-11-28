@@ -62,6 +62,7 @@ import com.deniscerri.ytdl.ui.compose.play.video.VideoPlayerScreen
 import com.deniscerri.ytdl.ui.compose.play.video.VideoPlayerUiState
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
+import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -237,6 +238,7 @@ class VideoPlayerActivity : BaseActivity() {
     private var sponsorSegments: List<SponsorSegment> = emptyList()
     private var sponsorSegmentsMediaId: String? = null
     private var lastSponsorSkipAt = 0L
+    private val autoSkippedSponsorKeys = mutableSetOf<String>()
 
     private val importSubtitleLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -429,6 +431,7 @@ class VideoPlayerActivity : BaseActivity() {
                         },
                         onRetryClick = { retryPlayback() },
                         onUnlockClick = { setLocked(false) },
+                        onSkipSponsorClick = { skipCurrentSponsorSegment() },
                     )
                 }
             }
@@ -473,6 +476,7 @@ class VideoPlayerActivity : BaseActivity() {
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             val isVisible = visibility == View.VISIBLE
             controllerVisible = isVisible
+            uiState = uiState.copy(controlsVisible = isVisible && !locked)
             playerView.findViewById<View>(R.id.video_top_bar)?.visibility = if (isVisible) View.VISIBLE else View.GONE
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_bottom_bar)?.visibility = if (isVisible) View.VISIBLE else View.GONE
             if (isVisible) {
@@ -490,6 +494,7 @@ class VideoPlayerActivity : BaseActivity() {
     private fun bindCustomControls() {
         // Back button: exits video and stops playback unless background play is enabled
         playerView.findViewById<View>(R.id.video_back)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             handleExit()
         }
 
@@ -502,6 +507,7 @@ class VideoPlayerActivity : BaseActivity() {
             if (backgroundPlayEnabled) Color.parseColor("#2196F3") else Color.parseColor("#80FFFFFF")
         )
         bgAudioBtn?.setOnClickListener {
+            HapticUtil.performToggle(this, playerView)
             backgroundPlayEnabled = !backgroundPlayEnabled
             bgAudioBtn.imageTintList = ColorStateList.valueOf(
                 if (backgroundPlayEnabled) Color.parseColor("#2196F3") else Color.parseColor("#80FFFFFF")
@@ -510,9 +516,6 @@ class VideoPlayerActivity : BaseActivity() {
                 iconRes = R.drawable.ic_headphones,
                 text = if (backgroundPlayEnabled) getString(R.string.bg_play_enabled) else getString(R.string.bg_play_disabled)
             )
-            runCatching {
-                playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            }
         }
 
         // Top quick speed button
@@ -520,6 +523,7 @@ class VideoPlayerActivity : BaseActivity() {
         var speedIndex = 0
         val topSpeedBtn = playerView.findViewById<TextView>(R.id.video_top_speed)
         topSpeedBtn?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             speedIndex = (speedIndex + 1) % speeds.size
             val spd = speeds[speedIndex]
             attachedPlayer?.playbackParameters = PlaybackParameters(spd, 1.0f)
@@ -529,22 +533,26 @@ class VideoPlayerActivity : BaseActivity() {
 
         // Lock button
         playerView.findViewById<ImageButton>(R.id.video_lock)?.setOnClickListener {
+            HapticUtil.performToggle(this, playerView)
             setLocked(!locked)
         }
 
         // Resize button
         playerView.findViewById<ImageButton>(R.id.video_resize)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             cycleResizeMode()
         }
 
         // PiP button
         playerView.findViewById<ImageButton>(R.id.video_pip)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             enterPip()
         }
 
         // Previous / Next track navigation
         VideoPlayerOverlays.applySubtitleStyle(playerView, this)
         playerView.findViewById<ImageButton>(R.id.video_subtitles)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             VideoPlayerOverlays.showSubtitlesSheet(
                 context = this,
                 player = attachedPlayer ?: PlaybackController.player(),
@@ -564,26 +572,31 @@ class VideoPlayerActivity : BaseActivity() {
             }
         }
         val openChapters = {
+            HapticUtil.performTabSelect(this, playerView)
             VideoPlayerOverlays.showChaptersSheet(
                 context = this,
                 chapters = PlaybackController.state.value.chapters,
                 currentPositionMs = currentPlaybackPositionMs()
             ) { chapter ->
+                HapticUtil.performTabSelect(this, playerView)
                 PlaybackController.seekTo(chapter.startMs)
             }
         }
         playerView.findViewById<View>(R.id.video_chapter_bar)?.setOnClickListener { openChapters() }
 
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_prev)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             PlaybackController.previous()
         }
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_next)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             PlaybackController.next()
         }
 
         // Single Play/Pause Button
         val playPauseBtn = playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause)
         playPauseBtn?.setOnClickListener {
+            HapticUtil.performToggle(this, playerView)
             PlaybackController.togglePlayPause()
         }
         val isCurrentPlaying = attachedPlayer?.isPlaying == true
@@ -594,6 +607,7 @@ class VideoPlayerActivity : BaseActivity() {
         durationView?.isClickable = true
         durationView?.isFocusable = true
         durationView?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
             showRemainingTime = !showRemainingTime
             updateDurationDisplay()
         }
@@ -605,6 +619,7 @@ class VideoPlayerActivity : BaseActivity() {
                 val remaining = (duration - position).coerceAtLeast(0L)
                 durationView?.text = "-${remaining.toStringTimeStamp()}"
             }
+            updateSponsorSkipPill(position)
         }
     }
 
@@ -660,6 +675,7 @@ class VideoPlayerActivity : BaseActivity() {
                     pendingLiveSeekPosMs = position
                     attachedPlayer?.seekTo(position.coerceAtLeast(0L))
                 }
+                chapterTimeBar.setScrubState(true, position, currentDuration())
                 showScrubPreview(position)
             }
 
@@ -670,6 +686,7 @@ class VideoPlayerActivity : BaseActivity() {
                     lastControllerPingElapsedMs = now
                     playerView.showController()
                 }
+                chapterTimeBar.setScrubState(true, position, currentDuration())
                 showScrubPreview(position)
                 if (!miniScrubPreview) {
                     scheduleLiveSeek(position, now)
@@ -679,13 +696,16 @@ class VideoPlayerActivity : BaseActivity() {
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbingSeekBar = false
                 scrubbedChapterIndex = -1
+                chapterTimeBar.setScrubState(false, position, currentDuration())
                 scrubFrameLoader.setUserScrubbing(false)
                 uiHandler.removeCallbacks(liveSeekRunnable)
                 if (!miniScrubPreview) {
                     PlaybackController.setScrubSeekMode(closestSync = false)
-                    if (!canceled) {
-                        attachedPlayer?.seekTo(position.coerceAtLeast(0L))
-                    }
+                }
+                if (!canceled) {
+                    val prevPos = currentPlaybackPositionMs()
+                    markSponsorSegmentReentered(position, prevPos)
+                    attachedPlayer?.seekTo(position.coerceAtLeast(0L))
                 }
                 releasePlaybackAfterPreview()
                 uiHandler.removeCallbacks(hideScrubPreviewRunnable)
@@ -729,7 +749,7 @@ class VideoPlayerActivity : BaseActivity() {
      * tick always lines up with the title changing.
      */
     private fun tickChapterBoundary() {
-        chapterTimeBar.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        HapticUtil.performStepTick(this, chapterTimeBar)
     }
 
     private fun showScrubPreview(positionMs: Long) {
@@ -803,6 +823,9 @@ class VideoPlayerActivity : BaseActivity() {
     private fun hideScrubPreview() {
         val wasScrubbing = isScrubbingSeekBar
         isScrubbingSeekBar = false
+        if (::chapterTimeBar.isInitialized) {
+            chapterTimeBar.setScrubState(false, 0L, currentDuration())
+        }
         scrubFrameLoader.setUserScrubbing(false)
         uiHandler.removeCallbacks(hideScrubPreviewRunnable)
         uiHandler.removeCallbacks(liveSeekRunnable)
@@ -824,18 +847,79 @@ class VideoPlayerActivity : BaseActivity() {
         bar.visibility = if (hasChapters && controllerVisible && !locked) View.VISIBLE else View.GONE
     }
 
-    // --- SponsorBlock auto-skip --------------------------------------------------------------
+    // --- SponsorBlock auto-skip & manual re-entry pill ---------------------------------------
+
+    private fun sponsorSegmentKey(segment: SponsorSegment): String =
+        "${segment.category}:${segment.startTimeMs}:${segment.endTimeMs}"
+
+    private fun activeSponsorSegment(positionMs: Long): SponsorSegment? =
+        sponsorSegments.firstOrNull { seg ->
+            positionMs >= seg.startTimeMs && positionMs < seg.endTimeMs - SPONSOR_SKIP_TAIL_MS
+        }
+
+    private fun sponsorSkipLabelFor(category: String): String = when (category) {
+        "Sponsor" -> "Skip sponsor"
+        "Self-Promotion" -> "Skip promo"
+        "Interaction Reminder" -> "Skip reminder"
+        "Advertisement" -> "Skip ad"
+        else -> "Skip segment"
+    }
+
+    private fun markSponsorSegmentReentered(targetPosMs: Long, previousPosMs: Long) {
+        if (targetPosMs < previousPosMs) {
+            val reentered = activeSponsorSegment(targetPosMs)
+            if (reentered != null) {
+                autoSkippedSponsorKeys.add(sponsorSegmentKey(reentered))
+            }
+        }
+        updateSponsorSkipPill(targetPosMs)
+    }
+
+    private fun updateSponsorSkipPill(positionMs: Long) {
+        val activeSeg = activeSponsorSegment(positionMs)
+        val label = activeSeg
+            ?.takeIf { sponsorSegmentKey(it) in autoSkippedSponsorKeys }
+            ?.let { sponsorSkipLabelFor(it.category) }
+        if (uiState.skipSponsorLabel != label) {
+            uiState = uiState.copy(skipSponsorLabel = label)
+        }
+    }
+
+    private fun skipCurrentSponsorSegment() {
+        val player = attachedPlayer ?: return
+        val segment = activeSponsorSegment(player.currentPosition) ?: return
+        autoSkippedSponsorKeys.add(sponsorSegmentKey(segment))
+        lastSponsorSkipAt = SystemClock.elapsedRealtime()
+        player.seekTo(segment.endTimeMs)
+        uiState = uiState.copy(skipSponsorLabel = null)
+        HapticUtil.performTabSelect(this, playerView)
+    }
 
     private fun trackSponsorSegments(state: PlaybackController.UiState) {
         val item = state.currentItem
         if (item == null) {
             sponsorSegments = emptyList()
             sponsorSegmentsMediaId = null
+            autoSkippedSponsorKeys.clear()
+            uiState = uiState.copy(skipSponsorLabel = null)
+            if (::chapterTimeBar.isInitialized) {
+                chapterTimeBar.setSponsorSegments(emptyList(), 0L)
+            }
             return
         }
-        if (item.mediaId == sponsorSegmentsMediaId) return
+        if (item.mediaId == sponsorSegmentsMediaId) {
+            if (::chapterTimeBar.isInitialized) {
+                chapterTimeBar.setSponsorSegments(sponsorSegments, currentDuration())
+            }
+            return
+        }
         sponsorSegmentsMediaId = item.mediaId
+        autoSkippedSponsorKeys.clear()
+        uiState = uiState.copy(skipSponsorLabel = null)
         sponsorSegments = ChapterRepository.cachedSegments(item.localUri)
+        if (::chapterTimeBar.isInitialized) {
+            chapterTimeBar.setSponsorSegments(sponsorSegments, currentDuration())
+        }
         scrubPreviewThumb.setImageDrawable(null)
         val duration = currentDuration()
         scrubFrameLoader.prewarm(item.localUri, duration)
@@ -846,26 +930,46 @@ class VideoPlayerActivity : BaseActivity() {
             val loaded = ChapterRepository.load(this@VideoPlayerActivity, localUri).sponsorSegments
             if (PlaybackController.state.value.currentItem?.mediaId == item.mediaId) {
                 sponsorSegments = loaded
+                if (::chapterTimeBar.isInitialized) {
+                    chapterTimeBar.setSponsorSegments(loaded, currentDuration())
+                }
             }
         }
     }
 
     private fun maybeSkipSponsorSegment() {
-        if (sponsorSegments.isEmpty()) return
+        if (sponsorSegments.isEmpty()) {
+            if (uiState.skipSponsorLabel != null) {
+                uiState = uiState.copy(skipSponsorLabel = null)
+            }
+            return
+        }
         val player = attachedPlayer ?: return
-        if (!player.isPlaying) return
-        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        if (!prefs.getBoolean(PREF_USE_SPONSORBLOCK, true)) return
-
         val position = player.currentPosition
-        val segment = sponsorSegments.firstOrNull { pos ->
-            position >= pos.startTimeMs && position < pos.endTimeMs - SPONSOR_SKIP_TAIL_MS
-        } ?: return
+        val segment = activeSponsorSegment(position)
+        if (segment == null) {
+            if (uiState.skipSponsorLabel != null) {
+                uiState = uiState.copy(skipSponsorLabel = null)
+            }
+            return
+        }
+
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val autoSkipEnabled = prefs.getBoolean(PREF_USE_SPONSORBLOCK, true)
+        val key = sponsorSegmentKey(segment)
+
+        if (!player.isPlaying || isScrubbingSeekBar || !autoSkipEnabled || key in autoSkippedSponsorKeys) {
+            updateSponsorSkipPill(position)
+            return
+        }
 
         val now = SystemClock.elapsedRealtime()
         if (now - lastSponsorSkipAt < SPONSOR_SKIP_GUARD_MS) return
         lastSponsorSkipAt = now
+        autoSkippedSponsorKeys.add(key)
         player.seekTo(segment.endTimeMs)
+        uiState = uiState.copy(skipSponsorLabel = null)
+        HapticUtil.performTabSelect(this, playerView)
         showUnifiedFeedback(
             iconRes = R.drawable.ic_chapter_list,
             text = getString(R.string.sponsorblock),
@@ -1029,7 +1133,7 @@ class VideoPlayerActivity : BaseActivity() {
     private fun setLocked(locked: Boolean) {
         this.locked = locked
         playerView.useController = !locked
-        uiState = uiState.copy(isLocked = locked)
+        uiState = uiState.copy(isLocked = locked, controlsVisible = controllerVisible && !locked)
         playerView.findViewById<ImageButton>(R.id.video_lock)?.setImageResource(
             if (locked) R.drawable.ic_lock else R.drawable.ic_unlock
         )
@@ -1369,6 +1473,8 @@ class VideoPlayerActivity : BaseActivity() {
                     handleDoubleTap(event.x)
                     doubleTapPending = false
                 } else if (gestureMode == GestureMode.SEEK) {
+                    val prevPos = currentPlaybackPositionMs()
+                    markSponsorSegmentReentered(pendingSeekMs, prevPos)
                     attachedPlayer?.seekTo(pendingSeekMs)
                     updateDurationDisplay()
                     scheduleHideHints()
@@ -1404,7 +1510,9 @@ class VideoPlayerActivity : BaseActivity() {
         val duration = currentDuration().coerceAtLeast(1L)
         when {
             x < width * 0.35f -> {
-                val newPos = (player.currentPosition - SEEK_STEP_MS).coerceAtLeast(0L)
+                val prevPos = player.currentPosition
+                val newPos = (prevPos - SEEK_STEP_MS).coerceAtLeast(0L)
+                markSponsorSegmentReentered(newPos, prevPos)
                 player.seekTo(newPos)
                 val progressPercent = ((newPos.toFloat() / duration) * 100).roundToInt().coerceIn(0, 100)
                 showUnifiedFeedback(
@@ -1413,12 +1521,12 @@ class VideoPlayerActivity : BaseActivity() {
                     progress = progressPercent,
                     timeoutMs = 1500L
                 )
-                runCatching {
-                    playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                }
+                HapticUtil.performStepTick(this, playerView)
             }
             x > width * 0.65f -> {
-                val newPos = (player.currentPosition + SEEK_STEP_MS).coerceAtMost(duration)
+                val prevPos = player.currentPosition
+                val newPos = (prevPos + SEEK_STEP_MS).coerceAtMost(duration)
+                updateSponsorSkipPill(newPos)
                 player.seekTo(newPos)
                 val progressPercent = ((newPos.toFloat() / duration) * 100).roundToInt().coerceIn(0, 100)
                 showUnifiedFeedback(
@@ -1427,11 +1535,12 @@ class VideoPlayerActivity : BaseActivity() {
                     progress = progressPercent,
                     timeoutMs = 1500L
                 )
-                runCatching {
-                    playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                }
+                HapticUtil.performStepTick(this, playerView)
             }
-            else -> PlaybackController.togglePlayPause()
+            else -> {
+                HapticUtil.performToggle(this, playerView)
+                PlaybackController.togglePlayPause()
+            }
         }
     }
 
@@ -1518,7 +1627,7 @@ class VideoPlayerActivity : BaseActivity() {
         private const val SPONSOR_SKIP_TAIL_MS = 350L
         /** Debounce so a slow seek cannot retrigger inside the same segment. */
         private const val SPONSOR_SKIP_GUARD_MS = 1_200L
-        private const val SPONSOR_CHECK_INTERVAL_MS = 750L
+        private const val SPONSOR_CHECK_INTERVAL_MS = 250L
     }
 
     private enum class GestureMode {

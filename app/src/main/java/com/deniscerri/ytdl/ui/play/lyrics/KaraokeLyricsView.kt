@@ -4,8 +4,11 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -72,7 +75,6 @@ class KaraokeLyricsView @JvmOverloads constructor(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textSize = 26f * density
         color = accentColor
-        setShadowLayer(4f * density, 0f, 0f, applyAlpha(accentColor, 0.36f))
     }
     private val inactivePaint = Paint(textPaint)
     private val translationPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -84,6 +86,11 @@ class KaraokeLyricsView @JvmOverloads constructor(
     private val scrimHeight = 36f * density
     private var topScrimShader: android.graphics.Shader? = null
     private var bottomScrimShader: android.graphics.Shader? = null
+    private val wipeMatrix = Matrix()
+    private val wipeFeatherPx = 18f * density
+    private var cachedWipeShader: LinearGradient? = null
+    private var cachedWipeColor: Int = 0
+    private var cachedWipeRtl: Boolean = false
 
     private var document: LyricsDocument? = null
     private var positionMs = 0L
@@ -117,7 +124,6 @@ class KaraokeLyricsView @JvmOverloads constructor(
         textScale = clamped
         textPaint.textSize = 19f * density * clamped
         activePaint.textSize = 26f * density * clamped
-        activePaint.setShadowLayer(4f * density * clamped, 0f, 0f, applyAlpha(accentColor, 0.36f))
         inactivePaint.textSize = 19f * density * clamped
         translationPaint.textSize = 13f * density * clamped
         rebuildLayout()
@@ -140,6 +146,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
         }
     }
 
+    private var lastReportedPositionMs = -1L
+
     private fun effectivePositionMs(): Long {
         if (!isPlaying ||
             (mode != LyricsDisplayMode.WORD_BY_WORD && mode != LyricsDisplayMode.KARAOKE) ||
@@ -148,7 +156,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
         ) {
             return positionMs
         }
-        val elapsedDelta = (android.os.SystemClock.elapsedRealtime() - lastPositionElapsedMs).coerceIn(0L, 450L)
+        val elapsedDelta = (SystemClock.elapsedRealtime() - lastPositionElapsedMs).coerceIn(0L, 650L)
         return positionMs + (elapsedDelta * playbackSpeed).toLong()
     }
 
@@ -202,6 +210,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
     fun setDocument(document: LyricsDocument?) {
         this.document = document
         lastActiveLine = -1
+        lastReportedPositionMs = -1L
+        lastPositionElapsedMs = 0L
         cancelScrollAnimation()
         cancelFling()
         cancelSnap()
@@ -273,7 +283,6 @@ class KaraokeLyricsView @JvmOverloads constructor(
         accentColor = newAccent
         textPaint.color = baseColor
         activePaint.color = accentColor
-        activePaint.setShadowLayer(4f * density * textScale, 0f, 0f, applyAlpha(accentColor, 0.36f))
         translationPaint.color = baseColor
         invalidate()
     }
@@ -294,9 +303,20 @@ class KaraokeLyricsView @JvmOverloads constructor(
     }
 
     fun setPosition(ms: Long) {
-        lastPositionElapsedMs = android.os.SystemClock.elapsedRealtime()
-        positionMs = ms
-        val active = document?.activeLineIndex(ms) ?: -1
+        if (ms == lastReportedPositionMs) return
+        val now = SystemClock.elapsedRealtime()
+        val estimated = effectivePositionMs()
+        val drift = ms - estimated
+        lastReportedPositionMs = ms
+        lastPositionElapsedMs = now
+        // Avoid snapping backward or stalling during continuous playback ticks (500ms interval);
+        // resync immediately on pause, first tick, or explicit seeks (>220ms drift).
+        positionMs = if (!isPlaying || estimated <= 0L || abs(drift) > 220L) {
+            ms
+        } else {
+            max(ms, estimated)
+        }
+        val active = document?.activeLineIndex(positionMs) ?: -1
         contentDescription = document?.lines?.getOrNull(active)?.text
         if (active != lastActiveLine) {
             lastActiveLine = active
@@ -651,13 +671,35 @@ class KaraokeLyricsView @JvmOverloads constructor(
         activeAlphaColor: Int,
         paint: Paint
     ) {
-        val clipLeft = if (isRtl) boxLeft + boxWidth * (1f - progress) else boxLeft
-        val clipRight = if (isRtl) boxLeft + boxWidth else boxLeft + boxWidth * progress
-        if (clipRight <= clipLeft) return
+        if (boxWidth <= 0f || progress <= 0f) return
+        val clamped = progress.coerceIn(0f, 1f)
+        if (cachedWipeShader == null || cachedWipeColor != activeAlphaColor || cachedWipeRtl != isRtl) {
+            cachedWipeColor = activeAlphaColor
+            cachedWipeRtl = isRtl
+            val startColor = if (isRtl) Color.TRANSPARENT else activeAlphaColor
+            val endColor = if (isRtl) activeAlphaColor else Color.TRANSPARENT
+            cachedWipeShader = LinearGradient(
+                0f, 0f, wipeFeatherPx, 0f,
+                startColor, endColor,
+                Shader.TileMode.CLAMP
+            )
+        }
+        val shader = cachedWipeShader ?: return
+        // Translate the cached feathered gradient smoothly across [boxLeft .. boxLeft + boxWidth]
+        // with zero per-frame allocations.
+        val edgeX = if (isRtl) {
+            boxLeft + boxWidth - (boxWidth + wipeFeatherPx) * clamped
+        } else {
+            boxLeft - wipeFeatherPx + (boxWidth + wipeFeatherPx) * clamped
+        }
+        wipeMatrix.setTranslate(edgeX, 0f)
+        shader.setLocalMatrix(wipeMatrix)
+
         canvas.save()
-        canvas.clipRect(clipLeft, baselineY - rowHeight, clipRight, baselineY + rowHeight * 0.45f)
-        paint.color = activeAlphaColor
+        canvas.clipRect(boxLeft, baselineY - rowHeight, boxLeft + boxWidth, baselineY + rowHeight * 0.45f)
+        paint.shader = shader
         canvas.drawText(text, boxLeft, baselineY, paint)
+        paint.shader = null
         canvas.restore()
     }
 
@@ -692,25 +734,15 @@ class KaraokeLyricsView @JvmOverloads constructor(
                         mode == LyricsDisplayMode.KARAOKE && wordProgress != null -> {
                             val isSinging = wordProgress > 0f && wordProgress < 1f
                             val isFullySung = wordProgress >= 1f
-                            val pulse = if (isSinging) {
-                                1f + 0.042f * kotlin.math.sin(wordProgress * Math.PI).toFloat()
-                            } else {
-                                1f
-                            }
                             val rise = if (isSinging) {
-                                -2.5f * density * kotlin.math.sin(wordProgress * Math.PI).toFloat()
+                                -1.5f * density * kotlin.math.sin(wordProgress * Math.PI).toFloat()
                             } else {
                                 0f
                             }
-                            val cx = horizontalPadding + box.x + box.width / 2f
-                            val cy = y - rowHeight * 0.28f
 
                             canvas.save()
                             if (rise != 0f) {
                                 canvas.translate(0f, rise)
-                            }
-                            if (pulse != 1f) {
-                                canvas.scale(pulse, pulse, cx, cy)
                             }
 
                             // Base inactive text

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
 import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
@@ -245,20 +246,24 @@ private fun LyricsTopBar(
     onImportClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = 4.dp),
+            .height(60.dp)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onBackClick) {
-            Icon(
-                painter = painterResource(R.drawable.ic_back),
-                contentDescription = stringResource(R.string.back),
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        GlassActionButton(
+            iconRes = R.drawable.baseline_expand_more_24,
+            contentDescription = stringResource(R.string.back),
+            iconTint = MaterialTheme.colorScheme.onSurface,
+            onClick = {
+                HapticUtil.performTabSelect(context, view)
+                onBackClick()
+            }
+        )
 
         Column(
             modifier = Modifier
@@ -284,23 +289,32 @@ private fun LyricsTopBar(
         }
 
         if (canRomanize) {
-            IconButton(onClick = onToggleRomanization) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_translate),
-                    contentDescription = stringResource(R.string.lyrics_romanize_toggle_desc),
-                    tint = if (romanizeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            GlassActionButton(
+                iconRes = R.drawable.ic_translate,
+                contentDescription = stringResource(R.string.lyrics_romanize_toggle_desc),
+                iconTint = if (romanizeEnabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    onToggleRomanization()
+                }
+            )
+            Spacer(Modifier.width(8.dp))
         }
 
         Box {
-            IconButton(onClick = { onShowMoreMenuChange(true) }) {
-                Icon(
-                    painter = painterResource(R.drawable.baseline_more_vert_24),
-                    contentDescription = stringResource(R.string.more),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
+            GlassActionButton(
+                iconRes = R.drawable.baseline_more_vert_24,
+                contentDescription = stringResource(R.string.more),
+                iconTint = MaterialTheme.colorScheme.onSurface,
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onShowMoreMenuChange(true)
+                }
+            )
 
             DropdownMenu(
                 expanded = showMoreMenu,

@@ -22,6 +22,8 @@ data class VideoPlayerUiState(
     val currentBoostIndex: Int = 4, // 2.0x default
     val speedBoostLabel: String = "2.0x Speed Playing",
     val isLocked: Boolean = false,
+    val controlsVisible: Boolean = false,
+    val skipSponsorLabel: String? = null,
     val seekPreviewText: String? = null,
     val errorMessage: String? = null,
 )

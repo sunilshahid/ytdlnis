@@ -1,7 +1,9 @@
 package com.deniscerri.ytdl.ui.play
 
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.MainActivity
+import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.HistoryItem
@@ -39,6 +42,9 @@ import com.deniscerri.ytdl.ui.play.device.groupDeviceFolders
 import com.deniscerri.ytdl.ui.play.device.sortDeviceFolders
 import com.deniscerri.ytdl.ui.play.device.sortDeviceMedia
 import com.deniscerri.ytdl.util.Extensions.convertToTimestamp
+import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.vault.ingest.VaultImporter
+import com.deniscerri.ytdl.vault.ui.VaultImportActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -58,6 +64,7 @@ class PlayFragment : ComposeFragment() {
 
     private lateinit var deviceRepository: DeviceMediaRepository
     private var historyByPath: Map<String, HistoryItem> = emptyMap()
+    private var downloadItemsById: Map<Long, HistoryItem> = emptyMap()
     private var deviceLoadJob: Job? = null
     private var deviceLoadGeneration = 0
 
@@ -88,6 +95,15 @@ class PlayFragment : ComposeFragment() {
         if (!isAdded) return@registerForActivityResult
         checkDevicePermissions()
         if (hasDevicePermission) {
+            loadDeviceMedia(force = true)
+        }
+    }
+
+    private val vaultImportLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (!isAdded) return@registerForActivityResult
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
             loadDeviceMedia(force = true)
         }
     }
@@ -302,6 +318,218 @@ class PlayFragment : ComposeFragment() {
         }
     }
 
+    private fun resolveLocalVideoMoveTarget(item: PlaybackItem): Pair<String?, Uri?>? {
+        if (item.type != PlaybackType.VIDEO) return null
+        val local = item.localUri
+        if (!local.isNullOrBlank()) {
+            val parsed = runCatching { Uri.parse(local) }.getOrNull()
+            when {
+                parsed?.scheme == "content" -> return null to parsed
+                parsed?.scheme == "file" -> {
+                    val p = parsed.path
+                    if (!p.isNullOrBlank() && File(p).exists()) return p to null
+                }
+                !local.contains("://") && File(local).exists() -> return local to null
+            }
+        }
+        val dlId = item.mediaId.removePrefix("dl:").toLongOrNull() ?: return null
+        val path = downloadItemsById[dlId]
+            ?.downloadPath
+            ?.firstOrNull { File(it).exists() }
+            ?: return null
+        return path to null
+    }
+
+    private fun movePlaybackItemsToVault(items: List<PlaybackItem>) {
+        val ctx = context ?: return
+        val requests = items.mapNotNull { item ->
+            val target = resolveLocalVideoMoveTarget(item) ?: return@mapNotNull null
+            VaultImporter.MoveSourceRequest(
+                title = item.title,
+                filePath = target.first,
+                contentUri = target.second,
+                originalFileName = target.first?.let { p -> File(p).name },
+                durationMs = item.durationMs ?: 0L,
+                playbackMediaId = item.mediaId,
+                historyId = item.mediaId.removePrefix("dl:").toLongOrNull()
+                    ?: target.first?.let { p -> historyByPath[File(p).absolutePath.lowercase()]?.id }
+            )
+        }
+        if (requests.isEmpty()) {
+            Toast.makeText(ctx, R.string.vault_no_local_videos_selected, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = if (requests.size == 1) {
+            val r = requests.first()
+            VaultImportActivity.createIntent(
+                context = ctx,
+                title = r.title,
+                filePath = r.filePath,
+                contentUri = r.contentUri,
+                originalFileName = r.originalFileName,
+                durationMs = r.durationMs,
+                playbackMediaId = r.playbackMediaId,
+                historyId = r.historyId
+            )
+        } else {
+            VaultImportActivity.createBatchIntent(ctx, requests)
+        }
+        vaultImportLauncher.launch(intent)
+    }
+
+    private fun moveDeviceMediaToVault(targets: List<DeviceMedia>) {
+        val ctx = context ?: return
+        val videos = targets.filter { it.type == PlaybackType.VIDEO }
+        if (videos.isEmpty()) {
+            Toast.makeText(ctx, R.string.device_files_no_videos_selected, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val requests = videos.map { media ->
+            val mediaId = playbackItemFor(media).mediaId
+            VaultImporter.MoveSourceRequest(
+                title = media.title,
+                filePath = media.filePath,
+                contentUri = media.contentUri,
+                originalFileName = media.filePath?.let { File(it).name } ?: media.displayName,
+                mimeType = media.mimeType,
+                durationMs = media.durationMs,
+                sizeBytes = media.sizeBytes,
+                width = media.width,
+                height = media.height,
+                playbackMediaId = mediaId,
+                historyId = media.filePath?.let { p -> historyByPath[File(p).absolutePath.lowercase()]?.id }
+            )
+        }
+        val intent = if (requests.size == 1) {
+            val r = requests.first()
+            VaultImportActivity.createIntent(
+                context = ctx,
+                title = r.title,
+                filePath = r.filePath,
+                contentUri = r.contentUri,
+                originalFileName = r.originalFileName,
+                mimeType = r.mimeType,
+                durationMs = r.durationMs,
+                sizeBytes = r.sizeBytes,
+                width = r.width,
+                height = r.height,
+                playbackMediaId = r.playbackMediaId,
+                historyId = r.historyId
+            )
+        } else {
+            VaultImportActivity.createBatchIntent(ctx, requests)
+        }
+        vaultImportLauncher.launch(intent)
+    }
+
+    private fun deletePlaybackItems(dest: PlayDestination, targets: List<PlaybackItem>) {
+        val ctx = context?.applicationContext ?: return
+        if (targets.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = DBManager.getInstance(ctx)
+            var fileDeletedCount = 0
+            val removedIds = mutableSetOf<String>()
+            val removedPaths = mutableSetOf<String>()
+            when (dest) {
+                PlayDestination.LIKED -> {
+                    targets.forEach { LikedStore.remove(it.mediaId) }
+                }
+                PlayDestination.RECENT -> {
+                    targets.forEach { db.playbackHistoryDao.delete(it.mediaId) }
+                }
+                PlayDestination.HOME -> {
+                    for (item in targets) {
+                        removedIds.add(item.mediaId)
+                        val dlId = item.mediaId.removePrefix("dl:").toLongOrNull()
+                        val historyItem = dlId?.let { downloadItemsById[it] }
+                        val localPaths = buildList {
+                            historyItem?.downloadPath?.let { addAll(it) }
+                            item.localUri?.let { uri ->
+                                if (uri.startsWith("file://")) add(uri.removePrefix("file://"))
+                                else if (!uri.contains("://")) add(uri)
+                            }
+                        }.distinct()
+                        localPaths.forEach { path ->
+                            removedPaths.add(path)
+                            runCatching {
+                                FileUtil.deleteFile(path)
+                                if (!File(path).exists()) fileDeletedCount++
+                            }
+                        }
+                        if (dlId != null) {
+                            db.historyDao.delete(dlId)
+                        }
+                        db.playbackHistoryDao.delete(item.mediaId)
+                        LikedStore.remove(item.mediaId)
+                    }
+                    PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
+                }
+                PlayDestination.DEVICE -> Unit
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                if (dest == PlayDestination.HOME) {
+                    loadDeviceMedia(force = true)
+                    if (targets.size == 1 && fileDeletedCount > 0) {
+                        Toast.makeText(requireContext(), R.string.delete_device_file_done, Toast.LENGTH_SHORT).show()
+                    } else if (fileDeletedCount > 1) {
+                        Toast.makeText(
+                            requireContext(),
+                            getString(R.string.delete_device_files_done_multi, fileDeletedCount),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun deleteDeviceMediaItems(targets: List<DeviceMedia>) {
+        val ctx = context?.applicationContext ?: return
+        if (targets.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            var deletedCount = 0
+            val removedIds = mutableSetOf<String>()
+            val removedPaths = mutableSetOf<String>()
+            for (media in targets) {
+                val canonicalId = playbackItemFor(media).mediaId
+                val deleted = runCatching {
+                    val path = media.filePath
+                    if (!path.isNullOrBlank()) {
+                        FileUtil.deleteFile(path)
+                        !File(path).exists()
+                    } else {
+                        ctx.contentResolver.delete(media.contentUri, null, null) > 0
+                    }
+                }.getOrDefault(false)
+                if (deleted) {
+                    deletedCount++
+                    removedIds.add(media.mediaId)
+                    removedIds.add(canonicalId)
+                    media.filePath?.let { removedPaths.add(it) }
+                    removedPaths.add(media.contentUri.toString())
+                    LikedStore.remove(canonicalId)
+                }
+            }
+            if (removedIds.isNotEmpty() || removedPaths.isNotEmpty()) {
+                PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                val msg = when {
+                    deletedCount == 0 -> getString(R.string.delete_device_file_failed)
+                    targets.size == 1 -> getString(R.string.delete_device_file_done)
+                    deletedCount == targets.size ->
+                        getString(R.string.delete_device_files_done_multi, deletedCount)
+                    else ->
+                        getString(R.string.delete_device_files_partial, deletedCount, targets.size)
+                }
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+                if (deletedCount > 0) loadDeviceMedia(force = true)
+            }
+        }
+    }
+
     @Composable
     override fun Content() {
         val context = requireContext()
@@ -330,6 +558,7 @@ class PlayFragment : ComposeFragment() {
                 val p = item.downloadPath.firstOrNull().orEmpty()
                 if (p.isNotEmpty()) File(p).absolutePath.lowercase() else ""
             }.filterKeys { it.isNotEmpty() }
+            downloadItemsById = filtered.associateBy { it.id }
             filtered.map { history ->
                 val base = PlaybackItem.fromHistory(history)
                 val path = history.downloadPath.firstOrNull()?.let { p ->
@@ -490,6 +719,10 @@ class PlayFragment : ComposeFragment() {
             }
         }
 
+        val likedIds = remember(likedItems) {
+            likedItems.map { it.mediaId }.toSet()
+        }
+
         PlayScreen(
             destination = destination,
             searchQuery = searchQuery,
@@ -509,6 +742,7 @@ class PlayFragment : ComposeFragment() {
             hasDevicePermission = hasDevicePermission,
             nowPlayingItem = playbackState.currentItem,
             isPlaying = playbackState.playing,
+            likedIds = likedIds,
             homeCount = downloadQueue.size,
             likedCount = likedItems.size,
             recentCount = recentQueue.size,
@@ -536,10 +770,32 @@ class PlayFragment : ComposeFragment() {
                 val index = playQueue.indexOfFirst { it.mediaId == clicked.mediaId }.coerceAtLeast(0)
                 PlaybackLauncher.playAll(context, playQueue, index)
             },
-            onTrackMenuClick = { item -> LikedStore.toggle(item) },
+            onToggleLike = { item -> LikedStore.toggle(item) },
+            onPlayNext = { item ->
+                PlaybackController.playNext(item)
+                Toast.makeText(context, R.string.play_next, Toast.LENGTH_SHORT).show()
+            },
+            onAddToQueue = { item ->
+                PlaybackController.addToQueue(item)
+                Toast.makeText(context, R.string.add_to_queue, Toast.LENGTH_SHORT).show()
+            },
+            canMoveTrackToVault = { item -> resolveLocalVideoMoveTarget(item) != null },
+            onMoveTracksToVault = { selected -> movePlaybackItemsToVault(selected) },
+            onDeleteTracks = { selected -> deletePlaybackItems(destination, selected) },
             onDeviceFolderSelect = { folder -> selectedFolder = folder },
             onDeviceMediaClick = { media -> playDeviceMedia(media, sortedDeviceMedia) },
-            onDeviceMediaMenuClick = { media -> LikedStore.toggle(playbackItemFor(media)) },
+            isDeviceMediaLiked = { media -> playbackItemFor(media).mediaId in likedIds },
+            onToggleDeviceLike = { media -> LikedStore.toggle(playbackItemFor(media)) },
+            onPlayDeviceNext = { media ->
+                PlaybackController.playNext(playbackItemFor(media))
+                Toast.makeText(context, R.string.play_next, Toast.LENGTH_SHORT).show()
+            },
+            onAddDeviceToQueue = { media ->
+                PlaybackController.addToQueue(playbackItemFor(media))
+                Toast.makeText(context, R.string.add_to_queue, Toast.LENGTH_SHORT).show()
+            },
+            onMoveDeviceMediaToVault = { selected -> moveDeviceMediaToVault(selected) },
+            onDeleteDeviceMedia = { selected -> deleteDeviceMediaItems(selected) },
             onRequestDevicePermission = {
                 devicePermissionLauncher.launch(DevicePermissions.required())
             }

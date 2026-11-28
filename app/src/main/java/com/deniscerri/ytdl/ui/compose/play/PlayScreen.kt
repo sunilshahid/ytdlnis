@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,9 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -37,6 +40,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -108,6 +113,7 @@ fun PlayScreen(
     hasDevicePermission: Boolean,
     nowPlayingItem: PlaybackItem?,
     isPlaying: Boolean,
+    likedIds: Set<String>,
     homeCount: Int,
     likedCount: Int,
     recentCount: Int,
@@ -117,10 +123,20 @@ fun PlayScreen(
     onOpenViewOptions: () -> Unit,
     onClearHistory: () -> Unit,
     onTrackClick: (PlaybackItem) -> Unit,
-    onTrackMenuClick: (PlaybackItem) -> Unit,
+    onToggleLike: (PlaybackItem) -> Unit,
+    onPlayNext: (PlaybackItem) -> Unit,
+    onAddToQueue: (PlaybackItem) -> Unit,
+    canMoveTrackToVault: (PlaybackItem) -> Boolean,
+    onMoveTracksToVault: (List<PlaybackItem>) -> Unit,
+    onDeleteTracks: (List<PlaybackItem>) -> Unit,
     onDeviceFolderSelect: (String?) -> Unit,
     onDeviceMediaClick: (DeviceMedia) -> Unit,
-    onDeviceMediaMenuClick: (DeviceMedia) -> Unit,
+    isDeviceMediaLiked: (DeviceMedia) -> Boolean,
+    onToggleDeviceLike: (DeviceMedia) -> Unit,
+    onPlayDeviceNext: (DeviceMedia) -> Unit,
+    onAddDeviceToQueue: (DeviceMedia) -> Unit,
+    onMoveDeviceMediaToVault: (List<DeviceMedia>) -> Unit,
+    onDeleteDeviceMedia: (List<DeviceMedia>) -> Unit,
     onRequestDevicePermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -130,11 +146,34 @@ fun PlayScreen(
     val scope = rememberCoroutineScope()
     var searchActive by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var selectedIds by remember(destination, selectedFolder) { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelectionMode = selectedIds.isNotEmpty()
+    var selectionMenuExpanded by remember { mutableStateOf(false) }
+    var pendingDeleteTracks by remember { mutableStateOf<List<PlaybackItem>>(emptyList()) }
+    var pendingDeleteMedia by remember { mutableStateOf<List<DeviceMedia>>(emptyList()) }
+
+    val visibleDeviceMedia = remember(deviceShowMode, selectedFolder, searchQuery, deviceFolders, deviceMedia) {
+        if (deviceShowMode == DeviceShowMode.ALL_FOLDERS && selectedFolder == null && searchQuery.isBlank()) {
+            deviceFolders.flatMap { it.items }
+        } else {
+            deviceMedia
+        }
+    }
+
+    fun toggleSelection(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    fun enterSelection(id: String) {
+        HapticUtil.performToggle(context, view)
+        selectedIds = selectedIds + id
+    }
 
     BackHandler(
-        enabled = drawerState.isOpen || searchActive || (destination == PlayDestination.DEVICE && selectedFolder != null)
+        enabled = isSelectionMode || drawerState.isOpen || searchActive || (destination == PlayDestination.DEVICE && selectedFolder != null)
     ) {
         when {
+            isSelectionMode -> selectedIds = emptySet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             searchActive -> {
                 searchActive = false
@@ -148,6 +187,7 @@ fun PlayScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = !isSelectionMode,
         drawerContent = {
             PlayExpressiveDrawerSheet(
                 destination = destination,
@@ -158,6 +198,7 @@ fun PlayScreen(
                 onSelect = { target ->
                     HapticUtil.performTabSelect(context, view)
                     searchActive = false
+                    selectedIds = emptySet()
                     onSelectDestination(target)
                     scope.launch { drawerState.close() }
                 }
@@ -188,11 +229,21 @@ fun PlayScreen(
                     selectedFolder = selectedFolder,
                     currentPlayingId = nowPlayingItem?.mediaId,
                     isPlaying = isPlaying,
+                    selectedIds = selectedIds,
+                    isSelectionMode = isSelectionMode,
                     topContentPadding = contentTopPadding,
                     onRequestPermission = onRequestDevicePermission,
                     onSelectFolder = onDeviceFolderSelect,
-                    onMediaClick = onDeviceMediaClick,
-                    onMediaMenuClick = onDeviceMediaMenuClick,
+                    onMediaClick = { media ->
+                        if (isSelectionMode) toggleSelection(media.mediaId) else onDeviceMediaClick(media)
+                    },
+                    onMediaLongClick = { media -> enterSelection(media.mediaId) },
+                    isMediaLiked = isDeviceMediaLiked,
+                    onToggleDeviceLike = onToggleDeviceLike,
+                    onPlayDeviceNext = onPlayDeviceNext,
+                    onAddDeviceToQueue = onAddDeviceToQueue,
+                    onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
+                    onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
                 )
             } else {
                 LibraryContent(
@@ -202,65 +253,175 @@ fun PlayScreen(
                     isGrid = isGrid && destination != PlayDestination.HOME,
                     nowPlayingItem = nowPlayingItem,
                     isPlaying = isPlaying,
+                    likedIds = likedIds,
+                    selectedIds = selectedIds,
+                    isSelectionMode = isSelectionMode,
                     topContentPadding = contentTopPadding,
-                    onTrackClick = onTrackClick,
-                    onTrackMenuClick = onTrackMenuClick,
+                    onTrackClick = { item ->
+                        if (isSelectionMode) toggleSelection(item.mediaId) else onTrackClick(item)
+                    },
+                    onTrackLongClick = { item -> enterSelection(item.mediaId) },
+                    onToggleLike = onToggleLike,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    canMoveToVault = canMoveTrackToVault,
+                    onMoveToVault = { item -> onMoveTracksToVault(listOf(item)) },
+                    onRequestDeleteTrack = { item ->
+                        if (destination == PlayDestination.HOME) {
+                            pendingDeleteTracks = listOf(item)
+                        } else {
+                            onDeleteTracks(listOf(item))
+                        }
+                    },
                 )
             }
 
-            val folderSubtitle = if (destination == PlayDestination.DEVICE && selectedFolder != null) {
-                selectedFolder.trim('/').substringAfterLast('/').ifBlank { selectedFolder }
-            } else {
-                null
-            }
-
-            SettingsStyleTopBar(
-                title = when (destination) {
-                    PlayDestination.HOME -> stringResource(R.string.play)
-                    PlayDestination.LIKED -> stringResource(R.string.liked)
-                    PlayDestination.RECENT -> stringResource(R.string.recently_played)
-                    PlayDestination.DEVICE -> stringResource(R.string.device_files_title)
-                },
-                subtitle = folderSubtitle,
-                onBack = {
-                    HapticUtil.performTabSelect(context, view)
-                    scope.launch { drawerState.open() }
-                },
-                navigationIconRes = R.drawable.ic_menu,
-                navigationContentDescription = stringResource(R.string.more),
-                isSearchAllowed = true,
-                isSearchActive = searchActive,
-                searchQuery = searchQuery,
-                searchHint = stringResource(R.string.search),
-                onSearchActiveChange = { active ->
-                    searchActive = active
-                    if (!active) onSearchQueryChange("")
-                },
-                onSearchQueryChange = onSearchQueryChange,
-                modifier = Modifier.align(Alignment.TopCenter),
-                actions = {
-                    if (!searchActive) {
-                        if ((destination == PlayDestination.RECENT || destination == PlayDestination.LIKED) && items.isNotEmpty()) {
+            if (isSelectionMode) {
+                SettingsStyleTopBar(
+                    title = "${selectedIds.size} ${stringResource(R.string.selected)}",
+                    onBack = {
+                        HapticUtil.performTabSelect(context, view)
+                        selectedIds = emptySet()
+                    },
+                    navigationIconRes = R.drawable.ic_back,
+                    navigationContentDescription = stringResource(R.string.close),
+                    isSearchAllowed = false,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    actions = {
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_delete_rounded,
+                            contentDescription = stringResource(R.string.delete),
+                            iconTint = cs.error,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                if (destination == PlayDestination.DEVICE) {
+                                    pendingDeleteMedia = visibleDeviceMedia.filter { it.mediaId in selectedIds }
+                                } else if (destination == PlayDestination.HOME) {
+                                    pendingDeleteTracks = items.filter { it.mediaId in selectedIds }
+                                } else {
+                                    val selected = items.filter { it.mediaId in selectedIds }
+                                    selectedIds = emptySet()
+                                    onDeleteTracks(selected)
+                                }
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box {
                             GlassActionButton(
-                                iconRes = R.drawable.ic_delete_sweep_rounded,
-                                contentDescription = stringResource(R.string.clear_history),
+                                iconRes = R.drawable.ic_more_vert_rounded,
+                                contentDescription = stringResource(R.string.more),
+                                onClick = { selectionMenuExpanded = true }
+                            )
+                            DropdownMenu(
+                                expanded = selectionMenuExpanded,
+                                onDismissRequest = { selectionMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.move_to_vault)) },
+                                    leadingIcon = {
+                                        Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(20.dp))
+                                    },
+                                    onClick = {
+                                        selectionMenuExpanded = false
+                                        if (destination == PlayDestination.DEVICE) {
+                                            val selected = visibleDeviceMedia.filter { it.mediaId in selectedIds }
+                                            selectedIds = emptySet()
+                                            onMoveDeviceMediaToVault(selected)
+                                        } else {
+                                            val selected = items.filter { it.mediaId in selectedIds }
+                                            selectedIds = emptySet()
+                                            onMoveTracksToVault(selected)
+                                        }
+                                    }
+                                )
+                                val allVisibleIds = if (destination == PlayDestination.DEVICE) {
+                                    visibleDeviceMedia.map { it.mediaId }.toSet()
+                                } else {
+                                    items.map { it.mediaId }.toSet()
+                                }
+                                val allSelected = allVisibleIds.isNotEmpty() && allVisibleIds.all { it in selectedIds }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (allSelected) R.string.deselect_all else R.string.select_all
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(painterResource(R.drawable.ic_select_all_rounded), null, Modifier.size(20.dp))
+                                    },
+                                    onClick = {
+                                        selectionMenuExpanded = false
+                                        selectedIds = if (allSelected) emptySet() else allVisibleIds
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            } else {
+                val folderSubtitle = if (destination == PlayDestination.DEVICE && selectedFolder != null) {
+                    selectedFolder.trim('/').substringAfterLast('/').ifBlank { selectedFolder }
+                } else {
+                    null
+                }
+                val inSubfolder = destination == PlayDestination.DEVICE && selectedFolder != null
+
+                SettingsStyleTopBar(
+                    title = when (destination) {
+                        PlayDestination.HOME -> stringResource(R.string.play)
+                        PlayDestination.LIKED -> stringResource(R.string.liked)
+                        PlayDestination.RECENT -> stringResource(R.string.recently_played)
+                        PlayDestination.DEVICE -> stringResource(R.string.device_files_title)
+                    },
+                    subtitle = folderSubtitle,
+                    onBack = {
+                        HapticUtil.performTabSelect(context, view)
+                        if (inSubfolder) {
+                            onDeviceFolderSelect(null)
+                        } else {
+                            scope.launch { drawerState.open() }
+                        }
+                    },
+                    navigationIconRes = if (inSubfolder) R.drawable.ic_back else R.drawable.ic_menu,
+                    navigationContentDescription = stringResource(if (inSubfolder) R.string.back else R.string.more),
+                    isSearchAllowed = true,
+                    isSearchActive = searchActive,
+                    searchQuery = searchQuery,
+                    searchHint = stringResource(R.string.search),
+                    onSearchActiveChange = { active ->
+                        searchActive = active
+                        if (!active) onSearchQueryChange("")
+                    },
+                    onSearchQueryChange = onSearchQueryChange,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    actions = {
+                        if (!searchActive) {
+                            if ((destination == PlayDestination.RECENT || destination == PlayDestination.LIKED) && items.isNotEmpty()) {
+                                Spacer(Modifier.width(8.dp))
+                                GlassActionButton(
+                                    iconRes = R.drawable.ic_delete_sweep_rounded,
+                                    contentDescription = stringResource(R.string.clear_history),
+                                    onClick = {
+                                        HapticUtil.performToggle(context, view)
+                                        showClearConfirm = true
+                                    }
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            GlassActionButton(
+                                iconRes = R.drawable.ic_tune,
+                                contentDescription = stringResource(R.string.device_view_options),
                                 onClick = {
-                                    HapticUtil.performToggle(context, view)
-                                    showClearConfirm = true
+                                    HapticUtil.performTabSelect(context, view)
+                                    onOpenViewOptions()
                                 }
                             )
                         }
-                        GlassActionButton(
-                            iconRes = R.drawable.ic_tune,
-                            contentDescription = stringResource(R.string.device_view_options),
-                            onClick = {
-                                HapticUtil.performTabSelect(context, view)
-                                onOpenViewOptions()
-                            }
-                        )
                     }
-                }
-            )
+                )
+            }
         }
     }
 
@@ -299,6 +460,84 @@ fun PlayScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteMedia.isNotEmpty()) {
+        val targets = pendingDeleteMedia
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMedia = emptyList() },
+            title = {
+                Text(text = stringResource(R.string.delete), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = if (targets.size == 1) {
+                        stringResource(R.string.delete_device_file_confirm)
+                    } else {
+                        stringResource(R.string.delete_device_files_confirm_multi, targets.size)
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteMedia = emptyList()
+                        selectedIds = emptySet()
+                        onDeleteDeviceMedia(targets)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMedia = emptyList() }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteTracks.isNotEmpty()) {
+        val targets = pendingDeleteTracks
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTracks = emptyList() },
+            title = {
+                Text(text = stringResource(R.string.delete), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = if (targets.size == 1) {
+                        stringResource(R.string.delete_device_file_confirm)
+                    } else {
+                        stringResource(R.string.delete_device_files_confirm_multi, targets.size)
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteTracks = emptyList()
+                        selectedIds = emptySet()
+                        onDeleteTracks(targets)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTracks = emptyList() }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -439,6 +678,56 @@ private data class DrawerEntry(
 )
 
 @Composable
+private fun ColumnScope.PlayItemOverflowMenu(
+    isLiked: Boolean,
+    canMoveToVault: Boolean,
+    onDismiss: () -> Unit,
+    onToggleLike: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onMoveToVault: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(stringResource(if (isLiked) R.string.remove_from_liked else R.string.add_to_liked)) },
+        onClick = {
+            onDismiss()
+            onToggleLike()
+        }
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.play_next)) },
+        onClick = {
+            onDismiss()
+            onPlayNext()
+        }
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.add_to_queue)) },
+        onClick = {
+            onDismiss()
+            onAddToQueue()
+        }
+    )
+    if (canMoveToVault) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.move_to_vault)) },
+            onClick = {
+                onDismiss()
+                onMoveToVault()
+            }
+        )
+    }
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.delete)) },
+        onClick = {
+            onDismiss()
+            onDelete()
+        }
+    )
+}
+
+@Composable
 private fun LibraryContent(
     destination: PlayDestination,
     items: List<PlaybackItem>,
@@ -446,9 +735,18 @@ private fun LibraryContent(
     isGrid: Boolean,
     nowPlayingItem: PlaybackItem?,
     isPlaying: Boolean,
+    likedIds: Set<String>,
+    selectedIds: Set<String>,
+    isSelectionMode: Boolean,
     topContentPadding: Dp,
     onTrackClick: (PlaybackItem) -> Unit,
-    onTrackMenuClick: (PlaybackItem) -> Unit,
+    onTrackLongClick: (PlaybackItem) -> Unit,
+    onToggleLike: (PlaybackItem) -> Unit,
+    onPlayNext: (PlaybackItem) -> Unit,
+    onAddToQueue: (PlaybackItem) -> Unit,
+    canMoveToVault: (PlaybackItem) -> Boolean,
+    onMoveToVault: (PlaybackItem) -> Unit,
+    onRequestDeleteTrack: (PlaybackItem) -> Unit,
 ) {
     if (items.isEmpty()) {
         Box(
@@ -506,8 +804,22 @@ private fun LibraryContent(
                     durationText = item.durationMs?.toStringTimeStamp(),
                     isVideo = item.type == PlaybackType.VIDEO,
                     isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                    isSelected = item.mediaId in selectedIds,
+                    isSelectionMode = isSelectionMode,
                     onClick = { onTrackClick(item) },
-                    onMenuClick = { onTrackMenuClick(item) }
+                    onLongClick = { onTrackLongClick(item) },
+                    menuContent = { onDismiss ->
+                        PlayItemOverflowMenu(
+                            isLiked = item.mediaId in likedIds,
+                            canMoveToVault = canMoveToVault(item),
+                            onDismiss = onDismiss,
+                            onToggleLike = { onToggleLike(item) },
+                            onPlayNext = { onPlayNext(item) },
+                            onAddToQueue = { onAddToQueue(item) },
+                            onMoveToVault = { onMoveToVault(item) },
+                            onDelete = { onRequestDeleteTrack(item) },
+                        )
+                    }
                 )
             }
         }
@@ -541,9 +853,23 @@ private fun LibraryContent(
                         formatBadge = extractFormatBadge(item.localUri),
                         isVideo = true,
                         isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                        isSelected = item.mediaId in selectedIds,
+                        isSelectionMode = isSelectionMode,
                         shape = segmentedItemShape(index, videoItems.size),
                         onClick = { onTrackClick(item) },
-                        onMenuClick = { onTrackMenuClick(item) }
+                        onLongClick = { onTrackLongClick(item) },
+                        menuContent = { onDismiss ->
+                            PlayItemOverflowMenu(
+                                isLiked = item.mediaId in likedIds,
+                                canMoveToVault = canMoveToVault(item),
+                                onDismiss = onDismiss,
+                                onToggleLike = { onToggleLike(item) },
+                                onPlayNext = { onPlayNext(item) },
+                                onAddToQueue = { onAddToQueue(item) },
+                                onMoveToVault = { onMoveToVault(item) },
+                                onDelete = { onRequestDeleteTrack(item) },
+                            )
+                        }
                     )
                 }
             }
@@ -571,9 +897,23 @@ private fun LibraryContent(
                         formatBadge = extractFormatBadge(item.localUri),
                         isVideo = false,
                         isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                        isSelected = item.mediaId in selectedIds,
+                        isSelectionMode = isSelectionMode,
                         shape = segmentedItemShape(index, audioItems.size),
                         onClick = { onTrackClick(item) },
-                        onMenuClick = { onTrackMenuClick(item) }
+                        onLongClick = { onTrackLongClick(item) },
+                        menuContent = { onDismiss ->
+                            PlayItemOverflowMenu(
+                                isLiked = item.mediaId in likedIds,
+                                canMoveToVault = false,
+                                onDismiss = onDismiss,
+                                onToggleLike = { onToggleLike(item) },
+                                onPlayNext = { onPlayNext(item) },
+                                onAddToQueue = { onAddToQueue(item) },
+                                onMoveToVault = {},
+                                onDelete = { onRequestDeleteTrack(item) },
+                            )
+                        }
                     )
                 }
             }
@@ -611,11 +951,57 @@ private fun LibraryContent(
                     formatBadge = extractFormatBadge(item.localUri),
                     isVideo = item.type == PlaybackType.VIDEO,
                     isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
+                    isSelected = item.mediaId in selectedIds,
+                    isSelectionMode = isSelectionMode,
                     shape = segmentedItemShape(index, items.size),
                     onClick = { onTrackClick(item) },
-                    onMenuClick = { onTrackMenuClick(item) }
+                    onLongClick = { onTrackLongClick(item) },
+                    menuContent = { onDismiss ->
+                        PlayItemOverflowMenu(
+                            isLiked = item.mediaId in likedIds,
+                            canMoveToVault = canMoveToVault(item),
+                            onDismiss = onDismiss,
+                            onToggleLike = { onToggleLike(item) },
+                            onPlayNext = { onPlayNext(item) },
+                            onAddToQueue = { onAddToQueue(item) },
+                            onMoveToVault = { onMoveToVault(item) },
+                            onDelete = { onRequestDeleteTrack(item) },
+                        )
+                    }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceFolderCarouselRow(
+    context: Context,
+    folders: List<DeviceFolder>,
+    selectedFolder: String?,
+    onSelectFolder: (String?) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        item {
+            FilterChip(
+                selected = selectedFolder == null,
+                onClick = { onSelectFolder(null) },
+                label = { Text(stringResource(R.string.device_files_all_folders)) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            )
+        }
+        items(folders, key = { it.path }) { folder ->
+            FilterChip(
+                selected = selectedFolder == folder.path,
+                onClick = { onSelectFolder(if (selectedFolder == folder.path) null else folder.path) },
+                label = { Text("${folder.label(context)} (${folder.items.size})") }
+            )
         }
     }
 }
@@ -634,11 +1020,19 @@ private fun DeviceContent(
     selectedFolder: String?,
     currentPlayingId: String?,
     isPlaying: Boolean,
+    selectedIds: Set<String>,
+    isSelectionMode: Boolean,
     topContentPadding: Dp,
     onRequestPermission: () -> Unit,
     onSelectFolder: (String?) -> Unit,
     onMediaClick: (DeviceMedia) -> Unit,
-    onMediaMenuClick: (DeviceMedia) -> Unit,
+    onMediaLongClick: (DeviceMedia) -> Unit,
+    isMediaLiked: (DeviceMedia) -> Boolean,
+    onToggleDeviceLike: (DeviceMedia) -> Unit,
+    onPlayDeviceNext: (DeviceMedia) -> Unit,
+    onAddDeviceToQueue: (DeviceMedia) -> Unit,
+    onMoveMediaToVault: (DeviceMedia) -> Unit,
+    onRequestDeleteMedia: (DeviceMedia) -> Unit,
 ) {
     if (!hasPermission) {
         Box(
@@ -669,221 +1063,251 @@ private fun DeviceContent(
         return
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = topContentPadding)
-    ) {
-        if (showCarousel && folders.size > 1 && searchQuery.isBlank()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                item {
-                    FilterChip(
-                        selected = selectedFolder == null,
-                        onClick = { onSelectFolder(null) },
-                        label = { Text(stringResource(R.string.device_files_all_folders)) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
-                        )
-                    )
-                }
-                items(folders, key = { it.path }) { folder ->
-                    FilterChip(
-                        selected = selectedFolder == folder.path,
-                        onClick = { onSelectFolder(if (selectedFolder == folder.path) null else folder.path) },
-                        label = { Text("${folder.label(context)} (${folder.items.size})") }
-                    )
-                }
+    val showCarouselRow = showCarousel && folders.size > 1 && searchQuery.isBlank()
+
+    fun LazyListScope.addCarouselIfVisible() {
+        if (showCarouselRow) {
+            item(key = "device_carousel") {
+                DeviceFolderCarouselRow(
+                    context = context,
+                    folders = folders,
+                    selectedFolder = selectedFolder,
+                    onSelectFolder = onSelectFolder
+                )
             }
         }
+    }
 
-        val showingFolderList = searchQuery.isBlank() &&
-            selectedFolder == null &&
-            showMode == DeviceShowMode.FOLDERS
-
-        if (showingFolderList) {
-            if (folders.isEmpty()) {
-                DeviceEmptyBox()
-            } else if (isGrid) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 156.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(folders, key = { it.path }) { folder ->
-                        DeviceFolderGridCard(
-                            title = folder.label(context),
-                            detail = folder.detail(context),
-                            onClick = { onSelectFolder(folder.path) }
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item(key = "device_folders_header") {
-                        PlaySectionHeader(
-                            title = stringResource(R.string.device_show_folders),
-                            count = folders.size
-                        )
-                    }
-                    itemsIndexed(folders, key = { _, folder -> folder.path }) { index, folder ->
-                        DeviceFolderRow(
-                            title = folder.label(context),
-                            detail = folder.detail(context),
-                            shape = segmentedItemShape(index, folders.size),
-                            onClick = { onSelectFolder(folder.path) }
-                        )
-                    }
-                }
-            }
-            return
-        }
-
-        val showingGroupedFolders = searchQuery.isBlank() &&
-            selectedFolder == null &&
-            showMode == DeviceShowMode.ALL_FOLDERS
-
-        if (showingGroupedFolders) {
-            if (folders.isEmpty()) {
-                DeviceEmptyBox()
-            } else if (isGrid) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 150.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    folders.forEach { folder ->
-                        item(key = "grid_hdr_${folder.path}", span = { GridItemSpan(maxLineSpan) }) {
-                            PlaySectionHeader(title = folder.label(context), count = folder.items.size)
-                        }
-                        items(folder.items, key = { "grid_${folder.path}_${it.mediaId}" }) { item ->
-                            PlayTrackGridItem(
-                                title = item.title,
-                                subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
-                                artworkUri = item.filePath ?: item.contentUri.toString(),
-                                fallbackArtworkUri = item.albumArtUri?.toString(),
-                                durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
-                                isVideo = item.type == PlaybackType.VIDEO,
-                                isPlaying = currentPlayingId == item.mediaId && isPlaying,
-                                onClick = { onMediaClick(item) },
-                                onMenuClick = { onMediaMenuClick(item) }
-                            )
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    folders.forEachIndexed { folderIdx, folder ->
-                        item(key = "hdr_${folder.path}") {
-                            if (folderIdx > 0) Spacer(Modifier.height(10.dp))
-                            PlaySectionHeader(title = folder.label(context), count = folder.items.size)
-                        }
-                        itemsIndexed(folder.items, key = { idx, item -> "all_${folder.path}_${item.mediaId}_$idx" }) { idx, item ->
-                            DeviceMediaRowItem(
-                                item = item,
-                                subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
-                                isPlaying = currentPlayingId == item.mediaId,
-                                shape = segmentedItemShape(idx, folder.items.size),
-                                onClick = { onMediaClick(item) },
-                                onMenuClick = { onMediaMenuClick(item) }
-                            )
-                        }
-                    }
-                }
-            }
-            return
-        }
-
-        // Scoped folder view OR FILES mode OR active search
-        if (selectedFolder != null && searchQuery.isBlank()) {
-            Surface(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(CircleShape)
-                    .clickable { onSelectFolder(null) },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_back),
-                        contentDescription = stringResource(R.string.back),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.device_files_all_folders),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+    fun LazyGridScope.addGridCarouselIfVisible() {
+        if (showCarouselRow) {
+            item(key = "device_carousel_grid", span = { GridItemSpan(maxLineSpan) }) {
+                DeviceFolderCarouselRow(
+                    context = context,
+                    folders = folders,
+                    selectedFolder = selectedFolder,
+                    onSelectFolder = onSelectFolder
+                )
             }
         }
+    }
 
-        if (media.isEmpty()) {
-            DeviceEmptyBox()
+    val showingFolderList = searchQuery.isBlank() &&
+        selectedFolder == null &&
+        showMode == DeviceShowMode.FOLDERS
+
+    if (showingFolderList) {
+        if (folders.isEmpty()) {
+            DeviceEmptyBox(topContentPadding)
         } else if (isGrid) {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+                columns = GridCells.Adaptive(minSize = 156.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(media.size, key = { index -> "${media[index].mediaId}_$index" }) { index ->
-                    val item = media[index]
-                    PlayTrackGridItem(
-                        title = item.title,
-                        subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
-                        artworkUri = item.filePath ?: item.contentUri.toString(),
-                        fallbackArtworkUri = item.albumArtUri?.toString(),
-                        durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
-                        isVideo = item.type == PlaybackType.VIDEO,
-                        isPlaying = currentPlayingId == item.mediaId && isPlaying,
-                        onClick = { onMediaClick(item) },
-                        onMenuClick = { onMediaMenuClick(item) }
+                addGridCarouselIfVisible()
+                items(folders, key = { it.path }) { folder ->
+                    DeviceFolderGridCard(
+                        title = folder.label(context),
+                        detail = folder.detail(context),
+                        onClick = { onSelectFolder(folder.path) }
                     )
                 }
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(media, key = { index, item -> "${item.mediaId}_$index" }) { index, item ->
-                    DeviceMediaRowItem(
-                        item = item,
-                        subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
-                        isPlaying = currentPlayingId == item.mediaId,
-                        shape = segmentedItemShape(index, media.size),
-                        onClick = { onMediaClick(item) },
-                        onMenuClick = { onMediaMenuClick(item) }
+                addCarouselIfVisible()
+                item(key = "device_folders_header") {
+                    PlaySectionHeader(
+                        title = stringResource(R.string.device_show_folders),
+                        count = folders.size
                     )
                 }
+                itemsIndexed(folders, key = { _, folder -> folder.path }) { index, folder ->
+                    DeviceFolderRow(
+                        title = folder.label(context),
+                        detail = folder.detail(context),
+                        shape = segmentedItemShape(index, folders.size),
+                        onClick = { onSelectFolder(folder.path) }
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val showingGroupedFolders = searchQuery.isBlank() &&
+        selectedFolder == null &&
+        showMode == DeviceShowMode.ALL_FOLDERS
+
+    if (showingGroupedFolders) {
+        if (folders.isEmpty()) {
+            DeviceEmptyBox(topContentPadding)
+        } else if (isGrid) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 150.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                addGridCarouselIfVisible()
+                folders.forEach { folder ->
+                    item(key = "grid_hdr_${folder.path}", span = { GridItemSpan(maxLineSpan) }) {
+                        PlaySectionHeader(title = folder.label(context), count = folder.items.size)
+                    }
+                    items(folder.items, key = { "grid_${folder.path}_${it.mediaId}" }) { item ->
+                        PlayTrackGridItem(
+                            title = item.title,
+                            subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                            artworkUri = item.filePath ?: item.contentUri.toString(),
+                            fallbackArtworkUri = item.albumArtUri?.toString(),
+                            durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
+                            isVideo = item.type == PlaybackType.VIDEO,
+                            isPlaying = currentPlayingId == item.mediaId && isPlaying,
+                            isSelected = item.mediaId in selectedIds,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { onMediaClick(item) },
+                            onLongClick = { onMediaLongClick(item) },
+                            menuContent = { onDismiss ->
+                                PlayItemOverflowMenu(
+                                    isLiked = isMediaLiked(item),
+                                    canMoveToVault = item.type == PlaybackType.VIDEO,
+                                    onDismiss = onDismiss,
+                                    onToggleLike = { onToggleDeviceLike(item) },
+                                    onPlayNext = { onPlayDeviceNext(item) },
+                                    onAddToQueue = { onAddDeviceToQueue(item) },
+                                    onMoveToVault = { onMoveMediaToVault(item) },
+                                    onDelete = { onRequestDeleteMedia(item) },
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                addCarouselIfVisible()
+                folders.forEachIndexed { folderIdx, folder ->
+                    item(key = "hdr_${folder.path}") {
+                        if (folderIdx > 0) Spacer(Modifier.height(10.dp))
+                        PlaySectionHeader(title = folder.label(context), count = folder.items.size)
+                    }
+                    itemsIndexed(folder.items, key = { idx, item -> "all_${folder.path}_${item.mediaId}_$idx" }) { idx, item ->
+                        DeviceMediaRowItem(
+                            item = item,
+                            subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
+                            isPlaying = currentPlayingId == item.mediaId,
+                            isSelected = item.mediaId in selectedIds,
+                            isSelectionMode = isSelectionMode,
+                            shape = segmentedItemShape(idx, folder.items.size),
+                            onClick = { onMediaClick(item) },
+                            onLongClick = { onMediaLongClick(item) },
+                            menuContent = { onDismiss ->
+                                PlayItemOverflowMenu(
+                                    isLiked = isMediaLiked(item),
+                                    canMoveToVault = item.type == PlaybackType.VIDEO,
+                                    onDismiss = onDismiss,
+                                    onToggleLike = { onToggleDeviceLike(item) },
+                                    onPlayNext = { onPlayDeviceNext(item) },
+                                    onAddToQueue = { onAddDeviceToQueue(item) },
+                                    onMoveToVault = { onMoveMediaToVault(item) },
+                                    onDelete = { onRequestDeleteMedia(item) },
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Scoped subfolder view OR FILES mode OR active search
+    if (media.isEmpty()) {
+        DeviceEmptyBox(topContentPadding)
+    } else if (isGrid) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 150.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            addGridCarouselIfVisible()
+            items(media.size, key = { index -> "${media[index].mediaId}_$index" }) { index ->
+                val item = media[index]
+                PlayTrackGridItem(
+                    title = item.title,
+                    subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                    artworkUri = item.filePath ?: item.contentUri.toString(),
+                    fallbackArtworkUri = item.albumArtUri?.toString(),
+                    durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
+                    isVideo = item.type == PlaybackType.VIDEO,
+                    isPlaying = currentPlayingId == item.mediaId && isPlaying,
+                    isSelected = item.mediaId in selectedIds,
+                    isSelectionMode = isSelectionMode,
+                    onClick = { onMediaClick(item) },
+                    onLongClick = { onMediaLongClick(item) },
+                    menuContent = { onDismiss ->
+                        PlayItemOverflowMenu(
+                            isLiked = isMediaLiked(item),
+                            canMoveToVault = item.type == PlaybackType.VIDEO,
+                            onDismiss = onDismiss,
+                            onToggleLike = { onToggleDeviceLike(item) },
+                            onPlayNext = { onPlayDeviceNext(item) },
+                            onAddToQueue = { onAddDeviceToQueue(item) },
+                            onMoveToVault = { onMoveMediaToVault(item) },
+                            onDelete = { onRequestDeleteMedia(item) },
+                        )
+                    }
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            addCarouselIfVisible()
+            itemsIndexed(media, key = { index, item -> "${item.mediaId}_$index" }) { index, item ->
+                DeviceMediaRowItem(
+                    item = item,
+                    subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
+                    isPlaying = currentPlayingId == item.mediaId,
+                    isSelected = item.mediaId in selectedIds,
+                    isSelectionMode = isSelectionMode,
+                    shape = segmentedItemShape(index, media.size),
+                    onClick = { onMediaClick(item) },
+                    onLongClick = { onMediaLongClick(item) },
+                    menuContent = { onDismiss ->
+                        PlayItemOverflowMenu(
+                            isLiked = isMediaLiked(item),
+                            canMoveToVault = item.type == PlaybackType.VIDEO,
+                            onDismiss = onDismiss,
+                            onToggleLike = { onToggleDeviceLike(item) },
+                            onPlayNext = { onPlayDeviceNext(item) },
+                            onAddToQueue = { onAddDeviceToQueue(item) },
+                            onMoveToVault = { onMoveMediaToVault(item) },
+                            onDelete = { onRequestDeleteMedia(item) },
+                        )
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DeviceEmptyBox() {
+private fun DeviceEmptyBox(topContentPadding: Dp = 0.dp) {
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = topContentPadding),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -899,9 +1323,12 @@ private fun DeviceMediaRowItem(
     item: DeviceMedia,
     subtitle: String?,
     isPlaying: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     shape: Shape,
     onClick: () -> Unit,
-    onMenuClick: () -> Unit,
+    onLongClick: () -> Unit,
+    menuContent: @Composable ColumnScope.(onDismiss: () -> Unit) -> Unit,
 ) {
     PlayTrackRow(
         title = item.title,
@@ -912,9 +1339,12 @@ private fun DeviceMediaRowItem(
         formatBadge = extractFormatBadge(item.filePath ?: item.displayName, item.mimeType),
         isVideo = item.type == PlaybackType.VIDEO,
         isPlaying = isPlaying,
+        isSelected = isSelected,
+        isSelectionMode = isSelectionMode,
         shape = shape,
         onClick = onClick,
-        onMenuClick = onMenuClick
+        onLongClick = onLongClick,
+        menuContent = menuContent,
     )
 }
 

@@ -1,5 +1,11 @@
 package com.deniscerri.ytdl.ui.compose.play.video
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,12 +32,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +53,7 @@ import androidx.media3.ui.PlayerView
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.host.PlayerViewHost
+import com.deniscerri.ytdl.util.HapticUtil
 
 private val BOOST_SPEEDS = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
 
@@ -62,7 +73,10 @@ fun VideoPlayerScreen(
     onPlayerRelease: (PlayerView) -> Unit = {},
     onRetryClick: () -> Unit = {},
     onUnlockClick: () -> Unit = {},
+    onSkipSponsorClick: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -216,9 +230,12 @@ fun VideoPlayerScreen(
                     .padding(start = 20.dp, top = 20.dp)
                     .size(52.dp)
                     .clip(CircleShape)
-                    .background(Color(0xCC1A1A1A))
-                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                    .clickable { onUnlockClick() },
+                    .background(Color(0x66161422))
+                    .border(1.dp, Color(0x40FFFFFF), CircleShape)
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        onUnlockClick()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -246,6 +263,48 @@ fun VideoPlayerScreen(
                     color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        // Floating YouTube-style "Skip promo >|" pill when playback re-enters a SponsorBlock segment
+        val skipBottomPadding by animateDpAsState(
+            targetValue = if (state.controlsVisible) 136.dp else 28.dp,
+            label = "skipSponsorBottom"
+        )
+        AnimatedVisibility(
+            visible = state.skipSponsorLabel != null && !state.isLocked,
+            enter = fadeIn() + slideInHorizontally { it / 2 },
+            exit = fadeOut() + slideOutHorizontally { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = skipBottomPadding),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xB8161422))
+                    .border(1.dp, Color(0x40FFFFFF), CircleShape)
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        onSkipSponsorClick()
+                    }
+                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = state.skipSponsorLabel.orEmpty(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_skip_next),
+                    contentDescription = state.skipSponsorLabel,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

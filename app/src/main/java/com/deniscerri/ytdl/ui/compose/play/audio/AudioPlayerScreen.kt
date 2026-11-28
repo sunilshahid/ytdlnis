@@ -6,7 +6,9 @@ import android.media.audiofx.AudioEffect
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -136,7 +138,8 @@ fun AudioPlayerScreen(
         }
     }
 
-    val controlButtonBg = Color(0xFF292533) // Muted container for secondary buttons & action pills
+    val controlButtonBg = Color.White.copy(alpha = 0.11f) // Frosted Liquid Glass container
+    val controlButtonBorder = Color.White.copy(alpha = 0.18f) // Hairline glass border
     val heroContentColor = Color(0xFF1E1A29) // High-contrast dark charcoal for play/pause icon
     val screenBg = Color(0xFF141218) // Expressive dark background
 
@@ -206,13 +209,17 @@ fun AudioPlayerScreen(
                     .padding(top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Collapse button
+                // Collapse button (glass circle pill matching player style)
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(controlButtonBg)
-                        .clickable(onClick = onBackClick),
+                        .border(1.dp, controlButtonBorder, CircleShape)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onBackClick()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -296,8 +303,10 @@ fun AudioPlayerScreen(
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
                                         if (dragOffsetX > 140f) {
+                                            HapticUtil.performTabSelect(context, view)
                                             PlaybackController.next()
                                         } else if (dragOffsetX < -140f) {
+                                            HapticUtil.performTabSelect(context, view)
                                             PlaybackController.previous()
                                         }
                                         dragOffsetX = 0f
@@ -463,7 +472,12 @@ fun AudioPlayerScreen(
                     shape = CircleShape,
                     color = accentContainerColor,
                     shadowElevation = 2.dp,
-                    modifier = Modifier.clickable { showRemainingTime = !showRemainingTime }
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            showRemainingTime = !showRemainingTime
+                        }
                 ) {
                     Text(
                         text = if (showRemainingTime && duration > position) {
@@ -495,9 +509,11 @@ fun AudioPlayerScreen(
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
+                    border = BorderStroke(1.dp, controlButtonBorder),
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable {
+                            HapticUtil.performToggle(context, view)
                             item?.let {
                                 LikedStore.toggle(it)
                                 isLiked = LikedStore.isLiked(it.mediaId)
@@ -532,9 +548,13 @@ fun AudioPlayerScreen(
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
+                    border = BorderStroke(1.dp, controlButtonBorder),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable { showAudioInfoSheet = true }
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            showAudioInfoSheet = true
+                        }
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
@@ -557,9 +577,13 @@ fun AudioPlayerScreen(
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
+                    border = BorderStroke(1.dp, controlButtonBorder),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenLyrics)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onOpenLyrics()
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -600,7 +624,11 @@ fun AudioPlayerScreen(
                         .size(56.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(controlButtonBg)
-                        .clickable { PlaybackController.toggleShuffle() },
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .clickable {
+                            HapticUtil.performToggle(context, view)
+                            PlaybackController.toggleShuffle()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -617,7 +645,11 @@ fun AudioPlayerScreen(
                         .size(56.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(controlButtonBg)
-                        .clickable { PlaybackController.previous() },
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            PlaybackController.previous()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -635,6 +667,7 @@ fun AudioPlayerScreen(
                         .clip(RoundedCornerShape(30.dp))
                         .background(accentContainerColor)
                         .clickable {
+                            HapticUtil.performToggle(context, view)
                             val player = PlaybackController.player()
                             if (player == null || player.mediaItemCount == 0) {
                                 PlaybackController.resume()
@@ -660,7 +693,11 @@ fun AudioPlayerScreen(
                         .size(56.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(controlButtonBg)
-                        .clickable { PlaybackController.next() },
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            PlaybackController.next()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -678,7 +715,11 @@ fun AudioPlayerScreen(
                         .size(56.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(controlButtonBg)
-                        .clickable { PlaybackController.cycleRepeatMode() },
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .clickable {
+                            HapticUtil.performToggle(context, view)
+                            PlaybackController.cycleRepeatMode()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -704,12 +745,15 @@ fun AudioPlayerScreen(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
+                    .background(controlButtonBg)
+                    .border(1.dp, controlButtonBorder, CircleShape)
                     .clickable {
+                        HapticUtil.performTabSelect(context, view)
                         val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
                         val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
                         PlaybackController.setPlaybackSpeed(speeds[nextIdx])
                     }
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -718,7 +762,7 @@ fun AudioPlayerScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     ),
-                    color = Color(0xFFCAC4D0)
+                    color = Color.White
                 )
             }
 
@@ -726,7 +770,10 @@ fun AudioPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showQueueSheet = true }
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        showQueueSheet = true
+                    }
                     .padding(top = 6.dp, bottom = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
