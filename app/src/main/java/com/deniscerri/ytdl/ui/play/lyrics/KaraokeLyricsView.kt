@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -47,7 +48,11 @@ class KaraokeLyricsView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    private val density = resources.displayMetrics.scaledDensity
+    private val density = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP,
+        1f,
+        resources.displayMetrics
+    )
     private var baseColor = MaterialColors.getColor(
         this,
         com.google.android.material.R.attr.colorOnSurfaceVariant,
@@ -67,13 +72,9 @@ class KaraokeLyricsView @JvmOverloads constructor(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textSize = 26f * density
         color = accentColor
-        setShadowLayer(11f * density, 0f, 0f, applyAlpha(accentColor, 0.52f))
+        setShadowLayer(4f * density, 0f, 0f, applyAlpha(accentColor, 0.36f))
     }
-    private val inactivePaint = Paint(textPaint).apply {
-        // Soft halo only: BlurMaskFilter would force LAYER_TYPE_SOFTWARE (full-view software
-        // rendering at 60fps = jank/battery). Shadow layers are hardware-accelerated for text.
-        setShadowLayer(3.5f * density, 0f, 0f, applyAlpha(baseColor, 0.34f))
-    }
+    private val inactivePaint = Paint(textPaint)
     private val translationPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 13f * density
         color = baseColor
@@ -116,9 +117,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
         textScale = clamped
         textPaint.textSize = 19f * density * clamped
         activePaint.textSize = 26f * density * clamped
-        activePaint.setShadowLayer(11f * density * clamped, 0f, 0f, applyAlpha(accentColor, 0.52f))
+        activePaint.setShadowLayer(4f * density * clamped, 0f, 0f, applyAlpha(accentColor, 0.36f))
         inactivePaint.textSize = 19f * density * clamped
-        inactivePaint.setShadowLayer(3.5f * density * clamped, 0f, 0f, applyAlpha(baseColor, 0.34f))
         translationPaint.textSize = 13f * density * clamped
         rebuildLayout()
         invalidate()
@@ -258,20 +258,22 @@ class KaraokeLyricsView @JvmOverloads constructor(
      * metrics don't change but the karaoke wipe uses these paints directly.
      */
     fun setColors(base: Int?, active: Int?) {
-        baseColor = base ?: MaterialColors.getColor(
+        val newBase = base ?: MaterialColors.getColor(
             this,
             com.google.android.material.R.attr.colorOnSurfaceVariant,
             Color.LTGRAY
         )
-        accentColor = active ?: MaterialColors.getColor(
+        val newAccent = active ?: MaterialColors.getColor(
             this,
             com.google.android.material.R.attr.colorPrimary,
             Color.WHITE
         )
+        if (baseColor == newBase && accentColor == newAccent) return
+        baseColor = newBase
+        accentColor = newAccent
         textPaint.color = baseColor
         activePaint.color = accentColor
-        activePaint.setShadowLayer(11f * density * textScale, 0f, 0f, applyAlpha(accentColor, 0.52f))
-        inactivePaint.setShadowLayer(3.5f * density * textScale, 0f, 0f, applyAlpha(baseColor, 0.34f))
+        activePaint.setShadowLayer(4f * density * textScale, 0f, 0f, applyAlpha(accentColor, 0.36f))
         translationPaint.color = baseColor
         invalidate()
     }
@@ -453,9 +455,9 @@ class KaraokeLyricsView @JvmOverloads constructor(
             val inactiveRows = buildRows(words, emptyList(), textPaint, inactiveWordSpace, availableWidth, isRtl)
             val rowCount = max(activeRows.size, inactiveRows.size)
 
-            val showRom = showRomanization && !line.romanization.isNullOrBlank()
-            val wrappedRomLines = if (showRom) {
-                wrapText(line.romanization!!, translationPaint, availableWidth)
+            val romText = line.romanization?.takeIf { showRomanization && it.isNotBlank() }
+            val wrappedRomLines = if (romText != null) {
+                wrapText(romText, translationPaint, availableWidth)
             } else {
                 emptyList()
             }
@@ -473,7 +475,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
             layouts.add(
                 LineLayout(
                     index, line, activeRows, inactiveRows, y, lineHeight,
-                    if (showRom) line.romanization else null,
+                    romText,
                     wrappedRomLines,
                     romTop,
                     activeRows.sumOf { it.graphemes },
@@ -629,11 +631,34 @@ class KaraokeLyricsView @JvmOverloads constructor(
         }
 
         if (isPlaying &&
+            !isDragging &&
+            !isFlinging &&
             (mode == LyricsDisplayMode.WORD_BY_WORD || mode == LyricsDisplayMode.KARAOKE) &&
             doc.isSynced
         ) {
             postInvalidateOnAnimation()
         }
+    }
+
+    private fun drawClippedWipe(
+        canvas: Canvas,
+        text: String,
+        boxLeft: Float,
+        baselineY: Float,
+        boxWidth: Float,
+        progress: Float,
+        isRtl: Boolean,
+        activeAlphaColor: Int,
+        paint: Paint
+    ) {
+        val clipLeft = if (isRtl) boxLeft + boxWidth * (1f - progress) else boxLeft
+        val clipRight = if (isRtl) boxLeft + boxWidth else boxLeft + boxWidth * progress
+        if (clipRight <= clipLeft) return
+        canvas.save()
+        canvas.clipRect(clipLeft, baselineY - rowHeight, clipRight, baselineY + rowHeight * 0.45f)
+        paint.color = activeAlphaColor
+        canvas.drawText(text, boxLeft, baselineY, paint)
+        canvas.restore()
     }
 
     private fun drawLine(
@@ -696,33 +721,17 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                 paint.color = applyAlpha(accentColor, alpha)
                                 canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
                             } else if (isSinging) {
-                                // Apple Music soft feathered gradient wipe across singing syllable
-                                val boxLeft = horizontalPadding + box.x
-                                val feather = (14f * density).coerceAtMost(box.width * 0.35f).coerceAtLeast(3f)
-                                val activeAlphaColor = applyAlpha(accentColor, alpha)
-
-                                val wipeShader = if (layout.isRtl) {
-                                    val wipeX = boxLeft + box.width * (1f - wordProgress)
-                                    val gradStart = (wipeX - feather).coerceAtLeast(boxLeft - 1f)
-                                    val gradEnd = (wipeX + feather).coerceAtMost(boxLeft + box.width + 1f)
-                                    android.graphics.LinearGradient(
-                                        gradStart, 0f, gradEnd, 0f,
-                                        Color.TRANSPARENT, activeAlphaColor,
-                                        android.graphics.Shader.TileMode.CLAMP
-                                    )
-                                } else {
-                                    val wipeX = boxLeft + box.width * wordProgress
-                                    val gradStart = (wipeX - feather).coerceAtLeast(boxLeft - 1f)
-                                    val gradEnd = (wipeX + feather).coerceAtMost(boxLeft + box.width + 1f)
-                                    android.graphics.LinearGradient(
-                                        gradStart, 0f, gradEnd, 0f,
-                                        activeAlphaColor, Color.TRANSPARENT,
-                                        android.graphics.Shader.TileMode.CLAMP
-                                    )
-                                }
-                                paint.shader = wipeShader
-                                canvas.drawText(box.text, boxLeft, y, paint)
-                                paint.shader = null
+                                drawClippedWipe(
+                                    canvas = canvas,
+                                    text = box.text,
+                                    boxLeft = horizontalPadding + box.x,
+                                    baselineY = y,
+                                    boxWidth = box.width,
+                                    progress = wordProgress,
+                                    isRtl = layout.isRtl,
+                                    activeAlphaColor = applyAlpha(accentColor, alpha),
+                                    paint = paint
+                                )
                             }
                             canvas.restore()
                         }
@@ -747,32 +756,17 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                 paint.color = applyAlpha(accentColor, alpha)
                                 canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
                             } else if (boxFill > 0f) {
-                                val boxLeft = horizontalPadding + box.x
-                                val feather = (14f * density).coerceAtMost(box.width * 0.35f).coerceAtLeast(3f)
-                                val activeAlphaColor = applyAlpha(accentColor, alpha)
-
-                                val wipeShader = if (layout.isRtl) {
-                                    val wipeX = boxLeft + box.width * (1f - boxFill)
-                                    val gradStart = (wipeX - feather).coerceAtLeast(boxLeft - 1f)
-                                    val gradEnd = (wipeX + feather).coerceAtMost(boxLeft + box.width + 1f)
-                                    android.graphics.LinearGradient(
-                                        gradStart, 0f, gradEnd, 0f,
-                                        Color.TRANSPARENT, activeAlphaColor,
-                                        android.graphics.Shader.TileMode.CLAMP
-                                    )
-                                } else {
-                                    val wipeX = boxLeft + box.width * boxFill
-                                    val gradStart = (wipeX - feather).coerceAtLeast(boxLeft - 1f)
-                                    val gradEnd = (wipeX + feather).coerceAtMost(boxLeft + box.width + 1f)
-                                    android.graphics.LinearGradient(
-                                        gradStart, 0f, gradEnd, 0f,
-                                        activeAlphaColor, Color.TRANSPARENT,
-                                        android.graphics.Shader.TileMode.CLAMP
-                                    )
-                                }
-                                paint.shader = wipeShader
-                                canvas.drawText(box.text, boxLeft, y, paint)
-                                paint.shader = null
+                                drawClippedWipe(
+                                    canvas = canvas,
+                                    text = box.text,
+                                    boxLeft = horizontalPadding + box.x,
+                                    baselineY = y,
+                                    boxWidth = box.width,
+                                    progress = boxFill,
+                                    isRtl = layout.isRtl,
+                                    activeAlphaColor = applyAlpha(accentColor, alpha),
+                                    paint = paint
+                                )
                             }
                         }
                         mode == LyricsDisplayMode.WORD_BY_WORD && wordProgress != null -> {
@@ -947,10 +941,10 @@ class KaraokeLyricsView @JvmOverloads constructor(
                         directionAnchorY = event.y
                     }
                     val deltaSinceAnchor = event.y - directionAnchorY
-                    if (scrollY <= 0f || deltaSinceAnchor > touchSlop * 1.6f) {
+                    if (deltaSinceAnchor > touchSlop * 1.4f) {
                         directionAnchorY = event.y
                         onScrollDirectionListener?.invoke(true)
-                    } else if (deltaSinceAnchor < -touchSlop * 1.4f) {
+                    } else if (deltaSinceAnchor < -touchSlop * 1.1f) {
                         directionAnchorY = event.y
                         onScrollDirectionListener?.invoke(false)
                     }
@@ -1033,6 +1027,11 @@ class KaraokeLyricsView @JvmOverloads constructor(
         )
         isFlinging = true
         markUserScrolling()
+        if (velocityY > minFlingVelocity) {
+            onScrollDirectionListener?.invoke(false)
+        } else if (velocityY < -minFlingVelocity) {
+            onScrollDirectionListener?.invoke(true)
+        }
         val runnable = object : Runnable {
             override fun run() {
                 if (!isFlinging) return
@@ -1045,6 +1044,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
                     isFlinging = false
                     flingRunnable = null
                     scheduleSnap()
+                    invalidate()
                 }
             }
         }

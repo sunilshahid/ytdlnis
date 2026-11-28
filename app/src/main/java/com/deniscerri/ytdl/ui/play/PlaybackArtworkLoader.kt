@@ -258,6 +258,12 @@ object PlaybackArtworkLoader {
         return resultBitmap
     }
 
+    fun peekBitmap(uriString: String?, fullQuality: Boolean = false): Bitmap? {
+        if (uriString.isNullOrBlank()) return null
+        val cacheKey = if (fullQuality) "$uriString|full" else uriString
+        return cache.get(cacheKey)?.takeIf { !it.isRecycled }
+    }
+
     /**
      * Resolves and loads artwork for any URI (content://, file://, or absolute path),
      * with low-quality persistent disk caching (256px WebP) for fast list rendering,
@@ -266,7 +272,7 @@ object PlaybackArtworkLoader {
     suspend fun loadUriBitmap(context: Context, uriString: String, fullQuality: Boolean = false): Bitmap? {
         if (uriString.isBlank()) return null
         val cacheKey = if (fullQuality) "$uriString|full" else uriString
-        cache.get(cacheKey)?.let { return it }
+        cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
 
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
             val safeKey = uriString.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -295,15 +301,27 @@ object PlaybackArtworkLoader {
                 }
             }
 
-            // Android Q+ contentResolver thumbnail
             var bitmap: Bitmap? = null
-            if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isFileScheme(uri) && uri.scheme == "content") {
+
+            // Fast pure-Kotlin embedded artwork extraction (Ogg/Opus METADATA_BLOCK_PICTURE & FLAC PICTURE)
+            val embeddedOggOrFlac = com.deniscerri.ytdl.lyrics.LyricsTagReader
+                .readEmbeddedArtwork(context, path.ifBlank { uriString })
+            if (embeddedOggOrFlac != null && embeddedOggOrFlac.isNotEmpty()) {
+                bitmap = if (fullQuality) {
+                    runCatching { BitmapFactory.decodeByteArray(embeddedOggOrFlac, 0, embeddedOggOrFlac.size) }.getOrNull()
+                } else {
+                    decodeSampled(embeddedOggOrFlac, targetSize)
+                }
+            }
+
+            // Android Q+ contentResolver thumbnail
+            if (bitmap == null && uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isFileScheme(uri) && uri.scheme == "content") {
                 bitmap = runCatching {
                     context.contentResolver.loadThumbnail(uri, Size(targetSize, targetSize), null)
                 }.getOrNull()
             }
 
-            // MediaMetadataRetriever
+            // MediaMetadataRetriever (embedded ID3/MP4 cover or video frame at 0s / 1s)
             if (bitmap == null) {
                 val retriever = MediaMetadataRetriever()
                 try {
@@ -322,7 +340,7 @@ object PlaybackArtworkLoader {
                         }
                     } else {
                         if (fullQuality) {
-                            retriever.getFrameAtTime(0L)
+                            retriever.getFrameAtTime(1_000_000L) ?: retriever.getFrameAtTime(0L)
                         } else {
                             videoFrame(retriever, targetSize)
                         }
@@ -333,7 +351,7 @@ object PlaybackArtworkLoader {
                 }
             }
 
-            // Fallback to FrameExtractor
+            // Fallback to FrameExtractor (video frame or audio cover for exotic codecs)
             if (bitmap == null && path.isNotBlank()) {
                 bitmap = FrameExtractor.frameFor(context, path, targetSize)
                     ?: FrameExtractor.coverFor(context, path, targetSize)
@@ -418,16 +436,26 @@ object PlaybackArtworkLoader {
 
     private fun videoFrame(retriever: MediaMetadataRetriever, targetSize: Int = THUMBNAIL_SIZE): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            runCatching {
+            val scaled = runCatching {
+                retriever.getScaledFrameAtTime(
+                    1_000_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    targetSize,
+                    targetSize
+                )
+            }.getOrNull() ?: runCatching {
                 retriever.getScaledFrameAtTime(
                     0L,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                     targetSize,
                     targetSize
                 )
-            }.getOrNull()?.let { return it }
+            }.getOrNull()
+            if (scaled != null) return scaled
         }
-        return runCatching { retriever.getFrameAtTime(0L) }.getOrNull()?.let { scaleDown(it, targetSize) }
+        return (runCatching { retriever.getFrameAtTime(1_000_000L) }.getOrNull()
+            ?: runCatching { retriever.getFrameAtTime(0L) }.getOrNull())
+            ?.let { scaleDown(it, targetSize) }
     }
 
     private fun scaleDown(source: Bitmap, targetSize: Int = THUMBNAIL_SIZE): Bitmap {

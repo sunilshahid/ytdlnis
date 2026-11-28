@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +34,6 @@ import com.deniscerri.ytdl.ui.play.device.DevicePermissions
 import com.deniscerri.ytdl.ui.play.device.DevicePlayStatus
 import com.deniscerri.ytdl.ui.play.device.DeviceShowMode
 import com.deniscerri.ytdl.ui.play.device.DeviceSort
-import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
 import com.deniscerri.ytdl.ui.play.device.detailParts
 import com.deniscerri.ytdl.ui.play.device.groupDeviceFolders
 import com.deniscerri.ytdl.ui.play.device.sortDeviceFolders
@@ -41,7 +41,12 @@ import com.deniscerri.ytdl.ui.play.device.sortDeviceMedia
 import com.deniscerri.ytdl.util.Extensions.convertToTimestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -52,7 +57,6 @@ import java.io.File
 class PlayFragment : ComposeFragment() {
 
     private lateinit var deviceRepository: DeviceMediaRepository
-    private lateinit var deviceThumbnails: DeviceThumbnailLoader
     private var historyByPath: Map<String, HistoryItem> = emptyMap()
     private var deviceLoadJob: Job? = null
     private var deviceLoadGeneration = 0
@@ -93,7 +97,6 @@ class PlayFragment : ComposeFragment() {
         PlaybackController.init(requireContext())
         LikedStore.init(requireContext())
         deviceRepository = DeviceMediaRepository(requireContext())
-        deviceThumbnails = DeviceThumbnailLoader(requireContext())
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -128,9 +131,6 @@ class PlayFragment : ComposeFragment() {
 
     override fun onDestroy() {
         deviceLoadJob?.cancel()
-        if (::deviceThumbnails.isInitialized) {
-            deviceThumbnails.close()
-        }
         super.onDestroy()
     }
 
@@ -193,8 +193,21 @@ class PlayFragment : ComposeFragment() {
             if (!isAdded || generation != deviceLoadGeneration) return@launch
             deviceItems = loaded
 
+            val appContext = context.applicationContext
             launch(Dispatchers.IO) {
-                runCatching { deviceThumbnails.warmUp(loaded) }
+                val semaphore = Semaphore(3)
+                coroutineScope {
+                    loaded.map { media ->
+                        val uri = media.filePath ?: media.contentUri.toString()
+                        async {
+                            semaphore.withPermit {
+                                runCatching {
+                                    PlaybackArtworkLoader.loadUriBitmap(appContext, uri, fullQuality = false)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
             }
 
             val needsMeta = loaded.any { media ->
@@ -350,6 +363,28 @@ class PlayFragment : ComposeFragment() {
                     )
                 } else {
                     base
+                }
+            }
+        }
+
+        LaunchedEffect(downloadQueue, likedItems, recentQueue) {
+            val localUris = (downloadQueue + likedItems + recentQueue)
+                .mapNotNull { it.localUri?.takeIf(String::isNotBlank) }
+                .distinct()
+            if (localUris.isEmpty()) return@LaunchedEffect
+            val appContext = context.applicationContext
+            withContext(Dispatchers.IO) {
+                val semaphore = Semaphore(3)
+                coroutineScope {
+                    localUris.map { uri ->
+                        async {
+                            semaphore.withPermit {
+                                runCatching {
+                                    PlaybackArtworkLoader.loadUriBitmap(appContext, uri, fullQuality = false)
+                                }
+                            }
+                        }
+                    }.awaitAll()
                 }
             }
         }

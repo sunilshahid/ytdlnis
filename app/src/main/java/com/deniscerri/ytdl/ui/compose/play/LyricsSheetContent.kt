@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
@@ -115,36 +117,43 @@ fun LyricsSheetContent(
             .background(MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Bar
-            LyricsTopBar(
-                title = item?.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.lyrics),
-                artist = item?.artist?.takeIf { it.isNotBlank() }.orEmpty(),
-                canRomanize = document != null && Romanizer.canRomanizeDocument(document),
-                romanizeEnabled = romanizeEnabled,
-                offsetMs = offsetMs,
-                showMoreMenu = showMoreMenu,
-                onShowMoreMenuChange = { showMoreMenu = it },
-                onBackClick = onBackClick,
-                onToggleRomanization = onToggleRomanization,
-                onToggleOffsetPill = { showOffsetPill = !showOffsetPill },
-                onSearchClick = onSearchClick,
-                onImportClick = onImportClick,
-                onSettingsClick = onSettingsClick
-            )
-
-            // Collapsible header controls (smoothly expands when scrolling up anywhere)
-            AnimatedVisibility(
-                visible = isHeaderVisible,
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
-                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .zIndex(1f)
             ) {
-                LyricsHeaderControls(
-                    document = document,
-                    currentMode = currentMode,
-                    approximateWordTimingsEnabled = approximateWordTimingsEnabled,
-                    onToggleApproximateTimings = onToggleApproximateTimings,
-                    onSelectMode = onSelectMode
+                // Top Bar
+                LyricsTopBar(
+                    title = item?.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.lyrics),
+                    artist = item?.artist?.takeIf { it.isNotBlank() }.orEmpty(),
+                    canRomanize = document != null && Romanizer.canRomanizeDocument(document),
+                    romanizeEnabled = romanizeEnabled,
+                    offsetMs = offsetMs,
+                    showMoreMenu = showMoreMenu,
+                    onShowMoreMenuChange = { showMoreMenu = it },
+                    onBackClick = onBackClick,
+                    onToggleRomanization = onToggleRomanization,
+                    onToggleOffsetPill = { showOffsetPill = !showOffsetPill },
+                    onSearchClick = onSearchClick,
+                    onImportClick = onImportClick,
+                    onSettingsClick = onSettingsClick
                 )
+
+                // Collapsible header controls (smoothly expands when scrolling up anywhere)
+                AnimatedVisibility(
+                    visible = isHeaderVisible,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+                ) {
+                    LyricsHeaderControls(
+                        document = document,
+                        currentMode = currentMode,
+                        approximateWordTimingsEnabled = approximateWordTimingsEnabled,
+                        onToggleApproximateTimings = onToggleApproximateTimings,
+                        onSelectMode = onSelectMode
+                    )
+                }
             }
 
             // Main Lyrics View or Empty/Loading Prompt
@@ -152,10 +161,13 @@ fun LyricsSheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .clipToBounds()
             ) {
                 // KaraokeLyricsView
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds(),
                     factory = { context ->
                         KaraokeLyricsView(context).apply {
                             setFocusFraction(scrollAnchor)

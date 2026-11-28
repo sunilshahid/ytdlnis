@@ -5,6 +5,9 @@ import android.graphics.drawable.Drawable
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,11 +15,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.squareup.picasso.Picasso
 import com.squareup.picasso.Target
@@ -26,10 +32,10 @@ import kotlinx.coroutines.withContext
 /**
  * Image and artwork loader for Compose.
  *
- * - Remote URLs (http/https) are loaded via Picasso.
- * - Local media files, content:// URIs, and audio/video files are loaded via PlaybackArtworkLoader
- *   with a 2-tier caching system: low-quality persistent WebP disk cache for fast list rendering,
- *   and high-resolution original decoding when fullQuality = true.
+ * - Remote URLs (`http`/`https`) use Picasso (resized to 256x256 when `!fullQuality`) and fall back to
+ *   [fallbackUri] on failure/offline so local files can still produce a cached 256x256 artwork/video frame.
+ * - Local files and `content://` URIs decode & cache `256x256` WebP thumbnails via [PlaybackArtworkLoader]
+ *   with synchronous memory LRU cache initialization so fast scrolling never flashes placeholder ghosts.
  */
 @Composable
 fun PicassoImage(
@@ -38,23 +44,26 @@ fun PicassoImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     @DrawableRes placeholderRes: Int? = null,
+    placeholderIconSize: Dp = 22.dp,
     fullQuality: Boolean = false,
+    fallbackUri: String? = null,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(url, fullQuality) { mutableStateOf<Bitmap?>(null) }
+    val initialCached = remember(url, fallbackUri, fullQuality) {
+        PlaybackArtworkLoader.peekBitmap(url, fullQuality)
+            ?: PlaybackArtworkLoader.peekBitmap(fallbackUri, fullQuality)
+    }
+    var bitmap by remember(url, fallbackUri, fullQuality) { mutableStateOf<Bitmap?>(initialCached) }
+    var remoteFailed by remember(url, fallbackUri, fullQuality) { mutableStateOf(false) }
 
-    val isRemote = remember(url) {
-        url?.startsWith("http://", ignoreCase = true) == true ||
-        url?.startsWith("https://", ignoreCase = true) == true
+    val activeUrl = url?.takeIf { it.isNotBlank() }
+    val isRemote = remember(activeUrl) {
+        activeUrl?.startsWith("http://", ignoreCase = true) == true ||
+            activeUrl?.startsWith("https://", ignoreCase = true) == true
     }
 
-    if (isRemote) {
-        DisposableEffect(url) {
-            if (url.isNullOrBlank()) {
-                bitmap = null
-                return@DisposableEffect onDispose {}
-            }
-
+    if (isRemote && !remoteFailed && activeUrl != null) {
+        DisposableEffect(activeUrl, fullQuality) {
             val target = object : Target {
                 override fun onBitmapLoaded(loadedBitmap: Bitmap?, from: Picasso.LoadedFrom?) {
                     bitmap = loadedBitmap
@@ -62,19 +71,21 @@ fun PicassoImage(
 
                 override fun onBitmapFailed(e: Exception?, errorDrawable: Drawable?) {
                     bitmap = null
+                    remoteFailed = true
                 }
 
                 override fun onPrepareLoad(placeHolderDrawable: Drawable?) {}
             }
 
             try {
-                val request = Picasso.get().load(url)
+                val request = Picasso.get().load(activeUrl)
                 if (!fullQuality) {
                     request.resize(256, 256).onlyScaleDown().centerCrop()
                 }
                 request.into(target)
             } catch (_: Exception) {
                 bitmap = null
+                remoteFailed = true
             }
 
             onDispose {
@@ -85,14 +96,24 @@ fun PicassoImage(
             }
         }
     } else {
-        LaunchedEffect(url, fullQuality) {
-            if (url.isNullOrBlank()) {
+        val localSource = if (isRemote) fallbackUri else (activeUrl ?: fallbackUri)
+        LaunchedEffect(localSource, fallbackUri, fullQuality) {
+            val primary = localSource?.takeIf { it.isNotBlank() }
+            if (primary == null) {
                 bitmap = null
                 return@LaunchedEffect
             }
-            bitmap = withContext(Dispatchers.IO) {
-                PlaybackArtworkLoader.loadUriBitmap(context, url, fullQuality = fullQuality)
+            var loaded = PlaybackArtworkLoader.peekBitmap(primary, fullQuality)
+                ?: withContext(Dispatchers.IO) {
+                    PlaybackArtworkLoader.loadUriBitmap(context, primary, fullQuality = fullQuality)
+                }
+            if (loaded == null && !fallbackUri.isNullOrBlank() && fallbackUri != primary) {
+                loaded = PlaybackArtworkLoader.peekBitmap(fallbackUri, fullQuality)
+                    ?: withContext(Dispatchers.IO) {
+                        PlaybackArtworkLoader.loadUriBitmap(context, fallbackUri, fullQuality = fullQuality)
+                    }
             }
+            bitmap = loaded
         }
     }
 
@@ -105,12 +126,14 @@ fun PicassoImage(
             contentScale = contentScale,
         )
     } else if (placeholderRes != null) {
-        Image(
-            painter = painterResource(placeholderRes),
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale,
-        )
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Icon(
+                painter = painterResource(placeholderRes),
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(placeholderIconSize),
+            )
+        }
     } else {
         Box(modifier = modifier)
     }

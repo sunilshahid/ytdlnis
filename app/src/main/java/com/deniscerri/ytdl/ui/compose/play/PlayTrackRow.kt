@@ -55,6 +55,7 @@ fun PlayTrackRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     artworkUri: String? = null,
+    fallbackArtworkUri: String? = null,
     durationText: String? = null,
     formatBadge: String? = null,
     isVideo: Boolean = false,
@@ -107,13 +108,15 @@ fun PlayTrackRow(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!artworkUri.isNullOrEmpty()) {
+                if (!artworkUri.isNullOrEmpty() || !fallbackArtworkUri.isNullOrEmpty()) {
                     PicassoImage(
                         url = artworkUri,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         placeholderRes = if (isVideo) R.drawable.ic_video else R.drawable.ic_music,
+                        placeholderIconSize = 20.dp,
+                        fallbackUri = fallbackArtworkUri,
                     )
                 } else {
                     Icon(

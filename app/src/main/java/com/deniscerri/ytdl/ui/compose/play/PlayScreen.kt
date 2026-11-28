@@ -251,7 +251,7 @@ fun PlayScreen(
                             )
                         }
                         GlassActionButton(
-                            iconRes = R.drawable.ic_settings,
+                            iconRes = R.drawable.ic_tune,
                             contentDescription = stringResource(R.string.device_view_options),
                             onClick = {
                                 HapticUtil.performTabSelect(context, view)
@@ -502,7 +502,9 @@ private fun LibraryContent(
                     title = item.title,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                     artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
+                    fallbackArtworkUri = item.localUri,
                     durationText = item.durationMs?.toStringTimeStamp(),
+                    isVideo = item.type == PlaybackType.VIDEO,
                     isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
                     onClick = { onTrackClick(item) },
                     onMenuClick = { onTrackMenuClick(item) }
@@ -534,6 +536,7 @@ private fun LibraryContent(
                         title = item.title,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                         artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
+                        fallbackArtworkUri = item.localUri,
                         durationText = item.durationMs?.toStringTimeStamp(),
                         formatBadge = extractFormatBadge(item.localUri),
                         isVideo = true,
@@ -563,6 +566,7 @@ private fun LibraryContent(
                         title = item.title,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                         artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
+                        fallbackArtworkUri = item.localUri,
                         durationText = item.durationMs?.toStringTimeStamp(),
                         formatBadge = extractFormatBadge(item.localUri),
                         isVideo = false,
@@ -602,6 +606,7 @@ private fun LibraryContent(
                     title = item.title,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                     artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
+                    fallbackArtworkUri = item.localUri,
                     durationText = item.durationMs?.toStringTimeStamp(),
                     formatBadge = extractFormatBadge(item.localUri),
                     isVideo = item.type == PlaybackType.VIDEO,
@@ -762,8 +767,10 @@ private fun DeviceContent(
                             PlayTrackGridItem(
                                 title = item.title,
                                 subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
-                                artworkUri = item.albumArtUri?.toString() ?: item.filePath ?: item.contentUri.toString(),
+                                artworkUri = item.filePath ?: item.contentUri.toString(),
+                                fallbackArtworkUri = item.albumArtUri?.toString(),
                                 durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
+                                isVideo = item.type == PlaybackType.VIDEO,
                                 isPlaying = currentPlayingId == item.mediaId && isPlaying,
                                 onClick = { onMediaClick(item) },
                                 onMenuClick = { onMediaMenuClick(item) }
@@ -842,8 +849,10 @@ private fun DeviceContent(
                     PlayTrackGridItem(
                         title = item.title,
                         subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
-                        artworkUri = item.albumArtUri?.toString() ?: item.filePath ?: item.contentUri.toString(),
+                        artworkUri = item.filePath ?: item.contentUri.toString(),
+                        fallbackArtworkUri = item.albumArtUri?.toString(),
                         durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
+                        isVideo = item.type == PlaybackType.VIDEO,
                         isPlaying = currentPlayingId == item.mediaId && isPlaying,
                         onClick = { onMediaClick(item) },
                         onMenuClick = { onMediaMenuClick(item) }
@@ -897,7 +906,8 @@ private fun DeviceMediaRowItem(
     PlayTrackRow(
         title = item.title,
         subtitle = subtitle,
-        artworkUri = item.albumArtUri?.toString() ?: item.filePath ?: item.contentUri.toString(),
+        artworkUri = item.filePath ?: item.contentUri.toString(),
+        fallbackArtworkUri = item.albumArtUri?.toString(),
         durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
         formatBadge = extractFormatBadge(item.filePath ?: item.displayName, item.mimeType),
         isVideo = item.type == PlaybackType.VIDEO,

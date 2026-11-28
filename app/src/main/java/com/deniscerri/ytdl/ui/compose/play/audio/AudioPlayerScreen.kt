@@ -9,10 +9,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,9 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -64,10 +62,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -81,8 +81,10 @@ import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
 import com.deniscerri.ytdl.ui.play.GlowView
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.PlaybackColors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Material 3 Expressive Audio Player Screen.
@@ -107,6 +109,7 @@ fun AudioPlayerScreen(
     val item = state.currentItem
 
     val context = LocalContext.current
+    val view = LocalView.current
     var isLiked by remember(item?.mediaId) {
         mutableStateOf(item?.let { LikedStore.isLiked(it.mediaId) } ?: false)
     }
@@ -164,14 +167,6 @@ fun AudioPlayerScreen(
     val density = LocalDensity.current
     val waveStroke = remember(density) {
         Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
-    }
-    val sliderState = remember { SliderState(value = 0f, trackRange = 0f..1f) }
-    val sliderInteractionSource = remember { MutableInteractionSource() }
-    val isThumbDragged by sliderInteractionSource.collectIsDraggedAsState()
-    LaunchedEffect(progressFraction, isScrubbing) {
-        if (!isScrubbing) {
-            sliderState.value = progressFraction
-        }
     }
 
     Box(
@@ -373,18 +368,77 @@ fun AudioPlayerScreen(
                     )
                 }
 
-                // High-frequency wavy track + circular dot thumb
-                Box(
+                // High-frequency wavy track + synced circular dot thumb
+                val activeFraction = (if (isScrubbing) scrubProgress else progressFraction).coerceIn(0f, 1f)
+                val dotSize by animateDpAsState(
+                    targetValue = if (isScrubbing) 18.dp else 13.dp,
+                    label = "dotThumbSize"
+                )
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
+                        .height(36.dp)
+                        .padding(horizontal = 6.dp)
+                        .pointerInput(duration) {
+                            val padPx = with(density) { 9.dp.toPx() }
+                            fun fractionAt(x: Float): Float {
+                                val span = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                return ((x - padPx) / span).coerceIn(0f, 1f)
+                            }
+                            detectTapGestures { offset ->
+                                val fraction = fractionAt(offset.x)
+                                scrubProgress = fraction
+                                HapticUtil.performStepTick(context, view)
+                                PlaybackController.seekTo((fraction * duration).toLong())
+                            }
+                        }
+                        .pointerInput(duration) {
+                            val padPx = with(density) { 9.dp.toPx() }
+                            fun fractionAt(x: Float): Float {
+                                val span = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                return ((x - padPx) / span).coerceIn(0f, 1f)
+                            }
+                            var lastStep = -1
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    isScrubbing = true
+                                    val fraction = fractionAt(offset.x)
+                                    scrubProgress = fraction
+                                    lastStep = (fraction * 25f).roundToInt()
+                                    HapticUtil.performStepTick(context, view)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    val fraction = fractionAt(change.position.x)
+                                    scrubProgress = fraction
+                                    val step = (fraction * 25f).roundToInt()
+                                    if (step != lastStep) {
+                                        lastStep = step
+                                        HapticUtil.performStepTick(context, view)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val targetMs = (scrubProgress * duration).toLong()
+                                    isScrubbing = false
+                                    PlaybackController.seekTo(targetMs)
+                                },
+                                onDragCancel = {
+                                    isScrubbing = false
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart
                 ) {
+                    val maxPadPx = with(density) { 9.dp.toPx() }
+                    val dotSizePx = with(density) { dotSize.toPx() }
+                    val trackSpanPx = (constraints.maxWidth - maxPadPx * 2f).coerceAtLeast(0f)
+                    val dotOffsetX = (maxPadPx + trackSpanPx * activeFraction - dotSizePx / 2f).roundToInt()
+
                     LinearWavyProgressIndicator(
-                        progress = { if (isScrubbing) scrubProgress else progressFraction },
+                        progress = { activeFraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp),
+                            .padding(horizontal = 9.dp),
                         color = accentContainerColor,
                         trackColor = Color(0xFF383445),
                         stroke = waveStroke,
@@ -396,38 +450,11 @@ fun AudioPlayerScreen(
                         amplitude = { _ -> if (state.playing) 1f else 0f },
                     )
 
-                    val dotSize by animateDpAsState(
-                        targetValue = if (isScrubbing || isThumbDragged) 18.dp else 13.dp,
-                        label = "dotThumbSize"
-                    )
-
-                    Slider(
-                        state = sliderState,
-                        onValueChange = { fraction: Float ->
-                            isScrubbing = true
-                            scrubProgress = fraction
-                            sliderState.value = fraction
-                        },
-                        onValueChangeFinished = {
-                            isScrubbing = false
-                            val targetMs = (scrubProgress * duration).toLong()
-                            PlaybackController.seekTo(targetMs)
-                        },
-                        interactionSource = sliderInteractionSource,
-                        colors = SliderDefaults.colors(
-                            thumbColor = accentContainerColor,
-                            activeTrackColor = Color.Transparent,
-                            inactiveTrackColor = Color.Transparent
-                        ),
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .size(dotSize)
-                                    .background(accentContainerColor, CircleShape)
-                            )
-                        },
-                        track = {},
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(dotOffsetX, 0) }
+                            .size(dotSize)
+                            .background(accentContainerColor, CircleShape)
                     )
                 }
 

@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.lyrics
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -74,6 +75,145 @@ object LyricsTagReader {
             }
         }
         return null
+    }
+
+    /**
+     * Fast pure-Kotlin embedded artwork extraction for Ogg/Opus (`METADATA_BLOCK_PICTURE`)
+     * and FLAC (`PICTURE`) containers without spawning an external ffmpeg process.
+     */
+    fun readEmbeddedArtwork(context: Context, uriString: String?): ByteArray? {
+        if (uriString.isNullOrBlank()) return null
+        val bytes = runCatching { readBytes(context, uriString, DEFAULT_TAG_BYTES) }.getOrNull()
+            ?: return null
+        if (bytes.size < 16) return null
+        return when {
+            hasOggHeader(bytes) -> runCatching { readOggArtwork(bytes) }.getOrNull()
+            hasFlacHeader(bytes) -> runCatching { readFlacArtwork(bytes) }.getOrNull()
+            else -> null
+        }
+    }
+
+    private fun readFlacArtwork(bytes: ByteArray): ByteArray? {
+        var pos = 4
+        while (pos + 4 <= bytes.size) {
+            val header = bytes[pos].toInt() and 0xFF
+            val type = header and 0x7F
+            val length = ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 3].toInt() and 0xFF)
+            pos += 4
+            if (pos + length > bytes.size) break
+            if (type == 6) {
+                parseFlacPictureBlock(bytes, pos, pos + length)?.let { return it }
+            }
+            pos += length
+            if (header and 0x80 != 0) break
+        }
+        return null
+    }
+
+    private fun readOggArtwork(bytes: ByteArray): ByteArray? {
+        val streams = LinkedHashMap<Int, ByteArrayOutputStream>()
+        val streamsWithTags = mutableSetOf<Int>()
+        var pos = 0
+        while (pos + 27 <= bytes.size) {
+            if (String(bytes, pos, 4, Charsets.ISO_8859_1) != "OggS") break
+            val segmentCount = bytes[pos + 26].toInt() and 0xFF
+            val tableStart = pos + 27
+            val bodyStart = tableStart + segmentCount
+            if (bodyStart > bytes.size) break
+            var bodyLength = 0
+            var packetEnds = false
+            for (i in 0 until segmentCount) {
+                val seg = bytes[tableStart + i].toInt() and 0xFF
+                bodyLength += seg
+                if (seg < 255) packetEnds = true
+            }
+            if (bodyStart + bodyLength > bytes.size) break
+            val serial = int32Le(bytes, pos + 14)
+            val stream = streams.getOrPut(serial) { ByteArrayOutputStream() }
+            stream.write(bytes, bodyStart, bodyLength)
+
+            if (!streamsWithTags.contains(serial)) {
+                val currentData = stream.toByteArray()
+                if (indexOf(currentData, "OpusTags".toByteArray(Charsets.ISO_8859_1)) >= 0 ||
+                    indexOf(currentData, "\u0003vorbis".toByteArray(Charsets.ISO_8859_1)) >= 0
+                ) {
+                    streamsWithTags.add(serial)
+                }
+            } else if (packetEnds) {
+                break
+            }
+            pos = bodyStart + bodyLength
+        }
+        for (stream in streams.values) {
+            val data = stream.toByteArray()
+            for (marker in listOf("\u0003vorbis", "OpusTags")) {
+                val index = indexOf(data, marker.toByteArray(Charsets.ISO_8859_1))
+                if (index >= 0) {
+                    extractPictureFromVorbisComment(data, index + marker.length, data.size)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractPictureFromVorbisComment(bytes: ByteArray, start: Int, end: Int): ByteArray? {
+        var pos = start
+        if (pos + 4 > end) return null
+        val vendorLength = int32Le(bytes, pos)
+        if (vendorLength < 0 || pos.toLong() + 4 + vendorLength > end) return null
+        pos += 4 + vendorLength
+        if (pos + 4 > end) return null
+        val count = int32Le(bytes, pos)
+        pos += 4
+
+        val keyBytes = "METADATA_BLOCK_PICTURE=".toByteArray(Charsets.US_ASCII)
+        var i = 0
+        while (i < count && pos + 4 <= end) {
+            val length = int32Le(bytes, pos)
+            pos += 4
+            if (length < 0 || pos.toLong() + length > end) break
+            if (length > keyBytes.size && equalsIgnoreCaseAscii(bytes, pos, keyBytes)) {
+                val b64 = String(bytes, pos + keyBytes.size, length - keyBytes.size, Charsets.ISO_8859_1)
+                val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                if (decoded != null) {
+                    parseFlacPictureBlock(decoded, 0, decoded.size)?.let { return it }
+                }
+            }
+            pos += length
+            i++
+        }
+        return null
+    }
+
+    private fun equalsIgnoreCaseAscii(bytes: ByteArray, offset: Int, prefix: ByteArray): Boolean {
+        for (j in prefix.indices) {
+            val a = (bytes[offset + j].toInt() and 0xFF)
+            val b = (prefix[j].toInt() and 0xFF)
+            val upperA = if (a in 'a'.code..'z'.code) a - 32 else a
+            if (upperA != b) return false
+        }
+        return true
+    }
+
+    private fun parseFlacPictureBlock(bytes: ByteArray, start: Int, end: Int): ByteArray? {
+        var pos = start
+        if (pos + 8 > end) return null
+        pos += 4 // picture type
+        val mimeLen = int32(bytes, pos)
+        pos += 4
+        if (mimeLen < 0 || pos + mimeLen + 4 > end) return null
+        pos += mimeLen
+        val descLen = int32(bytes, pos)
+        pos += 4
+        if (descLen < 0 || pos + descLen + 20 > end) return null
+        pos += descLen
+        pos += 16 // width, height, color depth, indexed colors
+        val dataLen = int32(bytes, pos)
+        pos += 4
+        if (dataLen <= 0 || pos + dataLen > end) return null
+        return bytes.copyOfRange(pos, pos + dataLen)
     }
 
     private fun hasMp4Header(bytes: ByteArray): Boolean {

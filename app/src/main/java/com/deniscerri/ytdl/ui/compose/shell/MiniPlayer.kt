@@ -131,8 +131,10 @@ private fun MiniPlayerCard(
         MaterialTheme.colorScheme.onPrimaryContainer
     }
 
+    val isDarkCard = ColorUtils.calculateLuminance(cardBg.toArgb()) < 0.45
     val iconTint = if (glowColorInt != null) {
-        val blended = ColorUtils.blendARGB(glowColorInt!!, android.graphics.Color.WHITE, 0.75f)
+        val targetColor = if (isDarkCard) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#1E1A29")
+        val blended = ColorUtils.blendARGB(glowColorInt!!, targetColor, 0.78f)
         Color(blended)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -179,7 +181,9 @@ private fun MiniPlayerCard(
                     PicassoImage(
                         url = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
                         contentDescription = stringResource(R.string.now_playing),
-                        placeholderRes = R.drawable.ic_music,
+                        placeholderRes = if (item.type == PlaybackType.VIDEO) R.drawable.ic_video else R.drawable.ic_music,
+                        placeholderIconSize = 22.dp,
+                        fallbackUri = item.localUri,
                         modifier = Modifier.size(48.dp)
                     )
                 }

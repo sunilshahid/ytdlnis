@@ -52,7 +52,9 @@ fun PlayTrackGridItem(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     artworkUri: String? = null,
+    fallbackArtworkUri: String? = null,
     durationText: String? = null,
+    isVideo: Boolean = false,
     isPlaying: Boolean = false,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
@@ -98,21 +100,23 @@ fun PlayTrackGridItem(
                     .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                if (!artworkUri.isNullOrEmpty()) {
+                if (!artworkUri.isNullOrEmpty() || !fallbackArtworkUri.isNullOrEmpty()) {
                     PicassoImage(
                         url = artworkUri,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        placeholderRes = R.drawable.ic_music_downloaded,
+                        placeholderRes = if (isVideo) R.drawable.ic_video else R.drawable.ic_music,
+                        placeholderIconSize = 40.dp,
+                        fallbackUri = fallbackArtworkUri,
                     )
                 } else {
                     Icon(
-                        painter = painterResource(R.drawable.ic_music_downloaded),
+                        painter = painterResource(if (isVideo) R.drawable.ic_video else R.drawable.ic_music),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .align(Alignment.Center),
                     )
                 }
