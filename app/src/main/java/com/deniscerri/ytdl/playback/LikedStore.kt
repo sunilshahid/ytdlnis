@@ -56,6 +56,12 @@ object LikedStore {
         persist(updated)
     }
 
+    fun clear() {
+        if (_items.value.isNotEmpty()) {
+            persist(emptyList())
+        }
+    }
+
     fun all(): List<PlaybackItem> = _items.value
 
     private fun persist(updated: List<PlaybackItem>) {

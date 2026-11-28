@@ -237,7 +237,7 @@
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/previous"
                     android:padding="11dp"
-                    android:src="@drawable/ic_lyrics_rewind"
+                    android:src="@drawable/ic_skip_previous"
                     app:tint="@android:color/white" />
 
                 <!-- Single Play/Pause Button -->
@@ -261,7 +261,7 @@
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/play_next"
                     android:padding="11dp"
-                    android:src="@drawable/ic_lyrics_forward"
+                    android:src="@drawable/ic_skip_next"
                     app:tint="@android:color/white" />
 
             </LinearLayout>

@@ -44,6 +44,7 @@ class LyricsSheetFragment : DialogFragment() {
 
     private var approximateWordTimingsEnabled by mutableStateOf(false)
     private var romanizeEnabled by mutableStateOf(false)
+    private var displayModeState by mutableStateOf(LyricsDisplayMode.SYNCED)
     private var isPlayingState by mutableStateOf(false)
     private var baseColorState by mutableStateOf<Int?>(null)
     private var accentColorState by mutableStateOf<Int?>(null)
@@ -95,6 +96,7 @@ class LyricsSheetFragment : DialogFragment() {
                         durationMs = playbackState.durationMs,
                         baseColor = baseColorState,
                         accentColor = accentColorState,
+                        currentMode = displayModeState,
                         approximateWordTimingsEnabled = approximateWordTimingsEnabled,
                         romanizeEnabled = romanizeEnabled,
                         scrollAnchor = scrollAnchor,
@@ -242,6 +244,7 @@ class LyricsSheetFragment : DialogFragment() {
                 document.hasWordTimings -> LyricsDisplayMode.KARAOKE
                 else -> LyricsDisplayMode.SYNCED
             }
+            displayModeState = initialMode
             view.setMode(initialMode)
             applyRomanization(document, romanizeEnabled)
         }
@@ -269,6 +272,7 @@ class LyricsSheetFragment : DialogFragment() {
     private fun selectMode(mode: LyricsDisplayMode) {
         val document = renderedDocument ?: return
         if (!document.isSynced) return
+        displayModeState = mode
         PreferenceManager.getDefaultSharedPreferences(requireContext())
             .edit()
             .putString(PREF_LYRICS_MODE, mode.name)

@@ -1,15 +1,16 @@
-@file:Suppress("DEPRECATION")
-
 package com.deniscerri.ytdl.ui.compose.play.audio
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.audiofx.AudioEffect
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -73,7 +75,9 @@ import androidx.media3.common.Player
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
 import com.deniscerri.ytdl.ui.play.GlowView
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
@@ -156,10 +160,18 @@ fun AudioPlayerScreen(
         (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    // Thick rounded stroke shared by the wavy track and its unfilled guide line.
+    // Rounded stroke shared by the wavy track and its unfilled guide line.
     val density = LocalDensity.current
     val waveStroke = remember(density) {
-        Stroke(width = with(density) { 8.dp.toPx() }, cap = StrokeCap.Round)
+        Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
+    }
+    val sliderState = remember { SliderState(value = 0f, trackRange = 0f..1f) }
+    val sliderInteractionSource = remember { MutableInteractionSource() }
+    val isThumbDragged by sliderInteractionSource.collectIsDraggedAsState()
+    LaunchedEffect(progressFraction, isScrubbing) {
+        if (!isScrubbing) {
+            sliderState.value = progressFraction
+        }
     }
 
     Box(
@@ -189,15 +201,14 @@ fun AudioPlayerScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist + Queue Button
+            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 8.dp),
+                    .padding(top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Collapse button
@@ -235,7 +246,7 @@ fun AudioPlayerScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = item?.artist ?: stringResource(R.string.unknown_artist),
+                        text = item?.artist?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_artist),
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 14.sp
                         ),
@@ -246,93 +257,97 @@ fun AudioPlayerScreen(
                 }
             }
 
-            // 2. Center Artwork with GlowView behind it
+            // 2. Center Artwork with GlowView behind it (weight pushes lower controls cleanly down)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .aspectRatio(1f)
-                    .padding(vertical = 12.dp),
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Glow View interop
-                AndroidView(
-                    factory = { ctx ->
-                        GlowView(ctx).apply {
-                            setPulsing(state.playing)
-                            setBeatRate(if (state.playing) 1.8f else 0f)
-                            setColor(dominantColor)
-                        }
-                    },
-                    update = { view ->
-                        view.setPulsing(state.playing)
-                        view.setBeatRate(if (state.playing) 1.8f else 0f)
-                        view.setColor(dominantColor)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Artwork Card with Swipe-to-skip gestures
-                Card(
+                Box(
                     modifier = Modifier
-                        .fillMaxSize(0.92f)
-                        .graphicsLayer {
-                            translationX = animatedOffsetX
-                            rotationZ = (animatedOffsetX / 300f) * 8f
-                            alpha = (1f - (abs(animatedOffsetX) / 600f)).coerceIn(0.5f, 1f)
-                        }
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    if (dragOffsetX > 140f) {
-                                        // Swipe left-to-right: forward / next
-                                        PlaybackController.next()
-                                    } else if (dragOffsetX < -140f) {
-                                        // Swipe right-to-left: previous
-                                        PlaybackController.previous()
-                                    }
-                                    dragOffsetX = 0f
-                                },
-                                onDragCancel = { dragOffsetX = 0f },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    dragOffsetX += dragAmount * 0.8f
-                                }
-                            )
-                        },
-                    shape = RoundedCornerShape(28.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(1f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        val artUrl = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri
-                        if (artUrl != null) {
-                            PicassoImage(
-                                url = artUrl,
-                                contentDescription = item?.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                placeholderRes = R.drawable.ic_music_downloaded,
-                                fullQuality = true
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0xFF23202C)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_music_downloaded),
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(72.dp)
+                    // Glow View interop
+                    AndroidView(
+                        factory = { ctx ->
+                            GlowView(ctx).apply {
+                                setPulsing(state.playing)
+                                setBeatRate(if (state.playing) 1.8f else 0f)
+                                setColor(dominantColor)
+                            }
+                        },
+                        update = { view ->
+                            view.setPulsing(state.playing)
+                            view.setBeatRate(if (state.playing) 1.8f else 0f)
+                            view.setColor(dominantColor)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Artwork Card with Swipe-to-skip gestures
+                    Card(
+                        modifier = Modifier
+                            .fillMaxSize(0.92f)
+                            .graphicsLayer {
+                                translationX = animatedOffsetX
+                                rotationZ = (animatedOffsetX / 300f) * 8f
+                                alpha = (1f - (abs(animatedOffsetX) / 600f)).coerceIn(0.5f, 1f)
+                            }
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetX > 140f) {
+                                            PlaybackController.next()
+                                        } else if (dragOffsetX < -140f) {
+                                            PlaybackController.previous()
+                                        }
+                                        dragOffsetX = 0f
+                                    },
+                                    onDragCancel = { dragOffsetX = 0f },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        dragOffsetX += dragAmount * 0.8f
+                                    }
                                 )
+                            },
+                        shape = RoundedCornerShape(28.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            val artUrl = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri
+                            if (artUrl != null) {
+                                PicassoImage(
+                                    url = artUrl,
+                                    contentDescription = item?.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    placeholderRes = R.drawable.ic_music_downloaded,
+                                    fullQuality = true
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0xFF23202C)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_music_downloaded),
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(72.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
             // 3. Scrubber / Progress Section
             Row(
@@ -358,8 +373,7 @@ fun AudioPlayerScreen(
                     )
                 }
 
-                // Wavy seek bar: LinearWavyProgressIndicator renders the Material 3 Expressive wavy
-                // track (flattened when paused, flowing when playing) while the Slider handles scrubbing.
+                // High-frequency wavy track + circular dot thumb
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -375,25 +389,44 @@ fun AudioPlayerScreen(
                         trackColor = Color(0xFF383445),
                         stroke = waveStroke,
                         trackStroke = waveStroke,
+                        gapSize = 0.dp,
+                        stopSize = 0.dp,
+                        wavelength = 18.dp,
+                        waveSpeed = 24.dp,
                         amplitude = { _ -> if (state.playing) 1f else 0f },
                     )
 
+                    val dotSize by animateDpAsState(
+                        targetValue = if (isScrubbing || isThumbDragged) 18.dp else 13.dp,
+                        label = "dotThumbSize"
+                    )
+
                     Slider(
-                        value = if (isScrubbing) scrubProgress else progressFraction,
+                        state = sliderState,
                         onValueChange = { fraction: Float ->
                             isScrubbing = true
                             scrubProgress = fraction
+                            sliderState.value = fraction
                         },
                         onValueChangeFinished = {
                             isScrubbing = false
                             val targetMs = (scrubProgress * duration).toLong()
                             PlaybackController.seekTo(targetMs)
                         },
+                        interactionSource = sliderInteractionSource,
                         colors = SliderDefaults.colors(
                             thumbColor = accentContainerColor,
                             activeTrackColor = Color.Transparent,
                             inactiveTrackColor = Color.Transparent
                         ),
+                        thumb = {
+                            Box(
+                                modifier = Modifier
+                                    .size(dotSize)
+                                    .background(accentContainerColor, CircleShape)
+                            )
+                        },
+                        track = {},
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -561,7 +594,7 @@ fun AudioPlayerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_lyrics_rewind),
+                        painter = painterResource(R.drawable.ic_skip_previous),
                         contentDescription = stringResource(R.string.previous),
                         tint = Color.White,
                         modifier = Modifier.size(26.dp)
@@ -604,7 +637,7 @@ fun AudioPlayerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_lyrics_forward),
+                        painter = painterResource(R.drawable.ic_skip_next),
                         contentDescription = stringResource(R.string.next),
                         tint = Color.White,
                         modifier = Modifier.size(26.dp)
@@ -636,7 +669,7 @@ fun AudioPlayerScreen(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             // 6. Speed Selector [ 1x ]
             val currentSpeed = state.playbackSpeed
@@ -649,7 +682,7 @@ fun AudioPlayerScreen(
                         val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
                         PlaybackController.setPlaybackSpeed(speeds[nextIdx])
                     }
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -661,13 +694,31 @@ fun AudioPlayerScreen(
                     color = Color(0xFFCAC4D0)
                 )
             }
+
+            // Bottom queue handle indicator pill (matches old player bottom bar affordance)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showQueueSheet = true }
+                    .padding(top = 6.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 38.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.28f))
+                )
+            }
         }
 
         // 7. Audio Details Bottom Sheet
         if (showAudioInfoSheet) {
+            @Suppress("DEPRECATION")
+            val infoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { showAudioInfoSheet = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                sheetState = infoSheetState
             ) {
                 Column(
                     modifier = Modifier
@@ -779,9 +830,11 @@ fun AudioPlayerScreen(
 
         // 8. Queue Modal Bottom Sheet
         if (showQueueSheet) {
+            @Suppress("DEPRECATION")
+            val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
                 onDismissRequest = { showQueueSheet = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                sheetState = queueSheetState
             ) {
                 Column(
                     modifier = Modifier
@@ -815,16 +868,19 @@ fun AudioPlayerScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         itemsIndexed(state.queue) { index, queueItem ->
                             val isCurrent = index == state.currentIndex
                             PlayTrackRow(
                                 title = queueItem.title,
                                 subtitle = queueItem.artist,
-                                artworkUri = queueItem.artworkUri,
+                                artworkUri = queueItem.artworkUri?.takeIf { it.isNotBlank() } ?: queueItem.localUri,
                                 durationText = queueItem.durationMs?.toStringTimeStamp(),
+                                isVideo = queueItem.type == PlaybackType.VIDEO,
                                 isPlaying = isCurrent && state.playing,
+                                shape = segmentedItemShape(index, state.queue.size),
                                 onClick = {
                                     PlaybackController.playAt(index)
                                 }

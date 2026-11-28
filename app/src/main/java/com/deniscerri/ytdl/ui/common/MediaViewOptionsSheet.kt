@@ -2,6 +2,9 @@ package com.deniscerri.ytdl.ui.common
 
 import android.content.DialogInterface
 import android.os.Bundle
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,38 +14,45 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenu
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.setFragmentResult
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.host.ComposeSheetFragment
 import com.deniscerri.ytdl.ui.play.PlayField
 import com.deniscerri.ytdl.ui.play.PlaySort
@@ -52,6 +62,7 @@ import com.deniscerri.ytdl.ui.play.device.DeviceFilesPrefs
 import com.deniscerri.ytdl.ui.play.device.DeviceLayoutMode
 import com.deniscerri.ytdl.ui.play.device.DeviceShowMode
 import com.deniscerri.ytdl.ui.play.device.DeviceSort
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.SortCategory
 import com.deniscerri.ytdl.util.SortOrderLabels
 import com.deniscerri.ytdl.vault.VaultField
@@ -141,8 +152,10 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
     @Composable
     override fun Content() {
         val context = requireContext()
+        var prefsRevision by remember { mutableIntStateOf(0) }
         MediaViewOptionsContent(
             mode = mode,
+            prefsRevision = prefsRevision,
             vaultLayout = vaultLayout,
             vaultSort = vaultSort,
             vaultDescending = vaultDescending,
@@ -155,11 +168,13 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                 if (DeviceFilesPrefs.showMode(context) != newMode) {
                     DeviceFilesPrefs.setShowMode(context, newMode)
                     changed = true
+                    prefsRevision++
                 }
             },
             onDeviceCarouselChanged = { isChecked ->
                 DeviceFilesPrefs.setShowCarousel(context, isChecked)
                 changed = true
+                prefsRevision++
             },
             onLayoutChanged = { isGrid ->
                 when (mode) {
@@ -168,6 +183,7 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                         if (DeviceFilesPrefs.layout(context) != target) {
                             DeviceFilesPrefs.setLayout(context, target)
                             changed = true
+                            prefsRevision++
                         }
                     }
                     Mode.PLAY -> {
@@ -175,6 +191,7 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                         if (PlayViewPrefs.layout(context) != target) {
                             PlayViewPrefs.setLayout(context, target)
                             changed = true
+                            prefsRevision++
                         }
                     }
                     Mode.VAULT -> {
@@ -204,6 +221,7 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                                     SortOrderLabels.defaultDescending(sort.category)
                                 )
                                 changed = true
+                                prefsRevision++
                             }
                         }
                     }
@@ -216,6 +234,7 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                                     SortOrderLabels.defaultDescending(sort.category)
                                 )
                                 changed = true
+                                prefsRevision++
                             }
                         }
                     }
@@ -245,12 +264,14 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                         if (DeviceFilesPrefs.newestFirst(context) != descending) {
                             DeviceFilesPrefs.setNewestFirst(context, descending)
                             changed = true
+                            prefsRevision++
                         }
                     }
                     Mode.PLAY -> {
                         if (PlayViewPrefs.descending(context) != descending) {
                             PlayViewPrefs.setDescending(context, descending)
                             changed = true
+                            prefsRevision++
                         }
                     }
                     Mode.VAULT -> {
@@ -275,12 +296,14 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                         val current = DeviceFilesPrefs.fields(context).toMutableSet()
                         if (isChecked) current.add(field) else current.remove(field)
                         DeviceFilesPrefs.setFields(context, current)
+                        prefsRevision++
                     }
                     Mode.PLAY -> {
                         val field = runCatching { PlayField.valueOf(fieldName) }.getOrNull() ?: return@MediaViewOptionsContent
                         val current = PlayViewPrefs.fields(context).toMutableSet()
                         if (isChecked) current.add(field) else current.remove(field)
                         PlayViewPrefs.setFields(context, current)
+                        prefsRevision++
                     }
                     Mode.VAULT -> {
                         val field = runCatching { VaultField.valueOf(fieldName) }.getOrNull() ?: return@MediaViewOptionsContent
@@ -314,6 +337,7 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                     }
                 }
                 changed = true
+                prefsRevision++
             },
             onDone = {
                 dismiss()
@@ -416,10 +440,11 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MediaViewOptionsContent(
     mode: MediaViewOptionsSheet.Mode,
+    prefsRevision: Int,
     vaultLayout: VaultLayoutMode,
     vaultSort: VaultSortBy,
     vaultDescending: Boolean,
@@ -439,6 +464,8 @@ fun MediaViewOptionsContent(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
 
     val titleRes = when (mode) {
         MediaViewOptionsSheet.Mode.DEVICE -> R.string.device_view_options
@@ -459,25 +486,31 @@ fun MediaViewOptionsContent(
         else -> R.string.device_fields_summary
     }
 
-    val isGrid = when (mode) {
-        MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.layout(context) == DeviceLayoutMode.GRID
-        MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.layout(context) == DeviceLayoutMode.GRID
-        MediaViewOptionsSheet.Mode.VAULT -> vaultLayout == VaultLayoutMode.GRID
-        MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerLayout == VaultLayoutMode.GRID
+    val isGrid = remember(prefsRevision, mode, vaultLayout, pickerLayout) {
+        when (mode) {
+            MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.layout(context) == DeviceLayoutMode.GRID
+            MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.layout(context) == DeviceLayoutMode.GRID
+            MediaViewOptionsSheet.Mode.VAULT -> vaultLayout == VaultLayoutMode.GRID
+            MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerLayout == VaultLayoutMode.GRID
+        }
     }
 
-    val sortCategory: SortCategory = when (mode) {
-        MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.sort(context).category
-        MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.sort(context).category
-        MediaViewOptionsSheet.Mode.VAULT -> vaultSort.category
-        MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerSort.category
+    val sortCategory: SortCategory = remember(prefsRevision, mode, vaultSort, pickerSort) {
+        when (mode) {
+            MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.sort(context).category
+            MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.sort(context).category
+            MediaViewOptionsSheet.Mode.VAULT -> vaultSort.category
+            MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerSort.category
+        }
     }
 
-    val isDescending = when (mode) {
-        MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.newestFirst(context)
-        MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.descending(context)
-        MediaViewOptionsSheet.Mode.VAULT -> vaultDescending
-        MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerDescending
+    val isDescending = remember(prefsRevision, mode, vaultDescending, pickerDescending) {
+        when (mode) {
+            MediaViewOptionsSheet.Mode.DEVICE -> DeviceFilesPrefs.newestFirst(context)
+            MediaViewOptionsSheet.Mode.PLAY -> PlayViewPrefs.descending(context)
+            MediaViewOptionsSheet.Mode.VAULT -> vaultDescending
+            MediaViewOptionsSheet.Mode.VAULT_PICKER -> pickerDescending
+        }
     }
 
     val sortLabels = when (mode) {
@@ -487,11 +520,13 @@ fun MediaViewOptionsContent(
         MediaViewOptionsSheet.Mode.VAULT_PICKER -> VaultPickerSortBy.entries.map { stringResource(it.labelRes) }
     }
 
-    val currentSortIndex = when (mode) {
-        MediaViewOptionsSheet.Mode.DEVICE -> DeviceSort.entries.indexOf(DeviceFilesPrefs.sort(context)).coerceAtLeast(0)
-        MediaViewOptionsSheet.Mode.PLAY -> PlaySort.entries.indexOf(PlayViewPrefs.sort(context)).coerceAtLeast(0)
-        MediaViewOptionsSheet.Mode.VAULT -> VaultSortBy.entries.indexOf(vaultSort).coerceAtLeast(0)
-        MediaViewOptionsSheet.Mode.VAULT_PICKER -> VaultPickerSortBy.entries.indexOf(pickerSort).coerceAtLeast(0)
+    val currentSortIndex = remember(prefsRevision, mode, vaultSort, pickerSort) {
+        when (mode) {
+            MediaViewOptionsSheet.Mode.DEVICE -> DeviceSort.entries.indexOf(DeviceFilesPrefs.sort(context)).coerceAtLeast(0)
+            MediaViewOptionsSheet.Mode.PLAY -> PlaySort.entries.indexOf(PlayViewPrefs.sort(context)).coerceAtLeast(0)
+            MediaViewOptionsSheet.Mode.VAULT -> VaultSortBy.entries.indexOf(vaultSort).coerceAtLeast(0)
+            MediaViewOptionsSheet.Mode.VAULT_PICKER -> VaultPickerSortBy.entries.indexOf(pickerSort).coerceAtLeast(0)
+        }
     }
 
     val (orderPrimaryRes, orderSecondaryRes) = SortOrderLabels.orderLabelRes(sortCategory)
@@ -501,233 +536,288 @@ fun MediaViewOptionsContent(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        // Title & Summary
+        // Drag handle bar (matches DownloadConfigSheet)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(cs.primary.copy(alpha = 0.45f))
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Header & Summary
         Text(
             text = stringResource(titleRes),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = cs.onSurface,
         )
         Text(
             text = stringResource(summaryRes),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = cs.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp)
         )
 
-        // Show Section (Mode.DEVICE only)
+        // Show Section (Mode.DEVICE only) — M3E Connected ButtonGroup
         if (mode == MediaViewOptionsSheet.Mode.DEVICE) {
             Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = stringResource(R.string.device_show_label),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+            ViewOptionsSectionLabel(stringResource(R.string.device_show_label))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            val currentShowMode = DeviceFilesPrefs.showMode(context)
+            val currentShowMode = remember(prefsRevision) { DeviceFilesPrefs.showMode(context) }
+            val showModes = listOf(
+                DeviceShowMode.ALL_FOLDERS to R.string.device_show_all_folders,
+                DeviceShowMode.FILES to R.string.device_show_files,
+                DeviceShowMode.FOLDERS to R.string.device_show_folders,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
             ) {
-                FilterChip(
-                    selected = currentShowMode == DeviceShowMode.ALL_FOLDERS,
-                    onClick = { onDeviceShowModeChanged(DeviceShowMode.ALL_FOLDERS) },
-                    label = { Text(stringResource(R.string.device_show_all_folders), fontSize = 12.sp) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = currentShowMode == DeviceShowMode.FILES,
-                    onClick = { onDeviceShowModeChanged(DeviceShowMode.FILES) },
-                    label = { Text(stringResource(R.string.device_show_files), fontSize = 12.sp) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = currentShowMode == DeviceShowMode.FOLDERS,
-                    onClick = { onDeviceShowModeChanged(DeviceShowMode.FOLDERS) },
-                    label = { Text(stringResource(R.string.device_show_folders), fontSize = 12.sp) },
-                    modifier = Modifier.weight(1f)
-                )
+                showModes.forEachIndexed { index, (showOption, labelRes) ->
+                    val shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        showModes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = currentShowMode == showOption,
+                        onCheckedChange = {
+                            HapticUtil.performTabSelect(context, view)
+                            onDeviceShowModeChanged(showOption)
+                        },
+                        modifier = Modifier.weight(1f),
+                        shapes = shapes,
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
+            Spacer(modifier = Modifier.height(10.dp))
+            val showCarousel = remember(prefsRevision) { DeviceFilesPrefs.showCarousel(context) }
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                shape = RoundedCornerShape(18.dp),
+                color = cs.surfaceContainerLow,
             ) {
-                Text(
-                    text = stringResource(R.string.device_show_carousel),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Switch(
-                    checked = DeviceFilesPrefs.showCarousel(context),
-                    onCheckedChange = onDeviceCarouselChanged
-                )
-            }
-        }
-
-        // Layout Section
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.device_layout_label),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = !isGrid,
-                onClick = { onLayoutChanged(false) },
-                label = { Text(stringResource(R.string.list)) },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = isGrid,
-                onClick = { onLayoutChanged(true) },
-                label = { Text(stringResource(R.string.grid)) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Sort Section
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.device_sort_label),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-
-        var sortExpanded by remember { mutableStateOf(false) }
-        ExposedDropdownMenuBox(
-            expanded = sortExpanded,
-            onExpandedChange = { sortExpanded = !sortExpanded },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            OutlinedTextField(
-                value = sortLabels.getOrElse(currentSortIndex) { "" },
-                onValueChange = {},
-                readOnly = true,
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sortExpanded) },
-                modifier = Modifier
-                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                    .fillMaxWidth()
-            )
-            ExposedDropdownMenu(
-                expanded = sortExpanded,
-                onDismissRequest = { sortExpanded = false }
-            ) {
-                sortLabels.forEachIndexed { index, label ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            sortExpanded = false
-                            onSortChanged(index)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            HapticUtil.performToggle(context, view)
+                            onDeviceCarouselChanged(!showCarousel)
                         }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.device_show_carousel),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurface
+                    )
+                    YtdlSwitch(
+                        checked = showCarousel,
+                        onCheckedChange = onDeviceCarouselChanged
                     )
                 }
             }
         }
 
-        // Order Section
+        // Layout Section — M3E Connected ButtonGroup
         Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.device_order_label),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
+        ViewOptionsSectionLabel(stringResource(R.string.device_layout_label))
+        Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
         ) {
-            FilterChip(
-                selected = isPrimary,
-                onClick = {
-                    val desc = SortOrderLabels.descendingForButton(sortCategory, true)
-                    onDescendingChanged(desc)
-                },
-                label = { Text(stringResource(orderPrimaryRes)) },
-                modifier = Modifier.weight(1f)
+            val layouts = listOf(
+                Triple(false, R.string.list, R.drawable.ic_chapter_list),
+                Triple(true, R.string.grid, R.drawable.ic_view_grid),
             )
-            FilterChip(
-                selected = !isPrimary,
-                onClick = {
-                    val desc = SortOrderLabels.descendingForButton(sortCategory, false)
-                    onDescendingChanged(desc)
-                },
-                label = { Text(stringResource(orderSecondaryRes)) },
-                modifier = Modifier.weight(1f)
-            )
+            layouts.forEachIndexed { index, (gridOption, labelRes, iconRes) ->
+                val shapes = if (index == 0) {
+                    ButtonGroupDefaults.connectedLeadingButtonShapes()
+                } else {
+                    ButtonGroupDefaults.connectedTrailingButtonShapes()
+                }
+                ToggleButton(
+                    checked = isGrid == gridOption,
+                    onCheckedChange = {
+                        HapticUtil.performTabSelect(context, view)
+                        onLayoutChanged(gridOption)
+                    },
+                    modifier = Modifier.weight(1f),
+                    shapes = shapes,
+                    colors = ToggleButtonDefaults.colors(
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurfaceVariant,
+                        checkedContainerColor = cs.primaryContainer,
+                        checkedContentColor = cs.onPrimaryContainer,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(text = stringResource(labelRes), maxLines = 1)
+                }
+            }
         }
 
-        // Fields Section
+        // Sort Section — DownloadConfig-style selectable pills
         Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.device_fields_label),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        ViewOptionsSectionLabel(stringResource(R.string.device_sort_label))
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            sortLabels.forEachIndexed { index, label ->
+                SelectableOptionPill(
+                    label = label,
+                    selected = currentSortIndex == index,
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onSortChanged(index)
+                    }
+                )
+            }
+        }
+
+        // Context-aware Order Section — M3E Connected ButtonGroup
+        Spacer(modifier = Modifier.height(16.dp))
+        ViewOptionsSectionLabel(stringResource(R.string.device_order_label))
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+        ) {
+            val orders = listOf(
+                true to orderPrimaryRes,
+                false to orderSecondaryRes,
+            )
+            orders.forEachIndexed { index, (primaryOption, labelRes) ->
+                val shapes = if (index == 0) {
+                    ButtonGroupDefaults.connectedLeadingButtonShapes()
+                } else {
+                    ButtonGroupDefaults.connectedTrailingButtonShapes()
+                }
+                ToggleButton(
+                    checked = isPrimary == primaryOption,
+                    onCheckedChange = {
+                        HapticUtil.performTabSelect(context, view)
+                        val desc = SortOrderLabels.descendingForButton(sortCategory, primaryOption)
+                        onDescendingChanged(desc)
+                    },
+                    modifier = Modifier.weight(1f),
+                    shapes = shapes,
+                    colors = ToggleButtonDefaults.colors(
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurfaceVariant,
+                        checkedContainerColor = cs.primaryContainer,
+                        checkedContentColor = cs.onPrimaryContainer,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Fields Section — DownloadConfig-style pill toggles
+        Spacer(modifier = Modifier.height(16.dp))
+        ViewOptionsSectionLabel(stringResource(R.string.device_fields_label))
         Text(
             text = stringResource(fieldsSummaryRes),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = cs.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
         )
 
+        val currentDeviceFields = remember(prefsRevision) { DeviceFilesPrefs.fields(context) }
+        val currentPlayFields = remember(prefsRevision) { PlayViewPrefs.fields(context) }
+
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             when (mode) {
                 MediaViewOptionsSheet.Mode.DEVICE -> {
-                    val selected = DeviceFilesPrefs.fields(context)
                     DeviceField.entries.forEach { field ->
-                        FilterChip(
-                            selected = field in selected,
-                            onClick = { onFieldToggled(field.name, field !in selected) },
-                            label = { Text(stringResource(field.labelRes)) }
+                        val isChecked = field in currentDeviceFields
+                        SelectableOptionPill(
+                            label = stringResource(field.labelRes),
+                            selected = isChecked,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onFieldToggled(field.name, !isChecked)
+                            }
                         )
                     }
                 }
                 MediaViewOptionsSheet.Mode.PLAY -> {
-                    val selected = PlayViewPrefs.fields(context)
                     PlayField.entries.forEach { field ->
-                        FilterChip(
-                            selected = field in selected,
-                            onClick = { onFieldToggled(field.name, field !in selected) },
-                            label = { Text(stringResource(field.labelRes)) }
+                        val isChecked = field in currentPlayFields
+                        SelectableOptionPill(
+                            label = stringResource(field.labelRes),
+                            selected = isChecked,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onFieldToggled(field.name, !isChecked)
+                            }
                         )
                     }
                 }
                 MediaViewOptionsSheet.Mode.VAULT -> {
                     VaultField.entries.forEach { field ->
-                        FilterChip(
-                            selected = field in vaultFields,
-                            onClick = { onFieldToggled(field.name, field !in vaultFields) },
-                            label = { Text(stringResource(field.labelRes)) }
+                        val isChecked = field in vaultFields
+                        SelectableOptionPill(
+                            label = stringResource(field.labelRes),
+                            selected = isChecked,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onFieldToggled(field.name, !isChecked)
+                            }
                         )
                     }
                 }
                 MediaViewOptionsSheet.Mode.VAULT_PICKER -> {
                     VaultPickerField.entries.forEach { field ->
-                        FilterChip(
-                            selected = field in pickerFields,
-                            onClick = { onFieldToggled(field.name, field !in pickerFields) },
-                            label = { Text(stringResource(field.labelRes)) }
+                        val isChecked = field in pickerFields
+                        SelectableOptionPill(
+                            label = stringResource(field.labelRes),
+                            selected = isChecked,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onFieldToggled(field.name, !isChecked)
+                            }
                         )
                     }
                 }
@@ -735,19 +825,86 @@ fun MediaViewOptionsContent(
         }
 
         // Action Buttons: Reset & Done
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onReset) {
+            OutlinedButton(
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    onReset()
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(20.dp),
+            ) {
                 Text(stringResource(R.string.reset))
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = onDone) {
+            Button(
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onDone()
+                },
+                modifier = Modifier.weight(1.4f),
+                shape = RoundedCornerShape(20.dp),
+            ) {
                 Text(stringResource(R.string.done))
             }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun ViewOptionsSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun SelectableOptionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.4f)
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_check),
+                    contentDescription = null,
+                    tint = cs.onPrimaryContainer,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -68,7 +68,11 @@ fun PicassoImage(
             }
 
             try {
-                Picasso.get().load(url).into(target)
+                val request = Picasso.get().load(url)
+                if (!fullQuality) {
+                    request.resize(256, 256).onlyScaleDown().centerCrop()
+                }
+                request.into(target)
             } catch (_: Exception) {
                 bitmap = null
             }

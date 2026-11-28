@@ -75,7 +75,10 @@ fun MiniPlayer(
 
     val prefs = PreferenceManager.getDefaultSharedPreferences(context)
     val isDismissed = prefs.getBoolean("playback_dismissed", false)
-    val visible = item != null && allowed && (!isDismissed || uiState.playing)
+    val visible = item != null &&
+        allowed &&
+        item.type != PlaybackType.VIDEO &&
+        (!isDismissed || uiState.playing)
 
     AnimatedVisibility(
         visible = visible,
@@ -174,7 +177,7 @@ private fun MiniPlayerCard(
                     contentAlignment = Alignment.Center
                 ) {
                     PicassoImage(
-                        url = item.artworkUri,
+                        url = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
                         contentDescription = stringResource(R.string.now_playing),
                         placeholderRes = R.drawable.ic_music,
                         modifier = Modifier.size(48.dp)
@@ -243,7 +246,7 @@ private fun MiniPlayerCard(
                     modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_lyrics_forward),
+                        painter = painterResource(R.drawable.ic_skip_next),
                         contentDescription = stringResource(R.string.next),
                         tint = iconTint,
                         modifier = Modifier.size(22.dp)

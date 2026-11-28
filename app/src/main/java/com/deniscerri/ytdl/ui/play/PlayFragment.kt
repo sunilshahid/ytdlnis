@@ -1,9 +1,7 @@
 package com.deniscerri.ytdl.ui.play
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -20,16 +18,29 @@ import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.PlaybackLauncher
 import com.deniscerri.ytdl.playback.model.PlaybackItem
+import com.deniscerri.ytdl.playback.model.PlaybackType
+import com.deniscerri.ytdl.ui.common.MediaViewOptionsSheet
 import com.deniscerri.ytdl.ui.compose.host.ComposeFragment
 import com.deniscerri.ytdl.ui.compose.play.PlayDestination
 import com.deniscerri.ytdl.ui.compose.play.PlayScreen
+import com.deniscerri.ytdl.ui.play.device.DeviceField
+import com.deniscerri.ytdl.ui.play.device.DeviceFilesPrefs
 import com.deniscerri.ytdl.ui.play.device.DeviceFolder
+import com.deniscerri.ytdl.ui.play.device.DeviceLayoutMode
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceMediaRepository
 import com.deniscerri.ytdl.ui.play.device.DevicePermissions
+import com.deniscerri.ytdl.ui.play.device.DevicePlayStatus
+import com.deniscerri.ytdl.ui.play.device.DeviceShowMode
+import com.deniscerri.ytdl.ui.play.device.DeviceSort
+import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
+import com.deniscerri.ytdl.ui.play.device.detailParts
 import com.deniscerri.ytdl.ui.play.device.groupDeviceFolders
+import com.deniscerri.ytdl.ui.play.device.sortDeviceFolders
+import com.deniscerri.ytdl.ui.play.device.sortDeviceMedia
 import com.deniscerri.ytdl.util.Extensions.convertToTimestamp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -40,24 +51,32 @@ import java.io.File
  */
 class PlayFragment : ComposeFragment() {
 
-    private class PersistableTree : ActivityResultContracts.OpenDocumentTree() {
-        override fun createIntent(context: Context, input: Uri?): Intent =
-            super.createIntent(context, input).addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-            )
-    }
-
     private lateinit var deviceRepository: DeviceMediaRepository
+    private lateinit var deviceThumbnails: DeviceThumbnailLoader
     private var historyByPath: Map<String, HistoryItem> = emptyMap()
+    private var deviceLoadJob: Job? = null
+    private var deviceLoadGeneration = 0
 
     private var destination by mutableStateOf(PlayDestination.HOME)
     private var searchQuery by mutableStateOf("")
-    private var isGrid by mutableStateOf(false)
     private var selectedFolder by mutableStateOf<String?>(null)
     private var deviceItems by mutableStateOf<List<DeviceMedia>>(emptyList())
     private var hasDevicePermission by mutableStateOf(false)
+
+    // Play view options
+    private var playLayoutMode by mutableStateOf(DeviceLayoutMode.LIST)
+    private var playSort by mutableStateOf(PlaySort.DATE)
+    private var playDescending by mutableStateOf(true)
+    private var playFields by mutableStateOf(PlayViewPrefs.defaultFields)
+
+    // Device view options
+    private var deviceShowMode by mutableStateOf(DeviceShowMode.FOLDERS)
+    private var deviceLayoutMode by mutableStateOf(DeviceLayoutMode.LIST)
+    private var deviceSort by mutableStateOf(DeviceSort.DATE)
+    private var deviceNewestFirst by mutableStateOf(true)
+    private var deviceFields by mutableStateOf<Set<DeviceField>>(emptySet())
+    private var deviceShowCarousel by mutableStateOf(false)
+    private var devicePrefsSignature: String = ""
 
     private val devicePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,7 +84,7 @@ class PlayFragment : ComposeFragment() {
         if (!isAdded) return@registerForActivityResult
         checkDevicePermissions()
         if (hasDevicePermission) {
-            loadDeviceMedia()
+            loadDeviceMedia(force = true)
         }
     }
 
@@ -74,6 +93,25 @@ class PlayFragment : ComposeFragment() {
         PlaybackController.init(requireContext())
         LikedStore.init(requireContext())
         deviceRepository = DeviceMediaRepository(requireContext())
+        deviceThumbnails = DeviceThumbnailLoader(requireContext())
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        parentFragmentManager.setFragmentResultListener(
+            MediaViewOptionsSheet.REQUEST_PLAY,
+            viewLifecycleOwner
+        ) { _, _ ->
+            refreshPlayPreferences()
+        }
+        parentFragmentManager.setFragmentResultListener(
+            MediaViewOptionsSheet.REQUEST_DEVICE,
+            viewLifecycleOwner
+        ) { _, _ ->
+            if (refreshDevicePreferences()) {
+                loadDeviceMedia(force = true)
+            }
+        }
     }
 
     override fun onResume() {
@@ -81,25 +119,100 @@ class PlayFragment : ComposeFragment() {
         if (!isAdded) return
         (activity as? MainActivity)?.showBottomNavigation()
         checkDevicePermissions()
-        if (hasDevicePermission && deviceItems.isEmpty()) {
-            loadDeviceMedia()
+        refreshPlayPreferences()
+        val devicePrefsChanged = refreshDevicePreferences()
+        if (hasDevicePermission && (deviceItems.isEmpty() || devicePrefsChanged)) {
+            loadDeviceMedia(force = devicePrefsChanged)
         }
+    }
+
+    override fun onDestroy() {
+        deviceLoadJob?.cancel()
+        if (::deviceThumbnails.isInitialized) {
+            deviceThumbnails.close()
+        }
+        super.onDestroy()
     }
 
     private fun checkDevicePermissions() {
         if (!isAdded) return
         hasDevicePermission = DevicePermissions.hasAudio(requireContext()) ||
-                DevicePermissions.hasVideo(requireContext())
+            DevicePermissions.hasVideo(requireContext())
     }
 
-    private fun loadDeviceMedia() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val media = runCatching { deviceRepository.load(null) }.getOrDefault(emptyList())
-            withContext(Dispatchers.Main) {
-                if (isAdded) {
-                    deviceItems = media
-                }
+    private fun refreshPlayPreferences() {
+        if (!isAdded) return
+        val context = requireContext()
+        playLayoutMode = PlayViewPrefs.layout(context)
+        playSort = PlayViewPrefs.sort(context)
+        playDescending = PlayViewPrefs.descending(context)
+        playFields = PlayViewPrefs.fields(context)
+    }
+
+    private fun refreshDevicePreferences(): Boolean {
+        if (!isAdded) return false
+        val context = requireContext()
+        val show = DeviceFilesPrefs.showMode(context)
+        val layout = DeviceFilesPrefs.layout(context)
+        val sort = DeviceFilesPrefs.sort(context)
+        val newest = DeviceFilesPrefs.newestFirst(context)
+        val fields = DeviceFilesPrefs.fields(context)
+        val carousel = DeviceFilesPrefs.showCarousel(context)
+        val folder = DeviceFilesPrefs.folderPath(context).orEmpty()
+        val signature = "$show|$layout|$sort|$newest|${fields.sortedBy { it.name }}|$carousel|$folder"
+        val changed = signature != devicePrefsSignature
+        devicePrefsSignature = signature
+        deviceShowMode = show
+        deviceLayoutMode = layout
+        deviceSort = sort
+        deviceNewestFirst = newest
+        deviceFields = fields
+        deviceShowCarousel = carousel
+        return changed
+    }
+
+    private fun loadDeviceMedia(force: Boolean = false) {
+        if (!isAdded || !hasDevicePermission) return
+        val context = requireContext()
+        if (!force && deviceItems.isNotEmpty() && deviceLoadJob?.isActive == true) return
+        deviceLoadJob?.cancel()
+        val folder = DeviceFilesPrefs.folderPath(context)
+        val needsFrameRate = DeviceField.FRAME_RATE in deviceFields || deviceSort == DeviceSort.FRAME_RATE
+        val generation = ++deviceLoadGeneration
+
+        deviceLoadJob = lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    deviceRepository.load(
+                        folder,
+                        includeAudio = DevicePermissions.hasAudio(context),
+                        includeVideo = DevicePermissions.hasVideo(context)
+                    )
+                }.getOrDefault(emptyList())
             }
+            if (!isAdded || generation != deviceLoadGeneration) return@launch
+            deviceItems = loaded
+
+            launch(Dispatchers.IO) {
+                runCatching { deviceThumbnails.warmUp(loaded) }
+            }
+
+            val needsMeta = loaded.any { media ->
+                media.filePath != null &&
+                    (media.durationMs == 0L || media.artist.isNullOrBlank() ||
+                        (media.type == PlaybackType.VIDEO && media.width == 0))
+            }
+            val needsFrames = needsFrameRate && loaded.any { it.type == PlaybackType.VIDEO }
+            if (!needsMeta && !needsFrames) return@launch
+
+            val enriched = withContext(Dispatchers.IO) {
+                var current = loaded
+                if (needsMeta) current = deviceRepository.enrichMetadata(current)
+                if (needsFrames) current = deviceRepository.enrichFrameRates(current)
+                current
+            }
+            if (!isAdded || generation != deviceLoadGeneration) return@launch
+            deviceItems = enriched
         }
     }
 
@@ -109,7 +222,12 @@ class PlayFragment : ComposeFragment() {
         val path: String = media.filePath ?: localPath ?: return base
         val absolute = File(path).absolutePath
         val history = historyByPath[absolute.lowercase()] ?: return base
-        return PlaybackItem.fromHistory(history).copy(
+        val historyItem = PlaybackItem.fromHistory(history)
+        val preferDeviceTags = history.author.isBlank() && !media.artist.isNullOrBlank()
+        return historyItem.copy(
+            title = if (preferDeviceTags) media.title else historyItem.title,
+            artist = historyItem.artist ?: media.artist,
+            album = historyItem.album ?: media.album,
             durationMs = base.durationMs ?: history.durationMsOf(),
             localUri = base.localUri,
             extras = base.extras
@@ -128,15 +246,47 @@ class PlayFragment : ComposeFragment() {
             PlaybackLauncher.openPlayer(requireContext(), item)
             return
         }
+        val filteredQueue = if (media.type == PlaybackType.AUDIO) {
+            queue.filter { it.type == PlaybackType.AUDIO }
+        } else {
+            queue
+        }.ifEmpty { listOf(media) }
+
         val existingIndex = playbackState.queue.indexOfFirst { it.mediaId == item.mediaId }
         if (existingIndex >= 0) {
             PlaybackController.playAt(existingIndex)
             PlaybackLauncher.openPlayer(requireContext(), item)
             return
         }
-        val items = queue.map { playbackItemFor(it) }
-        val index = queue.indexOfFirst { it.mediaId == media.mediaId }.coerceAtLeast(0)
+        val items = filteredQueue.map { playbackItemFor(it) }
+        val index = filteredQueue.indexOfFirst { it.mediaId == media.mediaId }.coerceAtLeast(0)
         PlaybackLauncher.playAll(requireContext(), items, index)
+    }
+
+    private fun openViewOptionsSheet() {
+        if (!isAdded) return
+        if (parentFragmentManager.findFragmentByTag(MediaViewOptionsSheet.TAG) != null) return
+        val mode = if (destination == PlayDestination.DEVICE) {
+            MediaViewOptionsSheet.Mode.DEVICE
+        } else {
+            MediaViewOptionsSheet.Mode.PLAY
+        }
+        MediaViewOptionsSheet.newInstance(mode).show(parentFragmentManager, MediaViewOptionsSheet.TAG)
+    }
+
+    private fun clearCurrentDestinationHistory() {
+        val ctx = context ?: return
+        when (destination) {
+            PlayDestination.RECENT -> {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    DBManager.getInstance(ctx.applicationContext).playbackHistoryDao.deleteAll()
+                }
+            }
+            PlayDestination.LIKED -> {
+                LikedStore.clear()
+            }
+            else -> Unit
+        }
     }
 
     @Composable
@@ -151,7 +301,13 @@ class PlayFragment : ComposeFragment() {
         val downloadHistory by remember { db.historyDao.getAllHistory() }
             .collectAsState(initial = emptyList())
 
-        val downloadQueue = remember(downloadHistory) {
+        val deviceByPath = remember(deviceItems) {
+            deviceItems.mapNotNull { media ->
+                media.filePath?.let { File(it).absolutePath.lowercase() to media }
+            }.toMap()
+        }
+
+        val downloadQueue = remember(downloadHistory, deviceByPath) {
             val filtered = downloadHistory
                 .filter { it.type == DownloadType.audio || it.type == DownloadType.video }
                 .filter { it.downloadPath.isNotEmpty() }
@@ -161,108 +317,197 @@ class PlayFragment : ComposeFragment() {
                 val p = item.downloadPath.firstOrNull().orEmpty()
                 if (p.isNotEmpty()) File(p).absolutePath.lowercase() else ""
             }.filterKeys { it.isNotEmpty() }
-            filtered.map { PlaybackItem.fromHistory(it) }
+            filtered.map { history ->
+                val base = PlaybackItem.fromHistory(history)
+                val path = history.downloadPath.firstOrNull()?.let { p ->
+                    runCatching { File(p).absolutePath.lowercase() }.getOrNull()
+                }
+                val deviceMatch = path?.let { deviceByPath[it] }
+                if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
+                    base.copy(
+                        title = deviceMatch.title.ifBlank { base.title },
+                        artist = deviceMatch.artist,
+                        album = base.album ?: deviceMatch.album,
+                        durationMs = base.durationMs ?: deviceMatch.durationMs.takeIf { it > 0L }
+                    )
+                } else {
+                    base
+                }
+            }
         }
 
-        val recentQueue = remember(recentHistory) {
-            recentHistory.map { PlaybackItem.fromPlaybackHistory(it) }
+        val recentQueue = remember(recentHistory, deviceByPath) {
+            recentHistory.map { row ->
+                val base = PlaybackItem.fromPlaybackHistory(row)
+                val localPath = row.localUri?.takeIf { it.startsWith("file://") }?.removePrefix("file://")
+                val deviceMatch = localPath?.let { runCatching { File(it).absolutePath.lowercase() }.getOrNull() }
+                    ?.let { deviceByPath[it] }
+                if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
+                    base.copy(
+                        title = deviceMatch.title.ifBlank { base.title },
+                        artist = deviceMatch.artist,
+                        album = base.album ?: deviceMatch.album
+                    )
+                } else {
+                    base
+                }
+            }
         }
 
-        val currentList = remember(destination, downloadQueue, likedItems, recentQueue, searchQuery) {
+        val dateMsById = remember(downloadHistory, recentHistory) {
+            buildMap {
+                downloadHistory.forEach { h ->
+                    val ms = normalizeEpochMs(h.time).takeIf { it > 0L } ?: h.id
+                    put("dl:${h.id}", ms)
+                }
+                recentHistory.forEach { r ->
+                    if (!containsKey(r.mediaId) && r.lastPlayedAt > 0L) {
+                        put(r.mediaId, r.lastPlayedAt)
+                    }
+                }
+            }
+        }
+        val playedAtById = remember(recentHistory) {
+            recentHistory.associate { it.mediaId to it.lastPlayedAt }
+        }
+
+        val currentList = remember(
+            destination, downloadQueue, likedItems, recentQueue, searchQuery,
+            playSort, playDescending, dateMsById, playedAtById
+        ) {
             val base = when (destination) {
                 PlayDestination.HOME -> downloadQueue
                 PlayDestination.LIKED -> likedItems
                 PlayDestination.RECENT -> recentQueue
                 PlayDestination.DEVICE -> emptyList()
             }
-            if (searchQuery.isBlank()) {
+            val filtered = if (searchQuery.isBlank()) {
                 base
             } else {
                 val q = searchQuery.trim().lowercase()
                 base.filter {
                     it.title.lowercase().contains(q) ||
-                            (it.artist?.lowercase()?.contains(q) == true)
+                        (it.artist?.lowercase()?.contains(q) == true)
+                }
+            }
+            sortPlayItems(filtered, playSort, playDescending, dateMsById, playedAtById)
+        }
+
+        val itemSubtitles = remember(currentList, playFields, dateMsById) {
+            currentList.associate { item ->
+                val sub = item.playDetailSubtitle(context, playFields, dateMsById[item.mediaId]).orEmpty()
+                item.mediaId to sub
+            }
+        }
+
+        val statusFor: (DeviceMedia) -> DevicePlayStatus = remember(playbackState, recentHistory) {
+            { media ->
+                val currentId = playbackState.currentItem?.mediaId
+                val canonicalId = runCatching { playbackItemFor(media).mediaId }.getOrNull()
+                when {
+                    currentId == media.mediaId || (canonicalId != null && currentId == canonicalId) -> DevicePlayStatus.PLAYING
+                    playbackState.queue.any { it.mediaId == media.mediaId || (canonicalId != null && it.mediaId == canonicalId) } -> DevicePlayStatus.QUEUED
+                    recentHistory.any { it.mediaId == media.mediaId || (canonicalId != null && it.mediaId == canonicalId) } -> DevicePlayStatus.PLAYED
+                    else -> DevicePlayStatus.NEW
                 }
             }
         }
 
-        val filteredDeviceMedia = remember(deviceItems, selectedFolder, searchQuery) {
-            val base = if (selectedFolder != null) {
+        val sortedDeviceFolders = remember(deviceItems, deviceSort, deviceNewestFirst, playedAtById, playbackState) {
+            val rawFolders = groupDeviceFolders(deviceItems)
+            sortDeviceFolders(rawFolders, deviceSort, deviceNewestFirst, playedAtById, statusFor).map { folder ->
+                folder.copy(items = sortDeviceMedia(folder.items, deviceSort, deviceNewestFirst, playedAtById, statusFor))
+            }
+        }
+
+        val sortedDeviceMedia = remember(
+            deviceItems, selectedFolder, searchQuery, deviceSort, deviceNewestFirst, playedAtById, playbackState
+        ) {
+            val scoped = if (selectedFolder != null) {
                 deviceItems.filter { it.folderPath == selectedFolder }
             } else {
                 deviceItems
             }
-            if (searchQuery.isBlank()) {
-                base
+            val filtered = if (searchQuery.isBlank()) {
+                scoped
             } else {
                 val q = searchQuery.trim().lowercase()
-                base.filter {
+                scoped.filter {
                     it.title.lowercase().contains(q) ||
-                            (it.artist?.lowercase()?.contains(q) == true) ||
-                            (it.album?.lowercase()?.contains(q) == true)
+                        (it.artist?.lowercase()?.contains(q) == true) ||
+                        (it.album?.lowercase()?.contains(q) == true) ||
+                        it.folderPath.lowercase().contains(q) ||
+                        it.displayName.lowercase().contains(q)
                 }
             }
+            sortDeviceMedia(filtered, deviceSort, deviceNewestFirst, playedAtById, statusFor)
         }
 
-        val deviceFolders = remember(deviceItems) {
-            groupDeviceFolders(deviceItems)
+        val deviceSubtitles = remember(deviceItems, deviceFields, recentHistory, playbackState) {
+            deviceItems.associate { media ->
+                val sub = media.detailParts(
+                    context = context,
+                    fields = deviceFields,
+                    status = statusFor(media),
+                    lastPlayedAt = playedAtById[media.mediaId] ?: 0L
+                ).joinToString(" · ")
+                media.mediaId to sub
+            }
         }
 
         PlayScreen(
             destination = destination,
             searchQuery = searchQuery,
-            isGrid = isGrid,
+            isGrid = if (destination == PlayDestination.DEVICE) {
+                deviceLayoutMode == DeviceLayoutMode.GRID
+            } else {
+                playLayoutMode == DeviceLayoutMode.GRID && destination != PlayDestination.HOME
+            },
+            deviceShowMode = deviceShowMode,
+            deviceShowCarousel = deviceShowCarousel,
             items = currentList,
-            recentItems = recentQueue.take(15),
-            deviceFolders = deviceFolders,
-            deviceMedia = filteredDeviceMedia,
+            itemSubtitles = itemSubtitles,
+            deviceFolders = sortedDeviceFolders,
+            deviceMedia = sortedDeviceMedia,
+            deviceSubtitles = deviceSubtitles,
             selectedFolder = selectedFolder,
             hasDevicePermission = hasDevicePermission,
             nowPlayingItem = playbackState.currentItem,
             isPlaying = playbackState.playing,
-            onSelectDestination = { destination = it },
-            onSearchQueryChange = { searchQuery = it },
-            onToggleLayoutMode = { isGrid = !isGrid },
-            onTrackClick = { clicked ->
-                val index = currentList.indexOfFirst { it.mediaId == clicked.mediaId }.coerceAtLeast(0)
-                PlaybackLauncher.playAll(context, currentList, index)
-                PlaybackLauncher.openPlayer(context, clicked)
-            },
-            onTrackMenuClick = { item ->
-                // Quick menu: toggle like / open player
-                LikedStore.toggle(item)
-            },
-            onShuffle = {
-                if (currentList.isNotEmpty()) {
-                    PlaybackLauncher.playAll(context, currentList.shuffled(), 0)
-                    PlaybackLauncher.openPlayer(context)
-                }
-            },
-            onPlayAll = {
-                if (currentList.isNotEmpty()) {
-                    PlaybackLauncher.playAll(context, currentList, 0)
-                    PlaybackLauncher.openPlayer(context)
-                }
-            },
-            onDeviceFolderSelect = { folder -> selectedFolder = folder },
-            onDeviceMediaClick = { media -> playDeviceMedia(media, filteredDeviceMedia) },
-            onDeviceMediaMenuClick = { media ->
-                val item = playbackItemFor(media)
-                LikedStore.toggle(item)
-            },
-            onRequestDevicePermission = {
-                devicePermissionLauncher.launch(
-                    if (android.os.Build.VERSION.SDK_INT >= 33) {
-                        arrayOf(
-                            android.Manifest.permission.READ_MEDIA_AUDIO,
-                            android.Manifest.permission.READ_MEDIA_VIDEO
-                        )
-                    } else {
-                        arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            homeCount = downloadQueue.size,
+            likedCount = likedItems.size,
+            recentCount = recentQueue.size,
+            deviceCount = deviceItems.size,
+            onSelectDestination = { newDest ->
+                destination = newDest
+                searchQuery = ""
+                if (newDest == PlayDestination.DEVICE) {
+                    selectedFolder = null
+                    checkDevicePermissions()
+                    if (hasDevicePermission) {
+                        loadDeviceMedia(force = deviceItems.isEmpty())
                     }
-                )
+                }
             },
-            onOpenPlayer = { PlaybackLauncher.openPlayer(context) }
+            onSearchQueryChange = { searchQuery = it },
+            onOpenViewOptions = { openViewOptionsSheet() },
+            onClearHistory = { clearCurrentDestinationHistory() },
+            onTrackClick = { clicked ->
+                val playQueue = if (destination == PlayDestination.HOME && clicked.type == PlaybackType.AUDIO) {
+                    currentList.filter { it.type == PlaybackType.AUDIO }
+                } else {
+                    currentList
+                }.ifEmpty { listOf(clicked) }
+                val index = playQueue.indexOfFirst { it.mediaId == clicked.mediaId }.coerceAtLeast(0)
+                PlaybackLauncher.playAll(context, playQueue, index)
+            },
+            onTrackMenuClick = { item -> LikedStore.toggle(item) },
+            onDeviceFolderSelect = { folder -> selectedFolder = folder },
+            onDeviceMediaClick = { media -> playDeviceMedia(media, sortedDeviceMedia) },
+            onDeviceMediaMenuClick = { media -> LikedStore.toggle(playbackItemFor(media)) },
+            onRequestDevicePermission = {
+                devicePermissionLauncher.launch(DevicePermissions.required())
+            }
         )
     }
 }

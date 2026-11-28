@@ -527,10 +527,17 @@ object PlaybackController {
             persistProgress()
             return
         }
-        if (state.shuffle) {
-            startAt(nextIndex, autoPlay = true)
-        } else if (controller?.hasNextMediaItem() == true) {
-            controller?.seekToNextMediaItem()
+        val nextItem = state.queue[nextIndex]
+        val player = controller
+        val playerNextIndex = player?.currentMediaItemIndex?.plus(1)
+        val playerNextMatches = player != null &&
+            player.hasNextMediaItem() &&
+            playerNextIndex != null &&
+            playerNextIndex in 0 until player.mediaItemCount &&
+            player.getMediaItemAt(playerNextIndex).mediaId == nextItem.mediaId
+
+        if (!state.shuffle && playerNextMatches) {
+            player.seekToNextMediaItem()
         } else {
             startAt(nextIndex, autoPlay = true, resumePositionMs = 0L)
         }
@@ -545,11 +552,18 @@ object PlaybackController {
             seekTo(0L)
             return
         }
+        val audioOnly = state.currentItem?.type == com.deniscerri.ytdl.playback.model.PlaybackType.AUDIO
+        val candidates = if (audioOnly) {
+            state.queue.indices.filter { state.queue[it].type == com.deniscerri.ytdl.playback.model.PlaybackType.AUDIO }
+        } else {
+            state.queue.indices.toList()
+        }
+        if (candidates.isEmpty()) return
+
         val previous = when {
-            state.shuffle -> randomIndex(state)
-            state.currentIndex > 0 -> state.currentIndex - 1
-            state.repeatMode == Player.REPEAT_MODE_ALL -> state.queue.lastIndex
-            else -> null
+            state.shuffle -> randomIndexFrom(candidates, state.currentIndex)
+            else -> candidates.lastOrNull { it < state.currentIndex }
+                ?: if (state.repeatMode == Player.REPEAT_MODE_ALL) candidates.lastOrNull() else null
         } ?: return
         startAt(previous, autoPlay = true, resumePositionMs = 0L)
     }
@@ -868,19 +882,22 @@ object PlaybackController {
 
     private fun nextIndexFor(state: UiState): Int? {
         if (state.queue.isEmpty()) return null
-        if (state.shuffle) return randomIndex(state)
-        val next = state.currentIndex + 1
-        if (next <= state.queue.lastIndex) return next
-        return if (state.repeatMode == Player.REPEAT_MODE_ALL) 0 else null
+        val audioOnly = state.currentItem?.type == com.deniscerri.ytdl.playback.model.PlaybackType.AUDIO
+        val candidates = if (audioOnly) {
+            state.queue.indices.filter { state.queue[it].type == com.deniscerri.ytdl.playback.model.PlaybackType.AUDIO }
+        } else {
+            state.queue.indices.toList()
+        }
+        if (candidates.isEmpty()) return null
+        if (state.shuffle) return randomIndexFrom(candidates, state.currentIndex)
+        return candidates.firstOrNull { it > state.currentIndex }
+            ?: if (state.repeatMode == Player.REPEAT_MODE_ALL) candidates.firstOrNull() else null
     }
 
-    private fun randomIndex(state: UiState): Int? {
-        if (state.queue.size <= 1) return null
-        var index = state.currentIndex
-        while (index == state.currentIndex) {
-            index = Random.nextInt(state.queue.size)
-        }
-        return index
+    private fun randomIndexFrom(candidates: List<Int>, currentIndex: Int): Int? {
+        val others = candidates.filter { it != currentIndex }
+        if (others.isEmpty()) return null
+        return others[Random.nextInt(others.size)]
     }
 
     private fun nextOrWrap() {

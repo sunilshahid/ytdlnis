@@ -168,6 +168,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
     private var maxScroll = 0f
     private var lastActiveLine = -1
     private var lastTouchY = 0f
+    private var directionAnchorY = 0f
+    private var lastMoveDir = 0
     private var isDragging = false
 
     /** Where the active line should sit inside the view (0.5 = vertically centered). */
@@ -917,6 +919,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
                 downY = event.y
                 downTime = SystemClock.uptimeMillis()
                 lastTouchY = event.y
+                directionAnchorY = event.y
+                lastMoveDir = 0
                 isDragging = false
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
@@ -935,12 +939,19 @@ class KaraokeLyricsView @JvmOverloads constructor(
                 if (isDragging) {
                     scrollY = (scrollY - dy).coerceIn(0f, maxScroll)
                     markUserScrolling()
-                    val cumulativeDownDrag = event.y - downY
-                    if (scrollY <= 0f && cumulativeDownDrag > touchSlop * 2.5f && dy > 0) {
-                        // Only user intentionally pulling down from the very top reveals header
+                    if (dy > 0.5f && lastMoveDir != 1) {
+                        lastMoveDir = 1
+                        directionAnchorY = event.y
+                    } else if (dy < -0.5f && lastMoveDir != -1) {
+                        lastMoveDir = -1
+                        directionAnchorY = event.y
+                    }
+                    val deltaSinceAnchor = event.y - directionAnchorY
+                    if (scrollY <= 0f || deltaSinceAnchor > touchSlop * 1.6f) {
+                        directionAnchorY = event.y
                         onScrollDirectionListener?.invoke(true)
-                    } else if (dy < -touchSlop * 0.5f) {
-                        // Scrolling down into lyrics hides the header
+                    } else if (deltaSinceAnchor < -touchSlop * 1.4f) {
+                        directionAnchorY = event.y
                         onScrollDirectionListener?.invoke(false)
                     }
                     invalidate()

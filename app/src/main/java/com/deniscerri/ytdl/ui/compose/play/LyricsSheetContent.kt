@@ -1,8 +1,10 @@
 package com.deniscerri.ytdl.ui.compose.play
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -21,12 +23,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -37,6 +40,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,12 +65,12 @@ import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
 import com.deniscerri.ytdl.lyrics.LyricsSource
 import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
 import com.deniscerri.ytdl.lyrics.romanize.Romanizer
-import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.ui.play.lyrics.KaraokeLyricsView
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsLoadStatus
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsUiState
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
+import com.deniscerri.ytdl.util.HapticUtil
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,9 +80,10 @@ fun LyricsSheetContent(
     isPlaying: Boolean,
     playbackPositionMs: Long,
     playbackSpeed: Float,
-    durationMs: Long,
+    @Suppress("UNUSED_PARAMETER") durationMs: Long,
     baseColor: Int?,
     accentColor: Int?,
+    currentMode: LyricsDisplayMode,
     approximateWordTimingsEnabled: Boolean,
     romanizeEnabled: Boolean,
     scrollAnchor: Float,
@@ -125,14 +132,15 @@ fun LyricsSheetContent(
                 onSettingsClick = onSettingsClick
             )
 
-            // Collapsible header controls
+            // Collapsible header controls (smoothly expands when scrolling up anywhere)
             AnimatedVisibility(
                 visible = isHeaderVisible,
-                enter = fadeIn() + slideInVertically(),
-                exit = fadeOut() + slideOutVertically()
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
             ) {
                 LyricsHeaderControls(
                     document = document,
+                    currentMode = currentMode,
                     approximateWordTimingsEnabled = approximateWordTimingsEnabled,
                     onToggleApproximateTimings = onToggleApproximateTimings,
                     onSelectMode = onSelectMode
@@ -326,15 +334,19 @@ private fun LyricsTopBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LyricsHeaderControls(
     document: LyricsDocument?,
+    currentMode: LyricsDisplayMode,
     approximateWordTimingsEnabled: Boolean,
     onToggleApproximateTimings: () -> Unit,
     onSelectMode: (LyricsDisplayMode) -> Unit
 ) {
     if (document == null) return
+    val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
 
     Column(
         modifier = Modifier
@@ -365,7 +377,7 @@ private fun LyricsHeaderControls(
             Text(
                 text = sourceText,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = cs.onSurfaceVariant
             )
 
             // Timing badge
@@ -379,53 +391,67 @@ private fun LyricsHeaderControls(
 
             FilterChip(
                 selected = document.hasWordTimings || approximateWordTimingsEnabled,
-                onClick = { if (canToggleApprox) onToggleApproximateTimings() },
+                onClick = {
+                    if (canToggleApprox) {
+                        HapticUtil.performToggle(context, view)
+                        onToggleApproximateTimings()
+                    }
+                },
                 label = { Text(badgeText, fontSize = 11.sp) },
                 enabled = canToggleApprox,
                 modifier = Modifier.height(28.dp),
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    selectedContainerColor = cs.primaryContainer,
+                    selectedLabelColor = cs.onPrimaryContainer
                 )
             )
         }
 
-        // Mode selectors
+        // DownloadConfig-style M3E Connected ButtonGroup for Lyrics Mode Switcher
         if (document.isSynced) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            val modes = listOf(
+                "Focus" to LyricsDisplayMode.SIMPLE,
+                "Synced" to LyricsDisplayMode.SYNCED,
+                "Word" to LyricsDisplayMode.WORD_BY_WORD,
+                "Karaoke" to LyricsDisplayMode.KARAOKE,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
             ) {
-                LyricsModeChip("Focus", LyricsDisplayMode.SIMPLE, onSelectMode, Modifier.weight(1f))
-                LyricsModeChip("Synced", LyricsDisplayMode.SYNCED, onSelectMode, Modifier.weight(1f))
-                LyricsModeChip("Word", LyricsDisplayMode.WORD_BY_WORD, onSelectMode, Modifier.weight(1f))
-                LyricsModeChip("Karaoke", LyricsDisplayMode.KARAOKE, onSelectMode, Modifier.weight(1f))
+                modes.forEachIndexed { index, (label, mode) ->
+                    val isSelected = currentMode == mode
+                    val shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = isSelected,
+                        onCheckedChange = {
+                            HapticUtil.performTabSelect(context, view)
+                            onSelectMode(mode)
+                        },
+                        modifier = Modifier.weight(1f),
+                        shapes = shapes,
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-        }
-    }
-}
-
-@Composable
-private fun LyricsModeChip(
-    label: String,
-    mode: LyricsDisplayMode,
-    onSelectMode: (LyricsDisplayMode) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .height(32.dp)
-            .clickable { onSelectMode(mode) },
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
