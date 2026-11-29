@@ -107,6 +107,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         val stopCommand = SessionCommand(ACTION_STOP_PLAYER, Bundle.EMPTY)
+        @Suppress("DEPRECATION")
         val stopButton = CommandButton.Builder()
             .setSessionCommand(stopCommand)
             .setIconResId(R.drawable.baseline_close_24)
@@ -242,6 +243,8 @@ class PlaybackService : MediaSessionService() {
             return super.onCustomCommand(session, controller, customCommand, args)
         }
 
+        @Deprecated("Deprecated in Media3")
+        @Suppress("DEPRECATION")
         override fun onPlayerCommandRequest(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -266,6 +269,7 @@ class PlaybackService : MediaSessionService() {
         private val context: Context
     ) : DefaultMediaNotificationProvider(context) {
 
+        @Suppress("DEPRECATION")
         override fun getMediaButtons(
             session: MediaSession,
             playerCommands: Player.Commands,
