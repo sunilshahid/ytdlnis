@@ -3,8 +3,24 @@ package com.deniscerri.ytdl.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.util.Log
+import androidx.core.content.ContextCompat
+import com.deniscerri.ytdl.lyrics.LyricsDocument
+import com.deniscerri.ytdl.lyrics.LyricsRepository
+import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
+import com.deniscerri.ytdl.ui.play.lyrics.aod.AodScreenOffReceiver
+import com.deniscerri.ytdl.ui.play.lyrics.overlay.FloatingLyricsService
+import com.deniscerri.ytdl.ui.play.lyrics.overlay.LyricNotificationController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -50,8 +66,27 @@ class PlaybackService : MediaSessionService() {
     /** Shared by every player build so cached connections and headers stay identical. */
     private lateinit var dataSourceFactory: DefaultDataSource.Factory
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var aodScreenOffReceiver: AodScreenOffReceiver? = null
+    private lateinit var lyricsRepository: LyricsRepository
+    private var cachedLyricDoc: LyricsDocument? = null
+    private var cachedLyricMediaId: String? = null
+    private var lyricNotifJob: Job? = null
+
     override fun onCreate() {
         super.onCreate()
+        LyricsThemeStore.init(this)
+        lyricsRepository = LyricsRepository(applicationContext)
+
+        aodScreenOffReceiver = AodScreenOffReceiver()
+        ContextCompat.registerReceiver(
+            this,
+            aodScreenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        FloatingLyricsService.syncState(this)
+        startLyricNotificationLoop()
 
         setMediaNotificationProvider(AppMediaNotificationProvider(this))
 
@@ -118,9 +153,14 @@ class PlaybackService : MediaSessionService() {
                     .build(),
                 /* handleAudioFocus = */ true
             )
+            com.deniscerri.ytdl.playback.PlaybackController.publishAudioSessionId(audioSessionId)
             addListener(object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     updateSessionActivity(mediaItem)
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    com.deniscerri.ytdl.playback.PlaybackController.publishAudioSessionId(audioSessionId)
                 }
             })
         }
@@ -321,11 +361,50 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        lyricNotifJob?.cancel()
+        LyricNotificationController.cancel(this)
+        aodScreenOffReceiver?.let { runCatching { unregisterReceiver(it) } }
+        aodScreenOffReceiver = null
+        serviceScope.cancel()
         mediaSession?.release()
         mediaSession = null
         player?.release()
         player = null
         super.onDestroy()
+    }
+
+    private fun startLyricNotificationLoop() {
+        lyricNotifJob?.cancel()
+        lyricNotifJob = serviceScope.launch {
+            while (isActive) {
+                val cfg = LyricsThemeStore.config.value
+                val exo = player
+                val currentItem = PlaybackController.state.value.currentItem
+                val playing = exo?.isPlaying == true
+                if (cfg.showLyricNotification && currentItem != null && playing) {
+                    if (cachedLyricMediaId != currentItem.mediaId) {
+                        cachedLyricMediaId = currentItem.mediaId
+                        cachedLyricDoc = lyricsRepository.load(
+                            item = currentItem,
+                            durationMs = exo.duration.coerceAtLeast(0L),
+                            forceRefresh = false,
+                            allowNetwork = false
+                        )
+                    }
+                    LyricNotificationController.update(
+                        context = this@PlaybackService,
+                        enabled = true,
+                        item = currentItem,
+                        isPlaying = true,
+                        positionMs = exo.currentPosition,
+                        document = cachedLyricDoc
+                    )
+                } else {
+                    LyricNotificationController.cancel(this@PlaybackService)
+                }
+                delay(750L)
+            }
+        }
     }
 
     companion object {

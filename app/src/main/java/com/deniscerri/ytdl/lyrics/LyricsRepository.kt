@@ -83,6 +83,25 @@ class LyricsRepository(private val context: Context) {
                 }
             }
 
+            val localFolderUri = androidx.preference.PreferenceManager
+                .getDefaultSharedPreferences(context)
+                .getString(com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore.KEY_LOCAL_FOLDER_URI, null)
+            LyricsSidecarReader.findInLocalFolder(context, localFolderUri, title, artist, item.localUri)?.let { localDoc ->
+                val document = LyricsParserRegistry.parse(
+                    raw = localDoc.raw,
+                    formatHint = localDoc.format,
+                    mediaId = item.mediaId,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    source = LyricsSource.SIDECAR
+                )
+                if (document.lines.isNotEmpty()) {
+                    cache(item, document, durationMs)
+                    return@withContext document
+                }
+            }
+
             LyricsSidecarReader.find(context, item.localUri, title)?.let { sidecar ->
                 val document = LyricsParserRegistry.parse(
                     raw = sidecar.raw,
@@ -204,8 +223,12 @@ class LyricsRepository(private val context: Context) {
         val enabled = LyricsProviderRegistry.ordered(context).filter { it.isEnabled(context) }
         if (enabled.isEmpty()) return@withContext emptyList()
 
-        val preferWordSync = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
-            .getBoolean("lyrics_prefer_word_sync", true)
+        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+        val preferWordSync = prefs.getBoolean("lyrics_prefer_word_sync", true)
+        val preferredLanguage = prefs.getString(
+            com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore.KEY_LANGUAGE,
+            "default"
+        ) ?: "default"
 
         val allCandidates = coroutineScope {
             val deferred = enabled.map { provider ->
@@ -226,6 +249,8 @@ class LyricsRepository(private val context: Context) {
         allCandidates.distinctBy { it.raw }
             .sortedWith(
                 compareBy<LyricsCandidate> {
+                    if (preferredLanguage == "default") 0 else scriptPreferenceRank(it.preview, preferredLanguage)
+                }.thenBy {
                     if (preferWordSync) (if (it.hasWordTimings) 0 else if (it.isSynced) 1 else 2)
                     else (if (it.isSynced) 0 else 1)
                 }.thenBy {
@@ -238,6 +263,36 @@ class LyricsRepository(private val context: Context) {
                     providerRank[it.providerId] ?: 99
                 }
             )
+    }
+
+    private fun scriptPreferenceRank(sample: String, preferredLanguage: String): Int {
+        if (sample.isBlank()) return 1
+        var latin = 0
+        var devanagari = 0
+        var gurmukhi = 0
+        var japanese = 0
+        var korean = 0
+        var arabic = 0
+        for (ch in sample) {
+            when (ch.code) {
+                in 0x0041..0x024F -> latin++
+                in 0x0900..0x097F -> devanagari++
+                in 0x0A00..0x0A7F -> gurmukhi++
+                in 0x3040..0x30FF -> japanese++
+                in 0xAC00..0xD7AF, in 0x1100..0x11FF -> korean++
+                in 0x0600..0x06FF -> arabic++
+            }
+        }
+        val matches = when (preferredLanguage) {
+            "en", "es" -> latin > (devanagari + gurmukhi + japanese + korean + arabic)
+            "hi" -> devanagari > 0
+            "pa" -> gurmukhi > 0
+            "ja" -> japanese > 0
+            "ko" -> korean > 0
+            "ar" -> arabic > 0
+            else -> true
+        }
+        return if (matches) 0 else 1
     }
 
     suspend fun applyCandidate(

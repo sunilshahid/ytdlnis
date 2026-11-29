@@ -4,10 +4,11 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ComposeShader
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.PorterDuff
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.SystemClock
@@ -22,11 +23,18 @@ import android.widget.OverScroller
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
 import com.deniscerri.ytdl.lyrics.LyricsWord
+import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
+import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
+import com.deniscerri.ytdl.lyrics.theme.LyricsLineAnimation
+import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
+import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
 import com.google.android.material.color.MaterialColors
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class LyricsDisplayMode {
     SYNCED,
@@ -87,19 +95,107 @@ class KaraokeLyricsView @JvmOverloads constructor(
     private var topScrimShader: android.graphics.Shader? = null
     private var bottomScrimShader: android.graphics.Shader? = null
     private val wipeMatrix = Matrix()
-    private val wipeFeatherPx = 18f * density
-    private var cachedWipeShader: LinearGradient? = null
-    private var cachedWipeColor: Int = 0
-    private var cachedWipeRtl: Boolean = false
+    private val wipeFeatherPx = 32f * density
+    private var cachedWipeMaskShader: LinearGradient? = null
+    private var cachedWipeMaskRtl: Boolean = false
+    private var cachedWipeMaskColor: Int = 0
+    private var cachedGradientShader: LinearGradient? = null
+    private var cachedGradientKey: String = ""
+    private var cachedWipeComposeShader: ComposeShader? = null
+    private var cachedComposeKey: String = ""
+
+    private var themeConfig: LyricsThemeConfig = LyricsThemeConfig()
+    private var artGradientStops: List<Int>? = null
+    private var customActiveTypeface: Typeface? = null
+    private var customInactiveTypeface: Typeface? = null
+    private var activeLineEnteredAtMs: Long = 0L
 
     private var document: LyricsDocument? = null
-    private var positionMs = 0L
+    private var anchorPositionMs = 0L
+    private var anchorElapsedMs = 0L
     private var mode = LyricsDisplayMode.SYNCED
     private var approximateWordTimings = false
     private var showRomanization = false
     private var isPlaying = false
     private var playbackSpeed = 1f
-    private var lastPositionElapsedMs = 0L
+
+    fun applyThemeConfig(
+        config: LyricsThemeConfig,
+        activeTypeface: Typeface?,
+        inactiveTypeface: Typeface?,
+        artColors: List<Int>?
+    ) {
+        val layoutDirty =
+            themeConfig.alignment != config.alignment ||
+                themeConfig.fontId != config.fontId ||
+                themeConfig.activeFontWeight != config.activeFontWeight ||
+                themeConfig.inactiveFontWeight != config.inactiveFontWeight ||
+                themeConfig.activeSizeSp != config.activeSizeSp ||
+                themeConfig.inactiveSizeSp != config.inactiveSizeSp ||
+                themeConfig.lineHeightFactor != config.lineHeightFactor ||
+                themeConfig.letterSpacingSp != config.letterSpacingSp ||
+                customActiveTypeface != activeTypeface ||
+                customInactiveTypeface != inactiveTypeface
+
+        themeConfig = config
+        artGradientStops = artColors
+        customActiveTypeface = activeTypeface
+        customInactiveTypeface = inactiveTypeface
+
+        val activeTf = activeTypeface ?: LyricsFontManager.resolveWeightedTypeface(
+            context,
+            config.fontId,
+            config.activeFontWeight
+        )
+        val inactiveTf = inactiveTypeface ?: LyricsFontManager.resolveWeightedTypeface(
+            context,
+            config.fontId,
+            config.inactiveFontWeight
+        )
+
+        activePaint.typeface = activeTf
+        textPaint.typeface = inactiveTf
+        inactivePaint.typeface = inactiveTf
+        translationPaint.typeface = inactiveTf
+
+        activePaint.textSize = config.activeSizeSp * density * textScale
+        val inactivePx = config.inactiveSizeSp * density * textScale
+        textPaint.textSize = inactivePx
+        inactivePaint.textSize = inactivePx
+        translationPaint.textSize = (config.inactiveSizeSp * 0.72f).coerceAtLeast(11f) * density * textScale
+
+        val activeEm = config.letterSpacingSp / config.activeSizeSp.coerceAtLeast(12f)
+        val inactiveEm = config.letterSpacingSp / config.inactiveSizeSp.coerceAtLeast(12f)
+        activePaint.letterSpacing = activeEm
+        textPaint.letterSpacing = inactiveEm
+        inactivePaint.letterSpacing = inactiveEm
+
+        if (!config.useAlbumArtColors) {
+            baseColor = config.inactiveColorArgb
+            accentColor = if (config.useActiveGradient) {
+                config.resolvedGradientColors().firstOrNull() ?: config.activeColorArgb
+            } else {
+                config.activeColorArgb
+            }
+            textPaint.color = baseColor
+            activePaint.color = accentColor
+            translationPaint.color = baseColor
+        } else if (!artColors.isNullOrEmpty()) {
+            accentColor = artColors.first()
+            baseColor = config.inactiveColorArgb
+            textPaint.color = baseColor
+            activePaint.color = accentColor
+            translationPaint.color = baseColor
+        }
+
+        cachedGradientKey = ""
+        cachedComposeKey = ""
+        if (layoutDirty) {
+            rebuildLayout()
+            scrollY = targetScrollForActive() ?: scrollY.coerceIn(0f, maxScroll)
+        }
+        invalidate()
+    }
 
     fun setApproximateWordTimings(enabled: Boolean) {
         if (approximateWordTimings == enabled) return
@@ -121,11 +217,13 @@ class KaraokeLyricsView @JvmOverloads constructor(
 
     fun setTextScale(scale: Float) {
         val clamped = scale.coerceIn(0.8f, 1.4f)
+        if (abs(clamped - textScale) < 0.005f) return
         textScale = clamped
-        textPaint.textSize = 19f * density * clamped
-        activePaint.textSize = 26f * density * clamped
-        inactivePaint.textSize = 19f * density * clamped
-        translationPaint.textSize = 13f * density * clamped
+        activePaint.textSize = themeConfig.activeSizeSp * density * clamped
+        val inactivePx = themeConfig.inactiveSizeSp * density * clamped
+        textPaint.textSize = inactivePx
+        inactivePaint.textSize = inactivePx
+        translationPaint.textSize = (themeConfig.inactiveSizeSp * 0.72f).coerceAtLeast(11f) * density * clamped
         rebuildLayout()
         invalidate()
     }
@@ -134,30 +232,31 @@ class KaraokeLyricsView @JvmOverloads constructor(
     var onScrollDirectionListener: ((isScrollingUpToHeader: Boolean) -> Unit)? = null
 
     fun setPlaybackState(playing: Boolean, speed: Float = 1f) {
-        val speedChanged = playbackSpeed != speed
+        val cleanSpeed = speed.coerceAtLeast(0.1f)
+        val speedChanged = playbackSpeed != cleanSpeed
         val playingChanged = isPlaying != playing
+        if (!playingChanged && !speedChanged) return
+        val currentSmooth = effectivePositionMs()
+        anchorPositionMs = currentSmooth
+        anchorElapsedMs = if (playing) SystemClock.elapsedRealtime() else 0L
         isPlaying = playing
-        playbackSpeed = speed.coerceAtLeast(0.1f)
-        if ((playing && (playingChanged || speedChanged)) &&
+        playbackSpeed = cleanSpeed
+        if (playing &&
             (mode == LyricsDisplayMode.WORD_BY_WORD || mode == LyricsDisplayMode.KARAOKE) &&
             document?.isSynced == true
         ) {
             postInvalidateOnAnimation()
+        } else {
+            invalidate()
         }
     }
 
-    private var lastReportedPositionMs = -1L
-
     private fun effectivePositionMs(): Long {
-        if (!isPlaying ||
-            (mode != LyricsDisplayMode.WORD_BY_WORD && mode != LyricsDisplayMode.KARAOKE) ||
-            document?.isSynced != true ||
-            lastPositionElapsedMs == 0L
-        ) {
-            return positionMs
+        if (!isPlaying || anchorElapsedMs == 0L) {
+            return anchorPositionMs
         }
-        val elapsedDelta = (SystemClock.elapsedRealtime() - lastPositionElapsedMs).coerceIn(0L, 650L)
-        return positionMs + (elapsedDelta * playbackSpeed).toLong()
+        val elapsedDelta = (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+        return anchorPositionMs + (elapsedDelta * playbackSpeed).toLong()
     }
 
     var onLineClickListener: ((LyricsLine) -> Unit)? = null
@@ -201,8 +300,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
     private var textScale = 1.0f
     private val horizontalPadding = 20f * density
     private val verticalPadding = 14f * density
-    private val lineSpacing: Float get() = 18f * density * textScale
-    private val rowHeight: Float get() = 34f * density * textScale
+    private val lineSpacing: Float get() = 18f * density * textScale * (themeConfig.lineHeightFactor / 1.30f)
+    private val rowHeight: Float get() = max(activePaint.textSize * 1.28f, 34f * density * textScale * (themeConfig.lineHeightFactor / 1.30f))
     private val wordSpace: Float get() = activePaint.measureText(" ")
     private val inactiveWordSpace: Float get() = textPaint.measureText(" ")
     private val romHeight: Float get() = 22f * density * textScale
@@ -210,8 +309,8 @@ class KaraokeLyricsView @JvmOverloads constructor(
     fun setDocument(document: LyricsDocument?) {
         this.document = document
         lastActiveLine = -1
-        lastReportedPositionMs = -1L
-        lastPositionElapsedMs = 0L
+        anchorElapsedMs = if (isPlaying) SystemClock.elapsedRealtime() else 0L
+        activeLineEnteredAtMs = SystemClock.elapsedRealtime()
         cancelScrollAnimation()
         cancelFling()
         cancelSnap()
@@ -219,7 +318,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
         scrollY = 0f
         rebuildLayout()
         scrollY = targetScrollForActive() ?: 0f
-        contentDescription = document?.activeLine(positionMs)?.text
+        contentDescription = document?.activeLine(effectivePositionMs())?.text
         invalidate()
     }
 
@@ -235,10 +334,12 @@ class KaraokeLyricsView @JvmOverloads constructor(
             return
         }
         this.document = next
-        contentDescription = next.activeLine(positionMs)?.text
-        val active = next.activeLineIndex(positionMs)
+        val pos = effectivePositionMs()
+        contentDescription = next.activeLine(pos)?.text
+        val active = next.activeLineIndex(pos)
         if (active != lastActiveLine) {
             lastActiveLine = active
+            activeLineEnteredAtMs = SystemClock.elapsedRealtime()
             if (next.isSynced && !isUserScrolling()) {
                 animateToActive(FOLLOW_ANIMATION_MS)
             }
@@ -264,8 +365,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
 
     /**
      * Recolors the lyrics. `base` is inactive text, `active` the highlighted line. Passing null
-     * keeps the current color (theme default on first call). Rebuilds layout because glyph
-     * metrics don't change but the karaoke wipe uses these paints directly.
+     * keeps the current color (theme default on first call).
      */
     fun setColors(base: Int?, active: Int?) {
         val newBase = base ?: MaterialColors.getColor(
@@ -284,6 +384,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
         textPaint.color = baseColor
         activePaint.color = accentColor
         translationPaint.color = baseColor
+        cachedComposeKey = ""
         invalidate()
     }
 
@@ -303,23 +404,21 @@ class KaraokeLyricsView @JvmOverloads constructor(
     }
 
     fun setPosition(ms: Long) {
-        if (ms == lastReportedPositionMs) return
         val now = SystemClock.elapsedRealtime()
-        val estimated = effectivePositionMs()
-        val drift = ms - estimated
-        lastReportedPositionMs = ms
-        lastPositionElapsedMs = now
-        // Avoid snapping backward or stalling during continuous playback ticks (500ms interval);
-        // resync immediately on pause, first tick, or explicit seeks (>220ms drift).
-        positionMs = if (!isPlaying || estimated <= 0L || abs(drift) > 220L) {
-            ms
-        } else {
-            max(ms, estimated)
+        val smooth = effectivePositionMs()
+        val drift = ms - smooth
+        // Re-anchor strictly when paused, initializing, or when genuine drift / seek exceeds 80 ms.
+        // Inside <= 80 ms the continuous frame clock extrapolates uninterrupted at 60 FPS.
+        if (!isPlaying || anchorElapsedMs == 0L || abs(drift) > 80L) {
+            anchorPositionMs = ms
+            anchorElapsedMs = if (isPlaying) now else 0L
         }
-        val active = document?.activeLineIndex(positionMs) ?: -1
+        val effectivePos = effectivePositionMs()
+        val active = document?.activeLineIndex(effectivePos) ?: -1
         contentDescription = document?.lines?.getOrNull(active)?.text
         if (active != lastActiveLine) {
             lastActiveLine = active
+            activeLineEnteredAtMs = now
             if (document?.isSynced == true && !isUserScrolling()) {
                 animateToActive(FOLLOW_ANIMATION_MS)
             }
@@ -393,7 +492,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
         if (mode == LyricsDisplayMode.SIMPLE) return null
         val doc = document ?: return null
         if (!doc.isSynced) return null
-        val active = doc.activeLineIndex(positionMs)
+        val active = doc.activeLineIndex(effectivePositionMs())
         if (active < 0) return 0f
         val layout = lineLayouts.getOrNull(active) ?: return 0f
         return (layout.top + layout.height / 2f - height * focusFraction)
@@ -543,18 +642,26 @@ class KaraokeLyricsView @JvmOverloads constructor(
 
         fun flushRow() {
             if (rowBoxes.isEmpty()) return
+            val usedWidth = currentLineWidth.coerceAtMost(availableWidth)
             val positionedBoxes = if (isRtl) {
-                // Right-aligned and right-to-left:
-                // Word 0 is at the far right (right edge at availableWidth).
-                // Subsequent words are placed to its left.
-                var rightX = availableWidth
+                val startRight = when (themeConfig.alignment) {
+                    LyricsAlignment.LEFT -> usedWidth
+                    LyricsAlignment.CENTER -> (availableWidth + usedWidth) * 0.5f
+                    LyricsAlignment.RIGHT -> availableWidth
+                }
+                var rightX = startRight
                 rowBoxes.map { b ->
                     val boxX = rightX - b.width
                     rightX = boxX - spaceWidth
                     b.copy(x = boxX)
                 }
             } else {
-                rowBoxes.toList()
+                val offsetX = when (themeConfig.alignment) {
+                    LyricsAlignment.LEFT -> 0f
+                    LyricsAlignment.CENTER -> max(0f, (availableWidth - usedWidth) * 0.5f)
+                    LyricsAlignment.RIGHT -> max(0f, availableWidth - usedWidth)
+                }
+                if (offsetX == 0f) rowBoxes.toList() else rowBoxes.map { b -> b.copy(x = b.x + offsetX) }
             }
             rows.add(Row(positionedBoxes, positionedBoxes.sumOf { it.graphemes }))
             rowBoxes = mutableListOf()
@@ -564,7 +671,6 @@ class KaraokeLyricsView @JvmOverloads constructor(
         words.forEachIndexed { wordIndex, word ->
             var measured = paint.measureText(word)
             if (measured > availableWidth) {
-                // Very long token: let it occupy its own row; Canvas will clip, not crash.
                 measured = availableWidth
             }
             val neededWidth = if (rowBoxes.isEmpty()) measured else currentLineWidth + spaceWidth + measured
@@ -590,21 +696,79 @@ class KaraokeLyricsView @JvmOverloads constructor(
         return rows
     }
 
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    private fun resolveActiveGradientStops(): List<Int>? {
+        if (!themeConfig.useActiveGradient && !themeConfig.useAlbumArtColors) return null
+        val stops = themeConfig.resolvedGradientColors(artGradientStops)
+        return if (stops.size >= 2) stops else null
+    }
+
+    private fun ensureActiveGradientShader(stops: List<Int>): LinearGradient? {
+        if (width <= 0 || stops.size < 2) return null
+        val key = "${width}_${themeConfig.resolvedAngleDeg()}_${stops.joinToString(",")}"
+        if (key == cachedGradientKey && cachedGradientShader != null) return cachedGradientShader
+        cachedGradientKey = key
+        val angleRad = Math.toRadians(themeConfig.resolvedAngleDeg().toDouble())
+        val dx = (cos(angleRad) * width).toFloat()
+        val dy = (sin(angleRad) * width * 0.2f).toFloat()
+        val startX = if (dx >= 0f) 0f else width.toFloat()
+        val endX = if (dx >= 0f) width.toFloat() else 0f
+        cachedGradientShader = LinearGradient(
+            startX, 0f, endX, dy,
+            stops.toIntArray(),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        return cachedGradientShader
+    }
+
+    private fun sampleGradientColor(stops: List<Int>, fraction: Float): Int {
+        if (stops.isEmpty()) return accentColor
+        if (stops.size == 1) return stops[0]
+        val clamped = fraction.coerceIn(0f, 1f)
+        val scaled = clamped * (stops.size - 1)
+        val idx = scaled.toInt().coerceIn(0, stops.size - 2)
+        val localT = scaled - idx
+        return lerpArgb(stops[idx], stops[idx + 1], localT)
+    }
+
+    private fun lerpArgb(c1: Int, c2: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        val a = (Color.alpha(c1) + (Color.alpha(c2) - Color.alpha(c1)) * f).roundToInt()
+        val r = (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * f).roundToInt()
+        val g = (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * f).roundToInt()
+        val b = (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * f).roundToInt()
+        return Color.argb(a, r, g, b)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val doc = document ?: return
         if (lineLayouts.isEmpty()) return
 
-        val active = if (!doc.isSynced) {
-            -1
-        } else {
-            doc.activeLineIndex(effectivePositionMs())
+        val pos = effectivePositionMs()
+        val active = if (!doc.isSynced) -1 else doc.activeLineIndex(pos)
+        if (active != lastActiveLine && doc.isSynced) {
+            lastActiveLine = active
+            activeLineEnteredAtMs = SystemClock.elapsedRealtime()
+            if (!isUserScrolling()) {
+                animateToActive(FOLLOW_ANIMATION_MS)
+            }
         }
+        val lineTransitionDur = themeConfig.lineTransitionMs.coerceAtLeast(100).toFloat()
+        val rawEnterT = if (themeConfig.lineAnimation == LyricsLineAnimation.NONE || activeLineEnteredAtMs == 0L) {
+            1f
+        } else {
+            ((SystemClock.elapsedRealtime() - activeLineEnteredAtMs) / lineTransitionDur).coerceIn(0f, 1f)
+        }
+        val enterEased = 1f - (1f - rawEnterT) * (1f - rawEnterT) * (1f - rawEnterT)
+
         canvas.save()
         if (mode == LyricsDisplayMode.SIMPLE) {
             val layout = lineLayouts.getOrNull(active) ?: lineLayouts.first()
             val top = height * focusFraction - layout.height / 2f
-            drawLine(canvas, layout, true, doc, top)
+            drawLine(canvas, layout, true, doc, top, alpha = 1f, enterProgress = enterEased)
         } else {
             canvas.translate(0f, -scrollY)
             val visibleTop = scrollY - rowHeight * 2
@@ -619,13 +783,15 @@ class KaraokeLyricsView @JvmOverloads constructor(
                     abs(layout.index - active) <= 2 -> 0.57f
                     else -> 0.28f
                 }
+                val isLineActive = layout.index == active
                 drawLine(
-                    canvas,
-                    layout,
-                    layout.index == active,
-                    doc,
-                    layout.top,
-                    alpha
+                    canvas = canvas,
+                    layout = layout,
+                    isActive = isLineActive,
+                    doc = doc,
+                    top = layout.top,
+                    alpha = alpha,
+                    enterProgress = if (isLineActive) enterEased else 1f
                 )
             }
         }
@@ -650,12 +816,15 @@ class KaraokeLyricsView @JvmOverloads constructor(
             scrimPaint.shader = null
         }
 
-        if (isPlaying &&
-            !isDragging &&
-            !isFlinging &&
-            (mode == LyricsDisplayMode.WORD_BY_WORD || mode == LyricsDisplayMode.KARAOKE) &&
-            doc.isSynced
-        ) {
+        val stillEntering = rawEnterT < 1f
+        val shouldStreamFrames = stillEntering || (
+            isPlaying &&
+                !isDragging &&
+                !isFlinging &&
+                (mode == LyricsDisplayMode.WORD_BY_WORD || mode == LyricsDisplayMode.KARAOKE) &&
+                doc.isSynced
+            )
+        if (shouldStreamFrames) {
             postInvalidateOnAnimation()
         }
     }
@@ -668,39 +837,122 @@ class KaraokeLyricsView @JvmOverloads constructor(
         boxWidth: Float,
         progress: Float,
         isRtl: Boolean,
-        activeAlphaColor: Int,
+        gradientStops: List<Int>?,
+        solidFallbackColor: Int,
+        alpha: Float,
         paint: Paint
     ) {
         if (boxWidth <= 0f || progress <= 0f) return
         val clamped = progress.coerceIn(0f, 1f)
-        if (cachedWipeShader == null || cachedWipeColor != activeAlphaColor || cachedWipeRtl != isRtl) {
-            cachedWipeColor = activeAlphaColor
-            cachedWipeRtl = isRtl
-            val startColor = if (isRtl) Color.TRANSPARENT else activeAlphaColor
-            val endColor = if (isRtl) activeAlphaColor else Color.TRANSPARENT
-            cachedWipeShader = LinearGradient(
-                0f, 0f, wipeFeatherPx, 0f,
-                startColor, endColor,
-                Shader.TileMode.CLAMP
-            )
-        }
-        val shader = cachedWipeShader ?: return
-        // Translate the cached feathered gradient smoothly across [boxLeft .. boxLeft + boxWidth]
-        // with zero per-frame allocations.
-        val edgeX = if (isRtl) {
+        val viewW = max(1f, width.toFloat())
+        val sweepEdge = if (isRtl) {
             boxLeft + boxWidth - (boxWidth + wipeFeatherPx) * clamped
         } else {
             boxLeft - wipeFeatherPx + (boxWidth + wipeFeatherPx) * clamped
         }
-        wipeMatrix.setTranslate(edgeX, 0f)
-        shader.setLocalMatrix(wipeMatrix)
+
+        val gradientShader = gradientStops?.let { ensureActiveGradientShader(it) }
+        val edgeFraction = ((boxLeft + boxWidth * clamped) / viewW).coerceIn(0f, 1f)
+        val edgeColor = if (gradientStops != null) {
+            applyAlpha(sampleGradientColor(gradientStops, edgeFraction), alpha)
+        } else {
+            solidFallbackColor
+        }
+
+        // Part 1: Full-alpha region already swept behind the 32dp feather band
+        if (gradientShader != null) {
+            val solidLeft = if (isRtl) sweepEdge + wipeFeatherPx else boxLeft
+            val solidRight = if (isRtl) boxLeft + boxWidth else sweepEdge
+            if (solidRight > solidLeft) {
+                canvas.save()
+                canvas.clipRect(solidLeft, baselineY - rowHeight, solidRight, baselineY + rowHeight * 0.45f)
+                paint.shader = gradientShader
+                paint.alpha = (255 * alpha.coerceIn(0f, 1f)).roundToInt()
+                canvas.drawText(text, boxLeft, baselineY, paint)
+                paint.shader = null
+                paint.alpha = 255
+                canvas.restore()
+            }
+        }
+
+        // Part 2: Smooth 32dp feathered alpha sweep band (or whole mask for solid tint)
+        if (cachedWipeMaskShader == null || cachedWipeMaskColor != edgeColor || cachedWipeMaskRtl != isRtl) {
+            cachedWipeMaskColor = edgeColor
+            cachedWipeMaskRtl = isRtl
+            val startC = if (isRtl) Color.TRANSPARENT else edgeColor
+            val endC = if (isRtl) edgeColor else Color.TRANSPARENT
+            cachedWipeMaskShader = LinearGradient(
+                0f, 0f, wipeFeatherPx, 0f,
+                startC, endC,
+                Shader.TileMode.CLAMP
+            )
+        }
+        val maskShader = cachedWipeMaskShader ?: return
+        wipeMatrix.setTranslate(sweepEdge, 0f)
+        maskShader.setLocalMatrix(wipeMatrix)
 
         canvas.save()
-        canvas.clipRect(boxLeft, baselineY - rowHeight, boxLeft + boxWidth, baselineY + rowHeight * 0.45f)
-        paint.shader = shader
-        canvas.drawText(text, boxLeft, baselineY, paint)
-        paint.shader = null
+        val clipStart = if (gradientShader != null) max(boxLeft, sweepEdge) else boxLeft
+        val clipEnd = if (gradientShader != null) min(boxLeft + boxWidth, sweepEdge + wipeFeatherPx) else (boxLeft + boxWidth)
+        if (clipEnd > clipStart) {
+            canvas.clipRect(clipStart, baselineY - rowHeight, clipEnd, baselineY + rowHeight * 0.45f)
+            paint.shader = maskShader
+            canvas.drawText(text, boxLeft, baselineY, paint)
+            paint.shader = null
+        }
         canvas.restore()
+    }
+
+    private fun applyLineEntranceTransform(
+        canvas: Canvas,
+        layout: LineLayout,
+        top: Float,
+        enterProgress: Float,
+        lineAlpha: Float
+    ): Float {
+        if (enterProgress >= 1f || themeConfig.lineAnimation == LyricsLineAnimation.NONE) return lineAlpha
+        val inv = 1f - enterProgress
+        val anchorX = when (themeConfig.alignment) {
+            LyricsAlignment.LEFT -> horizontalPadding
+            LyricsAlignment.CENTER -> width * 0.5f
+            LyricsAlignment.RIGHT -> width - horizontalPadding
+        }
+        val anchorY = top + layout.height * 0.5f
+        return when (themeConfig.lineAnimation) {
+            LyricsLineAnimation.NONE -> lineAlpha
+            LyricsLineAnimation.FADE -> lineAlpha * (0.35f + 0.65f * enterProgress)
+            LyricsLineAnimation.SLIDE_UP -> {
+                canvas.translate(0f, inv * 14f * density)
+                lineAlpha * (0.45f + 0.55f * enterProgress)
+            }
+            LyricsLineAnimation.DROP -> {
+                canvas.translate(0f, -inv * 14f * density)
+                lineAlpha * (0.45f + 0.55f * enterProgress)
+            }
+            LyricsLineAnimation.SCALE -> {
+                val s = 0.90f + 0.10f * enterProgress
+                canvas.scale(s, s, anchorX, anchorY)
+                lineAlpha * (0.5f + 0.5f * enterProgress)
+            }
+            LyricsLineAnimation.ZOOM_IN -> {
+                val s = 0.80f + 0.20f * enterProgress
+                canvas.scale(s, s, anchorX, anchorY)
+                lineAlpha * (0.35f + 0.65f * enterProgress)
+            }
+            LyricsLineAnimation.WIPE -> {
+                canvas.clipRect(0f, top - rowHeight, width * enterProgress, top + layout.height + rowHeight)
+                lineAlpha
+            }
+            LyricsLineAnimation.EXPAND_FROM_CENTER -> {
+                val half = width * 0.5f * enterProgress
+                canvas.clipRect(width * 0.5f - half, top - rowHeight, width * 0.5f + half, top + layout.height + rowHeight)
+                lineAlpha * (0.4f + 0.6f * enterProgress)
+            }
+            LyricsLineAnimation.CASCADE -> {
+                canvas.translate(0f, inv * 10f * density)
+                lineAlpha * (0.4f + 0.6f * enterProgress)
+            }
+        }
     }
 
     private fun drawLine(
@@ -709,132 +961,210 @@ class KaraokeLyricsView @JvmOverloads constructor(
         isActive: Boolean,
         doc: LyricsDocument,
         top: Float,
-        alpha: Float = 1f
+        alpha: Float = 1f,
+        enterProgress: Float = 1f
     ) {
         var y = top + rowHeight * 0.78f
         val pos = effectivePositionMs()
+        val activeGradientStops = resolveActiveGradientStops()
+        val effectiveAlpha = if (isActive) {
+            canvas.save()
+            applyLineEntranceTransform(canvas, layout, top, enterProgress, alpha)
+        } else {
+            alpha
+        }
+
         if (isActive) {
-            layout.rows.forEach { row ->
+            val effect = themeConfig.wordEffect
+            val nowMs = SystemClock.uptimeMillis()
+            val glowColor = activeGradientStops?.firstOrNull() ?: accentColor
+
+            layout.rows.forEachIndexed { rowIndex, row ->
+                var rowOffsetY = 0f
+                var rowAlpha = effectiveAlpha
+                if (themeConfig.lineAnimation == LyricsLineAnimation.CASCADE && enterProgress < 1f) {
+                    val staggered = ((enterProgress * 1.35f) - rowIndex * 0.18f).coerceIn(0f, 1f)
+                    rowOffsetY = (1f - staggered) * 8f * density
+                    rowAlpha *= (0.3f + 0.7f * staggered)
+                }
+
                 row.boxes.forEach { box ->
                     val paint = activePaint
+                    val boxLeft = horizontalPadding + box.x
                     val wordStart = box.startMs
                     val wordEnd = box.endMs
-                    val wordProgress = if (
-                        (mode == LyricsDisplayMode.WORD_BY_WORD || mode == LyricsDisplayMode.KARAOKE) &&
-                        box.wordIndex >= 0 &&
-                        wordStart != null &&
-                        wordEnd != null
-                    ) {
-                        doc.effectiveWordProgress(wordStart, wordEnd, pos)
-                    } else {
-                        null
-                    }
 
-                    when {
-                        mode == LyricsDisplayMode.KARAOKE && wordProgress != null -> {
-                            val isSinging = wordProgress > 0f && wordProgress < 1f
-                            val isFullySung = wordProgress >= 1f
-                            val rise = if (isSinging) {
-                                -1.5f * density * kotlin.math.sin(wordProgress * Math.PI).toFloat()
+                    // Compute smooth 0..1 progress per word cleanly across exact, approximated, or line-synced lyrics
+                    val wordProgress: Float? = when {
+                        effect == LyricsWordEffect.NONE && mode != LyricsDisplayMode.KARAOKE && mode != LyricsDisplayMode.WORD_BY_WORD -> null
+                        box.wordIndex >= 0 && wordStart != null && wordEnd != null -> {
+                            val span = if (lineHasExplicitWordTimings(layout.line)) {
+                                (wordEnd - wordStart).coerceAtLeast(1L)
                             } else {
-                                0f
+                                max((wordEnd - wordStart), themeConfig.perWordRevealMs.toLong())
                             }
-
-                            canvas.save()
-                            if (rise != 0f) {
-                                canvas.translate(0f, rise)
-                            }
-
-                            // Base inactive text
-                            paint.color = applyAlpha(baseColor, alpha * 0.45f)
-                            canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
-
-                            if (isFullySung) {
-                                paint.color = applyAlpha(accentColor, alpha)
-                                canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
-                            } else if (isSinging) {
-                                drawClippedWipe(
-                                    canvas = canvas,
-                                    text = box.text,
-                                    boxLeft = horizontalPadding + box.x,
-                                    baselineY = y,
-                                    boxWidth = box.width,
-                                    progress = wordProgress,
-                                    isRtl = layout.isRtl,
-                                    activeAlphaColor = applyAlpha(accentColor, alpha),
-                                    paint = paint
-                                )
-                            }
-                            canvas.restore()
+                            doc.effectiveWordProgress(wordStart, wordStart + span, pos)
                         }
-                        mode == LyricsDisplayMode.KARAOKE -> {
-                            // Line-synced karaoke fallback; grapheme counts are precomputed
-                            // per row at layout time (no per-frame BreakIterator allocations).
+                        mode == LyricsDisplayMode.KARAOKE || mode == LyricsDisplayMode.WORD_BY_WORD -> {
                             val lineProgress = doc.lineProgress(pos)
                             val rowTotalGraphemes = layout.totalGraphemes.coerceAtLeast(1)
-                            val boxesBefore = layout.rows.takeWhile { it !== row }
-                                .sumOf { it.graphemes } +
+                            val boxesBefore = layout.rows.takeWhile { it !== row }.sumOf { it.graphemes } +
                                 row.boxes.takeWhile { it !== box }.sumOf { it.graphemes }
-                            val boxGraphemes = box.graphemes
                             val boxStartFrac = boxesBefore.toFloat() / rowTotalGraphemes
-                            val boxEndFrac = (boxesBefore + boxGraphemes).toFloat() / rowTotalGraphemes
-                            val boxFill = ((lineProgress - boxStartFrac) /
-                                (boxEndFrac - boxStartFrac).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+                            val boxEndFrac = (boxesBefore + box.graphemes).toFloat() / rowTotalGraphemes
+                            ((lineProgress - boxStartFrac) / (boxEndFrac - boxStartFrac).coerceAtLeast(0.001f))
+                                .coerceIn(0f, 1f)
+                        }
+                        else -> null
+                    }
 
-                            paint.color = applyAlpha(baseColor, alpha * 0.45f)
-                            canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
+                    val activeWordColor = if (activeGradientStops != null) {
+                        val centerFrac = ((boxLeft + box.width * 0.5f) / max(1f, width.toFloat())).coerceIn(0f, 1f)
+                        applyAlpha(sampleGradientColor(activeGradientStops, centerFrac), rowAlpha)
+                    } else {
+                        applyAlpha(accentColor, rowAlpha)
+                    }
+                    val fullGradientShader = activeGradientStops?.let { ensureActiveGradientShader(it) }
 
-                            if (boxFill >= 1f) {
-                                paint.color = applyAlpha(accentColor, alpha)
-                                canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
-                            } else if (boxFill > 0f) {
-                                drawClippedWipe(
-                                    canvas = canvas,
-                                    text = box.text,
-                                    boxLeft = horizontalPadding + box.x,
-                                    baselineY = y,
-                                    boxWidth = box.width,
-                                    progress = boxFill,
-                                    isRtl = layout.isRtl,
-                                    activeAlphaColor = applyAlpha(accentColor, alpha),
-                                    paint = paint
-                                )
+                    val hasWordAnim = wordProgress != null &&
+                        (mode == LyricsDisplayMode.KARAOKE || mode == LyricsDisplayMode.WORD_BY_WORD) &&
+                        effect != LyricsWordEffect.NONE
+
+                    if (hasWordAnim) {
+                        val isSinging = wordProgress > 0f && wordProgress < 1f
+                        val isFullySung = wordProgress >= 1f
+                        val sinWave = if (isSinging) sin(wordProgress * Math.PI).toFloat() else 0f
+
+                        var dy = rowOffsetY
+                        var wordScale = 1f
+                        when (effect) {
+                            LyricsWordEffect.BOUNCE -> if (isSinging) {
+                                dy += -3.5f * density * sinWave
+                                wordScale = 1f + 0.04f * sinWave
+                            }
+                            LyricsWordEffect.PULSE -> if (isSinging) {
+                                wordScale = 1f + 0.07f * sinWave
+                            }
+                            LyricsWordEffect.WAVE -> {
+                                val phase = (nowMs % 1400L) / 1400.0 * Math.PI * 2.0 + box.wordIndex * 0.55
+                                val ripple = if (isSinging) 1f else if (isFullySung) 0.25f else 0f
+                                dy += (-2.4f * density * sin(phase).toFloat()) * ripple
+                            }
+                            else -> if (isSinging && mode == LyricsDisplayMode.KARAOKE) {
+                                dy += -1.2f * density * sinWave
                             }
                         }
-                        mode == LyricsDisplayMode.WORD_BY_WORD && wordProgress != null -> {
-                            val isCurrentWord = wordProgress > 0f && wordProgress < 1f
-                            val isPastWord = wordProgress >= 1f
-                            paint.color = when {
-                                isCurrentWord || isPastWord -> applyAlpha(accentColor, alpha)
-                                else -> applyAlpha(baseColor, alpha * 0.45f)
+
+                        canvas.save()
+                        if (dy != 0f) canvas.translate(0f, dy)
+                        if (wordScale != 1f) {
+                            canvas.scale(wordScale, wordScale, boxLeft + box.width * 0.5f, y - rowHeight * 0.25f)
+                        }
+
+                        when (effect) {
+                            LyricsWordEffect.COLOR_FADE -> {
+                                val dimBase = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                paint.color = lerpArgb(dimBase, activeWordColor, wordProgress)
+                                if (wordProgress >= 0.98f && fullGradientShader != null) {
+                                    paint.shader = fullGradientShader
+                                    paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
+                                } else {
+                                    paint.shader = null
+                                }
+                                canvas.drawText(box.text, boxLeft, y, paint)
+                                paint.shader = null
+                                paint.alpha = 255
                             }
-                            if (isCurrentWord) {
-                                val cx = horizontalPadding + box.x + box.width / 2f
-                                val cy = y - rowHeight * 0.28f
-                                val rise = -2f * density * kotlin.math.sin(wordProgress * Math.PI).toFloat()
-                                canvas.save()
-                                canvas.translate(0f, rise)
-                                canvas.scale(1.06f, 1.06f, cx, cy)
-                                canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
-                                canvas.restore()
-                            } else {
-                                canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
+                            LyricsWordEffect.INSTANT_SWAP -> {
+                                val lit = wordProgress >= 0.12f
+                                if (lit && fullGradientShader != null) {
+                                    paint.shader = fullGradientShader
+                                    paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
+                                } else {
+                                    paint.shader = null
+                                    paint.color = if (lit) activeWordColor else applyAlpha(baseColor, rowAlpha * 0.45f)
+                                }
+                                canvas.drawText(box.text, boxLeft, y, paint)
+                                paint.shader = null
+                                paint.alpha = 255
+                            }
+                            LyricsWordEffect.GLOW -> {
+                                paint.shader = null
+                                paint.color = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                canvas.drawText(box.text, boxLeft, y, paint)
+                                if (isSinging || isFullySung) {
+                                    val radius = (if (isSinging) 10f * sinWave else 4f) * density
+                                    paint.setShadowLayer(radius, 0f, 0f, applyAlpha(glowColor, rowAlpha * 0.85f))
+                                    if (isFullySung && fullGradientShader != null) {
+                                        paint.shader = fullGradientShader
+                                        paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
+                                    } else {
+                                        paint.color = activeWordColor
+                                    }
+                                    canvas.drawText(box.text, boxLeft, y, paint)
+                                    paint.clearShadowLayer()
+                                    paint.shader = null
+                                    paint.alpha = 255
+                                }
+                            }
+                            else -> {
+                                // Default WIPE / BOUNCE / PULSE / WAVE feathered karaoke sweep + soft active glow
+                                paint.shader = null
+                                paint.color = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                canvas.drawText(box.text, boxLeft, y, paint)
+
+                                if (isFullySung) {
+                                    if (fullGradientShader != null) {
+                                        paint.shader = fullGradientShader
+                                        paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
+                                    } else {
+                                        paint.color = activeWordColor
+                                    }
+                                    canvas.drawText(box.text, boxLeft, y, paint)
+                                    paint.shader = null
+                                    paint.alpha = 255
+                                } else if (isSinging) {
+                                    paint.setShadowLayer(5f * density * sinWave, 0f, 0f, applyAlpha(glowColor, rowAlpha * 0.55f))
+                                    drawClippedWipe(
+                                        canvas = canvas,
+                                        text = box.text,
+                                        boxLeft = boxLeft,
+                                        baselineY = y,
+                                        boxWidth = box.width,
+                                        progress = wordProgress,
+                                        isRtl = layout.isRtl,
+                                        gradientStops = activeGradientStops,
+                                        solidFallbackColor = activeWordColor,
+                                        alpha = rowAlpha,
+                                        paint = paint
+                                    )
+                                    paint.clearShadowLayer()
+                                }
                             }
                         }
-                        else -> {
-                            val color = accentColor
-                            paint.color = applyAlpha(color, alpha)
-                            canvas.drawText(box.text, horizontalPadding + box.x, y, paint)
+                        canvas.restore()
+                    } else {
+                        // Line-only highlight (SYNCED / SIMPLE / Word effect == NONE)
+                        canvas.save()
+                        if (rowOffsetY != 0f) canvas.translate(0f, rowOffsetY)
+                        if (fullGradientShader != null) {
+                            paint.shader = fullGradientShader
+                            paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
+                        } else {
+                            paint.shader = null
+                            paint.color = applyAlpha(accentColor, rowAlpha)
                         }
+                        canvas.drawText(box.text, boxLeft, y, paint)
+                        paint.shader = null
+                        paint.alpha = 255
+                        canvas.restore()
                     }
                 }
                 y += rowHeight
             }
         } else {
-            // Inactive line: draw its own (smaller-metric) wrap so each row is filled
-            // completely before the text continues on the next row.
             layout.inactiveRows.forEach { row ->
-                inactivePaint.color = applyAlpha(baseColor, alpha)
+                inactivePaint.color = applyAlpha(baseColor, effectiveAlpha)
                 row.boxes.forEach { box ->
                     canvas.drawText(box.text, horizontalPadding + box.x, y, inactivePaint)
                 }
@@ -843,19 +1173,20 @@ class KaraokeLyricsView @JvmOverloads constructor(
         }
 
         if (layout.romLines.isNotEmpty()) {
-            translationPaint.color = applyAlpha(if (isActive) accentColor else baseColor, if (isActive) alpha * 0.85f else alpha * 0.52f)
+            translationPaint.color = applyAlpha(
+                if (isActive) accentColor else baseColor,
+                if (isActive) effectiveAlpha * 0.85f else effectiveAlpha * 0.52f
+            )
             val romLineHeight = translationPaint.textSize * 1.35f
-            // Anchored to the space reserved for it in rebuildLayout (romTop) so the
-            // romanized rows can never overlap the next lyrics line.
             var romY = top + layout.romTop + translationPaint.textSize
-            // Mirror the primary line's alignment: RTL lines are right-aligned, so their
-            // romanization must share the same right edge instead of hanging on the left.
             val romRight = width - horizontalPadding
+            val romCenter = width * 0.5f
             layout.romLines.forEach { romLine ->
-                val romX = if (layout.isRtl) {
-                    romRight - translationPaint.measureText(romLine)
-                } else {
-                    horizontalPadding
+                val textW = translationPaint.measureText(romLine)
+                val romX = when (themeConfig.alignment) {
+                    LyricsAlignment.LEFT -> if (layout.isRtl) romRight - textW else horizontalPadding
+                    LyricsAlignment.CENTER -> romCenter - textW * 0.5f
+                    LyricsAlignment.RIGHT -> romRight - textW
                 }
                 canvas.drawText(romLine, romX, romY, translationPaint)
                 romY += romLineHeight
@@ -865,20 +1196,21 @@ class KaraokeLyricsView @JvmOverloads constructor(
         if (isActive && doc.isInstrumentalBreak(pos)) {
             val dotRadius = 3.2f * density
             val dotSpacing = 16f * density
-            val indicatorY = (if (layout.romLines.isNotEmpty()) top + layout.romTop + translationPaint.textSize * 1.35f * layout.romLines.size + 12f * density else y + 10f * density)
-            val startX = if (layout.isRtl) {
-                width - horizontalPadding - (2 * dotSpacing)
+            val indicatorY = if (layout.romLines.isNotEmpty()) {
+                top + layout.romTop + translationPaint.textSize * 1.35f * layout.romLines.size + 12f * density
             } else {
-                horizontalPadding + dotRadius
+                y + 10f * density
             }
-            val now = android.os.SystemClock.uptimeMillis()
-            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
+            val startX = when (themeConfig.alignment) {
+                LyricsAlignment.LEFT -> if (layout.isRtl) width - horizontalPadding - (2 * dotSpacing) else horizontalPadding + dotRadius
+                LyricsAlignment.CENTER -> width * 0.5f - dotSpacing
+                LyricsAlignment.RIGHT -> width - horizontalPadding - (2 * dotSpacing)
             }
+            val now = SystemClock.uptimeMillis()
             for (i in 0..2) {
                 val phase = ((now + i * 200L) % 1200L) / 1200.0
-                val bounce = kotlin.math.sin(phase * Math.PI).toFloat().coerceIn(0f, 1f)
-                val dotAlpha = (alpha * (0.35f + 0.65f * bounce)).coerceIn(0f, 1f)
+                val bounce = sin(phase * Math.PI).toFloat().coerceIn(0f, 1f)
+                val dotAlpha = (effectiveAlpha * (0.35f + 0.65f * bounce)).coerceIn(0f, 1f)
                 val dotY = indicatorY - bounce * 4f * density
                 val dotX = startX + i * dotSpacing
                 dotPaint.color = applyAlpha(accentColor, dotAlpha)
@@ -886,7 +1218,13 @@ class KaraokeLyricsView @JvmOverloads constructor(
             }
             postInvalidateOnAnimation()
         }
+
+        if (isActive) {
+            canvas.restore()
+        }
     }
+
+    private fun lineHasExplicitWordTimings(line: LyricsLine): Boolean = line.hasWordTimings
 
     private fun applyAlpha(color: Int, alpha: Float): Int {
         return Color.argb(

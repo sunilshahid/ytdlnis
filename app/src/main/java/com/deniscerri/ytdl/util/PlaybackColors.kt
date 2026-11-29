@@ -19,6 +19,7 @@ import kotlin.math.min
 object PlaybackColors {
 
     private val colorCache = androidx.collection.LruCache<String, Int>(256)
+    private val artPaletteCache = androidx.collection.LruCache<String, LyricsArtPalette>(128)
 
     fun cachedColor(key: String): Int? = colorCache.get(key)
 
@@ -27,6 +28,18 @@ object PlaybackColors {
     }
 
     data class LyricsPalette(val base: Int, val active: Int)
+
+    data class LyricsArtPalette(
+        val primary: Int,
+        val secondary: Int,
+        val tertiary: Int,
+        val base: Int,
+        val active: Int,
+    ) {
+        fun gradientStops(): List<Int> = listOf(primary, secondary, tertiary).distinct().let { list ->
+            if (list.size >= 2) list else listOf(primary, tertiary)
+        }
+    }
 
     /** Reads the `lyrics_text_color` preference. Returns null for "default (from artwork)". */
     fun configuredColor(context: Context): Int? {
@@ -59,6 +72,90 @@ object PlaybackColors {
         item ?: return null
         return dominantArtworkColor(context, item)
             ?.let { clampForContrast(vibrant(it), minLuminance = 0.34f) }
+    }
+
+    /** Multi-stop palette from cover art for Theme Engine gradients & visualizers. */
+    suspend fun lyricsArtPalette(context: Context, item: PlaybackItem?): LyricsArtPalette? {
+        item ?: return null
+        artPaletteCache.get(item.mediaId)?.let { return it }
+        val bitmap = PlaybackArtworkLoader.bitmapFor(context, item) ?: return null
+        val palette = extractArtPalette(bitmap) ?: return null
+        artPaletteCache.put(item.mediaId, palette)
+        colorCache.put(item.mediaId, palette.primary)
+        return palette
+    }
+
+    fun extractArtPalette(bitmap: Bitmap): LyricsArtPalette? {
+        if (bitmap.isRecycled) return null
+        val size = 48
+        val scaled = runCatching {
+            if (bitmap.width <= size && bitmap.height <= size) bitmap
+            else Bitmap.createScaledBitmap(bitmap, size, size, true)
+        }.getOrNull() ?: return null
+
+        val counts = HashMap<Int, Int>(256)
+        val sums = HashMap<Int, LongArray>(256)
+        val w = scaled.width
+        val h = scaled.height
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (pixel in pixels) {
+            if (Color.alpha(pixel) < 32) continue
+            val bucket = quantize(pixel)
+            counts[bucket] = (counts[bucket] ?: 0) + 1
+            val sum = sums.getOrPut(bucket) { LongArray(4) }
+            sum[0] += Color.red(pixel)
+            sum[1] += Color.green(pixel)
+            sum[2] += Color.blue(pixel)
+            sum[3] += 1
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        if (counts.isEmpty()) return null
+
+        val scored = counts.entries.map { (bucket, count) ->
+            val sum = sums.getValue(bucket)
+            val r = (sum[0] / sum[3]).toInt()
+            val g = (sum[1] / sum[3]).toInt()
+            val b = (sum[2] / sum[3]).toInt()
+            val hsv = FloatArray(3)
+            Color.RGBToHSV(r, g, b, hsv)
+            val score = count * (hsv[1] + 0.08f) * max(0.14f, 1f - abs(hsv[2] - 0.52f) * 1.5f)
+            Triple(Color.rgb(r, g, b), hsv[0], score)
+        }.sortedByDescending { it.third }
+
+        val firstRaw = scored.first().first
+        val firstHue = scored.first().second
+        val secondRaw = scored.firstOrNull { (_, hue, _) ->
+            val d = abs(hue - firstHue)
+            min(d, 360f - d) >= 28f
+        }?.first ?: shiftHue(firstRaw, 32f)
+        val thirdRaw = scored.firstOrNull { (color, hue, _) ->
+            val d1 = abs(hue - firstHue)
+            val secHsv = FloatArray(3)
+            Color.colorToHSV(secondRaw, secHsv)
+            val d2 = abs(hue - secHsv[0])
+            color != firstRaw && color != secondRaw && min(d1, 360f - d1) >= 48f && min(d2, 360f - d2) >= 24f
+        }?.first ?: shiftHue(secondRaw, 38f)
+
+        val primary = clampForContrast(vibrant(firstRaw), minLuminance = 0.44f)
+        val secondary = clampForContrast(vibrant(secondRaw), minLuminance = 0.42f)
+        val tertiary = clampForContrast(vibrant(thirdRaw), minLuminance = 0.40f)
+        return LyricsArtPalette(
+            primary = primary,
+            secondary = secondary,
+            tertiary = tertiary,
+            base = soften(primary),
+            active = primary
+        )
+    }
+
+    private fun shiftHue(color: Int, deltaDeg: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[0] = (hsv[0] + deltaDeg) % 360f
+        hsv[1] = max(hsv[1], 0.55f)
+        hsv[2] = max(hsv[2], 0.72f)
+        return Color.HSVToColor(hsv)
     }
 
     /**
@@ -179,7 +276,7 @@ object PlaybackColors {
     fun luminance(color: Int): Float {
         fun channel(c: Int): Float {
             val v = c / 255f
-            return if (v <= 0.03928f) v / 12.92f else Math.pow(((v + 0.055) / 1.055).toDouble(), 2.4)
+            return if (v <= 0.03928f) v / 12.92f else Math.pow((v + 0.055) / 1.055, 2.4)
                 .toFloat()
         }
         val r = channel(Color.red(color))

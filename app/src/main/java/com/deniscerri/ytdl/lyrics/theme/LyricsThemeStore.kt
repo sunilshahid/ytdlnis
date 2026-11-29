@@ -1,0 +1,226 @@
+package com.deniscerri.ytdl.lyrics.theme
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.preference.PreferenceManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Shared reactive store for all Lyrics Studio, Theme Engine, Visualizer, Floating Overlay, and AOD settings.
+ * Backed directly by default SharedPreferences so XML/Compose legacy keys stay interoperable cleanly.
+ */
+object LyricsThemeStore {
+    private val _config = MutableStateFlow(LyricsThemeConfig())
+    val config: StateFlow<LyricsThemeConfig> = _config.asStateFlow()
+
+    @Volatile
+    private var initialized = false
+
+    fun init(context: Context): StateFlow<LyricsThemeConfig> {
+        if (!initialized) {
+            synchronized(this) {
+                if (!initialized) {
+                    val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+                    _config.value = readFromPrefs(prefs)
+                    initialized = true
+                }
+            }
+        }
+        return config
+    }
+
+    fun refresh(context: Context) {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+        _config.value = readFromPrefs(prefs)
+    }
+
+    fun update(context: Context, transform: (LyricsThemeConfig) -> LyricsThemeConfig) {
+        init(context)
+        val updated = transform(_config.value)
+        _config.value = updated
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+        writeToPrefs(prefs, updated)
+    }
+
+    fun resetTheming(context: Context) {
+        update(context) { current ->
+            val def = LyricsThemeConfig()
+            current.copy(
+                useAlbumArtColors = def.useAlbumArtColors,
+                inactiveColorArgb = def.inactiveColorArgb,
+                activeColorArgb = def.activeColorArgb,
+                useActiveGradient = def.useActiveGradient,
+                gradientPresetId = def.gradientPresetId,
+                customGradientStops = def.customGradientStops,
+                customGradientAngleDeg = def.customGradientAngleDeg,
+                alignment = def.alignment,
+                fontId = def.fontId,
+                activeFontWeight = def.activeFontWeight,
+                inactiveFontWeight = def.inactiveFontWeight,
+                activeSizeSp = def.activeSizeSp,
+                inactiveSizeSp = def.inactiveSizeSp,
+                lineHeightFactor = def.lineHeightFactor,
+                letterSpacingSp = def.letterSpacingSp,
+                lineAnimation = def.lineAnimation,
+                lineTransitionMs = def.lineTransitionMs,
+                wordEffect = def.wordEffect,
+                perWordRevealMs = def.perWordRevealMs,
+            )
+        }
+        // Keep legacy `lyrics_font_scale` aligned cleanly
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+            .edit().putFloat("lyrics_font_scale", 1.0f).apply()
+    }
+
+    fun resetAodLayout(context: Context) {
+        update(context) { it.copy(aodLayout = DEFAULT_AOD_LAYOUT, aodClockAboveLyrics = true) }
+    }
+
+    private fun readFromPrefs(prefs: SharedPreferences): LyricsThemeConfig {
+        val def = LyricsThemeConfig()
+        val stopsRaw = prefs.getString(KEY_CUSTOM_GRADIENT_STOPS, null)
+        val customStops = stopsRaw?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+            ?.takeIf { it.size >= 2 } ?: def.customGradientStops
+
+        val alignName = prefs.getString(KEY_ALIGNMENT, def.alignment.name)
+        val lineAnimName = prefs.getString(KEY_LINE_ANIMATION, def.lineAnimation.name)
+        val wordEffectName = prefs.getString(KEY_WORD_EFFECT, def.wordEffect.name)
+        val visStyleName = prefs.getString(KEY_VISUALIZER_STYLE, def.visualizerStyle.name)
+        val tapActionName = prefs.getString(KEY_FLOATING_TAP_ACTION, def.floatingTapAction.name)
+
+        return LyricsThemeConfig(
+            overlayMasterEnabled = prefs.getBoolean(KEY_OVERLAY_MASTER, def.overlayMasterEnabled),
+            batterySaverAware = prefs.getBoolean(KEY_BATTERY_SAVER_AWARE, def.batterySaverAware),
+            showLyricNotification = prefs.getBoolean(KEY_LYRIC_NOTIFICATION, def.showLyricNotification),
+            floatingEnabled = prefs.getBoolean(KEY_FLOATING_ENABLED, def.floatingEnabled),
+            floatingBubbleMode = prefs.getBoolean(KEY_FLOATING_BUBBLE, def.floatingBubbleMode),
+            floatingOpenFullScreen = prefs.getBoolean(KEY_FLOATING_FULLSCREEN, def.floatingOpenFullScreen),
+            floatingHideResizeHandles = prefs.getBoolean(KEY_FLOATING_HIDE_HANDLES, def.floatingHideResizeHandles),
+            floatingTapAction = runCatching { FloatingTapAction.valueOf(tapActionName ?: "") }
+                .getOrDefault(def.floatingTapAction),
+            floatingCardWidthDp = prefs.getInt(KEY_FLOATING_WIDTH, def.floatingCardWidthDp).coerceIn(220, 480),
+            floatingCardHeightDp = prefs.getInt(KEY_FLOATING_HEIGHT, def.floatingCardHeightDp).coerceIn(150, 560),
+            aodEnabled = prefs.getBoolean(KEY_AOD_ENABLED, def.aodEnabled),
+            aodClockAboveLyrics = prefs.getBoolean(KEY_AOD_CLOCK_ABOVE, def.aodClockAboveLyrics),
+            aodLayout = LyricsThemeCatalog.deserializeLayout(prefs.getString(KEY_AOD_LAYOUT, null)),
+            useAlbumArtColors = prefs.getBoolean(KEY_USE_ART_COLORS, def.useAlbumArtColors),
+            inactiveColorArgb = prefs.getInt(KEY_INACTIVE_COLOR, def.inactiveColorArgb),
+            activeColorArgb = prefs.getInt(KEY_ACTIVE_COLOR, def.activeColorArgb),
+            useActiveGradient = prefs.getBoolean(KEY_USE_GRADIENT, def.useActiveGradient),
+            gradientPresetId = prefs.getString(KEY_GRADIENT_PRESET, def.gradientPresetId) ?: def.gradientPresetId,
+            customGradientStops = customStops,
+            customGradientAngleDeg = prefs.getFloat(KEY_GRADIENT_ANGLE, def.customGradientAngleDeg),
+            alignment = runCatching { LyricsAlignment.valueOf(alignName ?: "") }.getOrDefault(def.alignment),
+            fontId = prefs.getString(KEY_FONT_ID, def.fontId) ?: def.fontId,
+            activeFontWeight = prefs.getInt(KEY_ACTIVE_WEIGHT, def.activeFontWeight).coerceIn(100, 900),
+            inactiveFontWeight = prefs.getInt(KEY_INACTIVE_WEIGHT, def.inactiveFontWeight).coerceIn(100, 900),
+            activeSizeSp = prefs.getFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 44f),
+            inactiveSizeSp = prefs.getFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 28f),
+            lineHeightFactor = prefs.getFloat(KEY_LINE_HEIGHT, def.lineHeightFactor).coerceIn(1.0f, 1.8f),
+            letterSpacingSp = prefs.getFloat(KEY_LETTER_SPACING, def.letterSpacingSp).coerceIn(-1.0f, 4.0f),
+            lineAnimation = runCatching { LyricsLineAnimation.valueOf(lineAnimName ?: "") }
+                .getOrDefault(def.lineAnimation),
+            lineTransitionMs = prefs.getInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(120, 900),
+            wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
+                .getOrDefault(def.wordEffect),
+            perWordRevealMs = prefs.getInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(80, 600),
+            visualizerEnabled = prefs.getBoolean(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
+            visualizerStyle = runCatching { VisualizerStyle.valueOf(visStyleName ?: "") }
+                .getOrDefault(def.visualizerStyle),
+            visualizerHeightDp = prefs.getInt(KEY_VISUALIZER_HEIGHT, def.visualizerHeightDp).coerceIn(32, 160),
+            visualizerAccurate = prefs.getBoolean(KEY_VISUALIZER_ACCURATE, def.visualizerAccurate),
+            visualizerShowNoLyricsAnim = prefs.getBoolean(KEY_VISUALIZER_NO_LYRICS_ANIM, def.visualizerShowNoLyricsAnim),
+            lyricsLanguage = prefs.getString(KEY_LANGUAGE, def.lyricsLanguage) ?: def.lyricsLanguage,
+            localLyricsFolderUri = prefs.getString(KEY_LOCAL_FOLDER_URI, null),
+            localLyricsFolderName = prefs.getString(KEY_LOCAL_FOLDER_NAME, null),
+        )
+    }
+
+    private fun writeToPrefs(prefs: SharedPreferences, c: LyricsThemeConfig) {
+        prefs.edit().apply {
+            putBoolean(KEY_OVERLAY_MASTER, c.overlayMasterEnabled)
+            putBoolean(KEY_BATTERY_SAVER_AWARE, c.batterySaverAware)
+            putBoolean(KEY_LYRIC_NOTIFICATION, c.showLyricNotification)
+            putBoolean(KEY_FLOATING_ENABLED, c.floatingEnabled)
+            putBoolean(KEY_FLOATING_BUBBLE, c.floatingBubbleMode)
+            putBoolean(KEY_FLOATING_FULLSCREEN, c.floatingOpenFullScreen)
+            putBoolean(KEY_FLOATING_HIDE_HANDLES, c.floatingHideResizeHandles)
+            putString(KEY_FLOATING_TAP_ACTION, c.floatingTapAction.name)
+            putInt(KEY_FLOATING_WIDTH, c.floatingCardWidthDp)
+            putInt(KEY_FLOATING_HEIGHT, c.floatingCardHeightDp)
+            putBoolean(KEY_AOD_ENABLED, c.aodEnabled)
+            putBoolean(KEY_AOD_CLOCK_ABOVE, c.aodClockAboveLyrics)
+            putString(KEY_AOD_LAYOUT, LyricsThemeCatalog.serializeLayout(c.aodLayout))
+            putBoolean(KEY_USE_ART_COLORS, c.useAlbumArtColors)
+            putInt(KEY_INACTIVE_COLOR, c.inactiveColorArgb)
+            putInt(KEY_ACTIVE_COLOR, c.activeColorArgb)
+            putBoolean(KEY_USE_GRADIENT, c.useActiveGradient)
+            putString(KEY_GRADIENT_PRESET, c.gradientPresetId)
+            putString(KEY_CUSTOM_GRADIENT_STOPS, c.customGradientStops.joinToString(","))
+            putFloat(KEY_GRADIENT_ANGLE, c.customGradientAngleDeg)
+            putString(KEY_ALIGNMENT, c.alignment.name)
+            putString(KEY_FONT_ID, c.fontId)
+            putInt(KEY_ACTIVE_WEIGHT, c.activeFontWeight)
+            putInt(KEY_INACTIVE_WEIGHT, c.inactiveFontWeight)
+            putFloat(KEY_ACTIVE_SIZE_SP, c.activeSizeSp)
+            putFloat(KEY_INACTIVE_SIZE_SP, c.inactiveSizeSp)
+            putFloat(KEY_LINE_HEIGHT, c.lineHeightFactor)
+            putFloat(KEY_LETTER_SPACING, c.letterSpacingSp)
+            putString(KEY_LINE_ANIMATION, c.lineAnimation.name)
+            putInt(KEY_LINE_TRANSITION_MS, c.lineTransitionMs)
+            putString(KEY_WORD_EFFECT, c.wordEffect.name)
+            putInt(KEY_PER_WORD_REVEAL_MS, c.perWordRevealMs)
+            putBoolean(KEY_VISUALIZER_ENABLED, c.visualizerEnabled)
+            putString(KEY_VISUALIZER_STYLE, c.visualizerStyle.name)
+            putInt(KEY_VISUALIZER_HEIGHT, c.visualizerHeightDp)
+            putBoolean(KEY_VISUALIZER_ACCURATE, c.visualizerAccurate)
+            putBoolean(KEY_VISUALIZER_NO_LYRICS_ANIM, c.visualizerShowNoLyricsAnim)
+            putString(KEY_LANGUAGE, c.lyricsLanguage)
+            putString(KEY_LOCAL_FOLDER_URI, c.localLyricsFolderUri)
+            putString(KEY_LOCAL_FOLDER_NAME, c.localLyricsFolderName)
+        }.apply()
+    }
+
+    const val KEY_OVERLAY_MASTER = "lyrics_overlay_master_enabled"
+    const val KEY_BATTERY_SAVER_AWARE = "lyrics_battery_saver_aware"
+    const val KEY_LYRIC_NOTIFICATION = "lyrics_show_notification"
+    const val KEY_FLOATING_ENABLED = "lyrics_floating_enabled"
+    const val KEY_FLOATING_BUBBLE = "lyrics_floating_bubble"
+    const val KEY_FLOATING_FULLSCREEN = "lyrics_floating_fullscreen"
+    const val KEY_FLOATING_HIDE_HANDLES = "lyrics_floating_hide_handles"
+    const val KEY_FLOATING_TAP_ACTION = "lyrics_floating_tap_action"
+    const val KEY_FLOATING_WIDTH = "lyrics_floating_width_dp"
+    const val KEY_FLOATING_HEIGHT = "lyrics_floating_height_dp"
+    const val KEY_AOD_ENABLED = "lyrics_aod_enabled"
+    const val KEY_AOD_CLOCK_ABOVE = "lyrics_aod_clock_above"
+    const val KEY_AOD_LAYOUT = "lyrics_aod_layout_json"
+    const val KEY_USE_ART_COLORS = "lyrics_theme_use_art_colors"
+    const val KEY_INACTIVE_COLOR = "lyrics_theme_inactive_color"
+    const val KEY_ACTIVE_COLOR = "lyrics_theme_active_color"
+    const val KEY_USE_GRADIENT = "lyrics_theme_use_gradient"
+    const val KEY_GRADIENT_PRESET = "lyrics_theme_gradient_preset"
+    const val KEY_CUSTOM_GRADIENT_STOPS = "lyrics_theme_custom_gradient_stops"
+    const val KEY_GRADIENT_ANGLE = "lyrics_theme_gradient_angle"
+    const val KEY_ALIGNMENT = "lyrics_theme_alignment"
+    const val KEY_FONT_ID = "lyrics_theme_font_id"
+    const val KEY_ACTIVE_WEIGHT = "lyrics_theme_active_weight"
+    const val KEY_INACTIVE_WEIGHT = "lyrics_theme_inactive_weight"
+    const val KEY_ACTIVE_SIZE_SP = "lyrics_theme_active_size_sp"
+    const val KEY_INACTIVE_SIZE_SP = "lyrics_theme_inactive_size_sp"
+    const val KEY_LINE_HEIGHT = "lyrics_theme_line_height"
+    const val KEY_LETTER_SPACING = "lyrics_theme_letter_spacing"
+    const val KEY_LINE_ANIMATION = "lyrics_theme_line_animation"
+    const val KEY_LINE_TRANSITION_MS = "lyrics_theme_line_transition_ms"
+    const val KEY_WORD_EFFECT = "lyrics_theme_word_effect"
+    const val KEY_PER_WORD_REVEAL_MS = "lyrics_theme_per_word_reveal_ms"
+    const val KEY_VISUALIZER_ENABLED = "lyrics_visualizer_enabled"
+    const val KEY_VISUALIZER_STYLE = "lyrics_visualizer_style"
+    const val KEY_VISUALIZER_HEIGHT = "lyrics_visualizer_height_dp"
+    const val KEY_VISUALIZER_ACCURATE = "lyrics_visualizer_accurate"
+    const val KEY_VISUALIZER_NO_LYRICS_ANIM = "lyrics_visualizer_no_lyrics_anim"
+    const val KEY_LANGUAGE = "lyrics_language"
+    const val KEY_LOCAL_FOLDER_URI = "lyrics_local_folder_uri"
+    const val KEY_LOCAL_FOLDER_NAME = "lyrics_local_folder_name"
+}

@@ -48,6 +48,7 @@ class LyricsSheetFragment : DialogFragment() {
     private var isPlayingState by mutableStateOf(false)
     private var baseColorState by mutableStateOf<Int?>(null)
     private var accentColorState by mutableStateOf<Int?>(null)
+    private var artGradientStopsState by mutableStateOf<List<Int>?>(null)
 
     // Dialog states
     private var showSearchDialog by mutableStateOf(false)
@@ -69,6 +70,7 @@ class LyricsSheetFragment : DialogFragment() {
         savedInstanceState: Bundle?
     ): View {
         PlaybackController.init(requireContext())
+        com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore.init(requireContext())
         viewModel = ViewModelProvider(requireActivity())[LyricsViewModel::class.java]
 
         val lyricsPrefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
@@ -96,6 +98,7 @@ class LyricsSheetFragment : DialogFragment() {
                         durationMs = playbackState.durationMs,
                         baseColor = baseColorState,
                         accentColor = accentColorState,
+                        artGradientColors = artGradientStopsState,
                         currentMode = displayModeState,
                         approximateWordTimingsEnabled = approximateWordTimingsEnabled,
                         romanizeEnabled = romanizeEnabled,
@@ -306,8 +309,10 @@ class LyricsSheetFragment : DialogFragment() {
         coloredForMediaId = item.mediaId
         lifecycleScope.launch {
             val palette = PlaybackColors.lyricsPalette(requireContext(), item)
+            val artPalette = PlaybackColors.lyricsArtPalette(requireContext(), item)
             baseColorState = palette.base
             accentColorState = palette.active
+            artGradientStopsState = artPalette?.gradientStops()
             lyricsViewRef?.setColors(palette.base, palette.active)
         }
     }

@@ -76,6 +76,13 @@ object PlaybackController {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private val _audioSessionId = MutableStateFlow(androidx.media3.common.C.AUDIO_SESSION_ID_UNSET)
+    val audioSessionId: StateFlow<Int> = _audioSessionId.asStateFlow()
+
+    fun publishAudioSessionId(sessionId: Int) {
+        _audioSessionId.value = sessionId
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
 

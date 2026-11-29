@@ -99,6 +99,18 @@ fun PlayerSettingsScreen(
 
         // Lyrics
         SettingsGroup(title = stringResource(R.string.lyrics)) {
+            SettingsPreference(
+                title = "Lyrics Studio, Visualizers & AOD",
+                summary = "Gradients, fonts, alignment, animations, floating overlay & lockscreen AOD",
+                iconRes = R.drawable.baseline_color_lens_24,
+                showChevron = true,
+                onClick = {
+                    val activity = context as? androidx.fragment.app.FragmentActivity ?: return@SettingsPreference
+                    com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment.newInstance()
+                        .show(activity.supportFragmentManager, "lyricsSettings")
+                }
+            )
+
             SettingsListPreference(
                 title = stringResource(R.string.lyrics_text_color),
                 dialogTitle = stringResource(R.string.lyrics_text_color),

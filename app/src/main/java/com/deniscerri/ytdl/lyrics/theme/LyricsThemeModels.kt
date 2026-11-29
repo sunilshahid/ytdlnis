@@ -1,0 +1,366 @@
+package com.deniscerri.ytdl.lyrics.theme
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.ui.graphics.Color
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class LyricsAlignment(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
+enum class LyricsLineAnimation(val label: String, val description: String) {
+    NONE("None", "Lines appear immediately without extra entrance motion."),
+    FADE("Fade", "Lines gracefully cross-fade into each other — quiet and seamless."),
+    SLIDE_UP("Slide up", "New lines glide smoothly upward into focus."),
+    WIPE("Wipe", "Each active line reveals smoothly from start to finish."),
+    SCALE("Scale", "Active line gently scales up as focus lands on it."),
+    CASCADE("Cascade", "Staggered entrance as the focus shifts from line to line."),
+    ZOOM_IN("Zoom in", "Crisp zoom-in emphasis on the entering lyric line."),
+    DROP("Drop", "Active line drops softly down into reading position."),
+    EXPAND_FROM_CENTER("Expand from center", "Line blooms outward from its center anchor.")
+}
+
+enum class LyricsWordEffect(val label: String, val description: String) {
+    NONE("No animation", "No word-by-word reveal — the whole line lights up in the active colour at once."),
+    BOUNCE("Bounce", "Words hop upward with a playful spring as the singer reaches them."),
+    COLOR_FADE("Color fade", "Words smoothly cross-fade from inactive into active colour."),
+    INSTANT_SWAP("Instant swap", "Crisp beat-matched switch on each word boundary."),
+    GLOW("Glow", "Words illuminate with a soft radial bloom as they are sung."),
+    WIPE("Wipe", "Continuous 60 FPS feathered gradient sweep across each syllable and word."),
+    PULSE("Pulse", "Words gently swell and settle in rhythm with the vocal sweep."),
+    WAVE("Wave", "Ripple-like vertical motion undulating along active words.")
+}
+
+enum class VisualizerStyle(val label: String) {
+    BARS("Bars"),
+    MIRROR("Mirror"),
+    WAVE("Wave"),
+    DOTS("Dots"),
+    RADIAL("Radial"),
+    SPECTRUM("Spectrum")
+}
+
+enum class FloatingTapAction(val label: String, val description: String) {
+    OPEN_LYRICS("Open the lyrics", "Tapping the bubble opens the floating lyrics window."),
+    OPEN_PLAYER("Open full player", "Tapping jumps directly into YTDLnis Audio Player."),
+    TOGGLE_PLAY_PAUSE("Play / Pause", "Tapping toggles playback of the current track."),
+    HIDE("Hide floating overlay", "Tapping hides the floating lyrics until re-enabled.")
+}
+
+enum class AodElementId(val label: String) {
+    CLOCK("Clock"),
+    ALBUM_ART("Album art"),
+    LYRICS("Lyrics"),
+    VISUALIZER("Visualizer"),
+    CONTROLS("Media controls")
+}
+
+data class AodElementPlacement(
+    val id: AodElementId,
+    val xFrac: Float,
+    val yFrac: Float,
+    val wFrac: Float,
+    val hFrac: Float,
+    val visible: Boolean = true
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id.name)
+        put("x", xFrac.toDouble())
+        put("y", yFrac.toDouble())
+        put("w", wFrac.toDouble())
+        put("h", hFrac.toDouble())
+        put("v", visible)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): AodElementPlacement? {
+            val id = runCatching { AodElementId.valueOf(obj.getString("id")) }.getOrNull() ?: return null
+            return AodElementPlacement(
+                id = id,
+                xFrac = obj.optDouble("x", 0.08).toFloat().coerceIn(0.02f, 0.9f),
+                yFrac = obj.optDouble("y", 0.1).toFloat().coerceIn(0.02f, 0.9f),
+                wFrac = obj.optDouble("w", 0.84).toFloat().coerceIn(0.18f, 0.96f),
+                hFrac = obj.optDouble("h", 0.16).toFloat().coerceIn(0.07f, 0.72f),
+                visible = obj.optBoolean("v", true)
+            )
+        }
+    }
+}
+
+data class GradientPreset(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val pairHint: String,
+    val colors: List<Int>,
+    val angleDeg: Float = 0f
+)
+
+data class LyricsFontOption(
+    val id: String,
+    val displayName: String,
+    val googleQuery: String? = null
+)
+
+data class LyricsThemeConfig(
+    // Overlay / AOD master switches
+    val overlayMasterEnabled: Boolean = false,
+    val batterySaverAware: Boolean = true,
+    val showLyricNotification: Boolean = false,
+    // Floating overlay settings
+    val floatingEnabled: Boolean = false,
+    val floatingBubbleMode: Boolean = false,
+    val floatingOpenFullScreen: Boolean = false,
+    val floatingHideResizeHandles: Boolean = false,
+    val floatingTapAction: FloatingTapAction = FloatingTapAction.OPEN_LYRICS,
+    val floatingCardWidthDp: Int = 320,
+    val floatingCardHeightDp: Int = 250,
+    // AOD settings
+    val aodEnabled: Boolean = true,
+    val aodClockAboveLyrics: Boolean = true,
+    val aodLayout: List<AodElementPlacement> = DEFAULT_AOD_LAYOUT,
+    // Colors & Gradients
+    val useAlbumArtColors: Boolean = true,
+    val inactiveColorArgb: Int = 0xFFB0BEC5.toInt(),
+    val activeColorArgb: Int = 0xFFFF7A6B.toInt(),
+    val useActiveGradient: Boolean = true,
+    val gradientPresetId: String = "mango",
+    val customGradientStops: List<Int> = listOf(0xFFFFD166.toInt(), 0xFFFF6B9D.toInt(), 0xFF8C6EFF.toInt()),
+    val customGradientAngleDeg: Float = 0f,
+    // Placement & Typography
+    val alignment: LyricsAlignment = LyricsAlignment.LEFT,
+    val fontId: String = "system_sans",
+    val activeFontWeight: Int = 800,
+    val inactiveFontWeight: Int = 500,
+    val activeSizeSp: Float = 26f,
+    val inactiveSizeSp: Float = 18f,
+    val lineHeightFactor: Float = 1.30f,
+    val letterSpacingSp: Float = 0.0f,
+    // Animations
+    val lineAnimation: LyricsLineAnimation = LyricsLineAnimation.FADE,
+    val lineTransitionMs: Int = 350,
+    val wordEffect: LyricsWordEffect = LyricsWordEffect.WIPE,
+    val perWordRevealMs: Int = 220,
+    // Visualizer
+    val visualizerEnabled: Boolean = false,
+    val visualizerStyle: VisualizerStyle = VisualizerStyle.BARS,
+    val visualizerHeightDp: Int = 74,
+    val visualizerAccurate: Boolean = false,
+    val visualizerShowNoLyricsAnim: Boolean = false,
+    // Local files & language
+    val lyricsLanguage: String = "default",
+    val localLyricsFolderUri: String? = null,
+    val localLyricsFolderName: String? = null,
+) {
+    fun resolvedGradientColors(artPaletteColors: List<Int>? = null): List<Int> {
+        if (useAlbumArtColors && !artPaletteColors.isNullOrEmpty()) {
+            return if (artPaletteColors.size >= 2) artPaletteColors else listOf(artPaletteColors[0], artPaletteColors[0])
+        }
+        if (!useActiveGradient) {
+            return listOf(activeColorArgb, activeColorArgb)
+        }
+        if (gradientPresetId == LyricsThemeCatalog.CUSTOM_GRADIENT_ID) {
+            return customGradientStops.takeIf { it.size >= 2 } ?: listOf(activeColorArgb, activeColorArgb)
+        }
+        return LyricsThemeCatalog.PRESET_GRADIENTS.firstOrNull { it.id == gradientPresetId }?.colors
+            ?: LyricsThemeCatalog.PRESET_GRADIENTS.first().colors
+    }
+
+    fun resolvedAngleDeg(): Float {
+        if (gradientPresetId == LyricsThemeCatalog.CUSTOM_GRADIENT_ID) return customGradientAngleDeg
+        return LyricsThemeCatalog.PRESET_GRADIENTS.firstOrNull { it.id == gradientPresetId }?.angleDeg ?: 0f
+    }
+
+    fun dynamicAccentColor(artPrimaryArgb: Int? = null): Color {
+        if (useAlbumArtColors && artPrimaryArgb != null) return Color(artPrimaryArgb)
+        val firstStop = if (useActiveGradient) resolvedGradientColors().firstOrNull() else activeColorArgb
+        return Color(firstStop ?: 0xFFFF6E6E.toInt())
+    }
+}
+
+object LyricsThemeCatalog {
+    const val CUSTOM_GRADIENT_ID = "custom"
+
+    val COLOR_SWATCHES: List<Int> = listOf(
+        0xFF00E5FF.toInt(), // Cyan
+        0xFFFFFFFF.toInt(), // White
+        0xFFFF6B9D.toInt(), // Pink
+        0xFFB388FF.toInt(), // Violet
+        0xFFFFB74D.toInt(), // Amber
+        0xFFFFE066.toInt(), // Yellow
+        0xFF80FF9E.toInt(), // Mint
+        0xFFFF5252.toInt(), // Coral
+        0xFF5CA9FF.toInt(), // Sky Blue
+    )
+
+    val PRESET_GRADIENTS: List<GradientPreset> = listOf(
+        GradientPreset(
+            id = "sunset",
+            name = "Sunset",
+            subtitle = "Warm horizon coral into soft ember",
+            pairHint = "Pairs nicely with Fade or Slide up.",
+            colors = listOf(0xFFFFB75E.toInt(), 0xFFFF6B6B.toInt())
+        ),
+        GradientPreset(
+            id = "lavender_sky",
+            name = "Lavender Sky",
+            subtitle = "Pastel violet fading into ice blue",
+            pairHint = "Balanced for chill vocals and evening listening.",
+            colors = listOf(0xFFF093FB.toInt(), 0xFF7FA8FF.toInt(), 0xFF4FACFE.toInt())
+        ),
+        GradientPreset(
+            id = "mango",
+            name = "Mango",
+            subtitle = "Golden amber sweeping into bright pink",
+            pairHint = "Great contrast with Pulse words or Mirror visualizer.",
+            colors = listOf(0xFFFFD166.toInt(), 0xFFFF8E72.toInt(), 0xFFFF5C93.toInt())
+        ),
+        GradientPreset(
+            id = "rose_petal",
+            name = "Rose Petal",
+            subtitle = "Blush rose glow with airy warmth",
+            pairHint = "Soft and legible against dark or OLED backdrops.",
+            colors = listOf(0xFFFFE3E3.toInt(), 0xFFFFC1CC.toInt())
+        ),
+        GradientPreset(
+            id = "aurora",
+            name = "Aurora",
+            subtitle = "Polar teal blending into soft amethyst",
+            pairHint = "Pairs smoothly with Wipe or Wave word effects.",
+            colors = listOf(0xFF43E8D8.toInt(), 0xFF7B9BFF.toInt(), 0xFFB888FF.toInt())
+        ),
+        GradientPreset(
+            id = "ocean_deep",
+            name = "Ocean Deep",
+            subtitle = "Electric reef blue to deep indigo",
+            pairHint = "Pairs nicely with Color fade words or Dots visualizer.",
+            colors = listOf(0xFF48CAE4.toInt(), 0xFF5390D9.toInt(), 0xFF6930C3.toInt())
+        ),
+        GradientPreset(
+            id = "cotton_candy",
+            name = "Cotton Candy",
+            subtitle = "Rose pink into lilac and frost blue",
+            pairHint = "Playful tone for pop tracks and Bounce words.",
+            colors = listOf(0xFFFF9A9E.toInt(), 0xFFE6A4FF.toInt(), 0xFFA1C4FD.toInt())
+        ),
+        GradientPreset(
+            id = "neon_cyber",
+            name = "Neon Cyber",
+            subtitle = "Electric violet melting into hot magenta",
+            pairHint = "Sharp cyber glow paired with Spectrum visualizer.",
+            colors = listOf(0xFF6A82FB.toInt(), 0xFFC850C0.toInt(), 0xFFFF3CAC.toInt())
+        ),
+        GradientPreset(
+            id = "citrus_mint",
+            name = "Citrus Mint",
+            subtitle = "Fresh lime shifting to sunny peach",
+            pairHint = "Bright high-energy look for upbeat tracks.",
+            colors = listOf(0xFFA8FF78.toInt(), 0xFFFFDF6B.toInt(), 0xFFFF9A8B.toInt())
+        ),
+        GradientPreset(
+            id = "twilight",
+            name = "Twilight",
+            subtitle = "Dusk periwinkle to soft orchid rose",
+            pairHint = "Smooth gradient sweep with Wave visualizer.",
+            colors = listOf(0xFF667EEA.toInt(), 0xFFA470C2.toInt(), 0xFFF48FB1.toInt())
+        ),
+        GradientPreset(
+            id = "magma",
+            name = "Magma",
+            subtitle = "Molten heat from the core",
+            pairHint = "Pairs well with Bounce, Wave or Pulse word animations.",
+            colors = listOf(0xFFFFD93D.toInt(), 0xFFFF8E3C.toInt(), 0xFFFF4B4B.toInt())
+        ),
+        GradientPreset(
+            id = "northern_lights",
+            name = "Northern Lights",
+            subtitle = "Crisp glacier mint to pale spring glow",
+            pairHint = "Subtle pastel legibility at any active size.",
+            colors = listOf(0xFFB5FFFC.toInt(), 0xFFC2FFD8.toInt(), 0xFFFDFFCA.toInt())
+        ),
+        GradientPreset(
+            id = "breeze",
+            name = "Breeze",
+            subtitle = "Cool cyan drifting into flamingo pink",
+            pairHint = "Clean contrast on both light and dark surfaces.",
+            colors = listOf(0xFF2AF598.toInt(), 0xFF47CACC.toInt(), 0xFFFF75B5.toInt())
+        ),
+        GradientPreset(
+            id = "ember",
+            name = "Ember",
+            subtitle = "Soft violet rose fading into warm gold",
+            pairHint = "Rich candlelight gradient for acoustic sessions.",
+            colors = listOf(0xFF9C7CF4.toInt(), 0xFFDF85A8.toInt(), 0xFFFFD86F.toInt())
+        ),
+    )
+
+    val FONTS: List<LyricsFontOption> = listOf(
+        LyricsFontOption("system_sans", "System Sans", null),
+        LyricsFontOption("system_serif", "System Serif", null),
+        LyricsFontOption("system_mono", "System Mono", null),
+        LyricsFontOption("poppins", "Poppins", "name=Poppins&weight=500"),
+        LyricsFontOption("playfair_display", "Playfair Display", "name=Playfair Display&weight=600"),
+        LyricsFontOption("bebas_neue", "Bebas Neue", "name=Bebas Neue"),
+        LyricsFontOption("caveat", "Caveat", "name=Caveat&weight=600"),
+        LyricsFontOption("inter", "Inter", "name=Inter&weight=600"),
+        LyricsFontOption("roboto", "Roboto", "name=Roboto&weight=500"),
+        LyricsFontOption("montserrat", "Montserrat", "name=Montserrat&weight=600"),
+        LyricsFontOption("lato", "Lato", "name=Lato&weight=700"),
+        LyricsFontOption("pacifico", "Pacifico", "name=Pacifico"),
+        LyricsFontOption("dancing_script", "Dancing Script", "name=Dancing Script&weight=600"),
+        LyricsFontOption("bangers", "Bangers", "name=Bangers"),
+        LyricsFontOption("orbitron", "Orbitron", "name=Orbitron&weight=600"),
+    )
+
+    val LANGUAGE_OPTIONS: List<Pair<String, String>> = listOf(
+        "default" to "Default (original script)",
+        "en" to "English / Romanised",
+        "hi" to "Hindi",
+        "pa" to "Punjabi",
+        "ja" to "Japanese",
+        "ko" to "Korean",
+        "es" to "Spanish / Latin",
+        "ar" to "Arabic"
+    )
+
+    val DEFAULT_AOD_LAYOUT: List<AodElementPlacement> = listOf(
+        AodElementPlacement(AodElementId.CLOCK, xFrac = 0.25f, yFrac = 0.07f, wFrac = 0.50f, hFrac = 0.14f, visible = true),
+        AodElementPlacement(AodElementId.ALBUM_ART, xFrac = 0.34f, yFrac = 0.22f, wFrac = 0.32f, hFrac = 0.15f, visible = false),
+        AodElementPlacement(AodElementId.LYRICS, xFrac = 0.06f, yFrac = 0.26f, wFrac = 0.88f, hFrac = 0.42f, visible = true),
+        AodElementPlacement(AodElementId.VISUALIZER, xFrac = 0.06f, yFrac = 0.69f, wFrac = 0.88f, hFrac = 0.14f, visible = true),
+        AodElementPlacement(AodElementId.CONTROLS, xFrac = 0.08f, yFrac = 0.85f, wFrac = 0.84f, hFrac = 0.10f, visible = true),
+    )
+
+    fun serializeLayout(layout: List<AodElementPlacement>): String {
+        val array = JSONArray()
+        layout.forEach { array.put(it.toJson()) }
+        return array.toString()
+    }
+
+    fun deserializeLayout(raw: String?): List<AodElementPlacement> {
+        if (raw.isNullOrBlank()) return DEFAULT_AOD_LAYOUT
+        val parsed = runCatching {
+            val array = JSONArray(raw)
+            val list = mutableListOf<AodElementPlacement>()
+            for (i in 0 until array.length()) {
+                AodElementPlacement.fromJson(array.getJSONObject(i))?.let { list.add(it) }
+            }
+            list
+        }.getOrNull().orEmpty()
+        if (parsed.isEmpty()) return DEFAULT_AOD_LAYOUT
+        val map = parsed.associateBy { it.id }
+        return DEFAULT_AOD_LAYOUT.map { def -> map[def.id] ?: def }
+    }
+
+    fun hexColor(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
+
+    fun parseHexOrNull(text: String): Int? = runCatching {
+        val clean = if (text.startsWith("#")) text else "#$text"
+        AndroidColor.parseColor(clean)
+    }.getOrNull()
+}
+
+val DEFAULT_AOD_LAYOUT = LyricsThemeCatalog.DEFAULT_AOD_LAYOUT

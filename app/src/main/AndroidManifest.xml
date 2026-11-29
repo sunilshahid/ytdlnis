@@ -31,6 +31,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <queries>
         <!-- YTDLnis recognized packages -->
         <package android:name="com.deniscerri.ytdl.python" />
@@ -687,6 +689,20 @@
         <service
             android:name="androidx.room.MultiInstanceInvalidationService"
             android:exported="false" />
+
+        <service
+            android:name=".ui.play.lyrics.overlay.FloatingLyricsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
+        <activity
+            android:name=".ui.play.lyrics.aod.AodLyricsActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustNothing" />
 
     </application>
 

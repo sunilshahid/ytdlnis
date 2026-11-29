@@ -60,8 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
+import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
+import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
 import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
@@ -86,6 +91,7 @@ fun LyricsSheetContent(
     @Suppress("UNUSED_PARAMETER") durationMs: Long,
     baseColor: Int?,
     accentColor: Int?,
+    artGradientColors: List<Int>? = null,
     currentMode: LyricsDisplayMode,
     approximateWordTimingsEnabled: Boolean,
     romanizeEnabled: Boolean,
@@ -164,12 +170,41 @@ fun LyricsSheetContent(
                     .weight(1f)
                     .clipToBounds()
             ) {
+                val ctx = LocalContext.current
+                val themeConfig by LyricsThemeStore.config.collectAsStateWithLifecycle()
+                val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
+                val audioSessionId by PlaybackController.audioSessionId.collectAsStateWithLifecycle()
+
+                val showVisualizerHere = themeConfig.visualizerEnabled &&
+                    (document != null || themeConfig.visualizerShowNoLyricsAnim)
+
+                if (showVisualizerHere) {
+                    val visColors = themeConfig.resolvedGradientColors(artGradientColors)
+                    LyricsVisualizerCanvas(
+                        style = themeConfig.visualizerStyle,
+                        colors = visColors,
+                        isPlaying = isPlaying,
+                        enabled = true,
+                        accurateMode = themeConfig.visualizerAccurate,
+                        batterySaverAware = themeConfig.batterySaverAware,
+                        activeLineIndex = document?.activeLineIndex(playbackPositionMs) ?: -1,
+                        playbackSpeed = playbackSpeed,
+                        audioSessionId = audioSessionId,
+                        alphaScale = 0.55f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(themeConfig.visualizerHeightDp.dp * 1.4f)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+
                 // KaraokeLyricsView
                 AndroidView(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds(),
                     factory = { context ->
+                        LyricsThemeStore.init(context)
                         KaraokeLyricsView(context).apply {
                             setFocusFraction(scrollAnchor)
                             setTextScale(fontScale)
@@ -183,9 +218,28 @@ fun LyricsSheetContent(
                         }
                     },
                     update = { view ->
+                        // Ensure recomposition on async Google Font downloads (`fontRev`)
+                        @Suppress("UNUSED_EXPRESSION")
+                        fontRev
                         if (baseColor != null && accentColor != null) {
                             view.setColors(baseColor, accentColor)
                         }
+                        val activeTf = LyricsFontManager.resolveWeightedTypeface(
+                            ctx,
+                            themeConfig.fontId,
+                            themeConfig.activeFontWeight
+                        )
+                        val inactiveTf = LyricsFontManager.resolveWeightedTypeface(
+                            ctx,
+                            themeConfig.fontId,
+                            themeConfig.inactiveFontWeight
+                        )
+                        view.applyThemeConfig(
+                            config = themeConfig,
+                            activeTypeface = activeTf,
+                            inactiveTypeface = inactiveTf,
+                            artColors = artGradientColors
+                        )
                         view.setPlaybackState(isPlaying, playbackSpeed)
                         view.setPosition(playbackPositionMs)
                     }
