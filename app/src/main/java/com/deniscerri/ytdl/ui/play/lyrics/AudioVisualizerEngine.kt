@@ -11,8 +11,10 @@ import androidx.media3.common.C
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -32,6 +34,7 @@ class AudioVisualizerSampler(
     private var smoothed = FloatArray(bandCount)
     private var hasFreshFftData = false
     private var lastFftTimestampMs = 0L
+    private var rollingPeak = 28f
 
     fun isBatterySaverActive(batterySaverAware: Boolean): Boolean {
         if (!batterySaverAware) return false
@@ -95,15 +98,18 @@ class AudioVisualizerSampler(
 
     private fun computeBandsFromFft(fft: ByteArray) {
         val bins = fft.size / 2
-        if (bins <= 2) return
-        val out = FloatArray(bandCount)
+        if (bins <= 4) return
+        val maxMusicalBin = min(bins - 1, max(48, (bins * 0.36f).toInt()))
+        val raw = FloatArray(bandCount)
         var nonZero = false
+        var frameMax = 1f
+
         for (band in 0 until bandCount) {
-            // Focus on audible musical bins (logarithmic grouping across first 60% of FFT bins)
-            val startFrac = (band.toFloat() / bandCount)
-            val endFrac = ((band + 1).toFloat() / bandCount)
-            val lo = max(1, (startFrac * startFrac * bins * 0.6f).toInt())
-            val hi = max(lo + 1, min(bins - 1, (endFrac * endFrac * bins * 0.6f).toInt()))
+            val f0 = band.toFloat() / bandCount
+            val f1 = (band + 1f) / bandCount
+            // Exponential/log spacing from 40 Hz to ~7.5 kHz so bass, vocals, and treble spread evenly across full width
+            val lo = max(1, maxMusicalBin.toDouble().pow(f0.toDouble()).toInt())
+            val hi = max(lo, min(maxMusicalBin, maxMusicalBin.toDouble().pow(f1.toDouble()).toInt()))
             var sum = 0f
             for (k in lo..hi) {
                 val r = fft[2 * k].toInt()
@@ -111,10 +117,29 @@ class AudioVisualizerSampler(
                 sum += hypot(r.toFloat(), im.toFloat())
             }
             val avg = sum / (hi - lo + 1)
-            val normalized = (avg / 42f).coerceIn(0f, 1f)
-            if (normalized > 0.02f) nonZero = true
-            out[band] = normalized
+            // Perceptual high-frequency boost so right-hand highs animate as expressively as left-hand bass
+            val tiltBoost = 0.85f + f0 * 4.4f
+            val weighted = avg * tiltBoost
+            if (weighted > frameMax) frameMax = weighted
+            if (avg > 0.7f) nonZero = true
+            raw[band] = weighted
         }
+
+        rollingPeak = max(16f, max(frameMax, rollingPeak * 0.985f))
+        val denom = ln(1f + rollingPeak * 0.35f).coerceAtLeast(1f)
+        val out = FloatArray(bandCount)
+        val meanEnergy = raw.average().toFloat()
+
+        for (i in 0 until bandCount) {
+            val left = raw[max(0, i - 1)]
+            val right = raw[min(bandCount - 1, i + 1)]
+            val spatial = left * 0.22f + raw[i] * 0.56f + right * 0.22f
+            // Subtle full-width energy floor so high bands breathe gently even on bass-heavy songs
+            val combined = spatial + meanEnergy * 0.14f
+            val normalized = (ln(1f + combined * 0.35f) / denom).coerceIn(0f, 1f)
+            out[i] = normalized
+        }
+
         latestFftLevels = out
         hasFreshFftData = nonZero
         if (nonZero) {

@@ -25,13 +25,24 @@ enum class LyricsLineAnimation(val label: String, val description: String) {
 
 enum class LyricsWordEffect(val label: String, val description: String) {
     NONE("No animation", "No word-by-word reveal — the whole line lights up in the active colour at once."),
-    BOUNCE("Bounce", "Words hop upward with a playful spring as the singer reaches them."),
-    COLOR_FADE("Color fade", "Words smoothly cross-fade from inactive into active colour."),
-    INSTANT_SWAP("Instant swap", "Crisp beat-matched switch on each word boundary."),
-    GLOW("Glow", "Words illuminate with a soft radial bloom as they are sung."),
+    BOUNCE("Bounce", "Words hop upward with a playful spring arc as the singer reaches them."),
+    COLOR_FADE("Color fade", "Words smoothly cross-fade from crisp neutral grey into the active colour."),
+    INSTANT_SWAP("Instant swap", "Crisp beat-matched switch on each word attack."),
+    GLOW("Glow", "Words illuminate with a soft ambient bloom halo as they are sung."),
     WIPE("Wipe", "Continuous 60 FPS feathered gradient sweep across each syllable and word."),
     PULSE("Pulse", "Words gently swell and settle in rhythm with the vocal sweep."),
-    WAVE("Wave", "Ripple-like vertical motion undulating along active words.")
+    WAVE("Wave", "Fluid continuous multi-word sine wave undulating smoothly along active words.")
+}
+
+enum class LyricsWordHighlightStyle(val label: String, val description: String) {
+    KARAOKE_GLOW_SWEEP(
+        "Karaoke glow sweep",
+        "Continuous 60 FPS feathered gradient sweep with a soft active glow across each word."
+    ),
+    CLEAN_WORD_FILL(
+        "Clean word-by-word fill",
+        "Sung words fill crisply into active colour/gradient while upcoming words stay readable neutral grey."
+    )
 }
 
 enum class VisualizerStyle(val label: String) {
@@ -80,10 +91,10 @@ data class AodElementPlacement(
             val id = runCatching { AodElementId.valueOf(obj.getString("id")) }.getOrNull() ?: return null
             return AodElementPlacement(
                 id = id,
-                xFrac = obj.optDouble("x", 0.08).toFloat().coerceIn(0.02f, 0.9f),
-                yFrac = obj.optDouble("y", 0.1).toFloat().coerceIn(0.02f, 0.9f),
-                wFrac = obj.optDouble("w", 0.84).toFloat().coerceIn(0.18f, 0.96f),
-                hFrac = obj.optDouble("h", 0.16).toFloat().coerceIn(0.07f, 0.72f),
+                xFrac = obj.optDouble("x", 0.08).toFloat().coerceIn(0.0f, 0.92f),
+                yFrac = obj.optDouble("y", 0.1).toFloat().coerceIn(0.0f, 0.92f),
+                wFrac = obj.optDouble("w", 0.84).toFloat().coerceIn(0.16f, 1.0f),
+                hFrac = obj.optDouble("h", 0.16).toFloat().coerceIn(0.06f, 0.80f),
                 visible = obj.optBoolean("v", true)
             )
         }
@@ -124,14 +135,14 @@ data class LyricsThemeConfig(
     val aodLayout: List<AodElementPlacement> = DEFAULT_AOD_LAYOUT,
     // Colors & Gradients
     val useAlbumArtColors: Boolean = true,
-    val inactiveColorArgb: Int = 0xFFB0BEC5.toInt(),
+    val inactiveColorArgb: Int = 0xFF8E8E93.toInt(),
     val activeColorArgb: Int = 0xFFFF7A6B.toInt(),
     val useActiveGradient: Boolean = true,
     val gradientPresetId: String = "mango",
     val customGradientStops: List<Int> = listOf(0xFFFFD166.toInt(), 0xFFFF6B9D.toInt(), 0xFF8C6EFF.toInt()),
     val customGradientAngleDeg: Float = 0f,
     // Placement & Typography
-    val alignment: LyricsAlignment = LyricsAlignment.LEFT,
+    val alignment: LyricsAlignment = LyricsAlignment.CENTER,
     val fontId: String = "system_sans",
     val activeFontWeight: Int = 800,
     val inactiveFontWeight: Int = 500,
@@ -142,6 +153,7 @@ data class LyricsThemeConfig(
     // Animations
     val lineAnimation: LyricsLineAnimation = LyricsLineAnimation.FADE,
     val lineTransitionMs: Int = 350,
+    val wordHighlightStyle: LyricsWordHighlightStyle = LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP,
     val wordEffect: LyricsWordEffect = LyricsWordEffect.WIPE,
     val perWordRevealMs: Int = 220,
     // Visualizer
@@ -327,11 +339,11 @@ object LyricsThemeCatalog {
     )
 
     val DEFAULT_AOD_LAYOUT: List<AodElementPlacement> = listOf(
-        AodElementPlacement(AodElementId.CLOCK, xFrac = 0.25f, yFrac = 0.07f, wFrac = 0.50f, hFrac = 0.14f, visible = true),
-        AodElementPlacement(AodElementId.ALBUM_ART, xFrac = 0.34f, yFrac = 0.22f, wFrac = 0.32f, hFrac = 0.15f, visible = false),
-        AodElementPlacement(AodElementId.LYRICS, xFrac = 0.06f, yFrac = 0.26f, wFrac = 0.88f, hFrac = 0.42f, visible = true),
-        AodElementPlacement(AodElementId.VISUALIZER, xFrac = 0.06f, yFrac = 0.69f, wFrac = 0.88f, hFrac = 0.14f, visible = true),
-        AodElementPlacement(AodElementId.CONTROLS, xFrac = 0.08f, yFrac = 0.85f, wFrac = 0.84f, hFrac = 0.10f, visible = true),
+        AodElementPlacement(AodElementId.CLOCK, xFrac = 0.25f, yFrac = 0.06f, wFrac = 0.50f, hFrac = 0.13f, visible = false),
+        AodElementPlacement(AodElementId.ALBUM_ART, xFrac = 0.34f, yFrac = 0.18f, wFrac = 0.32f, hFrac = 0.14f, visible = false),
+        AodElementPlacement(AodElementId.LYRICS, xFrac = 0.04f, yFrac = 0.22f, wFrac = 0.92f, hFrac = 0.48f, visible = true),
+        AodElementPlacement(AodElementId.CONTROLS, xFrac = 0.10f, yFrac = 0.72f, wFrac = 0.80f, hFrac = 0.09f, visible = true),
+        AodElementPlacement(AodElementId.VISUALIZER, xFrac = 0.0f, yFrac = 0.82f, wFrac = 1.0f, hFrac = 0.17f, visible = true),
     )
 
     fun serializeLayout(layout: List<AodElementPlacement>): String {

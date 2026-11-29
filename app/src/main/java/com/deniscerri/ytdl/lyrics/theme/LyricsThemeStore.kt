@@ -65,6 +65,7 @@ object LyricsThemeStore {
                 letterSpacingSp = def.letterSpacingSp,
                 lineAnimation = def.lineAnimation,
                 lineTransitionMs = def.lineTransitionMs,
+                wordHighlightStyle = def.wordHighlightStyle,
                 wordEffect = def.wordEffect,
                 perWordRevealMs = def.perWordRevealMs,
             )
@@ -86,6 +87,7 @@ object LyricsThemeStore {
 
         val alignName = prefs.getString(KEY_ALIGNMENT, def.alignment.name)
         val lineAnimName = prefs.getString(KEY_LINE_ANIMATION, def.lineAnimation.name)
+        val wordStyleName = prefs.getString(KEY_WORD_HIGHLIGHT_STYLE, def.wordHighlightStyle.name)
         val wordEffectName = prefs.getString(KEY_WORD_EFFECT, def.wordEffect.name)
         val visStyleName = prefs.getString(KEY_VISUALIZER_STYLE, def.visualizerStyle.name)
         val tapActionName = prefs.getString(KEY_FLOATING_TAP_ACTION, def.floatingTapAction.name)
@@ -123,6 +125,8 @@ object LyricsThemeStore {
             lineAnimation = runCatching { LyricsLineAnimation.valueOf(lineAnimName ?: "") }
                 .getOrDefault(def.lineAnimation),
             lineTransitionMs = prefs.getInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(120, 900),
+            wordHighlightStyle = runCatching { LyricsWordHighlightStyle.valueOf(wordStyleName ?: "") }
+                .getOrDefault(def.wordHighlightStyle),
             wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
                 .getOrDefault(def.wordEffect),
             perWordRevealMs = prefs.getInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(80, 600),
@@ -170,6 +174,7 @@ object LyricsThemeStore {
             putFloat(KEY_LETTER_SPACING, c.letterSpacingSp)
             putString(KEY_LINE_ANIMATION, c.lineAnimation.name)
             putInt(KEY_LINE_TRANSITION_MS, c.lineTransitionMs)
+            putString(KEY_WORD_HIGHLIGHT_STYLE, c.wordHighlightStyle.name)
             putString(KEY_WORD_EFFECT, c.wordEffect.name)
             putInt(KEY_PER_WORD_REVEAL_MS, c.perWordRevealMs)
             putBoolean(KEY_VISUALIZER_ENABLED, c.visualizerEnabled)
@@ -213,6 +218,7 @@ object LyricsThemeStore {
     const val KEY_LETTER_SPACING = "lyrics_theme_letter_spacing"
     const val KEY_LINE_ANIMATION = "lyrics_theme_line_animation"
     const val KEY_LINE_TRANSITION_MS = "lyrics_theme_line_transition_ms"
+    const val KEY_WORD_HIGHLIGHT_STYLE = "lyrics_theme_word_highlight_style"
     const val KEY_WORD_EFFECT = "lyrics_theme_word_effect"
     const val KEY_PER_WORD_REVEAL_MS = "lyrics_theme_per_word_reveal_ms"
     const val KEY_VISUALIZER_ENABLED = "lyrics_visualizer_enabled"

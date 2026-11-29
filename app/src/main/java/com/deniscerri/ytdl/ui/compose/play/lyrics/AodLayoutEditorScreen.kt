@@ -5,13 +5,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
@@ -36,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,6 +69,7 @@ import kotlin.math.roundToInt
  * Interactive drag-and-drop & resizable Always-On Display Layout Editor.
  * Elements snap cleanly on a 2% grid and can be shown/hidden or reset to default at any time.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AodLayoutEditorScreen(
     artPaletteColors: List<Int>?,
@@ -83,8 +84,15 @@ fun AodLayoutEditorScreen(
         config.dynamicAccentColor(artPaletteColors?.firstOrNull())
     }
     var selectedId by remember { mutableStateOf(AodElementId.LYRICS) }
+    var isDraggingCenterAligned by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val topPadding = rememberGradientHeaderTopPadding()
+
+    fun updateSelectedPlacement(transform: (AodElementPlacement) -> AodElementPlacement) {
+        val latest = LyricsThemeStore.config.value.aodLayout
+        val updated = latest.map { if (it.id == selectedId) transform(it) else it }
+        LyricsThemeStore.update(context) { it.copy(aodLayout = updated) }
+    }
 
     Box(
         modifier = modifier
@@ -98,13 +106,13 @@ fun AodLayoutEditorScreen(
         ) {
             Spacer(Modifier.height(topPadding))
 
-            // Visibility pills for every AOD widget
-            Row(
+            // Visibility pills for every AOD widget (wrapped cleanly so Controls & Visualizer are always visible)
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 config.aodLayout.forEach { placement ->
                     val isSelected = placement.id == selectedId
@@ -118,7 +126,13 @@ fun AodLayoutEditorScreen(
                             }
                             LyricsThemeStore.update(context) { it.copy(aodLayout = updated) }
                         },
-                        label = { Text(placement.id.label) },
+                        label = {
+                            Text(
+                                placement.id.label,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         leadingIcon = if (placement.visible) {
                             { Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp)) }
                         } else null,
@@ -143,7 +157,7 @@ fun AodLayoutEditorScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(Color.Black)
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(28.dp))
@@ -155,6 +169,17 @@ fun AodLayoutEditorScreen(
                     if (activeColors.size >= 2) activeColors else listOf(activeColors.first(), activeColors.first())
                 )
                 val fontFamily = LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.activeFontWeight)
+
+                // Magnetic horizontal center guide while dragging
+                if (isDraggingCenterAligned) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(accent.copy(alpha = 0.45f))
+                    )
+                }
 
                 config.aodLayout.filter { it.visible }.forEach { item ->
                     val isSelected = item.id == selectedId
@@ -180,19 +205,26 @@ fun AodLayoutEditorScreen(
                             }
                             .pointerInput(item.id, canvasWidthPx, canvasHeightPx) {
                                 detectDragGestures(
-                                    onDragStart = { selectedId = item.id }
+                                    onDragStart = { selectedId = item.id },
+                                    onDragEnd = { isDraggingCenterAligned = false },
+                                    onDragCancel = { isDraggingCenterAligned = false }
                                 ) { change, dragAmount ->
                                     change.consume()
                                     val latest = LyricsThemeStore.config.value.aodLayout
                                     val cur = latest.firstOrNull { it.id == item.id } ?: return@detectDragGestures
-                                    val newX = (cur.xFrac + dragAmount.x / canvasWidthPx)
-                                        .coerceIn(0.02f, (0.98f - cur.wFrac).coerceAtLeast(0.02f))
+                                    var newX = (cur.xFrac + dragAmount.x / canvasWidthPx)
+                                        .coerceIn(0f, (1.0f - cur.wFrac).coerceAtLeast(0f))
                                     val newY = (cur.yFrac + dragAmount.y / canvasHeightPx)
-                                        .coerceIn(0.02f, (0.98f - cur.hFrac).coerceAtLeast(0.02f))
-                                    val snappedX = snapFrac(newX)
-                                    val snappedY = snapFrac(newY)
+                                        .coerceIn(0f, (1.0f - cur.hFrac).coerceAtLeast(0f))
+                                    val centerX = newX + cur.wFrac * 0.5f
+                                    if (abs(centerX - 0.5f) < 0.012f) {
+                                        newX = (0.5f - cur.wFrac * 0.5f).coerceIn(0f, 1f)
+                                        isDraggingCenterAligned = true
+                                    } else {
+                                        isDraggingCenterAligned = false
+                                    }
                                     val updated = latest.map {
-                                        if (it.id == item.id) it.copy(xFrac = snappedX, yFrac = snappedY) else it
+                                        if (it.id == item.id) it.copy(xFrac = newX, yFrac = newY) else it
                                     }
                                     LyricsThemeStore.update(context) { it.copy(aodLayout = updated) }
                                 }
@@ -273,8 +305,8 @@ fun AodLayoutEditorScreen(
                                     accurateMode = false,
                                     batterySaverAware = false,
                                     activeLineIndex = 1,
-                                    alphaScale = 0.78f,
-                                    modifier = Modifier.fillMaxSize().padding(8.dp)
+                                    alphaScale = 0.72f,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                             AodElementId.CONTROLS -> {
@@ -303,12 +335,13 @@ fun AodLayoutEditorScreen(
                                         change.consume()
                                         val latest = LyricsThemeStore.config.value.aodLayout
                                         val cur = latest.firstOrNull { it.id == item.id } ?: return@detectDragGestures
-                                        val maxW = (0.98f - cur.xFrac).coerceAtLeast(0.18f)
-                                        val maxH = (0.98f - cur.yFrac).coerceAtLeast(0.08f)
-                                        val newW = (cur.wFrac + dragAmount.x / canvasWidthPx).coerceIn(0.18f, maxW)
-                                        val newH = (cur.hFrac + dragAmount.y / canvasHeightPx).coerceIn(0.08f, maxH)
+                                        val maxW = (1.0f - cur.xFrac).coerceAtLeast(0.16f)
+                                        val maxH = (1.0f - cur.yFrac).coerceAtLeast(0.07f)
+                                        var newW = (cur.wFrac + dragAmount.x / canvasWidthPx).coerceIn(0.16f, maxW)
+                                        val newH = (cur.hFrac + dragAmount.y / canvasHeightPx).coerceIn(0.07f, maxH)
+                                        if (cur.xFrac < 0.02f && newW > 0.96f) newW = 1.0f
                                         val updated = latest.map {
-                                            if (it.id == item.id) it.copy(wFrac = snapFrac(newW), hFrac = snapFrac(newH)) else it
+                                            if (it.id == item.id) it.copy(wFrac = newW, hFrac = newH) else it
                                         }
                                         LyricsThemeStore.update(context) { it.copy(aodLayout = updated) }
                                     }
@@ -318,36 +351,93 @@ fun AodLayoutEditorScreen(
                 }
             }
 
-            // Bottom helper & quick actions bar
-            Row(
+            // Precision Nudge & Alignment Bar + Preview AOD CTA
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    "Drag boxes to move · Drag corner dot to resize",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(12.dp))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = accent,
-                    modifier = Modifier.clickable {
-                        HapticUtil.performTabSelect(context, view)
-                        onPreviewAodClick()
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Preview AOD",
+                        text = selectedId.label,
                         style = MaterialTheme.typography.labelLarge,
+                        color = accent,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.Black,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(end = 4.dp)
                     )
+                    NudgePillButton("←") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(xFrac = (cur.xFrac - 0.008f).coerceIn(0f, 1f - cur.wFrac))
+                        }
+                    }
+                    NudgePillButton("↑") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(yFrac = (cur.yFrac - 0.008f).coerceIn(0f, 1f - cur.hFrac))
+                        }
+                    }
+                    NudgePillButton("↓") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(yFrac = (cur.yFrac + 0.008f).coerceIn(0f, 1f - cur.hFrac))
+                        }
+                    }
+                    NudgePillButton("→") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(xFrac = (cur.xFrac + 0.008f).coerceIn(0f, 1f - cur.wFrac))
+                        }
+                    }
+                    NudgePillButton("Center") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(xFrac = ((1f - cur.wFrac) * 0.5f).coerceIn(0f, 1f))
+                        }
+                    }
+                    NudgePillButton("Full W") {
+                        HapticUtil.performTabSelect(context, view)
+                        updateSelectedPlacement { cur ->
+                            cur.copy(xFrac = 0f, wFrac = 1.0f)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Drag or nudge to align · Corner dot resizes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = accent,
+                        modifier = Modifier.clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onPreviewAodClick()
+                        }
+                    ) {
+                        Text(
+                            "Preview AOD",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.Black,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -371,7 +461,24 @@ fun AodLayoutEditorScreen(
     }
 }
 
-private fun snapFrac(v: Float): Float {
-    val snapped = (v * 50f).roundToInt() / 50f
-    return if (abs(snapped - v) < 0.015f) snapped else v
+@Composable
+private fun NudgePillButton(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFF171A22),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+        )
+    }
 }

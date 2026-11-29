@@ -54,6 +54,7 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsThemeCatalog
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
+import com.deniscerri.ytdl.lyrics.theme.LyricsWordHighlightStyle
 import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
 import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
@@ -102,11 +103,10 @@ fun LyricsThemingScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.height(topPadding))
 
-            // Pinned Sticky Live Preview card right below top bar
+            // Pinned Sticky Live Preview card right below top bar (reset lives in TopBar)
             StickyLiveLyricsPreview(
                 config = config,
                 artColors = artPaletteColors,
-                onResetClick = { LyricsThemeStore.resetTheming(context) },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
@@ -724,6 +724,53 @@ private fun WordEffectsCard(
 
     LyricsSegmentedGroupCard(index = 4, count = 5) {
         Text("Word-by-word effect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+        Text("Highlight mode", style = MaterialTheme.typography.labelLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LyricsWordHighlightStyle.entries.forEach { modeOpt ->
+                val selected = config.wordHighlightStyle == modeOpt
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            LyricsThemeStore.update(context) { it.copy(wordHighlightStyle = modeOpt) }
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) dynamicAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (selected) dynamicAccent else Color.Transparent
+                    )
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (modeOpt == LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP) "Karaoke Glow" else "Clean Word Fill",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) dynamicAccent else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            config.wordHighlightStyle.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(Modifier.height(4.dp))
         Text("Effect", style = MaterialTheme.typography.labelLarge)
 
         Box {

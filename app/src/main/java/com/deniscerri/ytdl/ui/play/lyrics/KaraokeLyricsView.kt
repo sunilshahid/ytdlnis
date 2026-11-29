@@ -28,11 +28,13 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsLineAnimation
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
+import com.deniscerri.ytdl.lyrics.theme.LyricsWordHighlightStyle
 import com.google.android.material.color.MaterialColors
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -96,9 +98,11 @@ class KaraokeLyricsView @JvmOverloads constructor(
     private var bottomScrimShader: android.graphics.Shader? = null
     private val wipeMatrix = Matrix()
     private val wipeFeatherPx = 32f * density
+    private val cleanFeatherPx = 6f * density
     private var cachedWipeMaskShader: LinearGradient? = null
     private var cachedWipeMaskRtl: Boolean = false
     private var cachedWipeMaskColor: Int = 0
+    private var cachedWipeMaskFeather: Float = 0f
     private var cachedGradientShader: LinearGradient? = null
     private var cachedGradientKey: String = ""
     private var cachedWipeComposeShader: ComposeShader? = null
@@ -844,11 +848,16 @@ class KaraokeLyricsView @JvmOverloads constructor(
     ) {
         if (boxWidth <= 0f || progress <= 0f) return
         val clamped = progress.coerceIn(0f, 1f)
+        val featherPx = if (themeConfig.wordHighlightStyle == LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP) {
+            wipeFeatherPx
+        } else {
+            cleanFeatherPx
+        }
         val viewW = max(1f, width.toFloat())
         val sweepEdge = if (isRtl) {
-            boxLeft + boxWidth - (boxWidth + wipeFeatherPx) * clamped
+            boxLeft + boxWidth - (boxWidth + featherPx) * clamped
         } else {
-            boxLeft - wipeFeatherPx + (boxWidth + wipeFeatherPx) * clamped
+            boxLeft - featherPx + (boxWidth + featherPx) * clamped
         }
 
         val gradientShader = gradientStops?.let { ensureActiveGradientShader(it) }
@@ -859,9 +868,9 @@ class KaraokeLyricsView @JvmOverloads constructor(
             solidFallbackColor
         }
 
-        // Part 1: Full-alpha region already swept behind the 32dp feather band
+        // Part 1: Full-alpha region already swept behind the feather band
         if (gradientShader != null) {
-            val solidLeft = if (isRtl) sweepEdge + wipeFeatherPx else boxLeft
+            val solidLeft = if (isRtl) sweepEdge + featherPx else boxLeft
             val solidRight = if (isRtl) boxLeft + boxWidth else sweepEdge
             if (solidRight > solidLeft) {
                 canvas.save()
@@ -875,14 +884,15 @@ class KaraokeLyricsView @JvmOverloads constructor(
             }
         }
 
-        // Part 2: Smooth 32dp feathered alpha sweep band (or whole mask for solid tint)
-        if (cachedWipeMaskShader == null || cachedWipeMaskColor != edgeColor || cachedWipeMaskRtl != isRtl) {
+        // Part 2: Smooth feathered alpha sweep band (or whole mask for solid tint)
+        if (cachedWipeMaskShader == null || cachedWipeMaskColor != edgeColor || cachedWipeMaskRtl != isRtl || cachedWipeMaskFeather != featherPx) {
             cachedWipeMaskColor = edgeColor
             cachedWipeMaskRtl = isRtl
+            cachedWipeMaskFeather = featherPx
             val startC = if (isRtl) Color.TRANSPARENT else edgeColor
             val endC = if (isRtl) edgeColor else Color.TRANSPARENT
             cachedWipeMaskShader = LinearGradient(
-                0f, 0f, wipeFeatherPx, 0f,
+                0f, 0f, featherPx, 0f,
                 startC, endC,
                 Shader.TileMode.CLAMP
             )
@@ -893,7 +903,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
 
         canvas.save()
         val clipStart = if (gradientShader != null) max(boxLeft, sweepEdge) else boxLeft
-        val clipEnd = if (gradientShader != null) min(boxLeft + boxWidth, sweepEdge + wipeFeatherPx) else (boxLeft + boxWidth)
+        val clipEnd = if (gradientShader != null) min(boxLeft + boxWidth, sweepEdge + featherPx) else (boxLeft + boxWidth)
         if (clipEnd > clipStart) {
             canvas.clipRect(clipStart, baselineY - rowHeight, clipEnd, baselineY + rowHeight * 0.45f)
             paint.shader = maskShader
@@ -1034,23 +1044,27 @@ class KaraokeLyricsView @JvmOverloads constructor(
                         val isSinging = wordProgress > 0f && wordProgress < 1f
                         val isFullySung = wordProgress >= 1f
                         val sinWave = if (isSinging) sin(wordProgress * Math.PI).toFloat() else 0f
+                        val isKaraokeSweepStyle = themeConfig.wordHighlightStyle == LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP
+                        // Crisp neutral unlit grey on Mode B / high readability on Mode A
+                        val unlitBaseAlpha = if (isKaraokeSweepStyle) 0.72f else 0.88f
 
                         var dy = rowOffsetY
                         var wordScale = 1f
                         when (effect) {
                             LyricsWordEffect.BOUNCE -> if (isSinging) {
-                                dy += -3.5f * density * sinWave
-                                wordScale = 1f + 0.04f * sinWave
+                                dy += -5.2f * density * sinWave.pow(0.75f)
+                                wordScale = 1f + 0.06f * sinWave
                             }
                             LyricsWordEffect.PULSE -> if (isSinging) {
-                                wordScale = 1f + 0.07f * sinWave
+                                wordScale = 1f + 0.11f * sinWave
                             }
-                            LyricsWordEffect.WAVE -> {
-                                val phase = (nowMs % 1400L) / 1400.0 * Math.PI * 2.0 + box.wordIndex * 0.55
-                                val ripple = if (isSinging) 1f else if (isFullySung) 0.25f else 0f
-                                dy += (-2.4f * density * sin(phase).toFloat()) * ripple
+                            LyricsWordEffect.WAVE -> if (isPlaying) {
+                                val phase = (nowMs % 1400L) / 1400.0 * Math.PI * 2.0 - box.wordIndex * 0.72
+                                val ripple = if (isSinging) 1f else if (isFullySung) 0.52f else 0.16f
+                                dy += (-4.8f * density * sin(phase).toFloat()) * ripple
+                                wordScale = 1f + 0.028f * ((sin(phase).toFloat() + 1f) * 0.5f) * ripple
                             }
-                            else -> if (isSinging && mode == LyricsDisplayMode.KARAOKE) {
+                            else -> if (isSinging && isKaraokeSweepStyle) {
                                 dy += -1.2f * density * sinWave
                             }
                         }
@@ -1063,7 +1077,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
 
                         when (effect) {
                             LyricsWordEffect.COLOR_FADE -> {
-                                val dimBase = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                val dimBase = applyAlpha(baseColor, rowAlpha * unlitBaseAlpha)
                                 paint.color = lerpArgb(dimBase, activeWordColor, wordProgress)
                                 if (wordProgress >= 0.98f && fullGradientShader != null) {
                                     paint.shader = fullGradientShader
@@ -1076,13 +1090,13 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                 paint.alpha = 255
                             }
                             LyricsWordEffect.INSTANT_SWAP -> {
-                                val lit = wordProgress >= 0.12f
+                                val lit = wordProgress >= 0.06f
                                 if (lit && fullGradientShader != null) {
                                     paint.shader = fullGradientShader
                                     paint.alpha = (255 * rowAlpha.coerceIn(0f, 1f)).roundToInt()
                                 } else {
                                     paint.shader = null
-                                    paint.color = if (lit) activeWordColor else applyAlpha(baseColor, rowAlpha * 0.45f)
+                                    paint.color = if (lit) activeWordColor else applyAlpha(baseColor, rowAlpha * unlitBaseAlpha)
                                 }
                                 canvas.drawText(box.text, boxLeft, y, paint)
                                 paint.shader = null
@@ -1090,10 +1104,10 @@ class KaraokeLyricsView @JvmOverloads constructor(
                             }
                             LyricsWordEffect.GLOW -> {
                                 paint.shader = null
-                                paint.color = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                paint.color = applyAlpha(baseColor, rowAlpha * unlitBaseAlpha)
                                 canvas.drawText(box.text, boxLeft, y, paint)
                                 if (isSinging || isFullySung) {
-                                    val radius = (if (isSinging) 10f * sinWave else 4f) * density
+                                    val radius = (if (isSinging) 13f * sinWave else 5f) * density
                                     paint.setShadowLayer(radius, 0f, 0f, applyAlpha(glowColor, rowAlpha * 0.85f))
                                     if (isFullySung && fullGradientShader != null) {
                                         paint.shader = fullGradientShader
@@ -1108,9 +1122,9 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                 }
                             }
                             else -> {
-                                // Default WIPE / BOUNCE / PULSE / WAVE feathered karaoke sweep + soft active glow
+                                // Unlit upcoming text stays crisp neutral grey
                                 paint.shader = null
-                                paint.color = applyAlpha(baseColor, rowAlpha * 0.45f)
+                                paint.color = applyAlpha(baseColor, rowAlpha * unlitBaseAlpha)
                                 canvas.drawText(box.text, boxLeft, y, paint)
 
                                 if (isFullySung) {
@@ -1124,7 +1138,9 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                     paint.shader = null
                                     paint.alpha = 255
                                 } else if (isSinging) {
-                                    paint.setShadowLayer(5f * density * sinWave, 0f, 0f, applyAlpha(glowColor, rowAlpha * 0.55f))
+                                    if (isKaraokeSweepStyle) {
+                                        paint.setShadowLayer(5.5f * density * sinWave, 0f, 0f, applyAlpha(glowColor, rowAlpha * 0.58f))
+                                    }
                                     drawClippedWipe(
                                         canvas = canvas,
                                         text = box.text,
@@ -1138,7 +1154,7 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                         alpha = rowAlpha,
                                         paint = paint
                                     )
-                                    paint.clearShadowLayer()
+                                    if (isKaraokeSweepStyle) paint.clearShadowLayer()
                                 }
                             }
                         }

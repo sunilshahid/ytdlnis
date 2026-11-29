@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -109,19 +112,38 @@ fun LyricsStudioHostScreen(
     onDismiss: () -> Unit,
     initialRoute: LyricsStudioRoute = LyricsStudioRoute.HUB,
 ) {
-    var route by remember { mutableStateOf(initialRoute) }
+    val backStack = remember { mutableStateListOf(initialRoute) }
+    val currentRoute = backStack.lastOrNull() ?: LyricsStudioRoute.HUB
 
-    when (route) {
+    fun pushRoute(target: LyricsStudioRoute) {
+        if (backStack.lastOrNull() != target) {
+            backStack.add(target)
+        }
+    }
+
+    fun popRoute() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        } else {
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = backStack.size > 1) {
+        popRoute()
+    }
+
+    when (currentRoute) {
         LyricsStudioRoute.HUB -> LyricsStudioHubScreen(
             artPaletteColors = artPaletteColors,
-            onNavigate = { route = it },
+            onNavigate = { pushRoute(it) },
             onLaunchAodPreview = onLaunchAodPreview,
             onSyncOverlayService = onSyncOverlayService,
             onBackClick = onDismiss
         )
         LyricsStudioRoute.THEMING -> LyricsThemingScreen(
             artPaletteColors = artPaletteColors,
-            onBackClick = { route = LyricsStudioRoute.HUB }
+            onBackClick = { popRoute() }
         )
         LyricsStudioRoute.SETTINGS -> LyricsStudioSettingsScreen(
             artPaletteColors = artPaletteColors,
@@ -133,18 +155,18 @@ fun LyricsStudioHostScreen(
             onScaleChange = onScaleChange,
             onProviderToggle = onProviderToggle,
             onMoveProvider = onMoveProvider,
-            onOpenLayoutEditor = { route = LyricsStudioRoute.LAYOUT_EDITOR },
-            onOpenPermissions = { route = LyricsStudioRoute.PERMISSIONS },
+            onOpenLayoutEditor = { pushRoute(LyricsStudioRoute.LAYOUT_EDITOR) },
+            onOpenPermissions = { pushRoute(LyricsStudioRoute.PERMISSIONS) },
             onSyncOverlayService = onSyncOverlayService,
-            onBackClick = { route = LyricsStudioRoute.HUB }
+            onBackClick = { popRoute() }
         )
         LyricsStudioRoute.PERMISSIONS -> LyricsPermissionsScreen(
             artPaletteColors = artPaletteColors,
-            onBackClick = { route = LyricsStudioRoute.HUB }
+            onBackClick = { popRoute() }
         )
         LyricsStudioRoute.LAYOUT_EDITOR -> AodLayoutEditorScreen(
             artPaletteColors = artPaletteColors,
-            onBackClick = { route = LyricsStudioRoute.SETTINGS },
+            onBackClick = { popRoute() },
             onPreviewAodClick = onLaunchAodPreview
         )
     }
@@ -214,25 +236,41 @@ private fun LyricsStudioHubScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Button(
                                 onClick = {
                                     HapticUtil.performTabSelect(context, view)
                                     onLaunchAodPreview()
                                 },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
                                 shape = RoundedCornerShape(50)
                             ) {
-                                Text("Preview AOD", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Preview AOD",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
                                     HapticUtil.performTabSelect(context, view)
                                     onNavigate(LyricsStudioRoute.THEMING)
                                 },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                 shape = RoundedCornerShape(50)
                             ) {
-                                Text("Theme engine")
+                                Text(
+                                    text = "Theming",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -283,7 +321,7 @@ private fun LyricsStudioHubScreen(
                 HubNavCard(
                     index = 1,
                     count = 4,
-                    title = "Theme engine",
+                    title = "Theming",
                     subtitle = "Colours, 14 gradients, alignment, 15 Google fonts & 60 FPS word effects",
                     iconRes = R.drawable.baseline_color_lens_24,
                     accent = accent,
@@ -814,7 +852,7 @@ private fun VisualizerSettingsCard(
     val view = LocalView.current
 
     LyricsSegmentedGroupCard {
-        Text("Visualizer (beta)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("Visualizer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             "An ambient, audio-style background animating behind lyrics on the sheet, AOD, and floating window. Hidden in battery-saver mode.",
             style = MaterialTheme.typography.bodySmall,

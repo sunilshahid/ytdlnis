@@ -44,38 +44,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
 import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeCatalog
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
-import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.delay
-import kotlin.math.PI
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @Composable
 fun LyricsSegmentedGroupCard(
@@ -171,11 +158,9 @@ private val SAMPLE_LINES = listOf(
 fun StickyLiveLyricsPreview(
     config: LyricsThemeConfig,
     artColors: List<Int>?,
-    onResetClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
     var lineIndex by remember { mutableIntStateOf(0) }
@@ -233,8 +218,9 @@ fun StickyLiveLyricsPreview(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(176.dp)
+                .height(198.dp)
         ) {
+            // Visualizer sits gently inside bottom band so it never collides with bottom lyric line
             if (config.visualizerEnabled) {
                 LyricsVisualizerCanvas(
                     style = config.visualizerStyle,
@@ -244,10 +230,10 @@ fun StickyLiveLyricsPreview(
                     accurateMode = false,
                     batterySaverAware = config.batterySaverAware,
                     activeLineIndex = lineIndex,
-                    alphaScale = 0.42f,
+                    alphaScale = 0.36f,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(80.dp)
+                        .height(54.dp)
                         .align(Alignment.BottomCenter)
                 )
             }
@@ -255,8 +241,8 @@ fun StickyLiveLyricsPreview(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.Center)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 44.dp),
                 horizontalAlignment = horizontalAlign,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -273,94 +259,20 @@ fun StickyLiveLyricsPreview(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val words = remember(currLine) { currLine.split(" ") }
-                val activeBrush = remember(activeColors) {
-                    Brush.horizontalGradient(
-                        if (activeColors.size >= 2) activeColors else listOf(activeColors.first(), activeColors.first())
-                    )
-                }
-
-                // Live word-by-word animated active preview line
-                val displayText = if (config.wordEffect == LyricsWordEffect.NONE) {
-                    buildAnnotatedString {
-                        append(currLine)
-                        addStyle(
-                            SpanStyle(brush = activeBrush),
-                            0,
-                            currLine.length
-                        )
-                    }
-                } else {
-                    buildAnnotatedString {
-                        var cursor = 0
-                        words.forEachIndexed { idx, w ->
-                            val startFrac = idx.toFloat() / words.size
-                            val endFrac = (idx + 1f) / words.size
-                            val wordProgress = ((lineSweepProgress - startFrac) / (endFrac - startFrac).coerceAtLeast(0.01f))
-                                .coerceIn(0f, 1f)
-                            val color = if (wordProgress >= 0.35f) {
-                                activeColors[idx % activeColors.size]
-                            } else {
-                                inactiveColor.copy(alpha = 0.5f + 0.5f * wordProgress)
-                            }
-                            append(w)
-                            if (wordProgress > 0.1f) {
-                                addStyle(SpanStyle(color = color), cursor, cursor + w.length)
-                            } else {
-                                addStyle(SpanStyle(color = inactiveColor.copy(alpha = 0.45f)), cursor, cursor + w.length)
-                            }
-                            cursor += w.length
-                            if (idx < words.lastIndex) {
-                                append(" ")
-                                cursor += 1
-                            }
-                        }
-                    }
-                }
-
-                val bounceDy = if (config.wordEffect == LyricsWordEffect.BOUNCE || config.wordEffect == LyricsWordEffect.WAVE) {
-                    (-3f * sin(lineSweepProgress * PI * words.size)).toFloat()
-                } else 0f
-
-                Text(
-                    text = displayText,
-                    style = TextStyle(
-                        fontFamily = activeFontFamily,
-                        fontWeight = FontWeight(config.activeFontWeight.coerceIn(100, 900)),
-                        fontSize = (config.activeSizeSp * 0.92f).coerceIn(18f, 34f).sp,
-                        lineHeight = (config.activeSizeSp * 0.92f * config.lineHeightFactor).sp,
-                        letterSpacing = config.letterSpacingSp.sp,
-                        brush = if (config.wordEffect == LyricsWordEffect.WIPE || config.wordEffect == LyricsWordEffect.NONE) activeBrush else null,
-                    ),
-                    textAlign = textAlign,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            translationY = bounceDy
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .then(
-                            if (config.wordEffect == LyricsWordEffect.WIPE) {
-                                Modifier.drawWithContent {
-                                    drawContent()
-                                    val sweepX = size.width * lineSweepProgress
-                                    val feather = 42.dp.toPx()
-                                    drawRect(
-                                        brush = Brush.horizontalGradient(
-                                            colorStops = arrayOf(
-                                                0f to Color.Black,
-                                                ((sweepX - feather * 0.4f) / size.width.coerceAtLeast(1f)).coerceIn(0.01f, 0.98f) to Color.Black,
-                                                ((sweepX + feather * 0.6f) / size.width.coerceAtLeast(1f)).coerceIn(0.02f, 0.99f) to Color.Black.copy(alpha = 0.35f),
-                                                1f to Color.Black.copy(alpha = 0.35f)
-                                            )
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                }
-                            } else Modifier
-                        )
+                WordSyncedActiveLine(
+                    line = null,
+                    lineIndex = -1,
+                    doc = null,
+                    fallbackText = currLine,
+                    positionMs = (lineSweepProgress * 2600L).toLong(),
+                    syntheticLineProgress = lineSweepProgress,
+                    isPlaying = true,
+                    config = config,
+                    activeColors = activeColors,
+                    fontFamily = activeFontFamily,
+                    fontSizeSp = (config.activeSizeSp * 0.90f).coerceIn(18f, 32f),
+                    unlitGrey = NEUTRAL_UNLIT_GREY,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 Text(
@@ -375,37 +287,6 @@ fun StickyLiveLyricsPreview(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable {
-                        HapticUtil.performToggle(context, view)
-                        onResetClick()
-                    },
-                color = Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.baseline_reset_tv_24),
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Reset",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.9f),
-                    )
-                }
             }
         }
     }

@@ -11,14 +11,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.C
 import com.deniscerri.ytdl.lyrics.theme.VisualizerStyle
@@ -99,7 +103,22 @@ fun LyricsVisualizerCanvas(
         }
     }
 
-    Canvas(modifier = modifier) {
+    Canvas(
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                // Smooth top-edge ambient fade into pure black / background
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.42f to Color.Black.copy(alpha = 0.72f),
+                        1.0f to Color.Black
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+    ) {
         // Touch frameTick so Compose invalidates strictly once per display frame
         if (frameTick < 0) return@Canvas
         drawVisualizerFrame(
@@ -148,27 +167,26 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
     if (w <= 2f || h <= 2f || levels.isEmpty()) return
 
     val baseBrush = Brush.horizontalGradient(colors.map { it.copy(alpha = it.alpha * alphaScale) })
-    val verticalFadeBrush = Brush.verticalGradient(
-        listOf(
-            colors.first().copy(alpha = 0.95f * alphaScale),
-            colors.last().copy(alpha = 0.18f * alphaScale)
-        )
-    )
 
     when (style) {
         VisualizerStyle.BARS -> {
-            val count = min(28, levels.size)
-            val gap = w / (count * 2.15f)
-            val barW = max(2f, (w - gap * (count - 1)) / count)
+            val count = min(32, levels.size)
+            val cellW = w / count
+            val barW = max(2f, cellW * 0.56f)
+            val leftInset = (cellW - barW) * 0.5f
             val radius = CornerRadius(barW / 2f, barW / 2f)
             for (i in 0 until count) {
                 val lvl = levels[i * levels.size / count].coerceIn(0.06f, 1f)
-                val barH = max(barW, h * lvl * 0.92f)
-                val x = i * (barW + gap)
+                val barH = max(barW * 1.4f, h * lvl * 0.94f)
+                val x = i * cellW + leftInset
                 val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        listOf(color.copy(alpha = 0.95f * alphaScale), color.copy(alpha = 0.16f * alphaScale)),
+                        listOf(
+                            Color.Transparent,
+                            color.copy(alpha = 0.45f * alphaScale),
+                            color.copy(alpha = 0.92f * alphaScale)
+                        ),
                         startY = h - barH,
                         endY = h
                     ),
@@ -179,22 +197,23 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             }
         }
         VisualizerStyle.MIRROR -> {
-            val count = min(28, levels.size)
-            val gap = w / (count * 2.2f)
-            val barW = max(2f, (w - gap * (count - 1)) / count)
+            val count = min(32, levels.size)
+            val cellW = w / count
+            val barW = max(2f, cellW * 0.56f)
+            val leftInset = (cellW - barW) * 0.5f
             val midY = h * 0.5f
             val radius = CornerRadius(barW / 2f, barW / 2f)
             for (i in 0 until count) {
                 val lvl = levels[i * levels.size / count].coerceIn(0.08f, 1f)
                 val halfH = max(barW * 0.6f, midY * lvl * 0.88f)
-                val x = i * (barW + gap)
+                val x = i * cellW + leftInset
                 val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         listOf(
-                            color.copy(alpha = 0.15f * alphaScale),
+                            Color.Transparent,
                             color.copy(alpha = 0.95f * alphaScale),
-                            color.copy(alpha = 0.15f * alphaScale)
+                            Color.Transparent
                         ),
                         startY = midY - halfH,
                         endY = midY + halfH
@@ -211,7 +230,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             val step = w / max(1, levels.size - 1)
             fillPath.moveTo(0f, h)
             val points = levels.mapIndexed { idx, lvl ->
-                Offset(idx * step, h - (h * 0.12f + h * 0.76f * lvl))
+                Offset(idx * step, h - (h * 0.10f + h * 0.78f * lvl))
             }
             points.forEachIndexed { idx, pt ->
                 if (idx == 0) {
@@ -226,11 +245,19 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             }
             fillPath.lineTo(w, h)
             fillPath.close()
-            drawPath(fillPath, brush = verticalFadeBrush)
-            drawPath(strokePath, brush = baseBrush, style = Stroke(width = 3f, cap = StrokeCap.Round))
+            drawPath(
+                fillPath,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        colors.first().copy(alpha = 0.42f * alphaScale),
+                        colors.last().copy(alpha = 0.08f * alphaScale)
+                    )
+                )
+            )
+            drawPath(strokePath, brush = baseBrush, style = Stroke(width = 2.6f, cap = StrokeCap.Round))
         }
         VisualizerStyle.DOTS -> {
-            val cols = min(22, levels.size)
+            val cols = min(28, levels.size)
             val rows = 8
             val cellW = w / cols
             val cellH = h / rows
@@ -242,7 +269,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 for (r in 0 until litRows) {
                     val cy = h - (r + 0.5f) * cellH
                     val cx = (c + 0.5f) * cellW
-                    val intensity = (0.32f + 0.68f * (r + 1f) / litRows) * alphaScale
+                    val intensity = (0.30f + 0.70f * (1f - r.toFloat() / max(1, rows))) * alphaScale
                     drawCircle(color = color.copy(alpha = intensity.coerceIn(0f, 1f)), radius = dotR, center = Offset(cx, cy))
                 }
             }
@@ -271,7 +298,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             }
         }
         VisualizerStyle.SPECTRUM -> {
-            val count = min(26, levels.size)
+            val count = min(30, levels.size)
             val gap = w / count
             val lineW = max(1.6f, gap * 0.22f)
             val nodeR = max(2.6f, lineW * 1.45f)
@@ -282,7 +309,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
                 drawLine(
                     brush = Brush.verticalGradient(
-                        listOf(color.copy(alpha = 0.85f * alphaScale), color.copy(alpha = 0.1f * alphaScale)),
+                        listOf(color.copy(alpha = 0.25f * alphaScale), color.copy(alpha = 0.90f * alphaScale)),
                         startY = topY,
                         endY = h
                     ),

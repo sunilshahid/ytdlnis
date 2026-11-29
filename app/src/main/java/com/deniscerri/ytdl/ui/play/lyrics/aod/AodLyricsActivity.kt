@@ -12,6 +12,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -19,6 +20,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,7 +38,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,11 +55,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,7 +63,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +79,8 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
+import com.deniscerri.ytdl.ui.compose.play.lyrics.WordSyncedActiveLine
+import com.deniscerri.ytdl.ui.compose.play.lyrics.resolveAdjacentDisplayLines
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.PlaybackColors
@@ -256,13 +254,15 @@ private fun AodScreenRoot(
 
     val activeColors = config.resolvedGradientColors(artColors).map { Color(it) }
     val accent = activeColors.firstOrNull() ?: Color(0xFFFF7A6B)
-    val activeBrush = Brush.horizontalGradient(
-        if (activeColors.size >= 2) activeColors else listOf(accent, accent)
-    )
     val activeFontFamily = LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.activeFontWeight)
     val inactiveFontFamily = LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.inactiveFontWeight)
 
     val lineIndex = doc?.activeLineIndex(smoothPosMs) ?: -1
+    var showDismissHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(2500L)
+        showDismissHint = false
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -358,24 +358,22 @@ private fun AodScreenRoot(
                                 LyricsAlignment.RIGHT -> Alignment.End
                             }
                             val currentDoc = doc
-                            val prevLine = currentDoc?.lines?.getOrNull(lineIndex - 1)?.text.orEmpty()
-                            val currLine = currentDoc?.lines?.getOrNull(lineIndex)?.text
-                                ?: currentItem?.title?.ifBlank { "No lyrics" }
-                                ?: "Paused"
-                            val nextLine = currentDoc?.lines?.getOrNull(lineIndex + 1)?.text.orEmpty()
-                            val lineProgress = currentDoc?.lineProgress(smoothPosMs) ?: 1f
+                            val (prevLine, currText, nextLine) = remember(currentDoc, lineIndex, currentItem?.title) {
+                                resolveAdjacentDisplayLines(currentDoc, lineIndex, currentItem?.title)
+                            }
+                            val activeLineObj = currentDoc?.lines?.getOrNull(lineIndex)
 
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
+                                    .padding(horizontal = 16.dp),
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = hAlign
                             ) {
                                 if (prevLine.isNotBlank()) {
                                     Text(
                                         text = prevLine,
-                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.55f),
+                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.56f),
                                         fontFamily = inactiveFontFamily,
                                         fontWeight = FontWeight(config.inactiveFontWeight),
                                         fontSize = (config.inactiveSizeSp * 0.92f).sp,
@@ -388,47 +386,25 @@ private fun AodScreenRoot(
                                     Spacer(Modifier.height(14.dp))
                                 }
 
-                                Text(
-                                    text = currLine,
-                                    style = TextStyle(
-                                        fontFamily = activeFontFamily,
-                                        fontWeight = FontWeight(config.activeFontWeight),
-                                        fontSize = config.activeSizeSp.coerceIn(20f, 38f).sp,
-                                        lineHeight = (config.activeSizeSp * config.lineHeightFactor).sp,
-                                        letterSpacing = config.letterSpacingSp.sp,
-                                        brush = activeBrush
-                                    ),
-                                    textAlign = align,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                        .drawWithContent {
-                                            drawContent()
-                                            if (currentDoc?.isSynced == true && pb.playing) {
-                                                val feather = 44.dp.toPx()
-                                                val sx = size.width * lineProgress
-                                                drawRect(
-                                                    brush = Brush.horizontalGradient(
-                                                        colorStops = arrayOf(
-                                                            0f to Color.Black,
-                                                            ((sx - feather * 0.35f) / size.width.coerceAtLeast(1f)).coerceIn(0.01f, 0.97f) to Color.Black,
-                                                            ((sx + feather * 0.65f) / size.width.coerceAtLeast(1f)).coerceIn(0.02f, 0.99f) to Color.Black.copy(alpha = 0.42f),
-                                                            1f to Color.Black.copy(alpha = 0.42f)
-                                                        )
-                                                    ),
-                                                    blendMode = BlendMode.DstIn
-                                                )
-                                            }
-                                        }
+                                WordSyncedActiveLine(
+                                    line = activeLineObj,
+                                    lineIndex = lineIndex,
+                                    doc = currentDoc,
+                                    fallbackText = currText,
+                                    positionMs = smoothPosMs,
+                                    isPlaying = pb.playing,
+                                    config = config,
+                                    activeColors = activeColors,
+                                    fontFamily = activeFontFamily,
+                                    fontSizeSp = config.activeSizeSp.coerceIn(20f, 38f),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
 
                                 if (nextLine.isNotBlank()) {
                                     Spacer(Modifier.height(14.dp))
                                     Text(
                                         text = nextLine,
-                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.55f),
+                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.56f),
                                         fontFamily = inactiveFontFamily,
                                         fontWeight = FontWeight(config.inactiveFontWeight),
                                         fontSize = (config.inactiveSizeSp * 0.92f).sp,
@@ -453,7 +429,7 @@ private fun AodScreenRoot(
                                 activeLineIndex = lineIndex,
                                 playbackSpeed = pb.playbackSpeed,
                                 audioSessionId = audioSessionId,
-                                alphaScale = 0.72f,
+                                alphaScale = 0.44f,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -506,16 +482,21 @@ private fun AodScreenRoot(
                     Text(
                         text = "♪ $trackFooter",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.62f),
+                        color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = "Double-tap to dismiss",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.36f)
-                )
+                AnimatedVisibility(
+                    visible = showDismissHint,
+                    exit = fadeOut(tween(durationMillis = 600))
+                ) {
+                    Text(
+                        text = "Double-tap to dismiss",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.45f)
+                    )
+                }
             }
         }
     }

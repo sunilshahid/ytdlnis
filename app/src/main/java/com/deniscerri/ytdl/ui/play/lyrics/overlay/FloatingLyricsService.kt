@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +83,8 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
+import com.deniscerri.ytdl.ui.compose.play.lyrics.WordSyncedActiveLine
+import com.deniscerri.ytdl.ui.compose.play.lyrics.resolveAdjacentDisplayLines
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.play.AudioPlayerActivity
 import com.deniscerri.ytdl.util.PlaybackColors
@@ -453,10 +454,12 @@ class FloatingLyricsService : Service() {
             LyricsAlignment.CENTER -> TextAlign.Center
             LyricsAlignment.RIGHT -> TextAlign.End
         }
-        val lineIdx = doc?.activeLineIndex(smoothPosMs) ?: -1
-        val prevText = doc?.lines?.getOrNull(lineIdx - 1)?.text.orEmpty()
-        val currText = doc?.lines?.getOrNull(lineIdx)?.text ?: pb.currentItem?.title ?: "No lyrics"
-        val nextText = doc?.lines?.getOrNull(lineIdx + 1)?.text.orEmpty()
+        val currentDoc = doc
+        val lineIdx = currentDoc?.activeLineIndex(smoothPosMs) ?: -1
+        val (prevText, currText, nextText) = remember(currentDoc, lineIdx, pb.currentItem?.title) {
+            resolveAdjacentDisplayLines(currentDoc, lineIdx, pb.currentItem?.title)
+        }
+        val activeLineObj = currentDoc?.lines?.getOrNull(lineIdx)
 
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -561,7 +564,7 @@ class FloatingLyricsService : Service() {
                         if (prevText.isNotBlank()) {
                             Text(
                                 text = prevText,
-                                color = Color(config.inactiveColorArgb).copy(alpha = 0.55f),
+                                color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
                                 fontSize = (config.inactiveSizeSp * 0.82f).sp,
                                 textAlign = align,
                                 maxLines = 1,
@@ -570,28 +573,24 @@ class FloatingLyricsService : Service() {
                             )
                             Spacer(Modifier.height(6.dp))
                         }
-                        val activeBrush = Brush.horizontalGradient(
-                            if (activeColors.size >= 2) activeColors else listOf(accent, accent)
-                        )
-                        Text(
-                            text = currText,
-                            style = TextStyle(
-                                fontFamily = fontFamily,
-                                fontWeight = FontWeight(config.activeFontWeight),
-                                fontSize = (config.activeSizeSp * 0.84f).coerceIn(16f, 28f).sp,
-                                lineHeight = (config.activeSizeSp * 0.84f * config.lineHeightFactor).sp,
-                                brush = activeBrush
-                            ),
-                            textAlign = align,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                        WordSyncedActiveLine(
+                            line = activeLineObj,
+                            lineIndex = lineIdx,
+                            doc = currentDoc,
+                            fallbackText = currText,
+                            positionMs = smoothPosMs,
+                            isPlaying = pb.playing,
+                            config = config,
+                            activeColors = activeColors,
+                            fontFamily = fontFamily,
+                            fontSizeSp = (config.activeSizeSp * 0.84f).coerceIn(16f, 28f),
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (nextText.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = nextText,
-                                color = Color(config.inactiveColorArgb).copy(alpha = 0.55f),
+                                color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
                                 fontSize = (config.inactiveSizeSp * 0.82f).sp,
                                 textAlign = align,
                                 maxLines = 1,
