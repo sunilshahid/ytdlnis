@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.ui.play.lyrics
 
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -9,8 +10,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -33,22 +34,28 @@ import com.deniscerri.ytdl.util.PlaybackColors
 import kotlinx.coroutines.launch
 
 /**
- * Full-screen, smoothly animated lyrics experience with Compose chrome and embedded [KaraokeLyricsView].
+ * Full-screen, 60 FPS Compose lyrics experience powered by [SyncedLyricsViewport].
  */
 class LyricsSheetFragment : DialogFragment() {
 
     private lateinit var viewModel: LyricsViewModel
-    private var lyricsViewRef: KaraokeLyricsView? = null
-    private var renderedDocument: LyricsDocument? = null
+    private var renderedDocument by mutableStateOf<LyricsDocument?>(null)
     private var coloredForMediaId: String? = null
 
-    private var approximateWordTimingsEnabled by mutableStateOf(false)
     private var romanizeEnabled by mutableStateOf(false)
     private var displayModeState by mutableStateOf(LyricsDisplayMode.SYNCED)
+    private var scrollAnchorState by mutableFloatStateOf(0.42f)
+    private var fontScaleState by mutableFloatStateOf(1.0f)
     private var isPlayingState by mutableStateOf(false)
-    private var baseColorState by mutableStateOf<Int?>(null)
-    private var accentColorState by mutableStateOf<Int?>(null)
     private var artGradientStopsState by mutableStateOf<List<Int>?>(null)
+
+    private var prefsRef: SharedPreferences? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            PREF_LYRICS_SCROLL_ANCHOR -> scrollAnchorState = prefs.getFloat(key, 0.42f)
+            PREF_LYRICS_FONT_SCALE -> fontScaleState = prefs.getFloat(key, 1.0f)
+        }
+    }
 
     // Dialog states
     private var showSearchDialog by mutableStateOf(false)
@@ -74,10 +81,11 @@ class LyricsSheetFragment : DialogFragment() {
         viewModel = ViewModelProvider(requireActivity())[LyricsViewModel::class.java]
 
         val lyricsPrefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
-        approximateWordTimingsEnabled = lyricsPrefs.getBoolean(PREF_LYRICS_APPROX_WORDS, false)
+        prefsRef = lyricsPrefs
+        lyricsPrefs.registerOnSharedPreferenceChangeListener(prefListener)
         romanizeEnabled = lyricsPrefs.getBoolean(PREF_LYRICS_ROMANIZE, false)
-        val scrollAnchor = lyricsPrefs.getFloat(PREF_LYRICS_SCROLL_ANCHOR, 0.35f)
-        val fontScale = lyricsPrefs.getFloat(PREF_LYRICS_FONT_SCALE, 1.0f)
+        scrollAnchorState = lyricsPrefs.getFloat(PREF_LYRICS_SCROLL_ANCHOR, 0.42f)
+        fontScaleState = lyricsPrefs.getFloat(PREF_LYRICS_FONT_SCALE, 1.0f)
 
         val playback = PlaybackController.state.value
         viewModel.onItemChanged(playback.currentItem, playback.durationMs)
@@ -92,18 +100,15 @@ class LyricsSheetFragment : DialogFragment() {
 
                     LyricsSheetContent(
                         uiState = uiState,
+                        renderedDocument = renderedDocument,
                         isPlaying = playbackState.playing,
                         playbackPositionMs = playbackState.positionMs,
                         playbackSpeed = playbackState.playbackSpeed,
-                        durationMs = playbackState.durationMs,
-                        baseColor = baseColorState,
-                        accentColor = accentColorState,
                         artGradientColors = artGradientStopsState,
                         currentMode = displayModeState,
-                        approximateWordTimingsEnabled = approximateWordTimingsEnabled,
                         romanizeEnabled = romanizeEnabled,
-                        scrollAnchor = scrollAnchor,
-                        fontScale = fontScale,
+                        scrollAnchor = scrollAnchorState,
+                        fontScale = fontScaleState,
                         onBackClick = { dismiss() },
                         onLineClick = { line ->
                             val start = line.startMs
@@ -114,24 +119,13 @@ class LyricsSheetFragment : DialogFragment() {
                         },
                         onSelectMode = { mode -> selectMode(mode) },
                         onToggleRomanization = { toggleRomanization() },
-                        onToggleApproximateTimings = { toggleApproximateTimings() },
                         onChangeOffset = { delta -> viewModel.changeOffset(delta) },
                         onResetOffset = { viewModel.resetOffset() },
                         onSearchClick = { showSearchDialog = true },
                         onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
                         onSettingsClick = {
-                            lyricsViewRef?.let {
-                                LyricsSettingsDialogFragment.newInstance(it, renderedDocument)
-                                    .show(parentFragmentManager, "lyricsSettings")
-                            }
-                        },
-                        onLyricsViewCreated = { view ->
-                            lyricsViewRef = view
-                            applyLyricsColors(uiState.item)
-                            val doc = uiState.document
-                            if (doc != null) {
-                                updateRenderedDocument(doc)
-                            }
+                            LyricsSettingsDialogFragment.newInstance(renderedDocument = renderedDocument)
+                                .show(parentFragmentManager, "lyricsSettings")
                         }
                     )
 
@@ -222,20 +216,14 @@ class LyricsSheetFragment : DialogFragment() {
     }
 
     private fun updateRenderedDocument(document: LyricsDocument?) {
-        val view = lyricsViewRef ?: return
         if (document == null) {
             renderedDocument = null
-            view.visibility = View.INVISIBLE
-            view.setDocument(null)
             return
         }
 
         if (isSameLyricsContent(document, renderedDocument)) {
-            val prepared = renderedDocument!!.withOffset(document.offsetMs)
-            renderedDocument = prepared
-            view.updateOffset(prepared)
+            renderedDocument = renderedDocument!!.withOffset(document.offsetMs)
         } else {
-            view.visibility = View.VISIBLE
             val savedModeName = PreferenceManager.getDefaultSharedPreferences(requireContext())
                 .getString(PREF_LYRICS_MODE, null)
             val savedMode = savedModeName?.let { name ->
@@ -248,7 +236,6 @@ class LyricsSheetFragment : DialogFragment() {
                 else -> LyricsDisplayMode.SYNCED
             }
             displayModeState = initialMode
-            view.setMode(initialMode)
             applyRomanization(document, romanizeEnabled)
         }
     }
@@ -261,15 +248,11 @@ class LyricsSheetFragment : DialogFragment() {
     }
 
     private fun applyRomanization(doc: LyricsDocument, enabled: Boolean) {
-        val view = lyricsViewRef ?: return
-        view.setShowRomanization(enabled)
-        val preparedDoc = if (enabled && Romanizer.canRomanizeDocument(doc)) {
+        renderedDocument = if (enabled && Romanizer.canRomanizeDocument(doc)) {
             Romanizer.romanizeDocument(doc)
         } else {
             doc
         }
-        renderedDocument = preparedDoc
-        view.setDocument(preparedDoc)
     }
 
     private fun selectMode(mode: LyricsDisplayMode) {
@@ -280,7 +263,6 @@ class LyricsSheetFragment : DialogFragment() {
             .edit()
             .putString(PREF_LYRICS_MODE, mode.name)
             .apply()
-        lyricsViewRef?.setMode(mode)
     }
 
     private fun toggleRomanization() {
@@ -293,27 +275,12 @@ class LyricsSheetFragment : DialogFragment() {
         applyRomanization(doc, romanizeEnabled)
     }
 
-    private fun toggleApproximateTimings() {
-        val doc = renderedDocument ?: return
-        if (!doc.isSynced || doc.hasWordTimings) return
-        approximateWordTimingsEnabled = !approximateWordTimingsEnabled
-        PreferenceManager.getDefaultSharedPreferences(requireContext())
-            .edit()
-            .putBoolean(PREF_LYRICS_APPROX_WORDS, approximateWordTimingsEnabled)
-            .apply()
-        lyricsViewRef?.setApproximateWordTimings(approximateWordTimingsEnabled)
-    }
-
     private fun applyLyricsColors(item: com.deniscerri.ytdl.playback.model.PlaybackItem?) {
         if (item == null || coloredForMediaId == item.mediaId) return
         coloredForMediaId = item.mediaId
         lifecycleScope.launch {
-            val palette = PlaybackColors.lyricsPalette(requireContext(), item)
             val artPalette = PlaybackColors.lyricsArtPalette(requireContext(), item)
-            baseColorState = palette.base
-            accentColorState = palette.active
             artGradientStopsState = artPalette?.gradientStops()
-            lyricsViewRef?.setColors(palette.base, palette.active)
         }
     }
 
@@ -339,7 +306,8 @@ class LyricsSheetFragment : DialogFragment() {
     }
 
     override fun onDestroyView() {
-        lyricsViewRef = null
+        prefsRef?.unregisterOnSharedPreferenceChangeListener(prefListener)
+        prefsRef = null
         renderedDocument = null
         coloredForMediaId = null
         super.onDestroyView()
@@ -347,7 +315,6 @@ class LyricsSheetFragment : DialogFragment() {
 
     companion object {
         private const val PREF_LYRICS_MODE = "lyrics_display_mode"
-        private const val PREF_LYRICS_APPROX_WORDS = "lyrics_approx_word_timings"
         private const val PREF_LYRICS_ROMANIZE = "lyrics_romanization_enabled"
         private const val PREF_LYRICS_SCROLL_ANCHOR = "lyrics_scroll_anchor"
         private const val PREF_LYRICS_FONT_SCALE = "lyrics_font_scale"

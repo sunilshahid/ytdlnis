@@ -30,7 +30,6 @@ import com.deniscerri.ytdl.ui.play.lyrics.overlay.FloatingLyricsService
  */
 class LyricsSettingsDialogFragment : ComposeDialogFragment() {
 
-    private var lyricsView: KaraokeLyricsView? = null
     @Suppress("unused")
     private var renderedDocument: LyricsDocument? = null
     private var initialRoute: LyricsStudioRoute = LyricsStudioRoute.HUB
@@ -42,12 +41,10 @@ class LyricsSettingsDialogFragment : ComposeDialogFragment() {
 
     companion object {
         fun newInstance(
-            lyricsView: KaraokeLyricsView? = null,
             renderedDocument: LyricsDocument? = null,
             initialRoute: LyricsStudioRoute = LyricsStudioRoute.HUB,
         ): LyricsSettingsDialogFragment {
             val fragment = LyricsSettingsDialogFragment()
-            fragment.lyricsView = lyricsView
             fragment.renderedDocument = renderedDocument
             fragment.initialRoute = initialRoute
             return fragment
@@ -102,12 +99,10 @@ class LyricsSettingsDialogFragment : ComposeDialogFragment() {
             onAnchorChange = { chosen ->
                 currentAnchor = chosen
                 prefs.edit().putFloat("lyrics_scroll_anchor", chosen).apply()
-                lyricsView?.setFocusFraction(chosen)
             },
             onScaleChange = { chosen ->
                 currentScale = chosen
                 prefs.edit().putFloat("lyrics_font_scale", chosen).apply()
-                lyricsView?.setTextScale(chosen)
             },
             onProviderToggle = { provider, enabled ->
                 providerEnabledMap[provider.id] = enabled
@@ -129,6 +124,7 @@ class LyricsSettingsDialogFragment : ComposeDialogFragment() {
             onLaunchAodPreview = {
                 startActivity(
                     Intent(requireContext(), AodLyricsActivity::class.java)
+                        .putExtra(AodLyricsActivity.EXTRA_IS_PREVIEW, true)
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 )
             },

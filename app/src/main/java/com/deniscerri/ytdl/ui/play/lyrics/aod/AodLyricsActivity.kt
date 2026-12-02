@@ -1,11 +1,9 @@
 package com.deniscerri.ytdl.ui.play.lyrics.aod
 
-import android.app.KeyguardManager
-import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -13,15 +11,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -30,10 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,16 +34,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,41 +51,33 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsRepository
 import com.deniscerri.ytdl.lyrics.theme.AodElementId
-import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
 import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
-import com.deniscerri.ytdl.ui.compose.play.lyrics.WordSyncedActiveLine
-import com.deniscerri.ytdl.ui.compose.play.lyrics.resolveAdjacentDisplayLines
+import com.deniscerri.ytdl.ui.compose.play.lyrics.NoLyricsStage
+import com.deniscerri.ytdl.ui.compose.play.lyrics.SyncedLyricsViewport
+import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
+import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.util.PlaybackColors
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Pure `#000000` OLED Always-On Display (AOD) / Lock Screen Lyrics Activity.
- * - Shows over keyguard (`setShowWhenLocked(true)`, `setTurnScreenOn(true)` API 27+ + legacy compat)
- * - Periodic subtle 60s pixel shift for OLED burn-in protection
- * - Honors all Theme Engine styling & AOD Layout Editor coordinates
- * - Double-tap anywhere to dismiss cleanly
+ * - Shows cleanly over PIN-locked keyguard without triggering a PIN prompt
+ * - Supports all 10 modular AOD widgets & stretchy dynamically-filled Lyrics box
+ * - Subtle 60s burn-in protection shift, configurable brightness, blurred art backdrop, double-tap dismiss
  */
 class AodLyricsActivity : ComponentActivity() {
 
@@ -107,8 +87,6 @@ class AodLyricsActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            km?.requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
@@ -117,21 +95,43 @@ class AodLyricsActivity : ComponentActivity() {
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         super.onCreate(savedInstanceState)
         PlaybackController.init(this)
         LyricsThemeStore.init(this)
         lyricsRepository = LyricsRepository(applicationContext)
+        val isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) == true
 
         setContent {
             YtdlnisTheme {
                 AodScreenRoot(
                     lyricsRepository = lyricsRepository,
+                    isPreview = isPreview,
                     onDismiss = { finish() }
                 )
             }
         }
         hideSystemBars()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isActive = true
+    }
+
+    override fun onStop() {
+        isActive = false
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        isActive = false
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -157,11 +157,20 @@ class AodLyricsActivity : ComponentActivity() {
                 )
         }
     }
+
+    companion object {
+        const val EXTRA_IS_PREVIEW = "extra_is_preview"
+
+        @Volatile
+        var isActive: Boolean = false
+            private set
+    }
 }
 
 @Composable
 private fun AodScreenRoot(
     lyricsRepository: LyricsRepository,
+    isPreview: Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -171,19 +180,19 @@ private fun AodScreenRoot(
     val audioSessionId by PlaybackController.audioSessionId.collectAsStateWithLifecycle()
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
-    @Suppress("UNUSED_EXPRESSION")
-    fontRev
-
     var doc by remember { mutableStateOf<LyricsDocument?>(null) }
     var artColors by remember { mutableStateOf<List<Int>?>(null) }
     var artBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lookupCompleted by remember(pb.currentItem?.mediaId) { mutableStateOf(false) }
 
     val currentItem = pb.currentItem
     LaunchedEffect(currentItem?.mediaId) {
+        lookupCompleted = false
         if (currentItem == null) {
             doc = null
             artColors = null
             artBitmap = null
+            lookupCompleted = true
             return@LaunchedEffect
         }
         doc = lyricsRepository.load(
@@ -192,31 +201,41 @@ private fun AodScreenRoot(
             forceRefresh = false,
             allowNetwork = false
         )
+        lookupCompleted = true
         val palette = PlaybackColors.lyricsArtPalette(context, currentItem)
         artColors = palette?.gradientStops()
         artBitmap = PlaybackArtworkLoader.bitmapFor(context, currentItem)
     }
 
-    // Smooth 60 FPS anchored playback clock
-    var smoothPosMs by remember { mutableLongStateOf(pb.positionMs) }
-    LaunchedEffect(pb.positionMs, pb.playing, pb.playbackSpeed) {
-        var anchorMs = pb.positionMs
-        var anchorElapsed = SystemClock.elapsedRealtime()
-        smoothPosMs = anchorMs
-        if (!pb.playing) return@LaunchedEffect
-        while (true) {
-            withFrameNanos {
-                val est = anchorMs + ((SystemClock.elapsedRealtime() - anchorElapsed) * pb.playbackSpeed).toLong()
-                if (abs(pb.positionMs - est) > 80L) {
-                    anchorMs = pb.positionMs
-                    anchorElapsed = SystemClock.elapsedRealtime()
-                    smoothPosMs = pb.positionMs
-                } else {
-                    smoothPosMs = est
-                }
+    // Apply user-configured AOD brightness & refresh cadence cleanly
+    LaunchedEffect(config.aodAutoBrightness, config.aodBrightness, pb.playing) {
+        val win = (context as? Activity)?.window ?: return@LaunchedEffect
+        win.attributes = win.attributes.apply {
+            screenBrightness = if (config.aodAutoBrightness) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                config.aodBrightness.coerceIn(0.01f, 1.0f)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                preferredRefreshRate = if (pb.playing) 60f else 30f
             }
         }
     }
+
+    // Optional auto-dismiss when no lyrics exist (never during manual Preview AOD)
+    LaunchedEffect(config.autoDismissNoLyrics, lookupCompleted, doc, currentItem?.mediaId, isPreview) {
+        if (!isPreview && config.autoDismissNoLyrics && lookupCompleted && currentItem != null && doc == null) {
+            delay(2400L)
+            onDismiss()
+        }
+    }
+
+    val smoothPosMs by rememberSmoothPlaybackPositionMs(
+        mediaId = currentItem?.mediaId,
+        positionMs = pb.positionMs,
+        isPlaying = pb.playing,
+        playbackSpeed = pb.playbackSpeed
+    )
 
     // OLED burn-in protection: subtle deterministic shift every 60 seconds
     var burnInStep by remember { mutableIntStateOf(0) }
@@ -242,26 +261,27 @@ private fun AodScreenRoot(
     val shiftX by animateFloatAsState(targetShift.first, tween(1800), label = "aodShiftX")
     val shiftY by animateFloatAsState(targetShift.second, tween(1800), label = "aodShiftY")
 
-    // Live wall clock text updated every 15s
-    var clockText by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        val fmt = SimpleDateFormat("h:mm", Locale.getDefault())
-        while (true) {
-            clockText = fmt.format(Date())
-            delay(15_000L)
-        }
+    val activeColors = remember(config, artColors) {
+        config.resolvedGradientColors(artColors).map { Color(it) }
+    }
+    val accent = activeColors.firstOrNull() ?: Color(0xFFFF7A6B)
+    val activeFontFamily = remember(config.fontId, config.activeFontWeight, fontRev) {
+        LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.activeFontWeight)
+    }
+    val inactiveFontFamily = remember(config.fontId, config.inactiveFontWeight, fontRev) {
+        LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.inactiveFontWeight)
     }
 
-    val activeColors = config.resolvedGradientColors(artColors).map { Color(it) }
-    val accent = activeColors.firstOrNull() ?: Color(0xFFFF7A6B)
-    val activeFontFamily = LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.activeFontWeight)
-    val inactiveFontFamily = LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.inactiveFontWeight)
-
-    val lineIndex = doc?.activeLineIndex(smoothPosMs) ?: -1
+    val lineIndex by remember(doc) { derivedStateOf { doc?.activeLineIndex(smoothPosMs) ?: -1 } }
     var showDismissHint by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         delay(2500L)
         showDismissHint = false
+    }
+
+    val visibleLayout = remember(config.aodLayout) { config.aodLayout.filter { it.visible } }
+    val showBottomFooter = remember(doc, visibleLayout, currentItem) {
+        doc != null && visibleLayout.none { it.id == AodElementId.SONG_INFO } && currentItem != null
     }
 
     BoxWithConstraints(
@@ -277,6 +297,24 @@ private fun AodScreenRoot(
         val screenW = with(density) { rootMaxW.toPx() }.coerceAtLeast(1f)
         val screenH = with(density) { rootMaxH.toPx() }.coerceAtLeast(1f)
 
+        // Optional atmospheric blurred album art backdrop
+        val bgBitmap = artBitmap
+        if (config.aodBlurredArtBg && bgBitmap != null) {
+            Image(
+                bitmap = bgBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(30.dp) else Modifier)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -285,7 +323,7 @@ private fun AodScreenRoot(
                     translationY = with(density) { shiftY.dp.toPx() }
                 }
         ) {
-            config.aodLayout.filter { it.visible }.forEach { elem ->
+            visibleLayout.forEach { elem ->
                 val xPx = (elem.xFrac * screenW).roundToInt()
                 val yPx = (elem.yFrac * screenH).roundToInt()
                 val boxW = rootMaxW * elem.wFrac
@@ -297,125 +335,107 @@ private fun AodScreenRoot(
                         .size(width = boxW, height = boxH)
                 ) {
                     when (elem.id) {
-                        AodElementId.CLOCK -> if (config.aodClockAboveLyrics) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = clockText,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    fontSize = 48.sp,
-                                    fontWeight = FontWeight.Light
-                                )
-                            }
+                        AodElementId.CLOCK_DIGITAL -> {
+                            AodDigitalClockWidget(fontFamily = activeFontFamily, liveTick = true)
+                        }
+
+                        AodElementId.CLOCK_ANALOG -> {
+                            AodAnalogClockWidget(accent = accent, liveTick = true)
+                        }
+
+                        AodElementId.WEATHER -> {
+                            AodWeatherWidget(
+                                city = config.aodWeatherCity,
+                                lat = config.aodWeatherLat,
+                                lon = config.aodWeatherLon,
+                                useFahrenheit = config.aodWeatherUseFahrenheit,
+                                accent = accent
+                            )
                         }
 
                         AodElementId.ALBUM_ART -> {
-                            val spinTransition = rememberInfiniteTransition(label = "vinylSpin")
-                            val angle by spinTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = if (pb.playing) 360f else 0f,
-                                animationSpec = infiniteRepeatable(
-                                    tween(durationMillis = 16000, easing = LinearEasing),
-                                    RepeatMode.Restart
-                                ),
-                                label = "vinylAngle"
+                            AodAlbumArtWidget(
+                                artworkUrl = currentItem?.artworkUri,
+                                fallbackArtworkUri = currentItem?.localUri,
+                                style = config.aodAlbumArtStyle,
+                                accent = accent,
+                                isPlaying = pb.playing
                             )
-                            val artSize = min(boxW.value, boxH.value).dp.coerceIn(48.dp, 132.dp)
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color(0xFF12141C),
-                                    border = BorderStroke(2.dp, accent.copy(alpha = 0.65f)),
-                                    modifier = Modifier
-                                        .size(artSize)
-                                        .graphicsLayer { rotationZ = if (pb.playing) angle else 0f }
-                                ) {
-                                    val bmp = artBitmap
-                                    if (bmp != null) {
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
-                                            contentDescription = currentItem?.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize().clip(CircleShape)
-                                        )
-                                    } else {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(painterResource(R.drawable.ic_lyrics), null, tint = accent)
-                                        }
-                                    }
-                                }
-                            }
+                        }
+
+                        AodElementId.PHOTO -> {
+                            AodPhotoWidget(
+                                photoUris = config.aodPhotoUris,
+                                mode = config.aodPhotoMode,
+                                cycleSec = config.aodPhotoCycleSec,
+                                accent = accent,
+                                emptyHint = "No photos"
+                            )
                         }
 
                         AodElementId.LYRICS -> {
-                            val align = when (config.alignment) {
-                                LyricsAlignment.LEFT -> TextAlign.Start
-                                LyricsAlignment.CENTER -> TextAlign.Center
-                                LyricsAlignment.RIGHT -> TextAlign.End
-                            }
-                            val hAlign = when (config.alignment) {
-                                LyricsAlignment.LEFT -> Alignment.Start
-                                LyricsAlignment.CENTER -> Alignment.CenterHorizontally
-                                LyricsAlignment.RIGHT -> Alignment.End
-                            }
                             val currentDoc = doc
-                            val (prevLine, currText, nextLine) = remember(currentDoc, lineIndex, currentItem?.title) {
-                                resolveAdjacentDisplayLines(currentDoc, lineIndex, currentItem?.title)
-                            }
-                            val activeLineObj = currentDoc?.lines?.getOrNull(lineIndex)
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 16.dp),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = hAlign
-                            ) {
-                                if (prevLine.isNotBlank()) {
-                                    Text(
-                                        text = prevLine,
-                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.56f),
-                                        fontFamily = inactiveFontFamily,
-                                        fontWeight = FontWeight(config.inactiveFontWeight),
-                                        fontSize = (config.inactiveSizeSp * 0.92f).sp,
-                                        letterSpacing = config.letterSpacingSp.sp,
-                                        textAlign = align,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(Modifier.height(14.dp))
-                                }
-
-                                WordSyncedActiveLine(
-                                    line = activeLineObj,
-                                    lineIndex = lineIndex,
-                                    doc = currentDoc,
-                                    fallbackText = currText,
-                                    positionMs = smoothPosMs,
+                            if (currentDoc != null) {
+                                SyncedLyricsViewport(
+                                    document = currentDoc,
+                                    positionMs = { smoothPosMs },
+                                    activeLineIndex = lineIndex,
                                     isPlaying = pb.playing,
                                     config = config,
-                                    activeColors = activeColors,
-                                    fontFamily = activeFontFamily,
-                                    fontSizeSp = config.activeSizeSp.coerceIn(20f, 38f),
-                                    modifier = Modifier.fillMaxWidth()
+                                    artColors = artColors,
+                                    activeFontFamily = activeFontFamily,
+                                    inactiveFontFamily = inactiveFontFamily,
+                                    mode = LyricsDisplayMode.KARAOKE,
+                                    respectThemeHighlightDirectly = true,
+                                    scrollAnchor = 0.5f,
+                                    fontScale = 1.0f,
+                                    showRomanization = false,
+                                    interactive = true,
+                                    showBackToCurrentPill = false,
+                                    horizontalPadding = 14.dp,
+                                    edgeFadeHeight = 20.dp,
+                                    onLineClick = { line ->
+                                        line.startMs?.let { start ->
+                                            PlaybackController.seekTo((start + currentDoc.offsetMs).coerceAtLeast(0L))
+                                        }
+                                    },
+                                    onEmptyDoubleTap = onDismiss,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-
-                                if (nextLine.isNotBlank()) {
-                                    Spacer(Modifier.height(14.dp))
-                                    Text(
-                                        text = nextLine,
-                                        color = Color(config.inactiveColorArgb).copy(alpha = 0.56f),
-                                        fontFamily = inactiveFontFamily,
-                                        fontWeight = FontWeight(config.inactiveFontWeight),
-                                        fontSize = (config.inactiveSizeSp * 0.92f).sp,
-                                        letterSpacing = config.letterSpacingSp.sp,
-                                        textAlign = align,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
+                            } else {
+                                NoLyricsStage(
+                                    title = currentItem?.title.orEmpty(),
+                                    artist = currentItem?.artist.orEmpty(),
+                                    isLoading = !lookupCompleted && currentItem != null,
+                                    isNothingPlaying = currentItem == null,
+                                    showAmbientAnimation = config.visualizerShowNoLyricsAnim,
+                                    isPlaying = pb.playing,
+                                    config = config,
+                                    artColors = artColors,
+                                    fontFamily = activeFontFamily,
+                                    compact = boxH < 210.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
+                        }
+
+                        AodElementId.PROGRESS_BAR -> {
+                            AodProgressBarWidget(
+                                positionMs = { smoothPosMs },
+                                durationMs = pb.durationMs,
+                                activeColors = activeColors
+                            )
+                        }
+
+                        AodElementId.SONG_INFO -> {
+                            AodSongInfoWidget(
+                                title = currentItem?.title.orEmpty(),
+                                artist = currentItem?.artist.orEmpty(),
+                                activeColors = activeColors,
+                                alignment = config.alignment,
+                                fontFamily = activeFontFamily,
+                                angleDeg = config.resolvedAngleDeg()
+                            )
                         }
 
                         AodElementId.VISUALIZER -> {
@@ -423,7 +443,7 @@ private fun AodScreenRoot(
                                 style = config.visualizerStyle,
                                 colors = config.resolvedGradientColors(artColors),
                                 isPlaying = pb.playing,
-                                enabled = config.visualizerEnabled,
+                                enabled = config.visualizerEnabled && (doc != null || config.visualizerShowNoLyricsAnim),
                                 accurateMode = config.visualizerAccurate,
                                 batterySaverAware = config.batterySaverAware,
                                 activeLineIndex = lineIndex,
@@ -466,7 +486,7 @@ private fun AodScreenRoot(
                 }
             }
 
-            // Bottom subtle song footer + dismiss hint (matches Dev_images 091954 / 092003)
+            // Bottom subtle song footer + dismiss hint (hidden if Song Info widget is active or empty state already shows title)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -474,18 +494,20 @@ private fun AodScreenRoot(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val trackFooter = listOfNotNull(
-                    currentItem?.title?.takeIf { it.isNotBlank() },
-                    currentItem?.artist?.takeIf { it.isNotBlank() }
-                ).joinToString(" — ")
-                if (trackFooter.isNotBlank()) {
-                    Text(
-                        text = "♪ $trackFooter",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (showBottomFooter) {
+                    val trackFooter = listOfNotNull(
+                        currentItem?.title?.takeIf { it.isNotBlank() },
+                        currentItem?.artist?.takeIf { it.isNotBlank() }
+                    ).joinToString(" — ")
+                    if (trackFooter.isNotBlank()) {
+                        Text(
+                            text = "♪ $trackFooter",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 AnimatedVisibility(
                     visible = showDismissHint,

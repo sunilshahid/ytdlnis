@@ -693,7 +693,11 @@
         <service
             android:name=".ui.play.lyrics.overlay.FloatingLyricsService"
             android:exported="false"
-            android:foregroundServiceType="specialUse" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_lyrics_overlay" />
+        </service>
 
         <activity
             android:name=".ui.play.lyrics.aod.AodLyricsActivity"

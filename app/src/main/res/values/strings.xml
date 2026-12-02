@@ -1027,8 +1027,7 @@
     <string name="lyrics_badge_not_synced">Not synced</string>
     <string name="lyrics_badge_line_synced">Line-synced</string>
     <string name="lyrics_badge_word_synced">Word-synced</string>
-    <string name="lyrics_badge_approx_off">Line-synced only · Tap for approx words</string>
-    <string name="lyrics_badge_approx_on">Approximate timing · Tap to disable</string>
+    <string name="lyrics_badge_estimated_sync">Estimated sync</string>
 
     <!-- Video Subtitles & Chapters -->
     <string name="subtitles_off">Off</string>

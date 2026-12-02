@@ -1,14 +1,21 @@
 package com.deniscerri.ytdl.ui.compose.play
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,26 +30,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -58,22 +62,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
-import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
-import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
-import com.deniscerri.ytdl.playback.PlaybackController
-import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
-import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
 import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
 import com.deniscerri.ytdl.lyrics.LyricsSource
 import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
 import com.deniscerri.ytdl.lyrics.romanize.Romanizer
-import com.deniscerri.ytdl.ui.play.lyrics.KaraokeLyricsView
+import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
+import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
+import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.ui.compose.components.GlassActionButton
+import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
+import com.deniscerri.ytdl.ui.compose.play.lyrics.NoLyricsStage
+import com.deniscerri.ytdl.ui.compose.play.lyrics.SyncedLyricsViewport
+import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsLoadStatus
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsUiState
@@ -85,15 +91,12 @@ import java.util.Locale
 @Composable
 fun LyricsSheetContent(
     uiState: LyricsUiState,
+    renderedDocument: LyricsDocument?,
     isPlaying: Boolean,
     playbackPositionMs: Long,
     playbackSpeed: Float,
-    @Suppress("UNUSED_PARAMETER") durationMs: Long,
-    baseColor: Int?,
-    accentColor: Int?,
     artGradientColors: List<Int>? = null,
     currentMode: LyricsDisplayMode,
-    approximateWordTimingsEnabled: Boolean,
     romanizeEnabled: Boolean,
     scrollAnchor: Float,
     fontScale: Float,
@@ -101,22 +104,36 @@ fun LyricsSheetContent(
     onLineClick: (LyricsLine) -> Unit,
     onSelectMode: (LyricsDisplayMode) -> Unit,
     onToggleRomanization: () -> Unit,
-    onToggleApproximateTimings: () -> Unit,
     onChangeOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
     onSearchClick: () -> Unit,
     onImportClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    onLyricsViewCreated: (KaraokeLyricsView) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showOffsetPill by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var isHeaderVisible by remember { mutableStateOf(true) }
 
-    val document = uiState.document
+    val document = renderedDocument ?: uiState.document
     val item = uiState.item
     val offsetMs = document?.offsetMs ?: 0L
+
+    LaunchedEffect(item?.mediaId, currentMode) {
+        isHeaderVisible = true
+    }
+
+    val smoothPosMs by rememberSmoothPlaybackPositionMs(
+        mediaId = item?.mediaId,
+        positionMs = playbackPositionMs,
+        isPlaying = isPlaying,
+        playbackSpeed = playbackSpeed
+    )
+    val activeLineIndex by remember(document) {
+        derivedStateOf {
+            document?.activeLineIndex(smoothPosMs) ?: -1
+        }
+    }
 
     Box(
         modifier = modifier
@@ -156,14 +173,12 @@ fun LyricsSheetContent(
                     LyricsHeaderControls(
                         document = document,
                         currentMode = currentMode,
-                        approximateWordTimingsEnabled = approximateWordTimingsEnabled,
-                        onToggleApproximateTimings = onToggleApproximateTimings,
                         onSelectMode = onSelectMode
                     )
                 }
             }
 
-            // Main Lyrics View or Empty/Loading Prompt
+            // Main Compose Lyrics Viewport or No-Lyrics Stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -174,6 +189,13 @@ fun LyricsSheetContent(
                 val themeConfig by LyricsThemeStore.config.collectAsStateWithLifecycle()
                 val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
                 val audioSessionId by PlaybackController.audioSessionId.collectAsStateWithLifecycle()
+
+                val activeFont = remember(themeConfig.fontId, themeConfig.activeFontWeight, fontRev) {
+                    LyricsFontManager.resolveComposeFontFamily(ctx, themeConfig.fontId, themeConfig.activeFontWeight)
+                }
+                val inactiveFont = remember(themeConfig.fontId, themeConfig.inactiveFontWeight, fontRev) {
+                    LyricsFontManager.resolveComposeFontFamily(ctx, themeConfig.fontId, themeConfig.inactiveFontWeight)
+                }
 
                 val showVisualizerHere = themeConfig.visualizerEnabled &&
                     (document != null || themeConfig.visualizerShowNoLyricsAnim)
@@ -187,7 +209,7 @@ fun LyricsSheetContent(
                         enabled = true,
                         accurateMode = themeConfig.visualizerAccurate,
                         batterySaverAware = themeConfig.batterySaverAware,
-                        activeLineIndex = document?.activeLineIndex(playbackPositionMs) ?: -1,
+                        activeLineIndex = activeLineIndex,
                         playbackSpeed = playbackSpeed,
                         audioSessionId = audioSessionId,
                         alphaScale = 0.55f,
@@ -198,65 +220,43 @@ fun LyricsSheetContent(
                     )
                 }
 
-                // KaraokeLyricsView
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clipToBounds(),
-                    factory = { context ->
-                        LyricsThemeStore.init(context)
-                        KaraokeLyricsView(context).apply {
-                            setFocusFraction(scrollAnchor)
-                            setTextScale(fontScale)
-                            setApproximateWordTimings(approximateWordTimingsEnabled)
-                            setShowRomanization(romanizeEnabled)
-                            onLineClickListener = onLineClick
-                            onScrollDirectionListener = { isScrollingUp ->
-                                isHeaderVisible = isScrollingUp
-                            }
-                            onLyricsViewCreated(this)
-                        }
-                    },
-                    update = { view ->
-                        // Ensure recomposition on async Google Font downloads (`fontRev`)
-                        @Suppress("UNUSED_EXPRESSION")
-                        fontRev
-                        if (baseColor != null && accentColor != null) {
-                            view.setColors(baseColor, accentColor)
-                        }
-                        val activeTf = LyricsFontManager.resolveWeightedTypeface(
-                            ctx,
-                            themeConfig.fontId,
-                            themeConfig.activeFontWeight
-                        )
-                        val inactiveTf = LyricsFontManager.resolveWeightedTypeface(
-                            ctx,
-                            themeConfig.fontId,
-                            themeConfig.inactiveFontWeight
-                        )
-                        view.applyThemeConfig(
-                            config = themeConfig,
-                            activeTypeface = activeTf,
-                            inactiveTypeface = inactiveTf,
-                            artColors = artGradientColors
-                        )
-                        view.setPlaybackState(isPlaying, playbackSpeed)
-                        view.setPosition(playbackPositionMs)
-                    }
-                )
+                val isLoading = (uiState.status == LyricsLoadStatus.LOADING_LOCAL ||
+                    uiState.status == LyricsLoadStatus.LOADING_NETWORK) && document == null
 
-                // Prompt overlay when needed
-                val showPrompt = when (uiState.status) {
-                    LyricsLoadStatus.IDLE -> true
-                    LyricsLoadStatus.LOADING_LOCAL -> document == null
-                    LyricsLoadStatus.LOADING_NETWORK -> document == null
-                    LyricsLoadStatus.NOT_FOUND -> document == null
-                    LyricsLoadStatus.READY -> false
-                }
-
-                if (showPrompt) {
-                    LyricsPromptOverlay(
-                        status = uiState.status,
+                if (document != null) {
+                    SyncedLyricsViewport(
+                        document = document,
+                        positionMs = { smoothPosMs },
+                        activeLineIndex = activeLineIndex,
+                        isPlaying = isPlaying,
+                        config = themeConfig,
+                        artColors = artGradientColors,
+                        activeFontFamily = activeFont,
+                        inactiveFontFamily = inactiveFont,
+                        mode = currentMode,
+                        scrollAnchor = scrollAnchor,
+                        fontScale = fontScale,
+                        showRomanization = romanizeEnabled,
+                        interactive = true,
+                        showBackToCurrentPill = true,
+                        onLineClick = onLineClick,
+                        onScrollDirectionChange = { isScrollingUp ->
+                            isHeaderVisible = isScrollingUp
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    NoLyricsStage(
+                        title = item?.title?.takeIf { it.isNotBlank() }.orEmpty(),
+                        artist = item?.artist?.takeIf { it.isNotBlank() }.orEmpty(),
+                        isLoading = isLoading,
+                        isNothingPlaying = uiState.status == LyricsLoadStatus.IDLE || item == null,
+                        showAmbientAnimation = themeConfig.visualizerShowNoLyricsAnim,
+                        isPlaying = isPlaying,
+                        config = themeConfig,
+                        artColors = artGradientColors,
+                        fontFamily = activeFont,
+                        showActionButtons = true,
                         onSearchClick = onSearchClick,
                         onImportClick = onImportClick,
                         modifier = Modifier.fillMaxSize()
@@ -419,21 +419,20 @@ private fun LyricsTopBar(
 private fun LyricsHeaderControls(
     document: LyricsDocument?,
     currentMode: LyricsDisplayMode,
-    approximateWordTimingsEnabled: Boolean,
-    onToggleApproximateTimings: () -> Unit,
     onSelectMode: (LyricsDisplayMode) -> Unit
 ) {
     if (document == null) return
     val context = LocalContext.current
     val view = LocalView.current
     val cs = MaterialTheme.colorScheme
+    val reduceMotion = ThemeController.config.collectAsStateWithLifecycle().value.reduceMotion
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
     ) {
-        // Source and Badge row
+        // Source and informational timing badge row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -460,146 +459,112 @@ private fun LyricsHeaderControls(
                 color = cs.onSurfaceVariant
             )
 
-            // Timing badge
+            // Non-interactive status badge (no manual approximate-timing toggle)
             val badgeText = when {
                 !document.isSynced -> stringResource(R.string.lyrics_badge_not_synced)
                 document.hasWordTimings -> stringResource(R.string.lyrics_badge_word_synced)
-                approximateWordTimingsEnabled -> stringResource(R.string.lyrics_badge_approx_on)
-                else -> stringResource(R.string.lyrics_badge_line_synced)
+                else -> stringResource(R.string.lyrics_badge_estimated_sync)
             }
-            val canToggleApprox = document.isSynced && !document.hasWordTimings
+            val badgeContainer = if (document.hasWordTimings) cs.primaryContainer else cs.surfaceContainerHigh
+            val badgeContent = if (document.hasWordTimings) cs.onPrimaryContainer else cs.onSurfaceVariant
 
-            FilterChip(
-                selected = document.hasWordTimings || approximateWordTimingsEnabled,
-                onClick = {
-                    if (canToggleApprox) {
-                        HapticUtil.performToggle(context, view)
-                        onToggleApproximateTimings()
-                    }
-                },
-                label = { Text(badgeText, fontSize = 11.sp) },
-                enabled = canToggleApprox,
-                modifier = Modifier.height(28.dp),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = cs.primaryContainer,
-                    selectedLabelColor = cs.onPrimaryContainer
+            Surface(
+                shape = CircleShape,
+                color = badgeContainer,
+                contentColor = badgeContent,
+                border = BorderStroke(
+                    1.dp,
+                    if (document.hasWordTimings) cs.primary.copy(alpha = 0.35f) else cs.outlineVariant.copy(alpha = 0.45f)
                 )
-            )
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
         }
 
-        // DownloadConfig-style M3E Connected ButtonGroup for Lyrics Mode Switcher
+        // Queue / Running M3E morphing pill tabs for Lyrics Display Mode
         if (document.isSynced) {
             Spacer(modifier = Modifier.height(8.dp))
-            val modes = listOf(
-                "Focus" to LyricsDisplayMode.SIMPLE,
-                "Synced" to LyricsDisplayMode.SYNCED,
-                "Word" to LyricsDisplayMode.WORD_BY_WORD,
-                "Karaoke" to LyricsDisplayMode.KARAOKE,
-            )
+            val modes = remember {
+                listOf(
+                    "Focus" to LyricsDisplayMode.SIMPLE,
+                    "Synced" to LyricsDisplayMode.SYNCED,
+                    "Word" to LyricsDisplayMode.WORD_BY_WORD,
+                    "Karaoke" to LyricsDisplayMode.KARAOKE,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                modes.forEachIndexed { index, (label, mode) ->
+                modes.forEach { (label, mode) ->
                     val isSelected = currentMode == mode
-                    val shapes = when (index) {
-                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
-                    ToggleButton(
-                        checked = isSelected,
-                        onCheckedChange = {
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+
+                    val cornerRadius by animateDpAsState(
+                        targetValue = if (isSelected) 24.dp else 10.dp,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "lyricsModeTabCorner"
+                    )
+                    val scale by animateFloatAsState(
+                        targetValue = if (!reduceMotion && isPressed) 0.94f else 1f,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "lyricsModeTabScale"
+                    )
+                    val containerColor by animateColorAsState(
+                        targetValue = if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "lyricsModeTabBg"
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "lyricsModeTabFg"
+                    )
+
+                    Surface(
+                        selected = isSelected,
+                        onClick = {
                             HapticUtil.performTabSelect(context, view)
                             onSelectMode(mode)
                         },
-                        modifier = Modifier.weight(1f),
-                        shapes = shapes,
-                        colors = ToggleButtonDefaults.colors(
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurfaceVariant,
-                            checkedContainerColor = cs.primaryContainer,
-                            checkedContentColor = cs.onPrimaryContainer,
+                        shape = RoundedCornerShape(cornerRadius),
+                        color = containerColor,
+                        contentColor = contentColor,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                cs.primary.copy(alpha = 0.45f)
+                            } else {
+                                cs.outlineVariant.copy(alpha = 0.45f)
+                            }
                         ),
+                        interactionSource = interactionSource,
+                        modifier = Modifier
+                            .weight(1f)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LyricsPromptOverlay(
-    status: LyricsLoadStatus,
-    onSearchClick: () -> Unit,
-    onImportClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
-            .padding(32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            when (status) {
-                LyricsLoadStatus.LOADING_LOCAL, LyricsLoadStatus.LOADING_NETWORK -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(48.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = if (status == LyricsLoadStatus.LOADING_LOCAL) {
-                            stringResource(R.string.lyrics_loading)
-                        } else {
-                            stringResource(R.string.lyrics_searching_online)
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                else -> {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        modifier = Modifier.size(56.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = if (status == LyricsLoadStatus.IDLE) {
-                            stringResource(R.string.lyrics_sheet_nothing_playing)
-                        } else {
-                            stringResource(R.string.lyrics_no_lyrics_title)
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.lyrics_no_lyrics_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = onSearchClick) {
-                            Text(stringResource(R.string.lyrics_search_online))
-                        }
-                        OutlinedButton(onClick = onImportClick) {
-                            Text(stringResource(R.string.lyrics_import_file))
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

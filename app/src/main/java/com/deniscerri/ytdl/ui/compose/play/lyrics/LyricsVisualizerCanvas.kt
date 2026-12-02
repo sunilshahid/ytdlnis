@@ -72,7 +72,9 @@ fun LyricsVisualizerCanvas(
     }
 
     var animTimeSec by remember { mutableStateOf(0f) }
-    var sampledLevels by remember { mutableStateOf(FloatArray(32) { 0.12f }) }
+    val sampledLevels = remember { FloatArray(32) { 0.12f } }
+    val reusableFillPath = remember { Path() }
+    val reusableStrokePath = remember { Path() }
 
     LaunchedEffect(enabled, isPlaying, accurateMode, style, playbackSpeed) {
         var lastNs = 0L
@@ -82,13 +84,15 @@ fun LyricsVisualizerCanvas(
                 lastNs = ns
                 animTimeSec += dt
                 linePulse = max(0f, linePulse - dt * 2.2f)
-                sampledLevels = sampler.sampleLevels(
+                val latest = sampler.sampleLevels(
                     timeSec = animTimeSec,
                     isPlaying = isPlaying,
                     accurate = accurateMode,
                     activeLinePulse = linePulse,
                     playbackSpeed = playbackSpeed
-                ).copyOf()
+                )
+                val n = min(sampledLevels.size, latest.size)
+                for (i in 0 until n) sampledLevels[i] = latest[i]
                 frameTick++
             }
         }
@@ -125,7 +129,9 @@ fun LyricsVisualizerCanvas(
             style = style,
             levels = sampledLevels,
             colors = safeColors,
-            alphaScale = alphaScale
+            alphaScale = alphaScale,
+            fillPath = reusableFillPath,
+            strokePath = reusableStrokePath
         )
     }
 }
@@ -146,12 +152,17 @@ fun VisualizerStylePreviewCanvas(
             (0.18f + 0.72f * arch * (0.65f + 0.35f * sin(idx * 1.9f))).coerceIn(0.1f, 0.95f)
         }
     }
+    val fillPath = remember { Path() }
+    val strokePath = remember { Path() }
+    val previewColors = remember(accentColor) { listOf(accentColor, accentColor.copy(alpha = 0.5f)) }
     Canvas(modifier = modifier) {
         drawVisualizerFrame(
             style = style,
             levels = staticLevels,
-            colors = listOf(accentColor, accentColor.copy(alpha = 0.5f)),
-            alphaScale = 0.9f
+            colors = previewColors,
+            alphaScale = 0.9f,
+            fillPath = fillPath,
+            strokePath = strokePath
         )
     }
 }
@@ -160,7 +171,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
     style: VisualizerStyle,
     levels: FloatArray,
     colors: List<Color>,
-    alphaScale: Float
+    alphaScale: Float,
+    fillPath: Path = Path(),
+    strokePath: Path = Path(),
 ) {
     val w = size.width
     val h = size.height
@@ -225,22 +238,24 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             }
         }
         VisualizerStyle.WAVE -> {
-            val fillPath = Path()
-            val strokePath = Path()
+            fillPath.reset()
+            strokePath.reset()
             val step = w / max(1, levels.size - 1)
             fillPath.moveTo(0f, h)
-            val points = levels.mapIndexed { idx, lvl ->
-                Offset(idx * step, h - (h * 0.10f + h * 0.78f * lvl))
-            }
-            points.forEachIndexed { idx, pt ->
+            for (idx in levels.indices) {
+                val lvl = levels[idx]
+                val px = idx * step
+                val py = h - (h * 0.10f + h * 0.78f * lvl)
                 if (idx == 0) {
-                    fillPath.lineTo(pt.x, pt.y)
-                    strokePath.moveTo(pt.x, pt.y)
+                    fillPath.lineTo(px, py)
+                    strokePath.moveTo(px, py)
                 } else {
-                    val prev = points[idx - 1]
-                    val cx = (prev.x + pt.x) * 0.5f
-                    fillPath.cubicTo(cx, prev.y, cx, pt.y, pt.x, pt.y)
-                    strokePath.cubicTo(cx, prev.y, cx, pt.y, pt.x, pt.y)
+                    val prevLvl = levels[idx - 1]
+                    val prevX = (idx - 1) * step
+                    val prevY = h - (h * 0.10f + h * 0.78f * prevLvl)
+                    val cx = (prevX + px) * 0.5f
+                    fillPath.cubicTo(cx, prevY, cx, py, px, py)
+                    strokePath.cubicTo(cx, prevY, cx, py, px, py)
                 }
             }
             fillPath.lineTo(w, h)

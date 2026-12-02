@@ -116,7 +116,7 @@ fun LyricsThemingScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // Card 1: Colours & Gradients
-                item {
+                item(key = "theming_colors", contentType = "card") {
                     ColoursAndGradientsCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -127,7 +127,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 2: Placement & Font
-                item {
+                item(key = "theming_placement", contentType = "card") {
                     PlacementAndFontCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -137,7 +137,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 3: Size & Spacing
-                item {
+                item(key = "theming_sizing", contentType = "card") {
                     SizeAndSpacingCard(
                         config = config,
                         dynamicAccent = dynamicAccent
@@ -145,7 +145,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 4: Line Animations
-                item {
+                item(key = "theming_line_anim", contentType = "card") {
                     LineAnimationsCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -155,7 +155,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 5: Word-by-Word Effect
-                item {
+                item(key = "theming_word_fx", contentType = "card") {
                     WordEffectsCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -332,7 +332,7 @@ private fun ColoursAndGradientsCard(
         AnimatedVisibility(visible = config.useActiveGradient) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Preset gradients", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                val rows = LyricsThemeCatalog.PRESET_GRADIENTS.chunked(3)
+                val rows = remember { LyricsThemeCatalog.PRESET_GRADIENTS.chunked(3) }
                 rows.forEach { chunk ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -597,7 +597,7 @@ private fun SizeAndSpacingCard(
             onValueChange = { v ->
                 LyricsThemeStore.update(context) { it.copy(activeSizeSp = v) }
             },
-            valueRange = 18f..42f,
+            valueRange = 18f..48f,
             accentColor = dynamicAccent
         )
 
@@ -607,7 +607,7 @@ private fun SizeAndSpacingCard(
             onValueChange = { v ->
                 LyricsThemeStore.update(context) { it.copy(inactiveSizeSp = v) }
             },
-            valueRange = 12f..26f,
+            valueRange = 12f..32f,
             accentColor = dynamicAccent
         )
 
@@ -703,10 +703,10 @@ private fun LineAnimationsCard(
         DynamicAccentSlider(
             value = config.lineTransitionMs.toFloat(),
             onValueChange = { v ->
-                val snapped = ((v / 25f).roundToInt() * 25).coerceIn(120, 800)
+                val snapped = ((v / 25f).roundToInt() * 25).coerceIn(0, 1500)
                 LyricsThemeStore.update(context) { it.copy(lineTransitionMs = snapped) }
             },
-            valueRange = 120f..800f,
+            valueRange = 0f..1500f,
             accentColor = dynamicAccent
         )
     }
@@ -823,10 +823,10 @@ private fun WordEffectsCard(
         DynamicAccentSlider(
             value = config.perWordRevealMs.toFloat(),
             onValueChange = { v ->
-                val snapped = ((v / 20f).roundToInt() * 20).coerceIn(80, 500)
+                val snapped = ((v / 25f).roundToInt() * 25).coerceIn(50, 800)
                 LyricsThemeStore.update(context) { it.copy(perWordRevealMs = snapped) }
             },
-            valueRange = 80f..500f,
+            valueRange = 50f..800f,
             accentColor = dynamicAccent
         )
     }

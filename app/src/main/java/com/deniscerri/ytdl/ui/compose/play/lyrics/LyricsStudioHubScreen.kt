@@ -15,7 +15,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -199,7 +199,7 @@ private fun LyricsStudioHubScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // Hero card
-            item {
+            item(key = "hub_hero", contentType = "hero") {
                 val activeStops = config.resolvedGradientColors(artPaletteColors).map { Color(it) }
                 val heroBrush = Brush.horizontalGradient(
                     if (activeStops.size >= 2) activeStops else listOf(accent, accent.copy(alpha = 0.7f))
@@ -278,7 +278,7 @@ private fun LyricsStudioHubScreen(
             }
 
             // Segmented Group: Master toggle
-            item {
+            item(key = "hub_master_toggle", contentType = "toggle") {
                 LyricsSegmentedGroupCard(index = 0, count = 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -288,7 +288,7 @@ private fun LyricsStudioHubScreen(
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Enable Overlay & AOD", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (config.overlayMasterEnabled) "Active when audio is playing" else "Paused — turn on to trigger AOD on screen-off",
+                                if (config.overlayMasterEnabled) "Active when audio is playing" else "Paused — turn on to enable AOD & Floating Overlay",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -296,7 +296,13 @@ private fun LyricsStudioHubScreen(
                         YtdlSwitch(
                             checked = config.overlayMasterEnabled,
                             onCheckedChange = { checked ->
-                                LyricsThemeStore.update(context) { it.copy(overlayMasterEnabled = checked) }
+                                LyricsThemeStore.update(context) { cur ->
+                                    if (checked && !cur.aodEnabled && !cur.floatingEnabled) {
+                                        cur.copy(overlayMasterEnabled = true, aodEnabled = true)
+                                    } else {
+                                        cur.copy(overlayMasterEnabled = checked)
+                                    }
+                                }
                                 onSyncOverlayService()
                             }
                         )
@@ -306,7 +312,7 @@ private fun LyricsStudioHubScreen(
             }
 
             // Segmented Navigation Cards
-            item {
+            item(key = "hub_nav_settings", contentType = "nav") {
                 HubNavCard(
                     index = 0,
                     count = 4,
@@ -317,29 +323,29 @@ private fun LyricsStudioHubScreen(
                     onClick = { onNavigate(LyricsStudioRoute.SETTINGS) }
                 )
             }
-            item {
+            item(key = "hub_nav_theming", contentType = "nav") {
                 HubNavCard(
                     index = 1,
                     count = 4,
                     title = "Theming",
-                    subtitle = "Colours, 14 gradients, alignment, 15 Google fonts & 60 FPS word effects",
+                    subtitle = "Colours, 14 gradients, alignment, 15 Google fonts & word effects",
                     iconRes = R.drawable.baseline_color_lens_24,
                     accent = accent,
                     onClick = { onNavigate(LyricsStudioRoute.THEMING) }
                 )
             }
-            item {
+            item(key = "hub_nav_layout", contentType = "nav") {
                 HubNavCard(
                     index = 2,
                     count = 4,
                     title = "AOD layout editor",
-                    subtitle = "Drag & resize Clock, Album Art, Lyrics, Visualizer and Controls on OLED",
+                    subtitle = "Drag & resize Clock, Weather, Photos, Art, Lyrics, Visualizer and Controls",
                     iconRes = R.drawable.ic_clock,
                     accent = accent,
                     onClick = { onNavigate(LyricsStudioRoute.LAYOUT_EDITOR) }
                 )
             }
-            item {
+            item(key = "hub_nav_permissions", contentType = "nav") {
                 HubNavCard(
                     index = 3,
                     count = 4,
@@ -353,7 +359,7 @@ private fun LyricsStudioHubScreen(
             }
 
             // Battery Saver awareness card
-            item {
+            item(key = "hub_battery", contentType = "toggle") {
                 LyricsSegmentedGroupCard(index = 0, count = 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -497,9 +503,9 @@ private fun LyricsStudioSettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Card 1: Customise Layout (AOD)
-            if (matchesFilter("customise layout aod clock above lockscreen")) {
-                item {
+            // Card 1: Customise Layout & Always-On Display (AOD)
+            if (matchesFilter("customise layout aod lockscreen brightness blur dismiss screen off")) {
+                item(key = "settings_aod", contentType = "card") {
                     Surface(
                         shape = RoundedCornerShape(28.dp),
                         color = accent.copy(alpha = 0.14f),
@@ -509,37 +515,65 @@ private fun LyricsStudioSettingsScreen(
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(painterResource(R.drawable.ic_clock), null, tint = accent, modifier = Modifier.size(20.dp))
-                                Text("Customise layout", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Always-On Display & Layout", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             }
                             Text(
-                                "Drag the lyrics, media controls, album art, visualizer and clock anywhere on OLED lockscreen, and resize with corner handles.",
+                                "Drag and resize Clocks, Weather, Photos, Album Art, Lyrics, Visualizer and Controls on OLED lockscreen.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                    Text("Clock above the lyrics", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        "Also enable OLED lockscreen trigger when audio is playing",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            FloatingToggleRow(
+                                label = "Auto-launch AOD on screen off",
+                                checked = config.aodEnabled,
+                                accent = accent,
+                                onCheckedChange = { checked ->
+                                    LyricsThemeStore.update(context) { cur ->
+                                        cur.copy(
+                                            aodEnabled = checked,
+                                            overlayMasterEnabled = if (checked) true else cur.overlayMasterEnabled
+                                        )
+                                    }
+                                    onSyncOverlayService()
                                 }
-                                DynamicAccentSwitch(
-                                    checked = config.aodEnabled && config.aodClockAboveLyrics,
-                                    onCheckedChange = { checked ->
-                                        LyricsThemeStore.update(context) {
-                                            it.copy(aodEnabled = checked, aodClockAboveLyrics = checked)
-                                        }
-                                        onSyncOverlayService()
+                            )
+                            FloatingToggleRow(
+                                label = "Auto brightness",
+                                checked = config.aodAutoBrightness,
+                                accent = accent,
+                                onCheckedChange = { checked ->
+                                    LyricsThemeStore.update(context) { it.copy(aodAutoBrightness = checked) }
+                                }
+                            )
+                            if (!config.aodAutoBrightness) {
+                                Text(
+                                    "AOD brightness: ${(config.aodBrightness * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                DynamicAccentSlider(
+                                    value = config.aodBrightness,
+                                    onValueChange = { v ->
+                                        LyricsThemeStore.update(context) { it.copy(aodBrightness = v.coerceIn(0.05f, 1.0f)) }
                                     },
+                                    valueRange = 0.05f..1.0f,
                                     accentColor = accent
                                 )
                             }
+                            FloatingToggleRow(
+                                label = "Blurred album art background",
+                                checked = config.aodBlurredArtBg,
+                                accent = accent,
+                                onCheckedChange = { checked ->
+                                    LyricsThemeStore.update(context) { it.copy(aodBlurredArtBg = checked) }
+                                }
+                            )
+                            FloatingToggleRow(
+                                label = "Auto-dismiss when no lyrics found",
+                                checked = config.autoDismissNoLyrics,
+                                accent = accent,
+                                onCheckedChange = { checked ->
+                                    LyricsThemeStore.update(context) { it.copy(autoDismissNoLyrics = checked) }
+                                }
+                            )
                             Button(
                                 onClick = {
                                     HapticUtil.performTabSelect(context, view)
@@ -557,7 +591,7 @@ private fun LyricsStudioSettingsScreen(
 
             // Card 2: Lyrics Language
             if (matchesFilter("lyrics language script english romanised hindi punjabi")) {
-                item {
+                item(key = "settings_language", contentType = "card") {
                     LyricsSegmentedGroupCard(index = 0, count = 2) {
                         Text("Lyrics language", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -593,7 +627,7 @@ private fun LyricsStudioSettingsScreen(
 
             // Card 3: Local lyric files
             if (matchesFilter("local lyric files folder lrc elrc srt txt")) {
-                item {
+                item(key = "settings_local_folder", contentType = "card") {
                     LyricsSegmentedGroupCard(index = 1, count = 2) {
                         Text("Local lyric files", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -633,7 +667,7 @@ private fun LyricsStudioSettingsScreen(
 
             // Card 4: Visualizer (beta)
             if (matchesFilter("visualizer bars mirror wave dots radial spectrum height accurate microphone")) {
-                item {
+                item(key = "settings_visualizer", contentType = "card") {
                     VisualizerSettingsCard(
                         config = config,
                         accent = accent,
@@ -644,7 +678,7 @@ private fun LyricsStudioSettingsScreen(
 
             // Card 5: Show lyric notification
             if (matchesFilter("show lyric notification status bar")) {
-                item {
+                item(key = "settings_notification", contentType = "card") {
                     LyricsSegmentedGroupCard {
                         Text("Show lyric notification", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -672,8 +706,8 @@ private fun LyricsStudioSettingsScreen(
             }
 
             // Card 6: Floating lyrics (screen on)
-            if (matchesFilter("floating lyrics bubble resize handles tap screen on overlay")) {
-                item {
+            if (matchesFilter("floating lyrics bubble resize handles tap screen on overlay opacity")) {
+                item(key = "settings_floating", contentType = "card") {
                     LyricsSegmentedGroupCard {
                         Text("Floating lyrics (screen on)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -688,9 +722,17 @@ private fun LyricsStudioSettingsScreen(
                             accent = accent,
                             onCheckedChange = { checked ->
                                 if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                                    LyricsThemeStore.update(context) {
+                                        it.copy(floatingEnabled = true, overlayMasterEnabled = true)
+                                    }
                                     onOpenPermissions()
                                 } else {
-                                    LyricsThemeStore.update(context) { it.copy(floatingEnabled = checked) }
+                                    LyricsThemeStore.update(context) { cur ->
+                                        cur.copy(
+                                            floatingEnabled = checked,
+                                            overlayMasterEnabled = if (checked) true else cur.overlayMasterEnabled
+                                        )
+                                    }
                                     onSyncOverlayService()
                                 }
                             }
@@ -721,6 +763,31 @@ private fun LyricsStudioSettingsScreen(
                                 LyricsThemeStore.update(context) { it.copy(floatingHideResizeHandles = checked) }
                                 onSyncOverlayService()
                             }
+                        )
+
+                        Text(
+                            "Card background opacity: ${(config.floatingBgOpacity * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        DynamicAccentSlider(
+                            value = config.floatingBgOpacity,
+                            onValueChange = { v ->
+                                LyricsThemeStore.update(context) { it.copy(floatingBgOpacity = v.coerceIn(0f, 1f)) }
+                            },
+                            valueRange = 0f..1f,
+                            accentColor = accent
+                        )
+                        Text(
+                            "Text opacity: ${(config.floatingTextOpacity * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        DynamicAccentSlider(
+                            value = config.floatingTextOpacity,
+                            onValueChange = { v ->
+                                LyricsThemeStore.update(context) { it.copy(floatingTextOpacity = v.coerceIn(0.3f, 1f)) }
+                            },
+                            valueRange = 0.3f..1f,
+                            accentColor = accent
                         )
 
                         Text("When you tap the floating lyrics", style = MaterialTheme.typography.labelLarge)
@@ -767,7 +834,7 @@ private fun LyricsStudioSettingsScreen(
 
             // Card 7: Scroll position, text scale & Providers
             if (matchesFilter("scroll position scale providers betterlyrics lyricsplus lrclib youtube")) {
-                item {
+                item(key = "settings_playback_providers", contentType = "card") {
                     LyricsSegmentedGroupCard {
                         Text("Sheet playback & Providers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -875,13 +942,14 @@ private fun VisualizerSettingsCard(
         }
 
         Text("Style", style = MaterialTheme.typography.labelLarge)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            com.deniscerri.ytdl.lyrics.theme.VisualizerStyle.entries.forEach { st ->
+            items(
+                items = com.deniscerri.ytdl.lyrics.theme.VisualizerStyle.entries,
+                key = { it.name }
+            ) { st ->
                 val selected = config.visualizerStyle == st
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1011,7 +1079,10 @@ private fun LyricsPermissionsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshKey++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshKey++
+                com.deniscerri.ytdl.ui.play.lyrics.overlay.FloatingLyricsService.syncState(context)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -1047,7 +1118,7 @@ private fun LyricsPermissionsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            item {
+            item(key = "perm_overlay", contentType = "perm") {
                 PermissionCardItem(
                     index = 0,
                     count = 4,

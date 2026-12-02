@@ -172,7 +172,7 @@ fun StickyLiveLyricsPreview(
     }
 
     val sweepAnim = rememberInfiniteTransition(label = "previewSweep")
-    val lineSweepProgress by sweepAnim.animateFloat(
+    val lineSweepProgress = sweepAnim.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -264,14 +264,15 @@ fun StickyLiveLyricsPreview(
                     lineIndex = -1,
                     doc = null,
                     fallbackText = currLine,
-                    positionMs = (lineSweepProgress * 2600L).toLong(),
-                    syntheticLineProgress = lineSweepProgress,
+                    positionMs = { (lineSweepProgress.value * 2600L).toLong() },
+                    syntheticLineProgress = { lineSweepProgress.value },
                     isPlaying = true,
                     config = config,
                     activeColors = activeColors,
                     fontFamily = activeFontFamily,
-                    fontSizeSp = (config.activeSizeSp * 0.90f).coerceIn(18f, 32f),
-                    unlitGrey = NEUTRAL_UNLIT_GREY,
+                    fontSizeSp = (config.activeSizeSp * 0.90f).coerceIn(18f, 34f),
+                    applyLineEntrance = true,
+                    entranceKey = lineIndex,
                     modifier = Modifier.fillMaxWidth()
                 )
 

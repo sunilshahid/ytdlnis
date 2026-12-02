@@ -19,6 +19,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
@@ -86,6 +88,14 @@ class PlaybackService : MediaSessionService() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         FloatingLyricsService.syncState(this)
+        serviceScope.launch {
+            LyricsThemeStore.config
+                .map { Triple(it.overlayMasterEnabled, it.floatingEnabled, it.batterySaverAware) }
+                .distinctUntilChanged()
+                .collect {
+                    FloatingLyricsService.syncState(this@PlaybackService)
+                }
+        }
         startLyricNotificationLoop()
 
         setMediaNotificationProvider(AppMediaNotificationProvider(this))
@@ -162,6 +172,10 @@ class PlaybackService : MediaSessionService() {
 
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
                     com.deniscerri.ytdl.playback.PlaybackController.publishAudioSessionId(audioSessionId)
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    AodScreenOffReceiver.servicePlayingHint = isPlaying
                 }
             })
         }
@@ -365,6 +379,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        AodScreenOffReceiver.servicePlayingHint = false
         lyricNotifJob?.cancel()
         LyricNotificationController.cancel(this)
         aodScreenOffReceiver?.let { runCatching { unregisterReceiver(it) } }

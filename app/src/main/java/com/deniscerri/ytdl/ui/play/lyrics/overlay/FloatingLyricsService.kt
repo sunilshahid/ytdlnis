@@ -4,16 +4,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
+import android.os.PowerManager
 import android.provider.Settings
-import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,17 +41,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -69,6 +72,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.preference.PreferenceManager
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
@@ -83,7 +87,9 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
+import com.deniscerri.ytdl.ui.compose.play.lyrics.NoLyricsStage
 import com.deniscerri.ytdl.ui.compose.play.lyrics.WordSyncedActiveLine
+import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
 import com.deniscerri.ytdl.ui.compose.play.lyrics.resolveAdjacentDisplayLines
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.play.AudioPlayerActivity
@@ -101,8 +107,8 @@ import kotlin.math.roundToInt
 
 /**
  * Floating Lyrics Overlay (`SYSTEM_ALERT_WINDOW`).
- * Renders a draggable floating bubble (with bottom `✕` dismiss target while dragging) or an
- * expanded resizable lyrics card with live 60fps karaoke highlight and optional visualizer.
+ * Renders a draggable floating bubble or expanded resizable lyrics card with full Studio parity,
+ * persisted position, pass-through touch toggle, and clean no-lyrics empty state.
  */
 class FloatingLyricsService : Service() {
 
@@ -115,9 +121,11 @@ class FloatingLyricsService : Service() {
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var mainParams: WindowManager.LayoutParams? = null
     private var dismissParams: WindowManager.LayoutParams? = null
+    private var screenReceiver: BroadcastReceiver? = null
 
     private val currentDocument = MutableStateFlow<LyricsDocument?>(null)
     private val currentArtColors = MutableStateFlow<List<Int>?>(null)
+    private val lookupCompleted = MutableStateFlow(false)
     private val isBubbleExpanded = MutableStateFlow(false)
     private val isDraggingBubble = MutableStateFlow(false)
     private val isNearDismissTarget = MutableStateFlow(false)
@@ -135,6 +143,7 @@ class FloatingLyricsService : Service() {
         PlaybackController.init(this)
 
         startForegroundCompat()
+        registerScreenStateReceiver()
 
         scope.launch {
             PlaybackController.state.collectLatest { pb ->
@@ -143,10 +152,12 @@ class FloatingLyricsService : Service() {
                     loadedMediaId = null
                     currentDocument.value = null
                     currentArtColors.value = null
+                    lookupCompleted.value = true
                     return@collectLatest
                 }
                 if (item.mediaId != loadedMediaId) {
                     loadedMediaId = item.mediaId
+                    lookupCompleted.value = false
                     docLoadJob?.cancel()
                     docLoadJob = launch {
                         val doc = lyricsRepository.load(
@@ -156,6 +167,7 @@ class FloatingLyricsService : Service() {
                             allowNetwork = false
                         )
                         currentDocument.value = doc
+                        lookupCompleted.value = true
                         val art = PlaybackColors.lyricsArtPalette(this@FloatingLyricsService, item)
                         currentArtColors.value = art?.gradientStops()
                     }
@@ -165,9 +177,7 @@ class FloatingLyricsService : Service() {
 
         scope.launch {
             LyricsThemeStore.config.collectLatest { cfg ->
-                if (!cfg.floatingEnabled ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@FloatingLyricsService))
-                ) {
+                if (!shouldRun(this@FloatingLyricsService, cfg)) {
                     stopSelf()
                 } else {
                     isBubbleExpanded.value = !cfg.floatingBubbleMode
@@ -184,16 +194,35 @@ class FloatingLyricsService : Service() {
             return START_NOT_STICKY
         }
         val cfg = LyricsThemeStore.config.value
-        if (!cfg.floatingEnabled ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this))
-        ) {
+        if (!shouldRun(this, cfg)) {
             stopSelf()
             return START_NOT_STICKY
         }
+        isBubbleExpanded.value = !cfg.floatingBubbleMode
         if (overlayView == null) {
             attachOverlayWindow(cfg)
+        } else {
+            syncWindowLayout(cfg)
         }
         return START_STICKY
+    }
+
+    private fun registerScreenStateReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> overlayView?.visibility = View.GONE
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> overlayView?.visibility = View.VISIBLE
+                }
+            }
+        }
+        screenReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     private fun startForegroundCompat() {
@@ -235,6 +264,13 @@ class FloatingLyricsService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun savePosition(x: Int, y: Int) {
+        PreferenceManager.getDefaultSharedPreferences(this).edit()
+            .putInt(PREF_FLOATING_X, x)
+            .putInt(PREF_FLOATING_Y, y)
+            .apply()
+    }
+
     private fun attachOverlayWindow(cfg: LyricsThemeConfig) {
         val owner = OverlayLifecycleOwner().also {
             it.onCreate()
@@ -242,26 +278,32 @@ class FloatingLyricsService : Service() {
             lifecycleOwner = it
         }
 
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay?.getMetrics(dm)
         val density = resources.displayMetrics.density
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val initialX = prefs.getInt(PREF_FLOATING_X, (24 * density).roundToInt())
+        val initialY = prefs.getInt(PREF_FLOATING_Y, (140 * density).roundToInt())
 
         val initialWidth = if (cfg.floatingBubbleMode) (60 * density).roundToInt()
         else (cfg.floatingCardWidthDp * density).roundToInt()
         val initialHeight = if (cfg.floatingBubbleMode) (60 * density).roundToInt()
         else (cfg.floatingCardHeightDp * density).roundToInt()
 
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        val passThrough = !cfg.floatingBubbleMode && cfg.floatingTapAction == FloatingTapAction.PASS_THROUGH
+
         val params = WindowManager.LayoutParams(
             initialWidth,
             initialHeight,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            if (passThrough) baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else baseFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (24 * density).roundToInt()
-            y = (140 * density).roundToInt()
+            x = initialX
+            y = initialY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cfg.floatingOpenFullScreen) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         mainParams = params
 
@@ -324,8 +366,8 @@ class FloatingLyricsService : Service() {
     private fun syncWindowLayout(cfg: LyricsThemeConfig) {
         val view = overlayView ?: return
         val params = mainParams ?: return
-        val density = resources.displayMetrics.density
         val dm = resources.displayMetrics
+        val density = dm.density
         val expanded = isBubbleExpanded.value
 
         if (!expanded) {
@@ -338,6 +380,20 @@ class FloatingLyricsService : Service() {
             params.width = (cfg.floatingCardWidthDp * density).roundToInt().coerceAtMost(dm.widthPixels - 24)
             params.height = (cfg.floatingCardHeightDp * density).roundToInt().coerceAtMost(dm.heightPixels - 120)
         }
+
+        val passThrough = expanded && cfg.floatingTapAction == FloatingTapAction.PASS_THROUGH
+        params.flags = if (passThrough) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode = if (expanded && cfg.floatingOpenFullScreen) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+        }
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
@@ -349,32 +405,27 @@ class FloatingLyricsService : Service() {
         val audioSessionId by PlaybackController.audioSessionId.collectAsStateWithLifecycle()
         val doc by currentDocument.collectAsStateWithLifecycle()
         val artColors by currentArtColors.collectAsStateWithLifecycle()
+        val lookupDone by lookupCompleted.collectAsStateWithLifecycle()
         val expanded by isBubbleExpanded.collectAsStateWithLifecycle()
+        val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
-        // Smooth 60 FPS interpolated clock inside overlay
-        var smoothPosMs by remember { mutableLongStateOf(pb.positionMs) }
-        LaunchedEffect(pb.positionMs, pb.playing, pb.playbackSpeed) {
-            var anchorMs = pb.positionMs
-            var anchorElapsed = SystemClock.elapsedRealtime()
-            smoothPosMs = anchorMs
-            if (!pb.playing) return@LaunchedEffect
-            while (true) {
-                withFrameNanos {
-                    val est = anchorMs + ((SystemClock.elapsedRealtime() - anchorElapsed) * pb.playbackSpeed).toLong()
-                    if (abs(pb.positionMs - est) > 80L) {
-                        anchorMs = pb.positionMs
-                        anchorElapsed = SystemClock.elapsedRealtime()
-                        smoothPosMs = pb.positionMs
-                    } else {
-                        smoothPosMs = est
-                    }
-                }
-            }
+        val smoothPosMs by rememberSmoothPlaybackPositionMs(
+            mediaId = pb.currentItem?.mediaId,
+            positionMs = pb.positionMs,
+            isPlaying = pb.playing,
+            playbackSpeed = pb.playbackSpeed
+        )
+
+        val activeColors = remember(config, artColors) {
+            config.resolvedGradientColors(artColors).map { Color(it) }
         }
-
-        val activeColors = config.resolvedGradientColors(artColors).map { Color(it) }
         val accent = activeColors.firstOrNull() ?: Color(0xFFFF7A6B)
-        val fontFamily = LyricsFontManager.resolveComposeFontFamily(ctx, config.fontId, config.activeFontWeight)
+        val activeFontFamily = remember(config.fontId, config.activeFontWeight, fontRev) {
+            LyricsFontManager.resolveComposeFontFamily(ctx, config.fontId, config.activeFontWeight)
+        }
+        val inactiveFontFamily = remember(config.fontId, config.inactiveFontWeight, fontRev) {
+            LyricsFontManager.resolveComposeFontFamily(ctx, config.fontId, config.inactiveFontWeight)
+        }
 
         if (!expanded) {
             // Draggable Floating Bubble
@@ -391,6 +442,8 @@ class FloatingLyricsService : Service() {
                                 if (dismiss) {
                                     LyricsThemeStore.update(ctx) { it.copy(floatingEnabled = false) }
                                     stopSelf()
+                                } else {
+                                    mainParams?.let { savePosition(it.x, it.y) }
                                 }
                             },
                             onDragCancel = {
@@ -401,8 +454,8 @@ class FloatingLyricsService : Service() {
                             change.consume()
                             val p = mainParams ?: return@detectDragGestures
                             val dm = resources.displayMetrics
-                            p.x = (p.x + drag.x.roundToInt()).coerceIn(0, dm.widthPixels - p.width)
-                            p.y = (p.y + drag.y.roundToInt()).coerceIn(0, dm.heightPixels - p.height)
+                            p.x = (p.x + drag.x.roundToInt()).coerceIn(0, (dm.widthPixels - p.width).coerceAtLeast(0))
+                            p.y = (p.y + drag.y.roundToInt()).coerceIn(0, (dm.heightPixels - p.height).coerceAtLeast(0))
                             runCatching { overlayView?.let { windowManager.updateViewLayout(it, p) } }
                             val centerX = p.x + p.width / 2
                             val centerY = p.y + p.height / 2
@@ -414,7 +467,7 @@ class FloatingLyricsService : Service() {
                     }
                     .clickable {
                         when (config.floatingTapAction) {
-                            FloatingTapAction.OPEN_LYRICS -> {
+                            FloatingTapAction.OPEN_LYRICS, FloatingTapAction.PASS_THROUGH -> {
                                 isBubbleExpanded.value = true
                                 syncWindowLayout(config)
                             }
@@ -432,8 +485,11 @@ class FloatingLyricsService : Service() {
                         }
                     },
                 shape = CircleShape,
-                color = Color(0xE6141720),
-                border = BorderStroke(2.dp, Brush.sweepGradient(if (activeColors.size >= 2) activeColors else listOf(accent, accent))),
+                color = Color(0xFF141720).copy(alpha = config.floatingBgOpacity.coerceIn(0.25f, 1f)),
+                border = BorderStroke(
+                    2.dp,
+                    Brush.sweepGradient(if (activeColors.size >= 2) activeColors else listOf(accent, accent))
+                ),
                 shadowElevation = 8.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -455,21 +511,19 @@ class FloatingLyricsService : Service() {
             LyricsAlignment.RIGHT -> TextAlign.End
         }
         val currentDoc = doc
-        val lineIdx = currentDoc?.activeLineIndex(smoothPosMs) ?: -1
-        val (prevText, currText, nextText) = remember(currentDoc, lineIdx, pb.currentItem?.title) {
-            resolveAdjacentDisplayLines(currentDoc, lineIdx, pb.currentItem?.title)
-        }
-        val activeLineObj = currentDoc?.lines?.getOrNull(lineIdx)
+        val lineIdx by remember(currentDoc) { derivedStateOf { currentDoc?.activeLineIndex(smoothPosMs) ?: -1 } }
+        val cardBgAlpha = config.floatingBgOpacity.coerceIn(0f, 1f)
+        val textAlpha = config.floatingTextOpacity.coerceIn(0.3f, 1f)
 
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xE60B0E16),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-            shadowElevation = 12.dp
+            color = Color(0xFF0B0E16).copy(alpha = cardBgAlpha),
+            border = BorderStroke(1.dp, accent.copy(alpha = (0.45f * cardBgAlpha).coerceAtLeast(0.12f))),
+            shadowElevation = if (cardBgAlpha > 0.1f) 12.dp else 0.dp
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (config.visualizerEnabled && (doc != null || config.visualizerShowNoLyricsAnim)) {
+                if (config.visualizerEnabled && (currentDoc != null || config.visualizerShowNoLyricsAnim)) {
                     LyricsVisualizerCanvas(
                         style = config.visualizerStyle,
                         colors = config.resolvedGradientColors(artColors),
@@ -480,7 +534,7 @@ class FloatingLyricsService : Service() {
                         activeLineIndex = lineIdx,
                         playbackSpeed = pb.playbackSpeed,
                         audioSessionId = audioSessionId,
-                        alphaScale = 0.42f,
+                        alphaScale = 0.42f * textAlpha,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height((config.visualizerHeightDp * 0.9f).dp)
@@ -488,13 +542,22 @@ class FloatingLyricsService : Service() {
                     )
                 }
 
-                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .graphicsLayer { alpha = textAlpha }
+                ) {
                     // Draggable Header Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .pointerInput(Unit) {
-                                detectDragGestures { change, drag ->
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        mainParams?.let { savePosition(it.x, it.y) }
+                                    }
+                                ) { change, drag ->
                                     change.consume()
                                     val p = mainParams ?: return@detectDragGestures
                                     val dm = resources.displayMetrics
@@ -553,7 +616,7 @@ class FloatingLyricsService : Service() {
                         }
                     }
 
-                    // Synced Lyric Lines
+                    // Synced Lyric Lines or Clean Empty State
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -561,40 +624,68 @@ class FloatingLyricsService : Service() {
                             .padding(horizontal = 6.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
-                        if (prevText.isNotBlank()) {
-                            Text(
-                                text = prevText,
-                                color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
-                                fontSize = (config.inactiveSizeSp * 0.82f).sp,
-                                textAlign = align,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        if (currentDoc != null) {
+                            val (prevText, currText, nextText) = remember(currentDoc, lineIdx, pb.currentItem?.title) {
+                                resolveAdjacentDisplayLines(currentDoc, lineIdx, pb.currentItem?.title)
+                            }
+                            val activeLineObj = currentDoc.lines.getOrNull(lineIdx)
+                            if (prevText.isNotBlank()) {
+                                Text(
+                                    text = prevText,
+                                    color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
+                                    fontFamily = inactiveFontFamily,
+                                    fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
+                                    fontSize = (config.inactiveSizeSp * 0.82f).sp,
+                                    letterSpacing = config.letterSpacingSp.sp,
+                                    textAlign = align,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            WordSyncedActiveLine(
+                                line = activeLineObj,
+                                lineIndex = lineIdx,
+                                doc = currentDoc,
+                                fallbackText = currText,
+                                positionMs = { smoothPosMs },
+                                isPlaying = pb.playing,
+                                config = config,
+                                activeColors = activeColors,
+                                fontFamily = activeFontFamily,
+                                fontSizeSp = (config.activeSizeSp * 0.84f).coerceIn(16f, 30f),
+                                applyLineEntrance = true,
+                                entranceKey = lineIdx,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        WordSyncedActiveLine(
-                            line = activeLineObj,
-                            lineIndex = lineIdx,
-                            doc = currentDoc,
-                            fallbackText = currText,
-                            positionMs = smoothPosMs,
-                            isPlaying = pb.playing,
-                            config = config,
-                            activeColors = activeColors,
-                            fontFamily = fontFamily,
-                            fontSizeSp = (config.activeSizeSp * 0.84f).coerceIn(16f, 28f),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (nextText.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = nextText,
-                                color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
-                                fontSize = (config.inactiveSizeSp * 0.82f).sp,
-                                textAlign = align,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            if (nextText.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = nextText,
+                                    color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
+                                    fontFamily = inactiveFontFamily,
+                                    fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
+                                    fontSize = (config.inactiveSizeSp * 0.82f).sp,
+                                    letterSpacing = config.letterSpacingSp.sp,
+                                    textAlign = align,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            NoLyricsStage(
+                                title = pb.currentItem?.title.orEmpty(),
+                                artist = pb.currentItem?.artist.orEmpty(),
+                                isLoading = !lookupDone && pb.currentItem != null,
+                                isNothingPlaying = pb.currentItem == null,
+                                showAmbientAnimation = config.visualizerShowNoLyricsAnim,
+                                isPlaying = pb.playing,
+                                config = config,
+                                artColors = artColors,
+                                fontFamily = activeFontFamily,
+                                compact = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -640,6 +731,8 @@ class FloatingLyricsService : Service() {
     }
 
     override fun onDestroy() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
         lifecycleOwner?.onDestroy()
         runCatching { overlayView?.let { windowManager.removeView(it) } }
         runCatching { dismissTargetView?.let { windowManager.removeView(it) } }
@@ -680,12 +773,24 @@ class FloatingLyricsService : Service() {
         private const val CHANNEL_ID = "ytdlnis_floating_lyrics"
         private const val FOREGROUND_ID = 49103
         private const val ACTION_HIDE_OVERLAY = "com.deniscerri.ytdl.HIDE_FLOATING_LYRICS"
+        private const val PREF_FLOATING_X = "lyrics_floating_pos_x"
+        private const val PREF_FLOATING_Y = "lyrics_floating_pos_y"
+
+        private fun isPowerSave(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            return pm?.isPowerSaveMode == true
+        }
+
+        private fun shouldRun(context: Context, cfg: LyricsThemeConfig): Boolean {
+            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+            return cfg.overlayMasterEnabled && cfg.floatingEnabled && canOverlay &&
+                !(cfg.batterySaverAware && isPowerSave(context))
+        }
 
         fun syncState(context: Context) {
             val cfg = LyricsThemeStore.init(context).value
-            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
             val intent = Intent(context, FloatingLyricsService::class.java)
-            if (cfg.floatingEnabled && canOverlay) {
+            if (shouldRun(context, cfg)) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching { context.startForegroundService(intent) }
                 } else {

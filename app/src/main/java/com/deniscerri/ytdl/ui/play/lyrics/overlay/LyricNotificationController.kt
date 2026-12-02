@@ -23,6 +23,8 @@ import com.deniscerri.ytdl.ui.play.lyrics.aod.AodLyricsActivity
 object LyricNotificationController {
     private const val CHANNEL_ID = "ytdlnis_live_lyrics"
     const val NOTIFICATION_ID = 49102
+    @Volatile
+    private var lastNotifiedKey: String? = null
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -61,7 +63,11 @@ object LyricNotificationController {
             return
         }
         ensureChannel(context)
-        val activeLine = document?.activeLine(positionMs)?.text?.takeIf { it.isNotBlank() }
+        val lineIndex = document?.activeLineIndex(positionMs) ?: -1
+        val activeLine = document?.lines?.getOrNull(lineIndex)?.text?.takeIf { it.isNotBlank() }
+        val key = "${item.mediaId}|$lineIndex|$isPlaying|${activeLine.orEmpty()}"
+        if (key == lastNotifiedKey) return
+        lastNotifiedKey = key
         val contentTitle = activeLine ?: item.title.ifBlank { "Now Playing" }
         val contentSub = if (activeLine != null) {
             listOfNotNull(item.title.takeIf { it.isNotBlank() }, item.artist?.takeIf { it.isNotBlank() })
@@ -96,6 +102,7 @@ object LyricNotificationController {
     }
 
     fun cancel(context: Context) {
+        lastNotifiedKey = null
         runCatching {
             NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
         }
