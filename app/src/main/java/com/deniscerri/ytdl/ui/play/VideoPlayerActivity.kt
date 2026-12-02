@@ -53,7 +53,11 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.chapters.ChapterRepository
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockCategory
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockPrefs
 import com.deniscerri.ytdl.playback.chapters.SponsorSegment
+import com.deniscerri.ytdl.playback.model.PlaybackChapter
 import com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec
 import com.deniscerri.ytdl.playback.model.PlaybackSubtitle
 import com.deniscerri.ytdl.playback.model.PlaybackType
@@ -144,6 +148,11 @@ class VideoPlayerActivity : BaseActivity() {
         }
     }
 
+    private val clearSponsorUndoRunnable = Runnable {
+        lastAutoSkippedSegment = null
+        uiState = uiState.copy(sponsorUndoMessage = null)
+    }
+
     private val scaleGestureDetector by lazy {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -229,16 +238,20 @@ class VideoPlayerActivity : BaseActivity() {
     private var lastControllerPingElapsedMs = 0L
     private var scrubMediaId: String? = null
     // Chapter the seekbar drag currently sits in, so crossing a boundary ticks only once.
-    private var scrubbedChapterIndex = -1
+    private var scrubbedBoundaryKey: String? = null
+    private var scrubOriginPositionMs = 0L
     // False (default): MX Player-style live video scrubbing on main surface; True: Mini Preview Card.
     private var miniScrubPreview = false
     private var resumeAfterScrub = false
 
-    // SponsorBlock-style segments detected from embedded chapters
+    // SponsorBlock segments parsed from `[SponsorBlock]:` chapters
     private var sponsorSegments: List<SponsorSegment> = emptyList()
+    private var regularChaptersOverride: List<PlaybackChapter>? = null
     private var sponsorSegmentsMediaId: String? = null
     private var lastSponsorSkipAt = 0L
-    private val autoSkippedSponsorKeys = mutableSetOf<String>()
+    private val skippedSegmentIds = mutableSetOf<Int>()
+    private var lastAutoSkippedSegment: SponsorSegment? = null
+    private var activeManualSegment: SponsorSegment? = null
 
     private val importSubtitleLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -432,6 +445,7 @@ class VideoPlayerActivity : BaseActivity() {
                         onRetryClick = { retryPlayback() },
                         onUnlockClick = { setLocked(false) },
                         onSkipSponsorClick = { skipCurrentSponsorSegment() },
+                        onUndoSponsorSkipClick = { undoLastSponsorSkip() },
                     )
                 }
             }
@@ -549,6 +563,11 @@ class VideoPlayerActivity : BaseActivity() {
             enterPip()
         }
 
+        playerView.findViewById<ImageButton>(R.id.video_sponsorblock)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
+            openSponsorBlockSettings()
+        }
+
         // Previous / Next track navigation
         VideoPlayerOverlays.applySubtitleStyle(playerView, this)
         playerView.findViewById<ImageButton>(R.id.video_subtitles)?.setOnClickListener {
@@ -573,12 +592,22 @@ class VideoPlayerActivity : BaseActivity() {
         }
         val openChapters = {
             HapticUtil.performTabSelect(this, playerView)
+            val currentPos = currentPlaybackPositionMs()
             VideoPlayerOverlays.showChaptersSheet(
                 context = this,
-                chapters = PlaybackController.state.value.chapters,
-                currentPositionMs = currentPlaybackPositionMs()
+                chapters = effectiveChapters(),
+                currentPositionMs = currentPos,
+                sponsorSegments = visibleSponsorSegments(),
+                onSegmentSelected = { segment ->
+                    HapticUtil.performTabSelect(this, playerView)
+                    skippedSegmentIds.add(segment.id)
+                    PlaybackController.seekTo(segment.startTimeMs)
+                    updateSponsorSkipPill(segment.startTimeMs)
+                },
+                onOpenSponsorSettings = { openSponsorBlockSettings() }
             ) { chapter ->
                 HapticUtil.performTabSelect(this, playerView)
+                markSponsorSegmentReentered(chapter.startMs, currentPos)
                 PlaybackController.seekTo(chapter.startMs)
             }
         }
@@ -644,13 +673,11 @@ class VideoPlayerActivity : BaseActivity() {
         chapterTimeBar.addListener(object : TimeBar.OnScrubListener {
             override fun onScrubStart(timeBar: TimeBar, position: Long) {
                 isScrubbingSeekBar = true
+                scrubOriginPositionMs = currentPlaybackPositionMs()
                 uiHandler.removeCallbacks(hideScrubPreviewRunnable)
                 uiHandler.removeCallbacks(liveSeekRunnable)
-                // Seed the chapter we start in so the first tick only fires on a real crossing.
-                scrubbedChapterIndex = PlaybackExtrasCodec.findActiveChapterIndex(
-                    PlaybackController.state.value.chapters,
-                    position
-                )
+                // Seed the boundary we start in so the first tick only fires on a real crossing.
+                scrubbedBoundaryKey = scrubBoundaryKeyFor(position)
                 miniScrubPreview = prefs().getBoolean(PREF_SCRUB_PREVIEW_MINI, false)
                 scrubFrameLoader.setUserScrubbing(true)
 
@@ -695,7 +722,7 @@ class VideoPlayerActivity : BaseActivity() {
 
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbingSeekBar = false
-                scrubbedChapterIndex = -1
+                scrubbedBoundaryKey = null
                 chapterTimeBar.setScrubState(false, position, currentDuration())
                 scrubFrameLoader.setUserScrubbing(false)
                 uiHandler.removeCallbacks(liveSeekRunnable)
@@ -703,8 +730,7 @@ class VideoPlayerActivity : BaseActivity() {
                     PlaybackController.setScrubSeekMode(closestSync = false)
                 }
                 if (!canceled) {
-                    val prevPos = currentPlaybackPositionMs()
-                    markSponsorSegmentReentered(position, prevPos)
+                    markSponsorSegmentReentered(position, scrubOriginPositionMs)
                     attachedPlayer?.seekTo(position.coerceAtLeast(0L))
                 }
                 releasePlaybackAfterPreview()
@@ -752,6 +778,12 @@ class VideoPlayerActivity : BaseActivity() {
         HapticUtil.performStepTick(this, chapterTimeBar)
     }
 
+    private fun scrubBoundaryKeyFor(positionMs: Long): String? {
+        activeScrubSponsorSegment(positionMs)?.let { return "s:${it.id}" }
+        val activeIndex = PlaybackExtrasCodec.findActiveChapterIndex(effectiveChapters(), positionMs)
+        return if (activeIndex >= 0) "c:$activeIndex" else null
+    }
+
     private fun showScrubPreview(positionMs: Long) {
         val duration = currentDuration()
         if (duration <= 0L) return
@@ -764,14 +796,27 @@ class VideoPlayerActivity : BaseActivity() {
         scrubPreviewTime.text = PlaybackExtrasCodec.formatTimestampMs(positionMs)
 
         val state = PlaybackController.state.value
-        val chapters = state.chapters
+        val sponsorAtScrub = activeScrubSponsorSegment(positionMs)
+        val chapters = effectiveChapters(state)
         val activeIndex = PlaybackExtrasCodec.findActiveChapterIndex(chapters, positionMs)
-        if (activeIndex != scrubbedChapterIndex) {
-            scrubbedChapterIndex = activeIndex
-            if (activeIndex >= 0) tickChapterBoundary()
+
+        val boundaryKey = when {
+            sponsorAtScrub != null -> "s:${sponsorAtScrub.id}"
+            activeIndex in chapters.indices -> "c:$activeIndex"
+            else -> null
         }
-        if (activeIndex in chapters.indices) {
-            scrubPreviewChapter.text = chapters[activeIndex].title
+        if (boundaryKey != scrubbedBoundaryKey) {
+            scrubbedBoundaryKey = boundaryKey
+            if (boundaryKey != null) tickChapterBoundary()
+        }
+
+        val labelText = when {
+            sponsorAtScrub != null -> sponsorAtScrub.category.displayName
+            activeIndex in chapters.indices -> SponsorBlockCategory.cleanChapterTitle(chapters[activeIndex].title)
+            else -> null
+        }
+        if (!labelText.isNullOrBlank()) {
+            scrubPreviewChapter.text = labelText
             scrubPreviewChapter.visibility = View.VISIBLE
         } else {
             scrubPreviewChapter.visibility = View.GONE
@@ -843,82 +888,148 @@ class VideoPlayerActivity : BaseActivity() {
     private fun refreshChapterBarVisibility() {
         if (!::playerView.isInitialized) return
         val bar = playerView.findViewById<View>(R.id.video_chapter_bar) ?: return
-        val hasChapters = PlaybackController.state.value.chapters.isNotEmpty()
+        val hasChapters = effectiveChapters().isNotEmpty()
         bar.visibility = if (hasChapters && controllerVisible && !locked) View.VISIBLE else View.GONE
     }
 
-    // --- SponsorBlock auto-skip & manual re-entry pill ---------------------------------------
+    // --- SponsorBlock auto-skip, Undo pill, & manual re-entry pill ---------------------------
 
-    private fun sponsorSegmentKey(segment: SponsorSegment): String =
-        "${segment.category}:${segment.startTimeMs}:${segment.endTimeMs}"
+    private fun effectiveChapters(
+        state: PlaybackController.UiState = PlaybackController.state.value
+    ): List<PlaybackChapter> = regularChaptersOverride ?: state.chapters
 
-    private fun activeSponsorSegment(positionMs: Long): SponsorSegment? =
-        sponsorSegments.firstOrNull { seg ->
-            positionMs >= seg.startTimeMs && positionMs < seg.endTimeMs - SPONSOR_SKIP_TAIL_MS
+    private fun visibleSponsorSegments(): List<SponsorSegment> =
+        sponsorSegments.filter { SponsorBlockPrefs.getAction(this, it.category) != SponsorBlockActionMode.OFF }
+
+    private fun openSponsorBlockSettings() {
+        VideoPlayerOverlays.showSponsorBlockSettingsSheet(this) {
+            refreshSponsorBlockUi()
+        }
+    }
+
+    private fun refreshSponsorBlockUi() {
+        if (::chapterTimeBar.isInitialized) {
+            chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), currentDuration())
+        }
+        updateSponsorSkipPill(currentPlaybackPositionMs())
+    }
+
+    private fun activeSkipSegment(positionMs: Long): SponsorSegment? =
+        visibleSponsorSegments().firstOrNull { seg ->
+            !seg.category.isJumpOnly &&
+                positionMs >= seg.startTimeMs &&
+                positionMs < seg.endTimeMs - SPONSOR_SKIP_TAIL_MS
         }
 
-    private fun sponsorSkipLabelFor(category: String): String = when (category) {
-        "Sponsor" -> "Skip sponsor"
-        "Self-Promotion" -> "Skip promo"
-        "Interaction Reminder" -> "Skip reminder"
-        "Advertisement" -> "Skip ad"
-        else -> "Skip segment"
-    }
+    private fun activeScrubSponsorSegment(positionMs: Long): SponsorSegment? =
+        visibleSponsorSegments().firstOrNull { seg ->
+            if (seg.category.isJumpOnly) {
+                kotlin.math.abs(positionMs - seg.startTimeMs) <= 1_500L
+            } else {
+                positionMs >= seg.startTimeMs && positionMs < seg.endTimeMs
+            }
+        }
+
+    private fun nextHighlightSegment(positionMs: Long): SponsorSegment? =
+        visibleSponsorSegments().firstOrNull { seg ->
+            seg.category == SponsorBlockCategory.POI_HIGHLIGHT &&
+                SponsorBlockPrefs.getAction(this, seg.category) == SponsorBlockActionMode.SHOW_SKIP_BUTTON &&
+                seg.id !in skippedSegmentIds &&
+                positionMs < seg.startTimeMs - 500L
+        }
 
     private fun markSponsorSegmentReentered(targetPosMs: Long, previousPosMs: Long) {
         if (targetPosMs < previousPosMs) {
-            val reentered = activeSponsorSegment(targetPosMs)
-            if (reentered != null) {
-                autoSkippedSponsorKeys.add(sponsorSegmentKey(reentered))
+            activeSkipSegment(targetPosMs)?.let { reentered ->
+                skippedSegmentIds.add(reentered.id)
             }
         }
         updateSponsorSkipPill(targetPosMs)
     }
 
     private fun updateSponsorSkipPill(positionMs: Long) {
-        val activeSeg = activeSponsorSegment(positionMs)
-        val label = activeSeg
-            ?.takeIf { sponsorSegmentKey(it) in autoSkippedSponsorKeys }
-            ?.let { sponsorSkipLabelFor(it.category) }
-        if (uiState.skipSponsorLabel != label) {
-            uiState = uiState.copy(skipSponsorLabel = label)
+        val activeSkip = activeSkipSegment(positionMs)?.takeIf { seg ->
+            val mode = SponsorBlockPrefs.getAction(this, seg.category)
+            mode == SponsorBlockActionMode.SHOW_SKIP_BUTTON || seg.id in skippedSegmentIds
+        }
+        val targetSeg = activeSkip ?: nextHighlightSegment(positionMs)
+        activeManualSegment = targetSeg
+        val label = targetSeg?.category?.buttonLabel
+        val colorArgb = targetSeg?.category?.colorArgb
+        if (uiState.skipSponsorLabel != label || uiState.skipSponsorColorArgb != colorArgb) {
+            uiState = uiState.copy(skipSponsorLabel = label, skipSponsorColorArgb = colorArgb)
         }
     }
 
     private fun skipCurrentSponsorSegment() {
         val player = attachedPlayer ?: return
-        val segment = activeSponsorSegment(player.currentPosition) ?: return
-        autoSkippedSponsorKeys.add(sponsorSegmentKey(segment))
+        val segment = activeManualSegment
+            ?: activeSkipSegment(player.currentPosition)
+            ?: nextHighlightSegment(player.currentPosition)
+            ?: return
+        skippedSegmentIds.add(segment.id)
         lastSponsorSkipAt = SystemClock.elapsedRealtime()
-        player.seekTo(segment.endTimeMs)
-        uiState = uiState.copy(skipSponsorLabel = null)
+        val seekTarget = if (segment.category.isJumpOnly) segment.startTimeMs else segment.endTimeMs
+        player.seekTo(seekTarget)
+        activeManualSegment = null
+        uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null)
         HapticUtil.performTabSelect(this, playerView)
+    }
+
+    private fun undoLastSponsorSkip() {
+        uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+        val seg = lastAutoSkippedSegment
+        lastAutoSkippedSegment = null
+        uiState = uiState.copy(sponsorUndoMessage = null)
+        if (seg != null) {
+            skippedSegmentIds.add(seg.id)
+            attachedPlayer?.seekTo(seg.startTimeMs)
+            updateSponsorSkipPill(seg.startTimeMs)
+            HapticUtil.performTabSelect(this, playerView)
+        }
     }
 
     private fun trackSponsorSegments(state: PlaybackController.UiState) {
         val item = state.currentItem
         if (item == null) {
             sponsorSegments = emptyList()
+            regularChaptersOverride = null
             sponsorSegmentsMediaId = null
-            autoSkippedSponsorKeys.clear()
-            uiState = uiState.copy(skipSponsorLabel = null)
+            skippedSegmentIds.clear()
+            lastAutoSkippedSegment = null
+            activeManualSegment = null
+            uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+            uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null, sponsorUndoMessage = null)
             if (::chapterTimeBar.isInitialized) {
                 chapterTimeBar.setSponsorSegments(emptyList(), 0L)
             }
             return
         }
         if (item.mediaId == sponsorSegmentsMediaId) {
+            // Re-split incoming state chapters if none were extracted yet from local metadata
+            if (sponsorSegments.isEmpty() && state.chapters.any { SponsorBlockCategory.fromChapterTitle(it.title) != null }) {
+                val (cleanChapters, extracted) = ChapterRepository.splitChaptersAndSponsors(state.chapters)
+                regularChaptersOverride = cleanChapters
+                sponsorSegments = extracted
+            }
             if (::chapterTimeBar.isInitialized) {
-                chapterTimeBar.setSponsorSegments(sponsorSegments, currentDuration())
+                chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), currentDuration())
             }
             return
         }
         sponsorSegmentsMediaId = item.mediaId
-        autoSkippedSponsorKeys.clear()
-        uiState = uiState.copy(skipSponsorLabel = null)
-        sponsorSegments = ChapterRepository.cachedSegments(item.localUri)
+        skippedSegmentIds.clear()
+        lastAutoSkippedSegment = null
+        activeManualSegment = null
+        uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+        uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null, sponsorUndoMessage = null)
+
+        val (cleanFromState, extractedFromState) = ChapterRepository.splitChaptersAndSponsors(state.chapters)
+        regularChaptersOverride = if (extractedFromState.isNotEmpty()) cleanFromState else null
+        val cachedLocal = ChapterRepository.cachedSegments(item.localUri)
+        sponsorSegments = if (cachedLocal.isNotEmpty()) cachedLocal else extractedFromState
         if (::chapterTimeBar.isInitialized) {
-            chapterTimeBar.setSponsorSegments(sponsorSegments, currentDuration())
+            chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), currentDuration())
         }
         scrubPreviewThumb.setImageDrawable(null)
         val duration = currentDuration()
@@ -927,38 +1038,42 @@ class VideoPlayerActivity : BaseActivity() {
         val localUri = item.localUri
         if (localUri.isNullOrBlank()) return
         lifecycleScope.launch {
-            val loaded = ChapterRepository.load(this@VideoPlayerActivity, localUri).sponsorSegments
+            val loadedData = ChapterRepository.load(this@VideoPlayerActivity, localUri)
             if (PlaybackController.state.value.currentItem?.mediaId == item.mediaId) {
-                sponsorSegments = loaded
-                if (::chapterTimeBar.isInitialized) {
-                    chapterTimeBar.setSponsorSegments(loaded, currentDuration())
+                val localChapters = ChapterRepository.toPlaybackChapters(loadedData)
+                if (localChapters.isNotEmpty() || loadedData.sponsorSegments.isNotEmpty()) {
+                    regularChaptersOverride = localChapters
+                    sponsorSegments = loadedData.sponsorSegments
                 }
+                val dur = currentDuration()
+                if (::chapterTimeBar.isInitialized) {
+                    chapterTimeBar.setChapterStarts(effectiveChapters().map { it.startMs }, dur)
+                    chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), dur)
+                }
+                VideoPlayerOverlays.updateChapterUi(
+                    playerView = playerView,
+                    chapters = effectiveChapters(),
+                    positionMs = currentPlaybackPositionMs(),
+                    durationMs = dur,
+                    controlsVisible = controllerVisible && !locked
+                )
+                refreshChapterBarVisibility()
+                updateSponsorSkipPill(currentPlaybackPositionMs())
             }
         }
     }
 
     private fun maybeSkipSponsorSegment() {
-        if (sponsorSegments.isEmpty()) {
-            if (uiState.skipSponsorLabel != null) {
-                uiState = uiState.copy(skipSponsorLabel = null)
-            }
-            return
-        }
         val player = attachedPlayer ?: return
         val position = player.currentPosition
-        val segment = activeSponsorSegment(position)
+        val segment = activeSkipSegment(position)
         if (segment == null) {
-            if (uiState.skipSponsorLabel != null) {
-                uiState = uiState.copy(skipSponsorLabel = null)
-            }
+            updateSponsorSkipPill(position)
             return
         }
 
-        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        val autoSkipEnabled = prefs.getBoolean(PREF_USE_SPONSORBLOCK, true)
-        val key = sponsorSegmentKey(segment)
-
-        if (!player.isPlaying || isScrubbingSeekBar || !autoSkipEnabled || key in autoSkippedSponsorKeys) {
+        val mode = SponsorBlockPrefs.getAction(this, segment.category)
+        if (!player.isPlaying || isScrubbingSeekBar || mode != SponsorBlockActionMode.AUTO_SKIP || segment.id in skippedSegmentIds) {
             updateSponsorSkipPill(position)
             return
         }
@@ -966,16 +1081,19 @@ class VideoPlayerActivity : BaseActivity() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastSponsorSkipAt < SPONSOR_SKIP_GUARD_MS) return
         lastSponsorSkipAt = now
-        autoSkippedSponsorKeys.add(key)
+        skippedSegmentIds.add(segment.id)
+        lastAutoSkippedSegment = segment
+        activeManualSegment = null
         player.seekTo(segment.endTimeMs)
-        uiState = uiState.copy(skipSponsorLabel = null)
-        HapticUtil.performTabSelect(this, playerView)
-        showUnifiedFeedback(
-            iconRes = R.drawable.ic_chapter_list,
-            text = getString(R.string.sponsorblock),
-            progress = null,
-            timeoutMs = 1400L
+
+        uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+        uiState = uiState.copy(
+            skipSponsorLabel = null,
+            skipSponsorColorArgb = null,
+            sponsorUndoMessage = "Skipped ${segment.category.displayName}"
         )
+        uiHandler.postDelayed(clearSponsorUndoRunnable, SPONSOR_UNDO_TIMEOUT_MS)
+        HapticUtil.performTabSelect(this, playerView)
     }
 
     private fun observePlayback() {
@@ -1027,14 +1145,14 @@ class VideoPlayerActivity : BaseActivity() {
         if (!::playerView.isInitialized) return
 
         val durationMs = state.durationMs.takeIf { it > 0L } ?: currentDuration()
+        trackSponsorSegments(state)
         VideoPlayerOverlays.updateChapterUi(
             playerView = playerView,
-            chapters = state.chapters,
+            chapters = effectiveChapters(state),
             positionMs = currentPlaybackPositionMs(),
             durationMs = durationMs,
             controlsVisible = controllerVisible && !locked
         )
-        trackSponsorSegments(state)
         updateSubtitleButtonTint()
         updateDurationDisplay()
         if (item == null) return
@@ -1617,8 +1735,6 @@ class VideoPlayerActivity : BaseActivity() {
         private const val SEEK_WINDOW_MS = 60_000L
         private const val SEEK_STEP_MS = 10_000L
         private const val DOUBLE_TAP_TIMEOUT_MS = 300L
-        /** Existing SponsorBlock toggle; embedded segments are only skipped while it is on. */
-        private const val PREF_USE_SPONSORBLOCK = "use_sponsorblock"
         /** Off = MX Player-style live video scrubbing, on = floating mini preview card. */
         private const val PREF_SCRUB_PREVIEW_MINI = "scrub_preview_mini"
         /** Throttle interval for live ExoPlayer.seekTo() during full-screen scrubbing. */
@@ -1628,6 +1744,7 @@ class VideoPlayerActivity : BaseActivity() {
         /** Debounce so a slow seek cannot retrigger inside the same segment. */
         private const val SPONSOR_SKIP_GUARD_MS = 1_200L
         private const val SPONSOR_CHECK_INTERVAL_MS = 250L
+        private const val SPONSOR_UNDO_TIMEOUT_MS = 3_000L
     }
 
     private enum class GestureMode {

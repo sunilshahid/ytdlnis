@@ -3,6 +3,7 @@ package com.deniscerri.ytdl.ui.play
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -11,12 +12,43 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.widget.NestedScrollView
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -25,6 +57,10 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockCategory
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockPrefs
+import com.deniscerri.ytdl.playback.chapters.SponsorSegment
 import com.deniscerri.ytdl.playback.model.PlaybackChapter
 import com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
@@ -173,7 +209,7 @@ object VideoPlayerOverlays {
 
         val activeIndex = PlaybackExtrasCodec.findActiveChapterIndex(chapters, positionMs)
             .coerceIn(0, chapters.lastIndex)
-        val title = chapters[activeIndex].title
+        val title = SponsorBlockCategory.cleanChapterTitle(chapters[activeIndex].title)
         if (chapterPill?.text?.toString() != title) {
             chapterPill?.text = title
         }
@@ -446,30 +482,65 @@ object VideoPlayerOverlays {
         dialog.show()
     }
 
+    private sealed class SheetTimelineItem(val startMs: Long) {
+        class Regular(val chapter: PlaybackChapter, val chapterIdx: Int) : SheetTimelineItem(chapter.startMs)
+        class Sponsor(val segment: SponsorSegment) : SheetTimelineItem(segment.startTimeMs)
+    }
+
     fun showChaptersSheet(
         context: Context,
         chapters: List<PlaybackChapter>,
         currentPositionMs: Long,
+        sponsorSegments: List<SponsorSegment> = emptyList(),
+        onSegmentSelected: ((SponsorSegment) -> Unit)? = null,
+        onOpenSponsorSettings: (() -> Unit)? = null,
         onChapterSelected: (PlaybackChapter) -> Unit
     ) {
         val dialog = BottomSheetDialog(context)
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
+        val accentColor = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, Color.WHITE)
+        val textColor = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, Color.WHITE)
+        val mutedColor = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY)
+
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 16), dp(context, 16), dp(context, 16), dp(context, 24))
         }
 
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(context, 12))
+        }
         val header = TextView(context).apply {
             text = context.getString(R.string.chapters_sheet_title)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(context, 12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        container.addView(header)
+        headerRow.addView(header)
 
-        if (chapters.isEmpty()) {
+        if (onOpenSponsorSettings != null) {
+            val sbButton = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = context.getString(R.string.sponsorblock)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onOpenSponsorSettings()
+                }
+            }
+            headerRow.addView(sbButton)
+        }
+        container.addView(headerRow)
+
+        val timelineItems = buildList {
+            chapters.forEachIndexed { idx, ch -> add(SheetTimelineItem.Regular(ch, idx)) }
+            sponsorSegments.forEach { seg -> add(SheetTimelineItem.Sponsor(seg)) }
+        }.sortedBy { it.startMs }
+
+        if (timelineItems.isEmpty()) {
             container.addView(
                 TextView(context).apply {
                     text = context.getString(R.string.chapters_none_available)
@@ -493,14 +564,17 @@ object VideoPlayerOverlays {
         scroll.addView(list)
         container.addView(scroll)
 
-        val accentColor = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, Color.WHITE)
-        val textColor = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, Color.WHITE)
-        val mutedColor = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY)
         val activeIdx = PlaybackExtrasCodec.findActiveChapterIndex(chapters, currentPositionMs)
         var activeRowView: View? = null
 
-        chapters.forEachIndexed { index, chapter ->
-            val isActive = index == activeIdx
+        timelineItems.forEach { entry ->
+            val isActive = when (entry) {
+                is SheetTimelineItem.Regular -> entry.chapterIdx == activeIdx
+                is SheetTimelineItem.Sponsor -> {
+                    val seg = entry.segment
+                    currentPositionMs >= seg.startTimeMs && currentPositionMs <= seg.endTimeMs.coerceAtLeast(seg.startTimeMs + 1000L)
+                }
+            }
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -509,21 +583,53 @@ object VideoPlayerOverlays {
                 setBackgroundResource(outValue.resourceId)
                 setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
                 setOnClickListener {
-                    onChapterSelected(chapter)
+                    when (entry) {
+                        is SheetTimelineItem.Regular -> onChapterSelected(entry.chapter)
+                        is SheetTimelineItem.Sponsor -> {
+                            onSegmentSelected?.invoke(entry.segment)
+                                ?: onChapterSelected(
+                                    PlaybackChapter(
+                                        startMs = entry.segment.startTimeMs,
+                                        endMs = entry.segment.endTimeMs,
+                                        title = entry.segment.category.displayName
+                                    )
+                                )
+                        }
+                    }
                     dialog.dismiss()
                 }
             }
-            if (isActive) activeRowView = row
+            if (isActive && activeRowView == null) activeRowView = row
 
             val timeView = TextView(context).apply {
-                text = PlaybackExtrasCodec.formatTimestampMs(chapter.startMs)
+                text = PlaybackExtrasCodec.formatTimestampMs(entry.startMs)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTextColor(if (isActive) accentColor else mutedColor)
                 typeface = Typeface.MONOSPACE
-                layoutParams = LinearLayout.LayoutParams(dp(context, 64), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(dp(context, 62), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            row.addView(timeView)
+
+            if (entry is SheetTimelineItem.Sponsor) {
+                val dot = View(context).apply {
+                    val dotSize = dp(context, 10)
+                    layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
+                        marginEnd = dp(context, 8)
+                    }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(entry.segment.category.colorArgb)
+                    }
+                }
+                row.addView(dot)
+            }
+
+            val titleText = when (entry) {
+                is SheetTimelineItem.Regular -> SponsorBlockCategory.cleanChapterTitle(entry.chapter.title)
+                is SheetTimelineItem.Sponsor -> entry.segment.category.displayName
             }
             val titleView = TextView(context).apply {
-                text = chapter.title
+                text = titleText
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 setTextColor(if (isActive) accentColor else textColor)
                 if (isActive) setTypeface(typeface, Typeface.BOLD)
@@ -531,8 +637,18 @@ object VideoPlayerOverlays {
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            row.addView(timeView)
             row.addView(titleView)
+
+            if (entry is SheetTimelineItem.Sponsor) {
+                val mode = SponsorBlockPrefs.getAction(context, entry.segment.category)
+                val badgeView = TextView(context).apply {
+                    text = if (entry.segment.category.isJumpOnly) "Highlight" else mode.label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextColor(mutedColor)
+                    setPadding(dp(context, 8), 0, 0, 0)
+                }
+                row.addView(badgeView)
+            }
             list.addView(row)
         }
 
@@ -543,6 +659,188 @@ object VideoPlayerOverlays {
                 scroll.smoothScrollTo(0, (target.top - dp(context, 48)).coerceAtLeast(0))
             }
         }
+    }
+
+    /**
+     * ReVanced Extended style per-category SponsorBlock playback configuration sheet.
+     * Supports Auto-Skip, Show Skip Button, and Off per category (`poi_highlight` is jump-only).
+     */
+    fun showSponsorBlockSettingsSheet(
+        context: Context,
+        onChanged: () -> Unit = {}
+    ) {
+        val dialog = BottomSheetDialog(context)
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        val composeView = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                YtdlnisTheme {
+                    var version by remember { mutableIntStateOf(0) }
+                    @Suppress("UNUSED_EXPRESSION")
+                    version
+                    var masterEnabled by remember { mutableStateOf(SponsorBlockPrefs.isPlayerEnabled(context)) }
+                    val cs = MaterialTheme.colorScheme
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = context.getString(R.string.sponsorblock),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Configure how each segment behaves during video playback",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            YtdlSwitch(
+                                checked = masterEnabled,
+                                onCheckedChange = { enabled ->
+                                    masterEnabled = enabled
+                                    SponsorBlockPrefs.setPlayerEnabled(context, enabled)
+                                    version++
+                                    onChanged()
+                                }
+                            )
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+
+                        SponsorBlockCategory.entries.forEach { category ->
+                            val currentMode = SponsorBlockPrefs.getConfiguredAction(context, category)
+                            val options = if (category.isJumpOnly) {
+                                listOf(
+                                    SponsorBlockActionMode.SHOW_SKIP_BUTTON to "Show Button",
+                                    SponsorBlockActionMode.OFF to "Off"
+                                )
+                            } else {
+                                listOf(
+                                    SponsorBlockActionMode.AUTO_SKIP to "Auto-Skip",
+                                    SponsorBlockActionMode.SHOW_SKIP_BUTTON to "Skip Button",
+                                    SponsorBlockActionMode.OFF to "Off"
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (masterEnabled) 1f else 0.5f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(ComposeColor(category.colorArgb))
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = category.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = category.buttonLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        options.forEach { (modeOpt, label) ->
+                                            val selected = currentMode == modeOpt
+                                            val catColor = ComposeColor(category.colorArgb)
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+                                                contentColor = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (selected) catColor.copy(alpha = 0.7f) else cs.outlineVariant.copy(alpha = 0.45f)
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = masterEnabled) {
+                                                        SponsorBlockPrefs.setAction(context, category, modeOpt)
+                                                        version++
+                                                        onChanged()
+                                                    }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    SponsorBlockPrefs.resetAll(context)
+                                    masterEnabled = SponsorBlockPrefs.isPlayerEnabled(context)
+                                    version++
+                                    onChanged()
+                                }
+                            ) {
+                                Text("Reset defaults")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = { dialog.dismiss() }) {
+                                Text(context.getString(R.string.ok))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.setContentView(composeView)
+        dialog.show()
     }
 
     private fun dp(context: Context, value: Int): Int {

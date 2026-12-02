@@ -56,6 +56,19 @@
             android:textSize="16sp"
             android:textStyle="bold" />
 
+        <!-- SponsorBlock per-category settings -->
+        <ImageButton
+            android:id="@+id/video_sponsorblock"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_glass_circle_btn"
+            android:contentDescription="@string/sponsorblock"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_sponsorblock"
+            app:tint="@android:color/white" />
+
         <!-- Subtitles selector & style -->
         <ImageButton
             android:id="@+id/video_subtitles"

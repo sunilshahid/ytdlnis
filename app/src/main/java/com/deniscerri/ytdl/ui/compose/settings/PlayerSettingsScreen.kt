@@ -52,8 +52,19 @@ fun PlayerSettingsScreen(
                 summary = stringResource(R.string.scrub_preview_mini_summary),
                 key = "scrub_preview_mini",
                 defaultValue = false,
-                showDivider = false,
+                showDivider = true,
                 iconRes = R.drawable.ic_video,
+            )
+
+            SettingsPreference(
+                title = stringResource(R.string.sponsorblock),
+                summary = "Configure Auto-Skip, Skip Button, or Off per segment category",
+                iconRes = R.drawable.ic_sponsorblock,
+                showChevron = true,
+                showDivider = false,
+                onClick = {
+                    com.deniscerri.ytdl.ui.play.VideoPlayerOverlays.showSponsorBlockSettingsSheet(context)
+                }
             )
         }
 

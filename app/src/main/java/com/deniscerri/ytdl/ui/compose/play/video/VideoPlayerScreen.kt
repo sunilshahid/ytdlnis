@@ -1,7 +1,6 @@
 package com.deniscerri.ytdl.ui.compose.play.video
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -74,6 +73,7 @@ fun VideoPlayerScreen(
     onRetryClick: () -> Unit = {},
     onUnlockClick: () -> Unit = {},
     onSkipSponsorClick: () -> Unit = {},
+    onUndoSponsorSkipClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -267,11 +267,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Floating YouTube-style "Skip promo >|" pill when playback re-enters a SponsorBlock segment
-        val skipBottomPadding by animateDpAsState(
-            targetValue = if (state.controlsVisible) 136.dp else 28.dp,
-            label = "skipSponsorBottom"
-        )
+        // Fixed-position ReVanced-style Skip / Jump pill on the bottom-right (stays stationary; never drops when controls hide)
         AnimatedVisibility(
             visible = state.skipSponsorLabel != null && !state.isLocked,
             enter = fadeIn() + slideInHorizontally { it / 2 },
@@ -279,20 +275,33 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = skipBottomPadding),
+                .padding(end = 16.dp, bottom = 136.dp),
         ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color(0xB8161422))
-                    .border(1.dp, Color(0x40FFFFFF), CircleShape)
+                    .background(Color(0xCC161422))
+                    .border(
+                        1.dp,
+                        state.skipSponsorColorArgb?.let { Color(it).copy(alpha = 0.65f) } ?: Color(0x40FFFFFF),
+                        CircleShape
+                    )
                     .clickable {
                         HapticUtil.performTabSelect(context, view)
                         onSkipSponsorClick()
                     }
-                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                state.skipSponsorColorArgb?.let { dotArgb ->
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(dotArgb))
+                    )
+                    Spacer(Modifier.width(7.dp))
+                }
                 Text(
                     text = state.skipSponsorLabel.orEmpty(),
                     color = Color.White,
@@ -305,6 +314,49 @@ fun VideoPlayerScreen(
                     contentDescription = state.skipSponsorLabel,
                     tint = Color.White,
                     modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        // 3-second floating bottom "Skipped <Category>  [Undo]" toast pill after auto-skip
+        AnimatedVisibility(
+            visible = state.sponsorUndoMessage != null && !state.isLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xE016161C))
+                    .border(1.dp, Color(0x38FFFFFF), CircleShape)
+                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = state.sponsorUndoMessage.orEmpty(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Undo",
+                    color = Color(0xFF64B5F6),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onUndoSponsorSkipClick()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

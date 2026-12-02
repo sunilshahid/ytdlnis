@@ -11,6 +11,7 @@ import android.view.animation.DecelerateInterpolator
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.DefaultTimeBar
+import com.deniscerri.ytdl.playback.chapters.SponsorBlockCategory
 import com.deniscerri.ytdl.playback.chapters.SponsorSegment
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -19,7 +20,7 @@ import kotlin.math.roundToInt
  * [DefaultTimeBar] with:
  * - Crisp YouTube-style physical chapter gap notches,
  * - Smooth active-chapter vertical expansion while scrubbing,
- * - Highlighted SponsorBlock segment overlays in YouTube sponsor colors.
+ * - Highlighted SponsorBlock segment overlays in ReVanced Extended category colors.
  */
 @OptIn(UnstableApi::class)
 class ChapterTimeBar @JvmOverloads constructor(
@@ -31,7 +32,8 @@ class ChapterTimeBar @JvmOverloads constructor(
     private data class SponsorRange(
         val startFrac: Float,
         val endFrac: Float,
-        val color: Int
+        val color: Int,
+        val isPointMarker: Boolean
     )
 
     private val density = resources.displayMetrics.density
@@ -109,9 +111,18 @@ class ChapterTimeBar @JvmOverloads constructor(
         val next = if (durationMs > 0L && segments.isNotEmpty()) {
             segments.mapNotNull { seg ->
                 val start = (seg.startTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                val end = (seg.endTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                if (end <= start) return@mapNotNull null
-                SponsorRange(start, end, sponsorColorForCategory(seg.category))
+                val end = (seg.endTimeMs.toFloat() / durationMs.toFloat()).coerceIn(start, 1f)
+                val isHighlightDot = seg.category == SponsorBlockCategory.POI_HIGHLIGHT &&
+                    (seg.endTimeMs - seg.startTimeMs) < 1500L
+                if (!isHighlightDot && end <= start && seg.category != SponsorBlockCategory.POI_HIGHLIGHT) {
+                    return@mapNotNull null
+                }
+                SponsorRange(
+                    startFrac = start,
+                    endFrac = end,
+                    color = seg.category.colorArgb,
+                    isPointMarker = isHighlightDot || end <= start
+                )
             }
         } else {
             emptyList()
@@ -225,17 +236,22 @@ class ChapterTimeBar @JvmOverloads constructor(
             }
         }
 
-        // 2. Highlight SponsorBlock segments across the track (yellow/amber pill band).
+        // 2. Highlight SponsorBlock segments & Highlight point markers in exact category colors.
         sponsorRanges.forEach { range ->
             val segLeft = left + usableWidth * range.startFrac
-            val segRight = (left + usableWidth * range.endFrac).coerceAtLeast(segLeft + 2f * density)
             val overlapsExpanded = expandFraction > 0.01f &&
                 activeChapterStart >= 0f &&
-                range.endFrac > activeChapterStart &&
-                range.startFrac < activeChapterEnd
+                range.endFrac >= activeChapterStart &&
+                range.startFrac <= activeChapterEnd
             val halfH = if (overlapsExpanded) baseHalfHeight * (1f + 1.35f * expandFraction) else baseHalfHeight
             sponsorPaint.color = range.color
-            canvas.drawRect(segLeft, centerY - halfH, segRight, centerY + halfH, sponsorPaint)
+            if (range.isPointMarker) {
+                val radius = (halfH + 2.2f * density).coerceAtLeast(3.5f * density)
+                canvas.drawCircle(segLeft, centerY, radius, sponsorPaint)
+            } else {
+                val segRight = (left + usableWidth * range.endFrac).coerceAtLeast(segLeft + 2f * density)
+                canvas.drawRect(segLeft, centerY - halfH, segRight, centerY + halfH, sponsorPaint)
+            }
         }
 
         // 3. Draw physical chapter notches last so expanded bars & sponsor segments stay crisply split.
@@ -252,15 +268,6 @@ class ChapterTimeBar @JvmOverloads constructor(
                     notchPaint
                 )
             }
-        }
-    }
-
-    private fun sponsorColorForCategory(category: String): Int {
-        return when (category) {
-            "Sponsor", "Advertisement" -> Color.parseColor("#FFEB3B") // YouTube yellow
-            "Self-Promotion" -> Color.parseColor("#FF9800") // Amber/Orange promo
-            "Interaction Reminder" -> Color.parseColor("#F06292") // Pink reminder
-            else -> Color.parseColor("#00E676") // Sponsor green fallback
         }
     }
 }

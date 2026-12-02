@@ -21,9 +21,10 @@ data class VideoChapter(
     val endTimeMs: Long
 )
 
-/** A chapter that belongs to a SponsorBlock-style category and is skipped instead of listed. */
+/** A parsed SponsorBlock segment extracted from `[SponsorBlock]:` chapters. */
 data class SponsorSegment(
-    val category: String,
+    val id: Int,
+    val category: SponsorBlockCategory,
     val startTimeMs: Long,
     val endTimeMs: Long
 )
@@ -42,18 +43,15 @@ data class VideoChapterData(
 /**
  * Reads embedded chapters out of local media files with the bundled `ffprobe` binary.
  *
- * ffprobe understands container-level chapter tracks in MP4/M4A, Matroska (MKV/WebM) and most
- * other containers, which the platform MediaExtractor does not expose. Results are cached in
- * memory and on disk (keyed by path + size + mtime) so replaying a file costs a single stat.
- *
- * Chapters whose titles match a SponsorBlock category are split into [SponsorSegment]s: the
- * player auto-skips those, and they never show up in the chapter pill / seekbar notches.
+ * Chapters whose titles begin with `[SponsorBlock]:` are split into [SponsorSegment]s via
+ * [SponsorBlockCategory.fromChapterTitle], while regular chapters stay normal navigable chapters.
  */
 object ChapterRepository {
 
     private const val TAG = "ChapterRepository"
     private const val PROBE_TIMEOUT_MS = 4_000L
     private const val CACHE_DIR = "chapter_cache"
+    private const val CACHE_VERSION = 2
 
     private val memory = ConcurrentHashMap<String, VideoChapterData>()
     private val uriMemory = ConcurrentHashMap<String, VideoChapterData>()
@@ -107,6 +105,29 @@ object ChapterRepository {
             )
         }
 
+    /** Splits a raw [PlaybackChapter] list (e.g. from stream metadata) into regular chapters and SponsorSegments. */
+    fun splitChaptersAndSponsors(rawChapters: List<PlaybackChapter>): Pair<List<PlaybackChapter>, List<SponsorSegment>> {
+        if (rawChapters.isEmpty()) return emptyList<PlaybackChapter>() to emptyList()
+        val regular = ArrayList<PlaybackChapter>(rawChapters.size)
+        val sponsors = ArrayList<SponsorSegment>()
+        rawChapters.forEach { chapter ->
+            val category = SponsorBlockCategory.fromChapterTitle(chapter.title)
+            if (category != null) {
+                sponsors.add(
+                    SponsorSegment(
+                        id = segmentIdFor(sponsors.size, category, chapter.startMs, chapter.endMs),
+                        category = category,
+                        startTimeMs = chapter.startMs,
+                        endTimeMs = chapter.endMs.coerceAtLeast(chapter.startMs)
+                    )
+                )
+            } else {
+                regular.add(chapter)
+            }
+        }
+        return regular to sponsors
+    }
+
     // --- internals -------------------------------------------------------------------------
 
     private data class MediaSource(val path: String, val cacheKey: String)
@@ -154,7 +175,7 @@ object ChapterRepository {
         return parseProbeJson(result.stdout)
     }
 
-    private fun parseProbeJson(raw: String): VideoChapterData? {
+    internal fun parseProbeJson(raw: String): VideoChapterData? {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val array = root.optJSONArray("chapters") ?: return VideoChapterData.EMPTY
 
@@ -171,9 +192,11 @@ object ChapterRepository {
         parsed.sortBy { it.startTimeMs }
 
         val normalized = parsed.mapIndexed { index, chapter ->
+            val category = SponsorBlockCategory.fromChapterTitle(chapter.title)
             val nextStart = parsed.getOrNull(index + 1)?.startTimeMs
             val end = when {
                 chapter.endTimeMs > chapter.startTimeMs -> chapter.endTimeMs
+                category == SponsorBlockCategory.POI_HIGHLIGHT -> chapter.startTimeMs
                 nextStart != null && nextStart > chapter.startTimeMs -> nextStart
                 else -> chapter.startTimeMs
             }
@@ -183,10 +206,11 @@ object ChapterRepository {
         val chapters = ArrayList<VideoChapter>(normalized.size)
         val sponsors = ArrayList<SponsorSegment>()
         normalized.forEach { chapter ->
-            val category = sponsorCategory(chapter.title)
+            val category = SponsorBlockCategory.fromChapterTitle(chapter.title)
             if (category != null) {
                 sponsors.add(
                     SponsorSegment(
+                        id = segmentIdFor(sponsors.size, category, chapter.startTimeMs, chapter.endTimeMs),
                         category = category,
                         startTimeMs = chapter.startTimeMs,
                         endTimeMs = chapter.endTimeMs
@@ -197,6 +221,15 @@ object ChapterRepository {
             }
         }
         return VideoChapterData(chapters = chapters, sponsorSegments = sponsors)
+    }
+
+    private fun segmentIdFor(index: Int, category: SponsorBlockCategory, startMs: Long, endMs: Long): Int {
+        var h = 17
+        h = 31 * h + index
+        h = 31 * h + category.id.hashCode()
+        h = 31 * h + (startMs xor (startMs ushr 32)).toInt()
+        h = 31 * h + (endMs xor (endMs ushr 32)).toInt()
+        return h
     }
 
     private fun parseTimeMs(obj: JSONObject, secondsKey: String, rawKey: String): Long {
@@ -235,28 +268,6 @@ object ChapterRepository {
             }
         }
         return ""
-    }
-
-    /**
-     * Maps a chapter title to a SponsorBlock category. Deliberately narrow: ordinary story
-     * chapters called "Intro"/"Outro" stay visible chapters (the mockup shows "Intro" in the
-     * pill), only explicit sponsor/self-promo/reminder/ad titles are treated as skippable.
-     */
-    private fun sponsorCategory(title: String): String? {
-        val normalized = title.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), " ")
-            .trim()
-        if (normalized.isEmpty()) return null
-        return when {
-            normalized.contains("interaction reminder") -> "Interaction Reminder"
-            normalized.contains("self promotion") || normalized.contains("selfpromotion") ->
-                "Self-Promotion"
-            normalized.contains("sponsor") || normalized.contains("paid promotion") -> "Sponsor"
-            normalized.contains("advertisement") ||
-                normalized == "ad" ||
-                normalized.startsWith("ad ") -> "Advertisement"
-            else -> null
-        }
     }
 
     private fun cacheFile(context: Context, cacheKey: String): File {
@@ -298,20 +309,23 @@ object ChapterRepository {
         data.sponsorSegments.forEach { segment ->
             sponsors.put(
                 JSONObject().apply {
-                    put("category", segment.category)
+                    put("id", segment.id)
+                    put("categoryId", segment.category.id)
                     put("startTimeMs", segment.startTimeMs)
                     put("endTimeMs", segment.endTimeMs)
                 }
             )
         }
         return JSONObject().apply {
+            put("version", CACHE_VERSION)
             put("chapters", chapters)
             put("sponsorSegments", sponsors)
         }.toString()
     }
 
-    private fun fromJson(raw: String): VideoChapterData {
+    private fun fromJson(raw: String): VideoChapterData? {
         val root = JSONObject(raw)
+        if (root.optInt("version", 1) != CACHE_VERSION) return null
         val chapters = ArrayList<VideoChapter>()
         root.optJSONArray("chapters")?.let { array ->
             for (i in 0 until array.length()) {
@@ -330,11 +344,16 @@ object ChapterRepository {
         root.optJSONArray("sponsorSegments")?.let { array ->
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
+                val cat = SponsorBlockCategory.fromId(obj.optString("categoryId")) ?: continue
+                val startMs = obj.optLong("startTimeMs", 0L).coerceAtLeast(0L)
+                val endMs = obj.optLong("endTimeMs", startMs).coerceAtLeast(startMs)
+                val id = obj.optInt("id", segmentIdFor(i, cat, startMs, endMs))
                 sponsors.add(
                     SponsorSegment(
-                        category = obj.optString("category").ifBlank { "Sponsor" },
-                        startTimeMs = obj.optLong("startTimeMs", 0L).coerceAtLeast(0L),
-                        endTimeMs = obj.optLong("endTimeMs", 0L).coerceAtLeast(0L)
+                        id = id,
+                        category = cat,
+                        startTimeMs = startMs,
+                        endTimeMs = endMs
                     )
                 )
             }

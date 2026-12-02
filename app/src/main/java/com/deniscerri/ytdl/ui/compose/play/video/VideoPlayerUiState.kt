@@ -13,7 +13,7 @@ data class VideoPlayerUiState(
     val isLoading: Boolean = false,
     val showLoadingText: Boolean = false,
     val levelVisible: Boolean = false,
-    @DrawableRes val levelIconRes: Int? = R.drawable.ic_volume_high,
+    @param:DrawableRes val levelIconRes: Int? = R.drawable.ic_volume_high,
     val levelText: String = "100",
     val levelProgress: Int? = 50,
     val levelMaxProgress: Int = 100,
@@ -24,6 +24,8 @@ data class VideoPlayerUiState(
     val isLocked: Boolean = false,
     val controlsVisible: Boolean = false,
     val skipSponsorLabel: String? = null,
+    val skipSponsorColorArgb: Int? = null,
+    val sponsorUndoMessage: String? = null,
     val seekPreviewText: String? = null,
     val errorMessage: String? = null,
 )
