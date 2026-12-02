@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.lyrics
 
+import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,5 +74,23 @@ class LyricsModesTest {
         assertEquals(0f, doc.effectiveWordProgress(1_000L, 2_000L, 1_400L)!!, 0.001f)
         assertEquals(0.5f, doc.effectiveWordProgress(1_000L, 2_000L, 2_000L)!!, 0.001f)
         assertEquals(1f, doc.effectiveWordProgress(1_000L, 2_000L, 2_600L)!!, 0.001f)
+    }
+
+    @Test
+    fun elrcSyllablesAndSingleWordLines_keepWordTimingsAndSpacing() {
+        val raw = """
+            [00:10.00]<00:10.00>Hel<00:10.25>lo <00:10.60>world <00:11.10>
+            [00:12.00]<00:12.00>Yeah
+            [00:25.00]Later line
+        """.trimIndent()
+        val doc = LyricsParserRegistry.parse(raw)
+        assertTrue(doc.hasWordTimings)
+        assertEquals("Hello world", doc.lines[0].text)
+        assertEquals(3, doc.lines[0].words.size)
+        assertFalse(doc.lines[0].words[0].hasTrailingSpace)
+        assertTrue(doc.lines[0].words[1].hasTrailingSpace)
+        assertTrue(doc.lines[1].hasWordTimings)
+        assertEquals("Yeah", doc.lines[1].words[0].text)
+        assertTrue(doc.isInstrumentalBreak(18_000L))
     }
 }

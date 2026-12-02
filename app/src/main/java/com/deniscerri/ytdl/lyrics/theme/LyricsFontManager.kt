@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object LyricsFontManager {
     private val cache = ConcurrentHashMap<String, Typeface>()
+    private val fontFamilyCache = ConcurrentHashMap<String, FontFamily>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
@@ -61,8 +62,16 @@ object LyricsFontManager {
             "system_serif" -> FontFamily.Serif
             "system_mono" -> FontFamily.Monospace
             else -> {
-                val tf = resolveWeightedTypeface(context, fontId, weight)
-                FontFamily(tf)
+                val rev = _revision.value
+                val clampedWeight = weight.coerceIn(100, 900)
+                val key = "${option.id}_${clampedWeight}_$rev"
+                fontFamilyCache[key]?.let { return it }
+                val tf = resolveWeightedTypeface(context, fontId, clampedWeight)
+                val family = FontFamily(tf)
+                if (cache.containsKey(option.id)) {
+                    fontFamilyCache[key] = family
+                }
+                family
             }
         }
     }

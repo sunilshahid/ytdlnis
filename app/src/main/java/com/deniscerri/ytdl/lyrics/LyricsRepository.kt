@@ -42,10 +42,10 @@ class LyricsRepository(private val context: Context) {
         var unsyncedEmbedded: LyricsDocument? = null
 
         if (!forceRefresh) {
-            // Stored online searches and user imports take priority over embedded tags
+            // Stored synced searches / imports win cleanly; unsynced cache allows embedded/local sidecars to win first
             dao.getByMediaId(item.mediaId)?.let { cached ->
                 val cachedSource = runCatching { LyricsSource.valueOf(cached.source) }.getOrNull()
-                if (cachedSource != null && cachedSource != LyricsSource.EMBEDDED) {
+                if (cachedSource != null && cachedSource != LyricsSource.EMBEDDED && cached.isSynced) {
                     val document = LyricsParserRegistry.parse(
                         raw = cached.rawLyrics,
                         formatHint = runCatching { LyricsFormat.valueOf(cached.format) }.getOrNull(),
@@ -370,12 +370,12 @@ class LyricsRepository(private val context: Context) {
             val stamp = formatLrcStamp(start)
             val body = buildString {
                 if (hasWords && line.words.isNotEmpty()) {
-                    line.words.forEach { word ->
+                    line.words.forEachIndexed { wIdx, word ->
                         append(formatLrcWordStamp(word.startMs ?: start))
                         append(word.text)
-                        // Word stamps only delimit tokens when the tokens are separated.
-                        // Without this space the round-trip glues the line into one word.
-                        append(' ')
+                        if (word.hasTrailingSpace && wIdx < line.words.lastIndex) {
+                            append(' ')
+                        }
                     }
                 } else {
                     append(line.text)

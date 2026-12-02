@@ -168,32 +168,90 @@ object LyricsParserRegistry {
             }
             if (content.isBlank()) return@forEach
             val wordMatches = lrcWordStamp.findAll(content).toList()
-            val plainText = content
-                .replace(lrcWordStamp, "")
-                .trim()
-                .ifEmpty { return@forEach }
+            val firstLineStampMs = parseLrcTime(stamps.first().groupValues[1], stamps.first().groupValues[2]) + globalOffset
+            var explicitLineEndMs: Long? = null
 
             val words = if (wordMatches.isEmpty()) {
                 emptyList()
             } else {
-                wordMatches.mapIndexedNotNull { index, match ->
+                val built = ArrayList<LyricsWord>(wordMatches.size + 1)
+                val firstTagStart = parseLrcTime(wordMatches[0].groupValues[1], wordMatches[0].groupValues[2]) + globalOffset
+                val leadRaw = content.substring(0, wordMatches[0].range.first)
+                if (leadRaw.isNotBlank()) {
+                    built.add(
+                        LyricsWord(
+                            text = leadRaw.trim(),
+                            startMs = firstLineStampMs,
+                            endMs = firstTagStart.coerceAtLeast(firstLineStampMs + 1L),
+                            hasTrailingSpace = leadRaw.last().isWhitespace()
+                        )
+                    )
+                }
+                wordMatches.forEachIndexed { index, match ->
                     val start = parseLrcTime(match.groupValues[1], match.groupValues[2]) + globalOffset
-                    val end = wordMatches.getOrNull(index + 1)?.let {
+                    val nextMatch = wordMatches.getOrNull(index + 1)
+                    val end = nextMatch?.let {
                         parseLrcTime(it.groupValues[1], it.groupValues[2]) + globalOffset
                     }
-                    val text = content.substring(
+                    val rawSeg = content.substring(
                         match.range.last + 1,
-                        wordMatches.getOrNull(index + 1)?.range?.first ?: content.length
-                    ).trim()
-                    if (text.isEmpty()) null else LyricsWord(text, start, end)
+                        nextMatch?.range?.first ?: content.length
+                    )
+                    if (rawSeg.isNotEmpty() && rawSeg.first().isWhitespace() && built.isNotEmpty()) {
+                        val prev = built.last()
+                        if (!prev.hasTrailingSpace) built[built.lastIndex] = prev.copy(hasTrailingSpace = true)
+                    }
+                    val trimmed = rawSeg.trim()
+                    if (trimmed.isEmpty()) {
+                        if (nextMatch == null) {
+                            explicitLineEndMs = start
+                        }
+                    } else {
+                        built.add(
+                            LyricsWord(
+                                text = trimmed,
+                                startMs = start,
+                                endMs = end,
+                                hasTrailingSpace = rawSeg.last().isWhitespace()
+                            )
+                        )
+                    }
+                }
+                if (built.isEmpty()) built
+                else built.mapIndexed { idx, w ->
+                    if (idx == built.lastIndex) w.copy(hasTrailingSpace = false) else w
                 }
             }
 
+            val plainText = if (words.isNotEmpty()) {
+                buildString {
+                    words.forEachIndexed { idx, w ->
+                        append(w.text)
+                        if (idx < words.lastIndex && w.hasTrailingSpace) append(' ')
+                    }
+                }.trim()
+            } else {
+                content.replace(lrcWordStamp, "").trim()
+            }.ifEmpty { return@forEach }
+
             stamps.forEach { stamp ->
                 val start = parseLrcTime(stamp.groupValues[1], stamp.groupValues[2]) + globalOffset
+                val shift = start - firstLineStampMs
+                val shiftedWords = if (shift == 0L || words.isEmpty()) {
+                    words
+                } else {
+                    words.map { w ->
+                        w.copy(
+                            startMs = w.startMs?.plus(shift),
+                            endMs = w.endMs?.plus(shift)
+                        )
+                    }
+                }
+                val shiftedEnd = explicitLineEndMs?.plus(shift)?.takeIf { it > start }
                 val duplicate = if (hasDuplicateStamps) {
-                    result.lastOrNull()?.takeIf {
-                        it.startMs != null && kotlin.math.abs(it.startMs!! - start) < 80
+                    result.lastOrNull()?.takeIf { line ->
+                        val lineStart = line.startMs
+                        lineStart != null && kotlin.math.abs(lineStart - start) < 80
                     }
                 } else {
                     null
@@ -205,7 +263,8 @@ object LyricsParserRegistry {
                         LyricsLine(
                             text = plainText,
                             startMs = start,
-                            words = words
+                            endMs = shiftedEnd,
+                            words = shiftedWords
                         )
                     )
                 }
@@ -314,8 +373,9 @@ object LyricsParserRegistry {
             }
             val tail = marked.substring(cursor).replace(assOverride, "").trim()
             if (tail.isNotEmpty()) {
-                if (pendingDuration != null) {
-                    words.add(LyricsWord(tail, wordStart, wordStart + pendingDuration!!))
+                val dur = pendingDuration
+                if (dur != null) {
+                    words.add(LyricsWord(tail, wordStart, wordStart + dur))
                 } else if (words.isEmpty()) {
                     words.add(LyricsWord(tail, start, end))
                 } else {
@@ -407,11 +467,21 @@ object LyricsParserRegistry {
             var wordStart: Long? = null
             var wordEnd: Long? = null
             var wordText = StringBuilder()
+            var inSpan = false
 
             fun flushWord(nextStart: Long?) {
-                if (wordText.isNotBlank()) {
+                val raw = wordText.toString()
+                if (raw.isNotBlank()) {
                     val end = wordEnd ?: nextStart
-                    words.add(LyricsWord(wordText.toString().trim(), wordStart, end))
+                    val trailingSpace = raw.last().isWhitespace()
+                    words.add(
+                        LyricsWord(
+                            text = raw.trim(),
+                            startMs = wordStart,
+                            endMs = end,
+                            hasTrailingSpace = trailingSpace
+                        )
+                    )
                 }
                 wordText = StringBuilder()
                 wordStart = nextStart
@@ -420,7 +490,7 @@ object LyricsParserRegistry {
 
             fun flushLine() {
                 flushWord(null)
-                var text = lineText.toString().trim()
+                var text = lineText.toString().replace(Regex("""\s+"""), " ").trim()
                 // Safety fallback: if malformed TTML containing raw <mm:ss.xx> tags was embedded
                 // (e.g. from an ELRC file converted to TTML without stripping word stamps),
                 // extract words and strip tags from line text.
@@ -431,11 +501,12 @@ object LyricsParserRegistry {
                         val nextMatch = wordMatches.getOrNull(index + 1)
                         val end = nextMatch?.let { parseLrcTime(it.groupValues[1], it.groupValues[2]) }
                             ?: lineEnd ?: (start + 500L)
-                        val wText = text.substring(
+                        val rawW = text.substring(
                             match.range.last + 1,
                             nextMatch?.range?.first ?: text.length
-                        ).trim()
-                        if (wText.isEmpty()) null else LyricsWord(wText, start, end)
+                        )
+                        val wText = rawW.trim()
+                        if (wText.isEmpty()) null else LyricsWord(wText, start, end, rawW.last().isWhitespace())
                     }
                     if (fallbackWords.isNotEmpty()) {
                         words.addAll(fallbackWords)
@@ -445,13 +516,20 @@ object LyricsParserRegistry {
                     }
                     text = text.replace(lrcWordStamp, "").trim()
                 }
+                val finalWords = if (words.isEmpty()) {
+                    emptyList()
+                } else {
+                    words.mapIndexed { idx, w ->
+                        if (idx == words.lastIndex) w.copy(hasTrailingSpace = false) else w
+                    }
+                }
                 if (text.isNotEmpty()) {
                     result.add(
                         LyricsLine(
                             text = text,
                             startMs = lineStart,
                             endMs = lineEnd,
-                            words = words.toList(),
+                            words = finalWords,
                             agentId = agent,
                             isBackground = isBgLine
                         )
@@ -461,6 +539,7 @@ object LyricsParserRegistry {
                 lineEnd = null
                 agent = null
                 isBgLine = false
+                inSpan = false
                 lineText = StringBuilder()
                 words.clear()
                 wordStart = null
@@ -485,6 +564,7 @@ object LyricsParserRegistry {
                                 }
                             }
                             "span" -> {
+                                inSpan = true
                                 val begin = attr(parser, "begin")?.let(::parseClock)
                                 val end = attr(parser, "end")?.let(::parseClock)
                                 val role = attr(parser, "role")
@@ -499,6 +579,10 @@ object LyricsParserRegistry {
                                 }
                             }
                             "br" -> {
+                                if (words.isNotEmpty()) {
+                                    val last = words.last()
+                                    if (!last.hasTrailingSpace) words[words.lastIndex] = last.copy(hasTrailingSpace = true)
+                                }
                                 if (lineText.isNotEmpty()) lineText.append(' ')
                                 if (wordText.isNotEmpty()) wordText.append(' ')
                             }
@@ -506,12 +590,23 @@ object LyricsParserRegistry {
                     }
                     XmlPullParser.TEXT -> {
                         val text = parser.text
-                        if (lineStart != null) {
-                            if (text.isNotBlank()) {
+                        if (lineStart != null && text.isNotEmpty()) {
+                            if (inSpan) {
                                 lineText.append(text)
                                 wordText.append(text)
-                            } else if (text.isNotEmpty() && lineText.isNotEmpty()) {
-                                lineText.append(' ')
+                            } else if (text.isBlank()) {
+                                if (words.isNotEmpty()) {
+                                    val last = words.last()
+                                    if (!last.hasTrailingSpace) {
+                                        words[words.lastIndex] = last.copy(hasTrailingSpace = true)
+                                    }
+                                }
+                                if (lineText.isNotEmpty() && !lineText.last().isWhitespace()) {
+                                    lineText.append(' ')
+                                }
+                            } else {
+                                lineText.append(text)
+                                wordText.append(text)
                             }
                         }
                     }
@@ -519,6 +614,7 @@ object LyricsParserRegistry {
                         val name = parser.name.substringAfter(':')
                         if (name == "span") {
                             flushWord(null)
+                            inSpan = false
                         } else if (name == "p") {
                             flushLine()
                         }
@@ -634,25 +730,47 @@ object LyricsParserRegistry {
         }
     }
 
-    /** Fills missing line/word end times so the UI and karaoke wipe never divide by zero. */
+    /**
+     * Sorts lines chronologically and fills missing word start/end bounds without over-stretching
+     * LRC middle lines across long instrumental gaps.
+     */
     private fun finish(lines: List<LyricsLine>): List<LyricsLine> {
         val sorted = lines.sortedWith(
             compareBy<LyricsLine> { it.startMs == null }.thenBy { it.startMs ?: Long.MAX_VALUE }
         )
         return sorted.mapIndexed { index, line ->
             val nextStart = sorted.getOrNull(index + 1)?.startMs
-            val end = line.endMs
-                ?: nextStart
-                ?: line.startMs?.plus(DEFAULT_LINE_DURATION_MS)
-            val words = line.words.mapIndexed { wordIndex, word ->
-                val wordEnd = word.endMs
-                    ?: line.words.getOrNull(wordIndex + 1)?.startMs
-                    ?: end
-                word.copy(endMs = wordEnd)
+            val explicitEnd = line.endMs?.takeIf { s -> line.startMs == null || s > line.startMs }
+            if (line.words.isEmpty()) {
+                return@mapIndexed if (explicitEnd == line.endMs) line else line.copy(endMs = explicitEnd)
             }
-            line.copy(endMs = end, words = words)
+
+            val lineStart = line.startMs ?: line.words.firstNotNullOfOrNull { it.startMs } ?: 0L
+            val wordCapEnd = explicitEnd ?: run {
+                val lastTimedStart = line.words.lastOrNull { it.startMs != null }?.startMs ?: lineStart
+                val naturalTail = (line.words.last().text.length.coerceIn(2, 12) * 85L).coerceIn(320L, 900L)
+                if (nextStart != null && nextStart > lastTimedStart) {
+                    minOf(nextStart, lastTimedStart + naturalTail)
+                } else {
+                    lastTimedStart + naturalTail
+                }
+            }
+
+            var cursorStart = lineStart
+            val words = line.words.mapIndexed { wordIndex, word ->
+                val start = word.startMs ?: cursorStart
+                val rawEnd = word.endMs
+                    ?: line.words.getOrNull(wordIndex + 1)?.startMs
+                    ?: wordCapEnd
+                val end = rawEnd.coerceAtLeast(start + 1L)
+                cursorStart = end
+                word.copy(
+                    startMs = start,
+                    endMs = end,
+                    hasTrailingSpace = if (wordIndex == line.words.lastIndex) false else word.hasTrailingSpace
+                )
+            }
+            line.copy(endMs = explicitEnd, words = words)
         }
     }
-
-    private const val DEFAULT_LINE_DURATION_MS = 5_000L
 }

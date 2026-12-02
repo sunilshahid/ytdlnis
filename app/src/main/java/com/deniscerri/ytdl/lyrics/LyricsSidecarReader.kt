@@ -136,7 +136,8 @@ object LyricsSidecarReader {
     }
 
     private fun formatFor(extension: String): LyricsFormat = when (extension.lowercase()) {
-        "lrc", "elrc" -> LyricsFormat.LRC
+        "elrc" -> LyricsFormat.LRC_A2
+        "lrc" -> LyricsFormat.LRC
         "ttml" -> LyricsFormat.TTML
         "ass", "ssa" -> LyricsFormat.ASS
         "vtt" -> LyricsFormat.VTT

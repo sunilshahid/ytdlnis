@@ -29,7 +29,7 @@ enum class LyricsWordEffect(val label: String, val description: String) {
     COLOR_FADE("Color fade", "Words smoothly cross-fade from crisp neutral grey into the active colour."),
     INSTANT_SWAP("Instant swap", "Crisp beat-matched switch on each word attack."),
     GLOW("Glow", "Words illuminate with a soft ambient bloom halo as they are sung."),
-    WIPE("Wipe", "Continuous 60 FPS feathered gradient sweep across each syllable and word."),
+    WIPE("Wipe", "Continuous smooth feathered gradient sweep across each syllable and word."),
     PULSE("Pulse", "Words gently swell and settle in rhythm with the vocal sweep."),
     WAVE("Wave", "Fluid continuous multi-word sine wave undulating smoothly along active words.")
 }
@@ -37,7 +37,7 @@ enum class LyricsWordEffect(val label: String, val description: String) {
 enum class LyricsWordHighlightStyle(val label: String, val description: String) {
     KARAOKE_GLOW_SWEEP(
         "Karaoke glow sweep",
-        "Continuous 60 FPS feathered gradient sweep with a soft active glow across each word."
+        "Continuous smooth feathered gradient sweep with a soft active glow across each word."
     ),
     CLEAN_WORD_FILL(
         "Clean word-by-word fill",
@@ -58,15 +58,32 @@ enum class FloatingTapAction(val label: String, val description: String) {
     OPEN_LYRICS("Open the lyrics", "Tapping the bubble opens the floating lyrics window."),
     OPEN_PLAYER("Open full player", "Tapping jumps directly into YTDLnis Audio Player."),
     TOGGLE_PLAY_PAUSE("Play / Pause", "Tapping toggles playback of the current track."),
+    PASS_THROUGH("Pass-through touches", "Tapping passes touches straight through the card to apps underneath."),
     HIDE("Hide floating overlay", "Tapping hides the floating lyrics until re-enabled.")
 }
 
 enum class AodElementId(val label: String) {
-    CLOCK("Clock"),
+    CLOCK_DIGITAL("Digital clock"),
+    CLOCK_ANALOG("Analog clock"),
     ALBUM_ART("Album art"),
+    WEATHER("Weather"),
+    PHOTO("Photo"),
     LYRICS("Lyrics"),
-    VISUALIZER("Visualizer"),
-    CONTROLS("Media controls")
+    PROGRESS_BAR("Progress bar"),
+    CONTROLS("Media controls"),
+    SONG_INFO("Song info"),
+    VISUALIZER("Visualizer")
+}
+
+enum class AodAlbumArtStyle(val label: String) {
+    SQUARE("Square box"),
+    SPINNING_DISC("Spinning disc"),
+    STATIC_DISC("Static disc")
+}
+
+enum class AodPhotoMode(val label: String) {
+    SINGLE("Single photo"),
+    ALBUM("Album cycle")
 }
 
 data class AodElementPlacement(
@@ -88,13 +105,17 @@ data class AodElementPlacement(
 
     companion object {
         fun fromJson(obj: JSONObject): AodElementPlacement? {
-            val id = runCatching { AodElementId.valueOf(obj.getString("id")) }.getOrNull() ?: return null
+            val rawId = obj.optString("id", "")
+            val id = when (rawId) {
+                "CLOCK" -> AodElementId.CLOCK_DIGITAL
+                else -> runCatching { AodElementId.valueOf(rawId) }.getOrNull()
+            } ?: return null
             return AodElementPlacement(
                 id = id,
                 xFrac = obj.optDouble("x", 0.08).toFloat().coerceIn(0.0f, 0.92f),
                 yFrac = obj.optDouble("y", 0.1).toFloat().coerceIn(0.0f, 0.92f),
-                wFrac = obj.optDouble("w", 0.84).toFloat().coerceIn(0.16f, 1.0f),
-                hFrac = obj.optDouble("h", 0.16).toFloat().coerceIn(0.06f, 0.80f),
+                wFrac = obj.optDouble("w", 0.84).toFloat().coerceIn(0.14f, 1.0f),
+                hFrac = obj.optDouble("h", 0.16).toFloat().coerceIn(0.05f, 0.90f),
                 visible = obj.optBoolean("v", true)
             )
         }
@@ -129,9 +150,23 @@ data class LyricsThemeConfig(
     val floatingTapAction: FloatingTapAction = FloatingTapAction.OPEN_LYRICS,
     val floatingCardWidthDp: Int = 320,
     val floatingCardHeightDp: Int = 250,
+    val floatingBgOpacity: Float = 0.90f,
+    val floatingTextOpacity: Float = 1.0f,
     // AOD settings
     val aodEnabled: Boolean = true,
     val aodClockAboveLyrics: Boolean = true,
+    val aodAutoBrightness: Boolean = true,
+    val aodBrightness: Float = 0.30f,
+    val aodBlurredArtBg: Boolean = false,
+    val autoDismissNoLyrics: Boolean = false,
+    val aodAlbumArtStyle: AodAlbumArtStyle = AodAlbumArtStyle.SPINNING_DISC,
+    val aodWeatherCity: String = "",
+    val aodWeatherLat: Double = Double.NaN,
+    val aodWeatherLon: Double = Double.NaN,
+    val aodWeatherUseFahrenheit: Boolean = false,
+    val aodPhotoUris: List<String> = emptyList(),
+    val aodPhotoMode: AodPhotoMode = AodPhotoMode.SINGLE,
+    val aodPhotoCycleSec: Int = 30,
     val aodLayout: List<AodElementPlacement> = DEFAULT_AOD_LAYOUT,
     // Colors & Gradients
     val useAlbumArtColors: Boolean = true,
@@ -339,10 +374,15 @@ object LyricsThemeCatalog {
     )
 
     val DEFAULT_AOD_LAYOUT: List<AodElementPlacement> = listOf(
-        AodElementPlacement(AodElementId.CLOCK, xFrac = 0.25f, yFrac = 0.06f, wFrac = 0.50f, hFrac = 0.13f, visible = false),
-        AodElementPlacement(AodElementId.ALBUM_ART, xFrac = 0.34f, yFrac = 0.18f, wFrac = 0.32f, hFrac = 0.14f, visible = false),
-        AodElementPlacement(AodElementId.LYRICS, xFrac = 0.04f, yFrac = 0.22f, wFrac = 0.92f, hFrac = 0.48f, visible = true),
+        AodElementPlacement(AodElementId.CLOCK_DIGITAL, xFrac = 0.25f, yFrac = 0.04f, wFrac = 0.50f, hFrac = 0.11f, visible = false),
+        AodElementPlacement(AodElementId.CLOCK_ANALOG, xFrac = 0.34f, yFrac = 0.04f, wFrac = 0.32f, hFrac = 0.15f, visible = false),
+        AodElementPlacement(AodElementId.WEATHER, xFrac = 0.26f, yFrac = 0.14f, wFrac = 0.48f, hFrac = 0.07f, visible = false),
+        AodElementPlacement(AodElementId.ALBUM_ART, xFrac = 0.34f, yFrac = 0.16f, wFrac = 0.32f, hFrac = 0.14f, visible = false),
+        AodElementPlacement(AodElementId.PHOTO, xFrac = 0.32f, yFrac = 0.15f, wFrac = 0.36f, hFrac = 0.16f, visible = false),
+        AodElementPlacement(AodElementId.LYRICS, xFrac = 0.04f, yFrac = 0.20f, wFrac = 0.92f, hFrac = 0.46f, visible = true),
+        AodElementPlacement(AodElementId.PROGRESS_BAR, xFrac = 0.08f, yFrac = 0.67f, wFrac = 0.84f, hFrac = 0.06f, visible = false),
         AodElementPlacement(AodElementId.CONTROLS, xFrac = 0.10f, yFrac = 0.72f, wFrac = 0.80f, hFrac = 0.09f, visible = true),
+        AodElementPlacement(AodElementId.SONG_INFO, xFrac = 0.06f, yFrac = 0.80f, wFrac = 0.88f, hFrac = 0.06f, visible = false),
         AodElementPlacement(AodElementId.VISUALIZER, xFrac = 0.0f, yFrac = 0.82f, wFrac = 1.0f, hFrac = 0.17f, visible = true),
     )
 

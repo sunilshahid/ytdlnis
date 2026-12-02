@@ -18,6 +18,12 @@ object LyricsThemeStore {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var cachedLayoutRef: List<AodElementPlacement>? = null
+
+    @Volatile
+    private var cachedLayoutJson: String = ""
+
     fun init(context: Context): StateFlow<LyricsThemeConfig> {
         if (!initialized) {
             synchronized(this) {
@@ -76,7 +82,7 @@ object LyricsThemeStore {
     }
 
     fun resetAodLayout(context: Context) {
-        update(context) { it.copy(aodLayout = DEFAULT_AOD_LAYOUT, aodClockAboveLyrics = true) }
+        update(context) { it.copy(aodLayout = DEFAULT_AOD_LAYOUT) }
     }
 
     private fun readFromPrefs(prefs: SharedPreferences): LyricsThemeConfig {
@@ -85,12 +91,24 @@ object LyricsThemeStore {
         val customStops = stopsRaw?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
             ?.takeIf { it.size >= 2 } ?: def.customGradientStops
 
+        val photoRaw = prefs.getString(KEY_AOD_PHOTO_URIS, null)
+        val photoUris = photoRaw?.split("|")?.filter { it.isNotBlank() } ?: emptyList()
+
         val alignName = prefs.getString(KEY_ALIGNMENT, def.alignment.name)
         val lineAnimName = prefs.getString(KEY_LINE_ANIMATION, def.lineAnimation.name)
         val wordStyleName = prefs.getString(KEY_WORD_HIGHLIGHT_STYLE, def.wordHighlightStyle.name)
         val wordEffectName = prefs.getString(KEY_WORD_EFFECT, def.wordEffect.name)
         val visStyleName = prefs.getString(KEY_VISUALIZER_STYLE, def.visualizerStyle.name)
         val tapActionName = prefs.getString(KEY_FLOATING_TAP_ACTION, def.floatingTapAction.name)
+        val artStyleName = prefs.getString(KEY_AOD_ALBUM_ART_STYLE, def.aodAlbumArtStyle.name)
+        val photoModeName = prefs.getString(KEY_AOD_PHOTO_MODE, def.aodPhotoMode.name)
+        val latRaw = prefs.getString(KEY_AOD_WEATHER_LAT, null)?.toDoubleOrNull() ?: Double.NaN
+        val lonRaw = prefs.getString(KEY_AOD_WEATHER_LON, null)?.toDoubleOrNull() ?: Double.NaN
+
+        val layoutRaw = prefs.getString(KEY_AOD_LAYOUT, null)
+        val layout = LyricsThemeCatalog.deserializeLayout(layoutRaw)
+        cachedLayoutRef = layout
+        cachedLayoutJson = layoutRaw ?: LyricsThemeCatalog.serializeLayout(layout)
 
         return LyricsThemeConfig(
             overlayMasterEnabled = prefs.getBoolean(KEY_OVERLAY_MASTER, def.overlayMasterEnabled),
@@ -104,9 +122,25 @@ object LyricsThemeStore {
                 .getOrDefault(def.floatingTapAction),
             floatingCardWidthDp = prefs.getInt(KEY_FLOATING_WIDTH, def.floatingCardWidthDp).coerceIn(220, 480),
             floatingCardHeightDp = prefs.getInt(KEY_FLOATING_HEIGHT, def.floatingCardHeightDp).coerceIn(150, 560),
+            floatingBgOpacity = prefs.getFloat(KEY_FLOATING_BG_OPACITY, def.floatingBgOpacity).coerceIn(0f, 1f),
+            floatingTextOpacity = prefs.getFloat(KEY_FLOATING_TEXT_OPACITY, def.floatingTextOpacity).coerceIn(0.30f, 1f),
             aodEnabled = prefs.getBoolean(KEY_AOD_ENABLED, def.aodEnabled),
             aodClockAboveLyrics = prefs.getBoolean(KEY_AOD_CLOCK_ABOVE, def.aodClockAboveLyrics),
-            aodLayout = LyricsThemeCatalog.deserializeLayout(prefs.getString(KEY_AOD_LAYOUT, null)),
+            aodAutoBrightness = prefs.getBoolean(KEY_AOD_AUTO_BRIGHTNESS, def.aodAutoBrightness),
+            aodBrightness = prefs.getFloat(KEY_AOD_BRIGHTNESS, def.aodBrightness).coerceIn(0.01f, 1.0f),
+            aodBlurredArtBg = prefs.getBoolean(KEY_AOD_BLURRED_ART_BG, def.aodBlurredArtBg),
+            autoDismissNoLyrics = prefs.getBoolean(KEY_AUTO_DISMISS_NO_LYRICS, def.autoDismissNoLyrics),
+            aodAlbumArtStyle = runCatching { AodAlbumArtStyle.valueOf(artStyleName ?: "") }
+                .getOrDefault(def.aodAlbumArtStyle),
+            aodWeatherCity = prefs.getString(KEY_AOD_WEATHER_CITY, def.aodWeatherCity) ?: def.aodWeatherCity,
+            aodWeatherLat = latRaw,
+            aodWeatherLon = lonRaw,
+            aodWeatherUseFahrenheit = prefs.getBoolean(KEY_AOD_WEATHER_FAHRENHEIT, def.aodWeatherUseFahrenheit),
+            aodPhotoUris = photoUris,
+            aodPhotoMode = runCatching { AodPhotoMode.valueOf(photoModeName ?: "") }
+                .getOrDefault(def.aodPhotoMode),
+            aodPhotoCycleSec = prefs.getInt(KEY_AOD_PHOTO_CYCLE_SEC, def.aodPhotoCycleSec).coerceIn(5, 180),
+            aodLayout = layout,
             useAlbumArtColors = prefs.getBoolean(KEY_USE_ART_COLORS, def.useAlbumArtColors),
             inactiveColorArgb = prefs.getInt(KEY_INACTIVE_COLOR, def.inactiveColorArgb),
             activeColorArgb = prefs.getInt(KEY_ACTIVE_COLOR, def.activeColorArgb),
@@ -118,18 +152,18 @@ object LyricsThemeStore {
             fontId = prefs.getString(KEY_FONT_ID, def.fontId) ?: def.fontId,
             activeFontWeight = prefs.getInt(KEY_ACTIVE_WEIGHT, def.activeFontWeight).coerceIn(100, 900),
             inactiveFontWeight = prefs.getInt(KEY_INACTIVE_WEIGHT, def.inactiveFontWeight).coerceIn(100, 900),
-            activeSizeSp = prefs.getFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 44f),
-            inactiveSizeSp = prefs.getFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 28f),
+            activeSizeSp = prefs.getFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 48f),
+            inactiveSizeSp = prefs.getFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 32f),
             lineHeightFactor = prefs.getFloat(KEY_LINE_HEIGHT, def.lineHeightFactor).coerceIn(1.0f, 1.8f),
             letterSpacingSp = prefs.getFloat(KEY_LETTER_SPACING, def.letterSpacingSp).coerceIn(-1.0f, 4.0f),
             lineAnimation = runCatching { LyricsLineAnimation.valueOf(lineAnimName ?: "") }
                 .getOrDefault(def.lineAnimation),
-            lineTransitionMs = prefs.getInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(120, 900),
+            lineTransitionMs = prefs.getInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(0, 1500),
             wordHighlightStyle = runCatching { LyricsWordHighlightStyle.valueOf(wordStyleName ?: "") }
                 .getOrDefault(def.wordHighlightStyle),
             wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
                 .getOrDefault(def.wordEffect),
-            perWordRevealMs = prefs.getInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(80, 600),
+            perWordRevealMs = prefs.getInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(50, 800),
             visualizerEnabled = prefs.getBoolean(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
             visualizerStyle = runCatching { VisualizerStyle.valueOf(visStyleName ?: "") }
                 .getOrDefault(def.visualizerStyle),
@@ -143,6 +177,14 @@ object LyricsThemeStore {
     }
 
     private fun writeToPrefs(prefs: SharedPreferences, c: LyricsThemeConfig) {
+        val serializedLayout = if (cachedLayoutRef === c.aodLayout && cachedLayoutJson.isNotEmpty()) {
+            cachedLayoutJson
+        } else {
+            LyricsThemeCatalog.serializeLayout(c.aodLayout).also {
+                cachedLayoutRef = c.aodLayout
+                cachedLayoutJson = it
+            }
+        }
         prefs.edit().apply {
             putBoolean(KEY_OVERLAY_MASTER, c.overlayMasterEnabled)
             putBoolean(KEY_BATTERY_SAVER_AWARE, c.batterySaverAware)
@@ -154,9 +196,23 @@ object LyricsThemeStore {
             putString(KEY_FLOATING_TAP_ACTION, c.floatingTapAction.name)
             putInt(KEY_FLOATING_WIDTH, c.floatingCardWidthDp)
             putInt(KEY_FLOATING_HEIGHT, c.floatingCardHeightDp)
+            putFloat(KEY_FLOATING_BG_OPACITY, c.floatingBgOpacity)
+            putFloat(KEY_FLOATING_TEXT_OPACITY, c.floatingTextOpacity)
             putBoolean(KEY_AOD_ENABLED, c.aodEnabled)
             putBoolean(KEY_AOD_CLOCK_ABOVE, c.aodClockAboveLyrics)
-            putString(KEY_AOD_LAYOUT, LyricsThemeCatalog.serializeLayout(c.aodLayout))
+            putBoolean(KEY_AOD_AUTO_BRIGHTNESS, c.aodAutoBrightness)
+            putFloat(KEY_AOD_BRIGHTNESS, c.aodBrightness)
+            putBoolean(KEY_AOD_BLURRED_ART_BG, c.aodBlurredArtBg)
+            putBoolean(KEY_AUTO_DISMISS_NO_LYRICS, c.autoDismissNoLyrics)
+            putString(KEY_AOD_ALBUM_ART_STYLE, c.aodAlbumArtStyle.name)
+            putString(KEY_AOD_WEATHER_CITY, c.aodWeatherCity)
+            putString(KEY_AOD_WEATHER_LAT, if (c.aodWeatherLat.isNaN()) "" else c.aodWeatherLat.toString())
+            putString(KEY_AOD_WEATHER_LON, if (c.aodWeatherLon.isNaN()) "" else c.aodWeatherLon.toString())
+            putBoolean(KEY_AOD_WEATHER_FAHRENHEIT, c.aodWeatherUseFahrenheit)
+            putString(KEY_AOD_PHOTO_URIS, c.aodPhotoUris.joinToString("|"))
+            putString(KEY_AOD_PHOTO_MODE, c.aodPhotoMode.name)
+            putInt(KEY_AOD_PHOTO_CYCLE_SEC, c.aodPhotoCycleSec)
+            putString(KEY_AOD_LAYOUT, serializedLayout)
             putBoolean(KEY_USE_ART_COLORS, c.useAlbumArtColors)
             putInt(KEY_INACTIVE_COLOR, c.inactiveColorArgb)
             putInt(KEY_ACTIVE_COLOR, c.activeColorArgb)
@@ -198,8 +254,22 @@ object LyricsThemeStore {
     const val KEY_FLOATING_TAP_ACTION = "lyrics_floating_tap_action"
     const val KEY_FLOATING_WIDTH = "lyrics_floating_width_dp"
     const val KEY_FLOATING_HEIGHT = "lyrics_floating_height_dp"
+    const val KEY_FLOATING_BG_OPACITY = "lyrics_floating_bg_opacity"
+    const val KEY_FLOATING_TEXT_OPACITY = "lyrics_floating_text_opacity"
     const val KEY_AOD_ENABLED = "lyrics_aod_enabled"
     const val KEY_AOD_CLOCK_ABOVE = "lyrics_aod_clock_above"
+    const val KEY_AOD_AUTO_BRIGHTNESS = "lyrics_aod_auto_brightness"
+    const val KEY_AOD_BRIGHTNESS = "lyrics_aod_brightness"
+    const val KEY_AOD_BLURRED_ART_BG = "lyrics_aod_blurred_art_bg"
+    const val KEY_AUTO_DISMISS_NO_LYRICS = "lyrics_auto_dismiss_no_lyrics"
+    const val KEY_AOD_ALBUM_ART_STYLE = "lyrics_aod_album_art_style"
+    const val KEY_AOD_WEATHER_CITY = "lyrics_aod_weather_city"
+    const val KEY_AOD_WEATHER_LAT = "lyrics_aod_weather_lat"
+    const val KEY_AOD_WEATHER_LON = "lyrics_aod_weather_lon"
+    const val KEY_AOD_WEATHER_FAHRENHEIT = "lyrics_aod_weather_fahrenheit"
+    const val KEY_AOD_PHOTO_URIS = "lyrics_aod_photo_uris"
+    const val KEY_AOD_PHOTO_MODE = "lyrics_aod_photo_mode"
+    const val KEY_AOD_PHOTO_CYCLE_SEC = "lyrics_aod_photo_cycle_sec"
     const val KEY_AOD_LAYOUT = "lyrics_aod_layout_json"
     const val KEY_USE_ART_COLORS = "lyrics_theme_use_art_colors"
     const val KEY_INACTIVE_COLOR = "lyrics_theme_inactive_color"
