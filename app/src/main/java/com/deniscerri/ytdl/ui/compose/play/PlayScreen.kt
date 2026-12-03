@@ -790,7 +790,7 @@ private fun LibraryContent(
                 start = 12.dp,
                 end = 12.dp,
                 top = topContentPadding,
-                bottom = 24.dp
+                bottom = 96.dp
             ),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -831,7 +831,7 @@ private fun LibraryContent(
                 start = 16.dp,
                 end = 16.dp,
                 top = topContentPadding,
-                bottom = 24.dp
+                bottom = 96.dp
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
@@ -925,7 +925,7 @@ private fun LibraryContent(
                 start = 16.dp,
                 end = 16.dp,
                 top = topContentPadding,
-                bottom = 24.dp
+                bottom = 96.dp
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
@@ -1101,7 +1101,7 @@ private fun DeviceContent(
         } else if (isGrid) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 156.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 addGridCarouselIfVisible()
@@ -1115,7 +1115,7 @@ private fun DeviceContent(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -1149,7 +1149,7 @@ private fun DeviceContent(
         } else if (isGrid) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 addGridCarouselIfVisible()
@@ -1188,7 +1188,7 @@ private fun DeviceContent(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -1234,7 +1234,7 @@ private fun DeviceContent(
     } else if (isGrid) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 150.dp),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             addGridCarouselIfVisible()
@@ -1269,7 +1269,7 @@ private fun DeviceContent(
         }
     } else {
         LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
         ) {

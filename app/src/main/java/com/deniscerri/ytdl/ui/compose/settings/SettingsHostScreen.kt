@@ -3,7 +3,6 @@ package com.deniscerri.ytdl.ui.compose.settings
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,10 +12,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,14 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -74,14 +68,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.SearchSettingsItem
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
+import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
 
 /**
- * Apple Liquid Glass circular icon button with Material 3 Expressive spring press morph,
- * diagonal specular rim highlight, and ambient palette glow.
+ * Apple Liquid Glass circular icon button with ambient palette glow ring,
+ * backed cleanly by [LiquidGlassIconButton].
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun GlassIconButton(
     onClick: () -> Unit,
@@ -89,104 +83,15 @@ fun GlassIconButton(
     glowColor: Color = MaterialTheme.colorScheme.primary,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "glassScale",
+    LiquidGlassIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        size = 42.dp,
+        glowColor = glowColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        ambientHalo = true,
+        content = content,
     )
-
-    val cs = MaterialTheme.colorScheme
-    val isDark = cs.surface.luminance() < 0.5f
-
-    val rimBrush = remember(isDark, glowColor) {
-        Brush.linearGradient(
-            colors = if (isDark) {
-                listOf(
-                    Color.White.copy(alpha = 0.44f),
-                    Color.White.copy(alpha = 0.10f),
-                    glowColor.copy(alpha = 0.42f),
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.96f),
-                    glowColor.copy(alpha = 0.28f),
-                    glowColor.copy(alpha = 0.50f),
-                )
-            }
-        )
-    }
-
-    val glassFillBrush = remember(isDark, glowColor, cs) {
-        Brush.verticalGradient(
-            if (isDark) {
-                listOf(
-                    cs.surfaceContainerHighest.copy(alpha = 0.80f),
-                    cs.surfaceContainer.copy(alpha = 0.65f),
-                    cs.primaryContainer.copy(alpha = 0.40f),
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.94f),
-                    cs.surfaceContainerLowest.copy(alpha = 0.80f),
-                    cs.primaryContainer.copy(alpha = 0.65f),
-                )
-            }
-        )
-    }
-
-    val glowBrush = remember(isDark, glowColor) {
-        Brush.radialGradient(
-            0.00f to glowColor.copy(alpha = if (isDark) 0.30f else 0.18f),
-            0.60f to glowColor.copy(alpha = if (isDark) 0.10f else 0.06f),
-            1.00f to Color.Transparent,
-        )
-    }
-
-    Box(
-        modifier = modifier.size(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Ambient palette glow ring around the glass button
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .background(brush = glowBrush, shape = CircleShape)
-        )
-
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .shadow(
-                    elevation = if (isDark) 8.dp else 5.dp,
-                    shape = CircleShape,
-                    ambientColor = glowColor.copy(alpha = if (isDark) 0.28f else 0.22f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.12f),
-                )
-                .clip(CircleShape)
-                .background(glassFillBrush)
-                .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(bounded = true),
-                    onClick = {
-                        HapticUtil.performTabSelect(context, view)
-                        onClick()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            content()
-        }
-    }
 }
 
 /**

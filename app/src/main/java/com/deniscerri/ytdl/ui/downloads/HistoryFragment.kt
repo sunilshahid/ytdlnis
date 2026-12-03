@@ -73,7 +73,7 @@ class HistoryFragment : ComposeFragment() {
                 if (res.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         val bundle = bundleOf(Pair("duplicates", res))
-                        findNavController().navigate(R.id.action_historyFragment_to_downloadsAlreadyExistDialog, bundle)
+                        findNavController().navigate(R.id.downloadsAlreadyExistDialog, bundle)
                     }
                     downloadViewModel.alreadyExistsUiState.value = mutableListOf()
                 }
@@ -280,7 +280,15 @@ class HistoryFragment : ComposeFragment() {
                 )
             },
             onNavigateToQueue = {
-                findNavController().navigate(R.id.downloadQueueMainFragment)
+                val mainAct = activity as? MainActivity
+                val queueInTabs = NavbarUtil.getNavBarItems(requireActivity()).any {
+                    it.itemId == R.id.downloadQueueMainFragment && it.isVisible
+                }
+                if (mainAct != null && queueInTabs) {
+                    mainAct.selectShellTab(R.id.downloadQueueMainFragment)
+                } else {
+                    findNavController().navigate(R.id.downloadQueueMainFragment)
+                }
             },
             onClearAllHistory = { deleteFiles ->
                 historyViewModel.deleteAll(deleteFiles)

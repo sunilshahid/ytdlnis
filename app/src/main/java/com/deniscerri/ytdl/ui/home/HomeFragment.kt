@@ -264,8 +264,9 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         type: DownloadType,
         disableUpdateData: Boolean = false,
     ) {
+        val curDestId = findNavController().currentDestination?.id
         if (findNavController().currentBackStack.value.firstOrNull { it.destination.id == R.id.downloadBottomSheetDialog } == null &&
-            findNavController().currentDestination?.id == R.id.homeFragment
+            (curDestId == R.id.homeFragment || curDestId == R.id.shellTabPlaceholderFragment)
         ) {
             val bundle = Bundle()
             downloadCardViewModel.setResultItem(resultItem)

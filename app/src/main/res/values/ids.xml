@@ -9,7 +9,8 @@
     created with Menu.add(Menu.NONE, R.id.x, ...) at runtime.
 -->
 <resources>
-    <!-- Main shell fragment container (Compose AndroidView host) -->
+    <!-- Main shell fragment containers (Compose AndroidView host) -->
+    <item name="tab_container" type="id" />
     <item name="frame_layout" type="id" />
 
     <!-- Settings destinations (programmatic NavGraph) -->

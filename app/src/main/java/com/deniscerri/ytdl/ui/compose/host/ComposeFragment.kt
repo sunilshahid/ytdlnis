@@ -4,10 +4,16 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
+import androidx.navigation.Navigation
+import com.deniscerri.ytdl.MainActivity
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 
 /**
@@ -30,10 +36,25 @@ abstract class ComposeFragment : Fragment() {
         savedInstanceState: Bundle?,
     ): View = ComposeView(requireContext()).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        val mainAct = activity as? MainActivity
         setContent {
             YtdlnisTheme {
-                this@ComposeFragment.Content()
+                val dockConn = mainAct?.shellDockScrollConnection
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (dockConn != null) Modifier.nestedScroll(dockConn) else Modifier)
+                ) {
+                    this@ComposeFragment.Content()
+                }
             }
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        (activity as? MainActivity)?.findShellNavController()?.let { nav ->
+            Navigation.setViewNavController(view, nav)
         }
     }
 }

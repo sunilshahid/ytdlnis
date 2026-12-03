@@ -161,7 +161,7 @@ fun HistoryDownloadScreen(
                 start = 16.dp,
                 end = 16.dp,
                 top = headerTop + 4.dp,
-                bottom = 24.dp,
+                bottom = 96.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(if (useDownloadCardDesign) 2.dp else 12.dp),
         ) {
