@@ -361,6 +361,20 @@ class VideoPlayerActivity : BaseActivity() {
         )
     }
 
+    private fun updateAudioTrackButtonTint() {
+        if (!::playerView.isInitialized) return
+        val btn = playerView.findViewById<ImageButton>(R.id.video_audio_track) ?: return
+        val tracks = VideoPlayerOverlays.getAudioTracks(attachedPlayer ?: PlaybackController.player())
+        if (tracks.isEmpty()) {
+            btn.visibility = View.GONE
+            return
+        }
+        btn.visibility = View.VISIBLE
+        btn.setColorFilter(
+            if (tracks.size > 1) Color.WHITE else Color.argb(150, 255, 255, 255)
+        )
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
             val currentId = attachedPlayer?.currentMediaItem?.mediaId
@@ -371,6 +385,7 @@ class VideoPlayerActivity : BaseActivity() {
                 VideoPlayerOverlays.applyPreferredSubtitleSelection(attachedPlayer, this@VideoPlayerActivity)
             }
             updateSubtitleButtonTint()
+            updateAudioTrackButtonTint()
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             // The preview pauses playback on purpose; do not flip the button or drop the
@@ -570,6 +585,15 @@ class VideoPlayerActivity : BaseActivity() {
 
         // Previous / Next track navigation
         VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+        playerView.findViewById<ImageButton>(R.id.video_audio_track)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
+            VideoPlayerOverlays.showAudioTrackSheet(
+                context = this,
+                player = attachedPlayer ?: PlaybackController.player(),
+            ) {
+                updateAudioTrackButtonTint()
+            }
+        }
         playerView.findViewById<ImageButton>(R.id.video_subtitles)?.setOnClickListener {
             HapticUtil.performTabSelect(this, playerView)
             VideoPlayerOverlays.showSubtitlesSheet(
@@ -1189,6 +1213,7 @@ class VideoPlayerActivity : BaseActivity() {
             VideoPlayerOverlays.applySubtitleStyle(playerView, this)
             VideoPlayerOverlays.applyPreferredSubtitleSelection(player, this)
             updateSubtitleButtonTint()
+            updateAudioTrackButtonTint()
             playerView.post {
                 playerView.player = player
                 playerView.setShutterBackgroundColor(Color.TRANSPARENT)

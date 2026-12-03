@@ -1,6 +1,7 @@
 package com.deniscerri.ytdl.ui.play
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,8 +13,10 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,10 +32,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,18 +50,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
 import androidx.core.widget.NestedScrollView
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode
@@ -65,11 +80,13 @@ import com.deniscerri.ytdl.playback.model.PlaybackChapter
 import com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
+import com.deniscerri.ytdl.util.HapticUtil
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import java.util.Locale
+import kotlin.math.roundToInt
 
 object VideoPlayerOverlays {
     const val PREF_SUB_ENABLED = "video_subtitles_enabled"
@@ -78,38 +95,264 @@ object VideoPlayerOverlays {
     const val PREF_SUB_BG = "video_subtitle_bg_mode"
     const val PREF_SUB_CUSTOM_URI = "video_subtitle_custom_uri"
     const val PREF_SUB_EMBEDDED_STYLES = "video_subtitle_apply_embedded_styles"
+    const val PREF_CAPTION_PRESET = "video_caption_style_preset"
+    const val PREF_CAPTION_TEXT_COLOR = "video_caption_text_color"
+    const val PREF_CAPTION_BG_COLOR = "video_caption_bg_color"
+    const val PREF_CAPTION_BG_OPACITY = "video_caption_bg_opacity"
+    const val PREF_CAPTION_EDGE_TYPE = "video_caption_edge_type"
+    const val PREF_CAPTION_FONT_SCALE = "video_caption_font_scale"
+
+    enum class CaptionStylePreset(
+        val label: String,
+        val fgColor: Int,
+        val bgColorArgb: Int,
+        val edgeType: Int,
+        val edgeColor: Int,
+    ) {
+        DEFAULT(
+            label = "App default",
+            fgColor = Color.WHITE,
+            bgColorArgb = Color.argb(148, 0, 0, 0),
+            edgeType = CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+            edgeColor = Color.BLACK,
+        ),
+        WHITE_ON_BLACK(
+            label = "White on black",
+            fgColor = Color.WHITE,
+            bgColorArgb = Color.BLACK,
+            edgeType = CaptionStyleCompat.EDGE_TYPE_NONE,
+            edgeColor = Color.TRANSPARENT,
+        ),
+        BLACK_ON_WHITE(
+            label = "Black on white",
+            fgColor = Color.BLACK,
+            bgColorArgb = Color.WHITE,
+            edgeType = CaptionStyleCompat.EDGE_TYPE_NONE,
+            edgeColor = Color.TRANSPARENT,
+        ),
+        YELLOW_ON_BLACK(
+            label = "Yellow on black",
+            fgColor = Color.YELLOW,
+            bgColorArgb = Color.BLACK,
+            edgeType = CaptionStyleCompat.EDGE_TYPE_NONE,
+            edgeColor = Color.TRANSPARENT,
+        ),
+        YELLOW_ON_BLUE(
+            label = "Yellow on blue",
+            fgColor = Color.YELLOW,
+            bgColorArgb = Color.rgb(0, 32, 128),
+            edgeType = CaptionStyleCompat.EDGE_TYPE_NONE,
+            edgeColor = Color.TRANSPARENT,
+        ),
+        CUSTOM(
+            label = "Custom",
+            fgColor = Color.WHITE,
+            bgColorArgb = Color.argb(180, 12, 12, 16),
+            edgeType = CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            edgeColor = Color.BLACK,
+        ),
+    }
+
+    data class ResolvedCaptionStyle(
+        val preset: CaptionStylePreset,
+        val fgColor: Int,
+        val bgColorWithAlpha: Int,
+        val bgBaseRgb: Int,
+        val bgOpacityPercent: Int,
+        val edgeType: Int,
+        val edgeColor: Int,
+        val fontScale: Float,
+        val applyEmbeddedStyles: Boolean,
+    )
+
+    data class AudioTrackOption(
+        val group: Tracks.Group,
+        val trackIndex: Int,
+        val title: String,
+        val subtitle: String,
+        val isSelected: Boolean,
+        val isSupported: Boolean,
+    )
+
+    fun resolveCaptionStyle(prefs: SharedPreferences): ResolvedCaptionStyle {
+        val applyEmbedded = prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true)
+        val fontScale = if (prefs.contains(PREF_CAPTION_FONT_SCALE)) {
+            prefs.getFloat(PREF_CAPTION_FONT_SCALE, 1.0f).coerceIn(0.6f, 2.5f)
+        } else {
+            when (prefs.getInt(PREF_SUB_SIZE, 1)) {
+                0 -> 0.80f
+                2 -> 1.30f
+                else -> 1.0f
+            }
+        }
+
+        val presetName = prefs.getString(PREF_CAPTION_PRESET, null)
+        val preset = if (presetName != null) {
+            runCatching { CaptionStylePreset.valueOf(presetName) }.getOrNull() ?: CaptionStylePreset.DEFAULT
+        } else {
+            when (prefs.getInt(PREF_SUB_BG, 1)) {
+                0 -> CaptionStylePreset.CUSTOM
+                2 -> CaptionStylePreset.WHITE_ON_BLACK
+                else -> CaptionStylePreset.DEFAULT
+            }
+        }
+
+        return when (preset) {
+            CaptionStylePreset.CUSTOM -> {
+                val defaultAlpha = if (presetName == null && prefs.getInt(PREF_SUB_BG, 1) == 0) 0 else 65
+                val fg = prefs.getInt(PREF_CAPTION_TEXT_COLOR, Color.WHITE)
+                val bgBase = prefs.getInt(PREF_CAPTION_BG_COLOR, Color.BLACK)
+                val opacity = prefs.getInt(PREF_CAPTION_BG_OPACITY, defaultAlpha).coerceIn(0, 100)
+                val alphaByte = (opacity * 255f / 100f).roundToInt().coerceIn(0, 255)
+                val bgWithAlpha = Color.argb(alphaByte, Color.red(bgBase), Color.green(bgBase), Color.blue(bgBase))
+                val edge = prefs.getInt(
+                    PREF_CAPTION_EDGE_TYPE,
+                    if (opacity == 0) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+                )
+                val edgeColor = if (edge == CaptionStyleCompat.EDGE_TYPE_NONE) {
+                    Color.TRANSPARENT
+                } else if (ColorUtils.calculateLuminance(fg) < 0.25) {
+                    Color.WHITE
+                } else {
+                    Color.BLACK
+                }
+                ResolvedCaptionStyle(
+                    preset = preset,
+                    fgColor = fg,
+                    bgColorWithAlpha = bgWithAlpha,
+                    bgBaseRgb = bgBase,
+                    bgOpacityPercent = opacity,
+                    edgeType = edge,
+                    edgeColor = edgeColor,
+                    fontScale = fontScale,
+                    applyEmbeddedStyles = applyEmbedded,
+                )
+            }
+            else -> {
+                val opacityPct = (Color.alpha(preset.bgColorArgb) * 100f / 255f).roundToInt().coerceIn(0, 100)
+                ResolvedCaptionStyle(
+                    preset = preset,
+                    fgColor = preset.fgColor,
+                    bgColorWithAlpha = preset.bgColorArgb,
+                    bgBaseRgb = Color.rgb(
+                        Color.red(preset.bgColorArgb),
+                        Color.green(preset.bgColorArgb),
+                        Color.blue(preset.bgColorArgb),
+                    ),
+                    bgOpacityPercent = opacityPct,
+                    edgeType = preset.edgeType,
+                    edgeColor = preset.edgeColor,
+                    fontScale = fontScale,
+                    applyEmbeddedStyles = applyEmbedded,
+                )
+            }
+        }
+    }
 
     fun applySubtitleStyle(playerView: PlayerView, context: Context) {
         val subtitleView = playerView.subtitleView ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        val sizePreset = prefs.getInt(PREF_SUB_SIZE, 1).coerceIn(0, 2)
-        val bgPreset = prefs.getInt(PREF_SUB_BG, 1).coerceIn(0, 2)
-        val applyEmbedded = prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true)
-
-        val fraction = when (sizePreset) {
-            0 -> 0.042f
-            2 -> 0.068f
-            else -> 0.0533f
-        }
-        val (bgColor, edgeType, edgeColor) = when (bgPreset) {
-            0 -> Triple(Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK)
-            2 -> Triple(Color.argb(230, 0, 0, 0), CaptionStyleCompat.EDGE_TYPE_NONE, Color.TRANSPARENT)
-            else -> Triple(Color.argb(140, 0, 0, 0), CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, Color.BLACK)
-        }
-
-        subtitleView.setFractionalTextSize(fraction)
-        subtitleView.setApplyEmbeddedStyles(applyEmbedded)
-        subtitleView.setApplyEmbeddedFontSizes(applyEmbedded)
+        val style = resolveCaptionStyle(prefs)
+        subtitleView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
+        subtitleView.setApplyEmbeddedStyles(style.applyEmbeddedStyles)
+        subtitleView.setApplyEmbeddedFontSizes(style.applyEmbeddedStyles)
         subtitleView.setStyle(
             CaptionStyleCompat(
-                Color.WHITE,
-                bgColor,
+                style.fgColor,
+                style.bgColorWithAlpha,
                 Color.TRANSPARENT,
-                edgeType,
-                edgeColor,
+                style.edgeType,
+                style.edgeColor,
                 Typeface.SANS_SERIF
             )
         )
+    }
+
+    fun getAudioTracks(player: Player?): List<AudioTrackOption> {
+        val controller = player ?: return emptyList()
+        val groups = controller.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+        if (groups.isEmpty()) return emptyList()
+
+        val result = ArrayList<AudioTrackOption>()
+        var ordinal = 0
+        groups.forEach { group ->
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                val (title, subtitle) = formatAudioTrackDisplay(format, ordinal)
+                result.add(
+                    AudioTrackOption(
+                        group = group,
+                        trackIndex = i,
+                        title = title,
+                        subtitle = subtitle,
+                        isSelected = group.isTrackSelected(i),
+                        isSupported = group.isTrackSupported(i),
+                    )
+                )
+                ordinal++
+            }
+        }
+        return result
+    }
+
+    private fun formatAudioTrackDisplay(format: Format, ordinal: Int): Pair<String, String> {
+        val rawLang = format.language?.trim()?.takeIf { it.isNotEmpty() && !it.equals("und", ignoreCase = true) }
+        val localeName = rawLang?.let { tag ->
+            val locale = Locale.forLanguageTag(tag)
+            val name = locale.getDisplayLanguage(Locale.getDefault())
+            if (name.isNotBlank() && !name.equals(tag, ignoreCase = true)) {
+                name.replaceFirstChar { ch -> ch.titlecase(Locale.getDefault()) }
+            } else {
+                tag.uppercase(Locale.getDefault())
+            }
+        }
+        val customLabel = format.label?.trim()?.takeIf { it.isNotEmpty() }
+        val roleBadge = when {
+            (format.roleFlags and C.ROLE_FLAG_DUB) != 0 -> "Dub"
+            (format.roleFlags and C.ROLE_FLAG_COMMENTARY) != 0 -> "Commentary"
+            (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO) != 0 -> "Audio Description"
+            (format.roleFlags and C.ROLE_FLAG_MAIN) != 0 || (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 -> "Original"
+            else -> null
+        }
+
+        val baseTitle = when {
+            customLabel != null && localeName != null -> {
+                if (customLabel.contains(localeName, ignoreCase = true)) {
+                    customLabel
+                } else {
+                    "$localeName · $customLabel"
+                }
+            }
+            localeName != null -> localeName
+            customLabel != null -> customLabel
+            else -> "Audio track ${ordinal + 1}"
+        }
+        val title = if (roleBadge != null && !baseTitle.contains(roleBadge, ignoreCase = true)) {
+            "$baseTitle ($roleBadge)"
+        } else {
+            baseTitle
+        }
+
+        val chText = when (format.channelCount) {
+            1 -> "Mono"
+            2 -> "Stereo"
+            6 -> "5.1"
+            8 -> "7.1"
+            else -> if (format.channelCount > 0) "${format.channelCount} ch" else null
+        }
+        val bitrateText = if (format.bitrate > 0) "${(format.bitrate / 1000f).roundToInt()} kbps" else null
+        val codecText = when (format.sampleMimeType) {
+            "audio/mp4a-latm" -> "AAC"
+            "audio/opus" -> "Opus"
+            "audio/vorbis" -> "Vorbis"
+            "audio/ac3" -> "AC3"
+            "audio/eac3", "audio/eac3-joc" -> "E-AC3"
+            "audio/flac" -> "FLAC"
+            "audio/mpeg" -> "MP3"
+            else -> null
+        }
+        val spec = listOfNotNull(chText, bitrateText, codecText).joinToString(" · ")
+        return title to spec
     }
 
     fun applyPreferredSubtitleSelection(player: Player?, context: Context) {
@@ -379,104 +622,21 @@ object VideoPlayerOverlays {
             }
         }
 
-        // Subtitle Style section
-        val styleTitle = TextView(context).apply {
-            text = context.getString(R.string.subtitles_style_title)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(context, 14), 0, dp(context, 6))
-        }
-        container.addView(styleTitle)
-
-        fun buildOptionRow(labelRes: Int, options: List<Pair<Int, Int>>, prefKey: String, defaultVal: Int) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(context, 4), 0, dp(context, 4))
-            }
-            val labelView = TextView(context).apply {
-                text = context.getString(labelRes)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTextColor(mutedColor)
-                layoutParams = LinearLayout.LayoutParams(dp(context, 92), ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-            row.addView(labelView)
-            val buttons = mutableListOf<Pair<Int, MaterialButton>>()
-            fun refreshButtons(selected: Int) {
-                buttons.forEach { (value, btn) ->
-                    btn.setTextColor(if (value == selected) accentColor else mutedColor)
-                    btn.alpha = if (value == selected) 1f else 0.7f
-                }
-            }
-            options.forEach { (value, textRes) ->
-                val btn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                    text = context.getString(textRes)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(context, 8), dp(context, 2), dp(context, 8), dp(context, 2))
-                    minHeight = 0
-                    minWidth = 0
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = dp(context, 6) }
-                    setOnClickListener {
-                        prefs.edit().putInt(prefKey, value).apply()
-                        refreshButtons(value)
-                        applySubtitleStyle(playerView, context)
-                    }
-                }
-                buttons.add(value to btn)
-                row.addView(btn)
-            }
-            refreshButtons(prefs.getInt(prefKey, defaultVal))
-            container.addView(row)
-        }
-
-        buildOptionRow(
-            R.string.subtitles_size_label,
-            listOf(0 to R.string.subtitles_size_small, 1 to R.string.subtitles_size_medium, 2 to R.string.subtitles_size_large),
-            PREF_SUB_SIZE,
-            1
-        )
-        buildOptionRow(
-            R.string.subtitles_bg_label,
-            listOf(0 to R.string.subtitles_bg_none, 1 to R.string.subtitles_bg_dim, 2 to R.string.subtitles_bg_solid),
-            PREF_SUB_BG,
-            1
-        )
-
-        val embeddedStylesRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(context, 6), 0, dp(context, 4))
-        }
-        val embeddedStylesLabel = TextView(context).apply {
-            text = context.getString(R.string.subtitles_apply_embedded_styles)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(mutedColor)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val embeddedStylesSwitch = ComposeView(context).apply {
+        // Modern dark glass/M3 Caption Style Picker (Aa Presets + Custom Drawer + Font Scale)
+        val captionStyleCompose = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
-                    var checked by remember {
-                        mutableStateOf(prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true))
-                    }
-                    YtdlSwitch(
-                        checked = checked,
-                        onCheckedChange = { isChecked ->
-                            checked = isChecked
-                            prefs.edit().putBoolean(PREF_SUB_EMBEDDED_STYLES, isChecked).apply()
+                    CaptionStylePickerSection(
+                        prefs = prefs,
+                        onStyleUpdated = {
                             applySubtitleStyle(playerView, context)
                         },
                     )
                 }
             }
         }
-        embeddedStylesRow.addView(embeddedStylesLabel)
-        embeddedStylesRow.addView(embeddedStylesSwitch)
-        container.addView(embeddedStylesRow)
+        container.addView(captionStyleCompose)
 
         dialog.setContentView(rootScroll)
         dialog.show()
@@ -841,6 +1001,552 @@ object VideoPlayerOverlays {
         }
         dialog.setContentView(composeView)
         dialog.show()
+    }
+
+    /**
+     * Multi-language audio track switcher sheet (`C.TRACK_TYPE_AUDIO`).
+     * Supports switching tracks seamlessly without restarting playback and handles single-track streams gracefully.
+     */
+    fun showAudioTrackSheet(
+        context: Context,
+        player: Player?,
+        onSelectionChanged: () -> Unit = {},
+    ) {
+        val controller = player ?: return
+        val dialog = BottomSheetDialog(context)
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        val tracks = getAudioTracks(controller)
+        val singleTrackOnly = tracks.size <= 1
+
+        val composeView = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                YtdlnisTheme {
+                    val cs = MaterialTheme.colorScheme
+                    val view = androidx.compose.ui.platform.LocalView.current
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = context.getString(R.string.audio_track),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = when {
+                                    tracks.isEmpty() -> "No audio tracks detected in this video"
+                                    tracks.size == 1 -> "Single audio track available"
+                                    else -> "${tracks.size} audio tracks available"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+
+                        if (tracks.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "This media stream has no selectable audio tracks.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        } else {
+                            tracks.forEach { opt ->
+                                val selected = opt.isSelected
+                                val clickable = !singleTrackOnly && opt.isSupported
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    contentColor = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.4.dp else 1.dp,
+                                        color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .alpha(if (opt.isSupported) 1f else 0.5f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = clickable) {
+                                            HapticUtil.performTabSelect(context, view)
+                                            if (controller.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+                                                val builder = controller.trackSelectionParameters.buildUpon()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                                    .setOverrideForType(
+                                                        TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex)
+                                                    )
+                                                val lang = opt.group.getTrackFormat(opt.trackIndex).language
+                                                if (!lang.isNullOrBlank() && !lang.equals("und", ignoreCase = true)) {
+                                                    builder.setPreferredAudioLanguage(lang)
+                                                }
+                                                controller.trackSelectionParameters = builder.build()
+                                            }
+                                            onSelectionChanged()
+                                            dialog.dismiss()
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_language),
+                                            contentDescription = null,
+                                            tint = if (selected) cs.primary else cs.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = opt.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (opt.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = opt.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) {
+                                                        cs.onPrimaryContainer.copy(alpha = 0.80f)
+                                                    } else {
+                                                        cs.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(cs.primary)
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Active",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { dialog.dismiss() }) {
+                                Text(context.getString(R.string.ok))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.setContentView(composeView)
+        dialog.show()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun CaptionStylePickerSection(
+        prefs: SharedPreferences,
+        onStyleUpdated: () -> Unit,
+    ) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val view = androidx.compose.ui.platform.LocalView.current
+        val cs = MaterialTheme.colorScheme
+        var version by remember { mutableIntStateOf(0) }
+        @Suppress("UNUSED_EXPRESSION")
+        version
+        val resolved = resolveCaptionStyle(prefs)
+
+        fun updatePref(block: SharedPreferences.Editor.() -> Unit) {
+            prefs.edit().apply(block).apply()
+            version++
+            onStyleUpdated()
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = context.getString(R.string.subtitles_style_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+
+            // Live caption preview banner
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = ComposeColor(0xFF0E1117),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val previewShadow = when (resolved.edgeType) {
+                        CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                        CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                        CaptionStyleCompat.EDGE_TYPE_RAISED -> Shadow(
+                            color = ComposeColor(resolved.edgeColor).copy(alpha = 0.9f),
+                            blurRadius = if (resolved.edgeType == CaptionStyleCompat.EDGE_TYPE_OUTLINE) 4f else 6f,
+                        )
+                        else -> null
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ComposeColor(resolved.bgColorWithAlpha))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Captions will look like this · Aa",
+                            style = TextStyle(
+                                color = ComposeColor(resolved.fgColor),
+                                fontSize = (15f * resolved.fontScale).coerceIn(11f, 26f).sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                shadow = previewShadow,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // 6-card "Aa" Preset grid (2 rows x 3 columns)
+            val presets = CaptionStylePreset.entries
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                presets.chunked(3).forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPresets.forEach { presetOpt ->
+                            val selected = resolved.preset == presetOpt
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    width = if (selected) 1.6.dp else 1.dp,
+                                    color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        HapticUtil.performTabSelect(context, view)
+                                        updatePref {
+                                            putString(PREF_CAPTION_PRESET, presetOpt.name)
+                                        }
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(ComposeColor(presetOpt.bgColorArgb))
+                                            .border(
+                                                0.8.dp,
+                                                ComposeColor.White.copy(alpha = 0.18f),
+                                                RoundedCornerShape(9.dp),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Aa",
+                                            color = ComposeColor(presetOpt.fgColor),
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Text(
+                                        text = presetOpt.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable Custom caption style panel
+            AnimatedVisibility(visible = resolved.preset == CaptionStylePreset.CUSTOM) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Custom caption style",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+
+                        val textSwatches = listOf(
+                            Color.WHITE,
+                            Color.YELLOW,
+                            Color.CYAN,
+                            Color.rgb(120, 255, 160),
+                            Color.rgb(255, 130, 175),
+                            Color.rgb(255, 175, 80),
+                            Color.BLACK,
+                        )
+                        Text("Text color", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            textSwatches.forEach { argb ->
+                                val isPicked = (argb and 0xFFFFFF) == (resolved.fgColor and 0xFFFFFF)
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(ComposeColor(argb))
+                                        .border(
+                                            width = if (isPicked) 2.5.dp else 1.dp,
+                                            color = if (isPicked) cs.primary else cs.outlineVariant,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable {
+                                            HapticUtil.performToggle(context, view)
+                                            updatePref {
+                                                putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
+                                                putInt(PREF_CAPTION_TEXT_COLOR, argb)
+                                            }
+                                        },
+                                )
+                            }
+                        }
+
+                        val bgSwatches = listOf(
+                            Color.BLACK,
+                            Color.rgb(24, 28, 36),
+                            Color.rgb(0, 32, 128),
+                            Color.rgb(92, 16, 48),
+                            Color.WHITE,
+                        )
+                        Text("Background color", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            bgSwatches.forEach { argb ->
+                                val isPicked = (argb and 0xFFFFFF) == (resolved.bgBaseRgb and 0xFFFFFF)
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(ComposeColor(argb))
+                                        .border(
+                                            width = if (isPicked) 2.5.dp else 1.dp,
+                                            color = if (isPicked) cs.primary else cs.outlineVariant,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable {
+                                            HapticUtil.performToggle(context, view)
+                                            updatePref {
+                                                putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
+                                                putInt(PREF_CAPTION_BG_COLOR, argb)
+                                            }
+                                        },
+                                )
+                            }
+                        }
+
+                        Column {
+                            Text(
+                                text = "Background opacity: ${resolved.bgOpacityPercent}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant,
+                            )
+                            @Suppress("DEPRECATION")
+                            Slider(
+                                value = resolved.bgOpacityPercent.toFloat(),
+                                onValueChange = { v ->
+                                    val snapped = ((v / 5f).roundToInt() * 5).coerceIn(0, 100)
+                                    updatePref {
+                                        putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
+                                        putInt(PREF_CAPTION_BG_OPACITY, snapped)
+                                    }
+                                },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = cs.primary,
+                                    activeTrackColor = cs.primary,
+                                ),
+                            )
+                        }
+
+                        val edgeOptions = listOf(
+                            CaptionStyleCompat.EDGE_TYPE_NONE to "None",
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE to "Outline",
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW to "Shadow",
+                            CaptionStyleCompat.EDGE_TYPE_RAISED to "Raised",
+                        )
+                        Text("Edge style", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            edgeOptions.forEach { (edgeVal, label) ->
+                                val isPicked = resolved.edgeType == edgeVal
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isPicked) cs.primaryContainer else cs.surfaceContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isPicked) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            HapticUtil.performTabSelect(context, view)
+                                            updatePref {
+                                                putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
+                                                putInt(PREF_CAPTION_EDGE_TYPE, edgeVal)
+                                            }
+                                        },
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isPicked) cs.onPrimaryContainer else cs.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Font size scale selector
+            val scaleOptions = listOf(
+                0.75f to "75%",
+                1.00f to "100%",
+                1.25f to "125%",
+                1.50f to "150%",
+                2.00f to "200%",
+            )
+            Text(
+                text = context.getString(R.string.subtitles_size_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                scaleOptions.forEach { (scaleVal, label) ->
+                    val isPicked = kotlin.math.abs(resolved.fontScale - scaleVal) < 0.08f
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isPicked) cs.primaryContainer else cs.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPicked) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                updatePref {
+                                    putFloat(PREF_CAPTION_FONT_SCALE, scaleVal)
+                                }
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isPicked) cs.onPrimaryContainer else cs.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = context.getString(R.string.subtitles_apply_embedded_styles),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                YtdlSwitch(
+                    checked = resolved.applyEmbeddedStyles,
+                    onCheckedChange = { enabled ->
+                        updatePref { putBoolean(PREF_SUB_EMBEDDED_STYLES, enabled) }
+                    },
+                )
+            }
+        }
     }
 
     private fun dp(context: Context, value: Int): Int {
