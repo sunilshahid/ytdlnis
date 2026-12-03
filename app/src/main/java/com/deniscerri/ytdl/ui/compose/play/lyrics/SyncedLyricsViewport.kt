@@ -1,8 +1,8 @@
 package com.deniscerri.ytdl.ui.compose.play.lyrics
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -325,14 +325,18 @@ fun SyncedLyricsViewport(
             val delta = targetItem.offset - desiredOffset
 
             if (abs(delta) > 1.5f) {
-                val dur = if (wasOffScreen) {
-                    150
+                val stiffness = if (wasOffScreen) {
+                    Spring.StiffnessMediumLow
                 } else {
-                    config.lineTransitionMs.coerceIn(220, 560)
+                    // Map user's transition speed (ms) smoothly to critical spring stiffness (lower ms -> snappier)
+                    (85_000f / config.lineTransitionMs.coerceIn(140, 800).toFloat()).coerceIn(120f, 520f)
                 }
                 listState.animateScrollBy(
                     value = delta,
-                    animationSpec = tween(durationMillis = dur, easing = FastOutSlowInEasing)
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = stiffness
+                    )
                 )
             }
         }
@@ -481,8 +485,12 @@ fun SyncedLyricsViewport(
         // LyricGlow-style floating "Back to current line" pill while user is scrolling manually
         AnimatedVisibility(
             visible = showReturnPill,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                slideInVertically(
+                    spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                ) { it / 2 },
+            exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 20.dp)

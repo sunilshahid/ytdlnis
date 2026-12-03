@@ -1036,6 +1036,10 @@ class KaraokeLyricsView @JvmOverloads constructor(
                                 dy += (-4.8f * density * sin(phase).toFloat()) * ripple
                                 wordScale = 1f + 0.028f * ((sin(phase).toFloat() + 1f) * 0.5f) * ripple
                             }
+                            LyricsWordEffect.LETTER_BY_LETTER -> if (isSinging) {
+                                dy += -2.8f * density * sinWave
+                                wordScale = 1f + 0.045f * sinWave
+                            }
                             else -> if (isSinging && isKaraokeSweepStyle) {
                                 dy += -1.2f * density * sinWave
                             }

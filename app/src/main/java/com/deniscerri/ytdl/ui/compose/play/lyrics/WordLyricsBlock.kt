@@ -2,8 +2,8 @@ package com.deniscerri.ytdl.ui.compose.play.lyrics
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,12 +21,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,6 +56,7 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsLineAnimation
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordHighlightStyle
+import java.text.BreakIterator
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -142,14 +147,33 @@ fun resolveAdjacentDisplayLines(
     return Triple(prev, curr, next)
 }
 
+/** Visual span for one character/grapheme cluster inside a [WordBox]. */
+private class CharBox(
+    val charIndexInWord: Int,
+    val charCountInWord: Int,
+    val left: Float,
+    val right: Float,
+    var clipLeft: Float,
+    var clipRight: Float,
+    val isRtl: Boolean,
+) {
+    val centerX: Float get() = (left + right) * 0.5f
+}
+
 /** Visual span for one word or wrapped word-fragment inside a laid-out line. */
 private class WordBox(
     val wordIndex: Int,
+    val visualLine: Int,
     val left: Float,
     val right: Float,
     val top: Float,
     val bottom: Float,
     val isRtl: Boolean,
+    var clipLeft: Float = left,
+    var clipRight: Float = right,
+    var clipTop: Float = top,
+    var clipBottom: Float = bottom,
+    val chars: List<CharBox> = emptyList(),
 ) {
     val width: Float get() = (right - left).coerceAtLeast(0f)
     val centerX: Float get() = (left + right) * 0.5f
@@ -229,18 +253,25 @@ fun WordSyncedActiveLine(
     val effectiveHighlightStyle = highlightStyleOverride ?: config.wordHighlightStyle
     val angleDeg = config.resolvedAngleDeg()
 
-    // Smooth hardware entrance animation when line focus switches (shared by In-App, AOD, Overlay, Preview)
+    // Smooth physics-spring entrance animation when line focus switches (shared by In-App, AOD, Overlay, Preview)
     val enterAnim = remember { Animatable(if (applyLineEntrance && config.lineAnimation != LyricsLineAnimation.NONE) 0f else 1f) }
     LaunchedEffect(entranceKey, applyLineEntrance, config.lineAnimation, config.lineTransitionMs) {
         if (!applyLineEntrance || config.lineAnimation == LyricsLineAnimation.NONE || config.lineTransitionMs <= 0) {
             enterAnim.snapTo(1f)
         } else {
             enterAnim.snapTo(0f)
+            val animStiffness = (140_000f / config.lineTransitionMs.coerceIn(80, 1200).toFloat())
+                .coerceIn(Spring.StiffnessLow, Spring.StiffnessHigh)
+            val damping = when (config.lineAnimation) {
+                LyricsLineAnimation.WIPE,
+                LyricsLineAnimation.EXPAND_FROM_CENTER -> Spring.DampingRatioNoBouncy
+                else -> Spring.DampingRatioLowBouncy
+            }
             enterAnim.animateTo(
                 1f,
-                animationSpec = tween(
-                    durationMillis = config.lineTransitionMs.coerceIn(60, 1500),
-                    easing = FastOutSlowInEasing
+                animationSpec = spring(
+                    dampingRatio = damping,
+                    stiffness = animStiffness
                 )
             )
         }
@@ -322,6 +353,7 @@ fun WordSyncedActiveLine(
             if (doc != null && lineIndex >= 0) doc.estimateLineSingingEndMs(lineIndex) else null
         }
 
+        val layerPaint = remember { Paint() }
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
@@ -351,7 +383,11 @@ fun WordSyncedActiveLine(
                                 val nextWord = wordsSlice.getOrNull(wordIdx + 1)
                                 val resolvedEnd = timing.endMs ?: nextWord?.startMs ?: lineEndFallback
                                 val rawP = doc.effectiveWordProgress(start, resolvedEnd, pos) ?: 0f
-                                if (resolvedEnd != null && resolvedEnd > start && (effect == LyricsWordEffect.COLOR_FADE || effect == LyricsWordEffect.GLOW)) {
+                                if (resolvedEnd != null && resolvedEnd > start &&
+                                    (effect == LyricsWordEffect.COLOR_FADE ||
+                                        effect == LyricsWordEffect.GLOW ||
+                                        effect == LyricsWordEffect.LETTER_BY_LETTER)
+                                ) {
                                     // Per-word reveal shapes attack speed inside the word's true span without spilling past wordEnd
                                     val span = (resolvedEnd - start).toFloat().coerceAtLeast(1f)
                                     val attackSpan = minOf(span, revealWindowMs)
@@ -393,6 +429,7 @@ fun WordSyncedActiveLine(
 
                         drawPerWordEffects(
                             layout = layout,
+                            layerPaint = layerPaint,
                             wordBoxes = wordBoxes,
                             progress = progress,
                             colors = safeColors,
@@ -430,18 +467,18 @@ private fun Modifier.applyLineEntrance(
     return when (animation) {
         LyricsLineAnimation.NONE -> this
         LyricsLineAnimation.FADE -> graphicsLayer {
-            val t = progress()
+            val t = progress().coerceIn(0f, 1f)
             alpha = 0.35f + 0.65f * t
         }
         LyricsLineAnimation.SLIDE_UP -> graphicsLayer {
             val t = progress()
             translationY = (1f - t) * 16.dp.toPx()
-            alpha = 0.4f + 0.6f * t
+            alpha = (0.4f + 0.6f * t).coerceIn(0f, 1f)
         }
         LyricsLineAnimation.DROP -> graphicsLayer {
             val t = progress()
             translationY = -(1f - t) * 16.dp.toPx()
-            alpha = 0.4f + 0.6f * t
+            alpha = (0.4f + 0.6f * t).coerceIn(0f, 1f)
         }
         LyricsLineAnimation.SCALE -> graphicsLayer {
             val t = progress()
@@ -449,7 +486,7 @@ private fun Modifier.applyLineEntrance(
             scaleX = s
             scaleY = s
             transformOrigin = origin
-            alpha = 0.5f + 0.5f * t
+            alpha = (0.5f + 0.5f * t).coerceIn(0f, 1f)
         }
         LyricsLineAnimation.ZOOM_IN -> graphicsLayer {
             val t = progress()
@@ -457,16 +494,16 @@ private fun Modifier.applyLineEntrance(
             scaleX = s
             scaleY = s
             transformOrigin = origin
-            alpha = 0.35f + 0.65f * t
+            alpha = (0.35f + 0.65f * t).coerceIn(0f, 1f)
         }
         LyricsLineAnimation.CASCADE -> graphicsLayer {
             val t = progress()
             translationY = (1f - t) * 12.dp.toPx()
-            alpha = 0.35f + 0.65f * t
+            alpha = (0.35f + 0.65f * t).coerceIn(0f, 1f)
         }
         LyricsLineAnimation.WIPE -> clipToBounds().drawWithCache {
             onDrawWithContent {
-                val t = progress()
+                val t = progress().coerceIn(0f, 1f)
                 if (t >= 0.995f) {
                     drawContent()
                 } else {
@@ -478,7 +515,7 @@ private fun Modifier.applyLineEntrance(
         }
         LyricsLineAnimation.EXPAND_FROM_CENTER -> clipToBounds().drawWithCache {
             onDrawWithContent {
-                val t = progress()
+                val t = progress().coerceIn(0f, 1f)
                 if (t >= 0.995f) {
                     drawContent()
                 } else {
@@ -547,8 +584,8 @@ private fun DrawScope.drawContinuousSweep(
         }
 
         if (rowLitAny) {
-            val rowTop = (firstBox.top - 4f).coerceAtLeast(0f)
-            val rowBottom = (wordBoxes[lineEndIdx].bottom + 4f).coerceAtMost(size.height)
+            val rowTop = firstBox.clipTop
+            val rowBottom = wordBoxes[lineEndIdx].clipBottom
             if (rowComplete) {
                 clipRect(0f, rowTop, canvasWidth, rowBottom) {
                     drawText(
@@ -570,7 +607,7 @@ private fun DrawScope.drawContinuousSweep(
         idx = lineEndIdx + 1
     }
 
-    if (glowSweep && hotBox != null) {
+    if ((glowSweep || amplifiedGlow) && hotBox != null) {
         val box = hotBox
         drawTravellingGlow(
             layout = layout,
@@ -585,6 +622,7 @@ private fun DrawScope.drawContinuousSweep(
 
 private fun DrawScope.drawPerWordEffects(
     layout: TextLayoutResult,
+    layerPaint: Paint,
     wordBoxes: List<WordBox>,
     progress: FloatArray,
     colors: List<Color>,
@@ -598,84 +636,203 @@ private fun DrawScope.drawPerWordEffects(
     isPlaying: Boolean,
     positionMs: Long,
 ) {
-    val movesWords = effect == LyricsWordEffect.BOUNCE ||
-        effect == LyricsWordEffect.PULSE ||
-        effect == LyricsWordEffect.WAVE
-
-    if (!movesWords) {
-        drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
-    }
-
     val timeSec = positionMs / 1000.0
-    val pad = 8.dp.toPx()
+    val lineBrush = angledLinearBrush(colors, canvasWidth, size.height, angleDeg)
 
     wordBoxes.forEach { box ->
         val p = progress.getOrElse(box.wordIndex) { 0f }
         val isSinging = p > 0f && p < 1f
         val isSung = p >= 1f
-        val wordColor = sampleComposeGradient(colors, (box.centerX / canvasWidth).coerceIn(0f, 1f))
 
-        if (movesWords) {
-            clipRect(box.left - pad, box.top - pad * 3f, box.right + pad, box.bottom + pad * 3f) {
-                drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+        if (effect == LyricsWordEffect.LETTER_BY_LETTER && box.chars.isNotEmpty()) {
+            val wordYMid = (box.top + box.bottom) * 0.5f
+            box.chars.forEach { ch ->
+                val n = ch.charCountInWord.coerceAtLeast(1)
+                val step = 1f / n.toFloat()
+                val charWindow = (step * 1.45f).coerceIn(0.22f, 0.85f)
+                val charStart = (ch.charIndexInWord.toFloat() / n.toFloat()) * (1f - charWindow * 0.25f)
+                val charP = ((p - charStart) / charWindow).coerceIn(0f, 1f)
+                val lift = if (charP > 0f && charP < 1f) {
+                    sin(charP.pow(0.65f) * PI.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val charDy = -4.2f * density * lift
+                val charScale = 1f + 0.09f * lift
+                val charColor = sampleComposeGradient(colors, (ch.centerX / canvasWidth).coerceIn(0f, 1f))
+                val charShadow = if (glowSweep && lift > 0.02f) {
+                    Shadow(
+                        color = charColor.copy(alpha = 0.55f * lift),
+                        blurRadius = glowRadiusPx * lift
+                    )
+                } else null
+                val pivot = Offset(ch.centerX, wordYMid)
+
+                translate(0f, charDy) {
+                    scale(charScale, charScale, pivot) {
+                        clipRect(ch.clipLeft, box.clipTop, ch.clipRight, box.clipBottom) {
+                            when {
+                                charP <= 0f -> drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+                                charP >= 0.98f -> drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = charShadow)
+                                else -> drawText(
+                                    textLayoutResult = layout,
+                                    color = lerp(unlitGrey, charColor, charP),
+                                    topLeft = Offset.Zero,
+                                    shadow = charShadow
+                                )
+                            }
+                        }
+                    }
+                }
             }
+            return@forEach
         }
-        if (!isSinging && !isSung) return@forEach
 
-        val sinWave = if (isSinging) sin(p * PI.toFloat()) else 0f
+        val wordColor = sampleComposeGradient(colors, (box.centerX / canvasWidth).coerceIn(0f, 1f))
+        val sinWave = if (isSinging) sin(p * PI.toFloat()).coerceIn(0f, 1f) else 0f
         var dy = 0f
         var wordScale = 1f
         when (effect) {
             LyricsWordEffect.BOUNCE -> if (isSinging) {
-                dy = -5.5f * density * sinWave.pow(0.75f)
-                wordScale = 1f + 0.07f * sinWave
+                val springArc = sin(p.pow(0.58f) * PI.toFloat()).coerceIn(0f, 1f)
+                dy = -6.2f * density * springArc
+                wordScale = 1f + 0.085f * springArc
             }
             LyricsWordEffect.PULSE -> if (isSinging) {
-                wordScale = 1f + 0.11f * sinWave
+                val swell = sin(p.pow(0.70f) * PI.toFloat()).coerceIn(0f, 1f)
+                wordScale = 1f + 0.13f * swell
             }
             LyricsWordEffect.WAVE -> if (isPlaying) {
-                val weight = if (isSinging) 1f else 0.52f
+                val weight = if (isSinging) 1f else if (isSung) 0.55f else 0.16f
                 val waveSin = sin(timeSec * 4.6 - box.wordIndex * 0.72).toFloat()
                 dy = -5.0f * density * waveSin * weight
-                wordScale = 1f + 0.03f * ((waveSin + 1f) * 0.5f) * weight
+                wordScale = 1f + 0.035f * ((waveSin + 1f) * 0.5f) * weight
             }
             else -> Unit
         }
 
-        val shadow = if (glowSweep && isSinging) {
-            Shadow(
-                color = wordColor.copy(alpha = 0.55f * sinWave),
-                blurRadius = glowRadiusPx * sinWave
-            )
+        val glowAlpha = if (glowSweep && isSinging) 0.55f * sinWave else 0f
+        val glowRadius = if (glowSweep && isSinging) glowRadiusPx * sinWave else 0f
+        val shadow = if (glowRadius > 0.5f) {
+            Shadow(color = wordColor.copy(alpha = glowAlpha), blurRadius = glowRadius)
         } else null
 
         val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
-        clipRect(box.left - pad, box.top - pad * 3f, box.right + pad, box.bottom + pad * 3f) {
-            translate(0f, dy) {
-                scale(wordScale, wordScale, pivot) {
+
+        // Every word draws inside its single unified transform — never a separate static base underneath
+        if (isSinging &&
+            effect != LyricsWordEffect.COLOR_FADE &&
+            effect != LyricsWordEffect.INSTANT_SWAP
+        ) {
+            val litLeft = if (box.isRtl) (box.right - box.width * p).coerceIn(box.clipLeft, box.right) else box.clipLeft
+            val litRight = if (box.isRtl) box.clipRight else (box.left + box.width * p).coerceIn(box.left, box.clipRight)
+            drawUnifiedGlyphCell(
+                layout = layout,
+                layerPaint = layerPaint,
+                clipLeft = box.clipLeft,
+                clipTop = box.clipTop,
+                clipRight = box.clipRight,
+                clipBottom = box.clipBottom,
+                dy = dy,
+                scale = wordScale,
+                pivot = pivot,
+                activeBrush = wordCompositeSweepBrush(box, unlitGrey, colors, canvasWidth, p, featherPx),
+                glowColor = wordColor.copy(alpha = glowAlpha),
+                glowRadius = glowRadius,
+                glowClipLeft = litLeft,
+                glowClipRight = litRight,
+            )
+            return@forEach
+        }
+
+        translate(0f, dy) {
+            scale(wordScale, wordScale, pivot) {
+                clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
                     when {
+                        !isSinging && !isSung -> {
+                            drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+                        }
                         effect == LyricsWordEffect.COLOR_FADE -> {
-                            val color = if (p >= 0.98f) wordColor else lerp(unlitGrey, wordColor, p)
-                            drawText(layout, color = color, topLeft = Offset.Zero, shadow = shadow)
+                            if (p >= 0.98f) {
+                                drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
+                            } else {
+                                drawText(
+                                    textLayoutResult = layout,
+                                    color = lerp(unlitGrey, wordColor, p),
+                                    topLeft = Offset.Zero,
+                                    shadow = shadow
+                                )
+                            }
                         }
                         effect == LyricsWordEffect.INSTANT_SWAP -> {
                             if (p >= 0.04f) {
-                                val fullBrush = angledLinearBrush(colors, canvasWidth, size.height, angleDeg)
-                                drawText(layout, brush = fullBrush, topLeft = Offset.Zero, shadow = shadow)
+                                drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
+                            } else {
+                                drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                             }
                         }
-                        isSung -> {
-                            drawText(layout, color = wordColor, topLeft = Offset.Zero, shadow = shadow)
-                        }
                         else -> {
-                            drawText(
-                                textLayoutResult = layout,
-                                brush = wordSweepBrush(box, wordColor, p, featherPx),
-                                topLeft = Offset.Zero,
-                                shadow = shadow
-                            )
+                            drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawUnifiedGlyphCell(
+    layout: TextLayoutResult,
+    layerPaint: Paint,
+    clipLeft: Float,
+    clipTop: Float,
+    clipRight: Float,
+    clipBottom: Float,
+    dy: Float,
+    scale: Float,
+    pivot: Offset,
+    activeBrush: Brush,
+    glowColor: Color,
+    glowRadius: Float,
+    glowClipLeft: Float,
+    glowClipRight: Float,
+) {
+    val cLeft = minOf(clipLeft, clipRight)
+    val cRight = maxOf(clipLeft, clipRight)
+    val cTop = minOf(clipTop, clipBottom)
+    val cBottom = maxOf(clipTop, clipBottom)
+    if (cRight - cLeft <= 0.5f || cBottom - cTop <= 0.5f) return
+
+    translate(0f, dy) {
+        scale(scale, scale, pivot) {
+            if (glowRadius > 0.5f && glowColor.alpha > 0.01f && glowClipRight > glowClipLeft + 0.5f) {
+                clipRect(
+                    left = maxOf(cLeft, glowClipLeft),
+                    top = cTop,
+                    right = minOf(cRight, glowClipRight),
+                    bottom = cBottom
+                ) {
+                    drawText(
+                        textLayoutResult = layout,
+                        color = glowColor,
+                        topLeft = Offset.Zero,
+                        shadow = Shadow(color = glowColor.copy(alpha = 0.85f), blurRadius = glowRadius)
+                    )
+                }
+            }
+
+            clipRect(cLeft, cTop, cRight, cBottom) {
+                val bounds = Rect(cLeft - 2f, cTop - 2f, cRight + 2f, cBottom + 2f)
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(bounds, layerPaint)
+                    drawText(layout, color = Color.Black, topLeft = Offset.Zero)
+                    drawRect(
+                        brush = activeBrush,
+                        topLeft = bounds.topLeft,
+                        size = bounds.size,
+                        blendMode = BlendMode.SrcIn
+                    )
+                    canvas.restore()
                 }
             }
         }
@@ -768,26 +925,38 @@ private fun sweepBrushRow(
     return Brush.horizontalGradient(*normalizeStops(raw), startX = 0f, endX = w)
 }
 
-private fun wordSweepBrush(box: WordBox, color: Color, progress: Float, featherPx: Float): Brush {
+private fun wordCompositeSweepBrush(
+    box: WordBox,
+    unlitGrey: Color,
+    colors: List<Color>,
+    canvasWidth: Float,
+    progress: Float,
+    featherPx: Float,
+): Brush {
     val w = box.width.coerceAtLeast(1f)
-    val edge = (progress.coerceIn(0f, 1f) * w).coerceIn(0f, w)
+    val p = progress.coerceIn(0f, 1f)
+    val edge = (p * w).coerceIn(0f, w)
+    val startColor = sampleComposeGradient(colors, (box.left / canvasWidth).coerceIn(0f, 1f))
+    val endColor = sampleComposeGradient(colors, (box.right / canvasWidth).coerceIn(0f, 1f))
+    val midColor = sampleComposeGradient(colors, ((box.left + edge) / canvasWidth).coerceIn(0f, 1f))
     val raw = if (box.isRtl) {
         val leftEdge = (w - edge).coerceIn(0f, w)
+        val rtlEdgeColor = sampleComposeGradient(colors, ((box.left + leftEdge) / canvasWidth).coerceIn(0f, 1f))
         arrayListOf(
-            0f to Color.Transparent,
-            ((leftEdge - featherPx) / w).coerceIn(0f, 0.98f) to Color.Transparent,
-            (leftEdge / w).coerceIn(0.02f, 1f) to color,
-            1f to color
+            0f to unlitGrey,
+            ((leftEdge - featherPx) / w).coerceIn(0f, 0.98f) to unlitGrey,
+            (leftEdge / w).coerceIn(0.02f, 1f) to rtlEdgeColor,
+            1f to endColor
         )
     } else {
         arrayListOf(
-            0f to color,
-            (edge / w).coerceIn(0f, 0.98f) to color,
-            ((edge + featherPx) / w).coerceIn(0.02f, 1f) to Color.Transparent,
-            1f to Color.Transparent
+            0f to startColor,
+            (edge / w).coerceIn(0f, 0.98f) to midColor,
+            ((edge + featherPx) / w).coerceIn(0.02f, 1f) to unlitGrey,
+            1f to unlitGrey
         )
     }
-    return Brush.horizontalGradient(*normalizeStops(raw), startX = box.left, endX = box.right)
+    return Brush.horizontalGradient(*normalizeStops(raw), startX = box.left, endX = box.left + w)
 }
 
 private fun normalizeStops(raw: List<Pair<Float, Color>>): Array<Pair<Float, Color>> {
@@ -810,7 +979,10 @@ private fun normalizeStops(raw: List<Pair<Float, Color>>): Array<Pair<Float, Col
     return out.toTypedArray()
 }
 
-/** Maps each [LyricsWord] directly to its exact visual line segment(s) inside [layout]. */
+/**
+ * Maps each [LyricsWord] to its visual line box(es) plus mutually disjoint clip cells and
+ * per-grapheme [CharBox] spans inside [layout].
+ */
 private fun buildWordBoxes(
     layout: TextLayoutResult,
     text: String,
@@ -820,7 +992,9 @@ private fun buildWordBoxes(
     val length = text.length
     val lastIndex = (length - 1).coerceAtLeast(0)
     val out = ArrayList<WordBox>(words.size + 4)
+    val breakIter = BreakIterator.getCharacterInstance()
     var cursor = 0
+
     words.forEachIndexed { wordIndex, word ->
         val token = word.text
         if (token.isEmpty()) return@forEachIndexed
@@ -840,18 +1014,99 @@ private fun buildWordBoxes(
             val a = layout.getHorizontalPosition(lineStartOff, true)
             val b = layout.getHorizontalPosition(lineEndOff, false)
             val isRtl = a > b
+            val boxLeft = minOf(a, b)
+            val boxRight = maxOf(a, b)
+
+            val segStr = text.substring(lineStartOff, lineEndOff)
+            breakIter.setText(segStr)
+            val ranges = ArrayList<Pair<Int, Int>>(segStr.length)
+            var cStart = breakIter.first()
+            var cNext = breakIter.next()
+            while (cNext != BreakIterator.DONE) {
+                ranges.add((lineStartOff + cStart) to (lineStartOff + cNext))
+                cStart = cNext
+                cNext = breakIter.next()
+            }
+            val charCount = ranges.size.coerceAtLeast(1)
+            val chars = ArrayList<CharBox>(charCount)
+            ranges.forEachIndexed { cIdx, (cS, cE) ->
+                val ca = layout.getHorizontalPosition(cS, true)
+                val cb = layout.getHorizontalPosition(cE, false)
+                chars.add(
+                    CharBox(
+                        charIndexInWord = cIdx,
+                        charCountInWord = charCount,
+                        left = minOf(ca, cb),
+                        right = maxOf(ca, cb),
+                        clipLeft = minOf(ca, cb),
+                        clipRight = maxOf(ca, cb),
+                        isRtl = ca > cb
+                    )
+                )
+            }
+            if (chars.isNotEmpty()) {
+                val sortedChars = chars.sortedBy { it.left }
+                for (i in sortedChars.indices) {
+                    sortedChars[i].clipLeft = if (i == 0) boxLeft else (sortedChars[i - 1].right + sortedChars[i].left) * 0.5f
+                    sortedChars[i].clipRight = if (i == sortedChars.lastIndex) boxRight else (sortedChars[i].right + sortedChars[i + 1].left) * 0.5f
+                }
+            }
+
             out.add(
                 WordBox(
                     wordIndex = wordIndex,
-                    left = minOf(a, b),
-                    right = maxOf(a, b),
+                    visualLine = visualLine,
+                    left = boxLeft,
+                    right = boxRight,
                     top = layout.getLineTop(visualLine),
                     bottom = layout.getLineBottom(visualLine),
-                    isRtl = isRtl
+                    isRtl = isRtl,
+                    chars = chars
                 )
             )
         }
     }
+
+    // Assign mutually disjoint clip rects per visual row so neighboring words & lines never overlap
+    val layoutW = layout.size.width.toFloat()
+    val layoutH = layout.size.height.toFloat()
+    val maxVisualLine = (layout.lineCount - 1).coerceAtLeast(0)
+    out.groupBy { it.visualLine }.forEach { (visualLine, rowBoxes) ->
+        val clipTop = if (visualLine > 0) {
+            (layout.getLineBottom(visualLine - 1) + layout.getLineTop(visualLine)) * 0.5f
+        } else {
+            -48f
+        }
+        val clipBottom = if (visualLine < maxVisualLine) {
+            (layout.getLineBottom(visualLine) + layout.getLineTop(visualLine + 1)) * 0.5f
+        } else {
+            layoutH + 28f
+        }
+        val sortedRow = rowBoxes.sortedBy { it.left }
+        for (i in sortedRow.indices) {
+            val box = sortedRow[i]
+            val cLeft = if (i == 0) {
+                minOf(box.left - 18f, 0f)
+            } else {
+                (sortedRow[i - 1].right + box.left) * 0.5f
+            }
+            val cRight = if (i == sortedRow.lastIndex) {
+                maxOf(box.right + 18f, layoutW)
+            } else {
+                (box.right + sortedRow[i + 1].left) * 0.5f
+            }
+            box.clipLeft = cLeft
+            box.clipRight = cRight
+            box.clipTop = clipTop
+            box.clipBottom = clipBottom
+            if (box.chars.isNotEmpty()) {
+                val sortedChars = box.chars.sortedBy { it.left }
+                sortedChars.first().clipLeft = cLeft
+                sortedChars.last().clipRight = cRight
+            }
+        }
+    }
+
     return out
 }
 

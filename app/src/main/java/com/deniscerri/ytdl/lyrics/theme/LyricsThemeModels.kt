@@ -26,6 +26,7 @@ enum class LyricsLineAnimation(val label: String, val description: String) {
 enum class LyricsWordEffect(val label: String, val description: String) {
     NONE("No animation", "No word-by-word reveal — the whole line lights up in the active colour at once."),
     BOUNCE("Bounce", "Words hop upward with a playful spring arc as the singer reaches them."),
+    LETTER_BY_LETTER("Letter by letter", "Individual letters illuminate and lift sequentially across each sung word."),
     COLOR_FADE("Color fade", "Words smoothly cross-fade from crisp neutral grey into the active colour."),
     INSTANT_SWAP("Instant swap", "Crisp beat-matched switch on each word attack."),
     GLOW("Glow", "Words illuminate with a soft ambient bloom halo as they are sung."),
