@@ -3,11 +3,9 @@ package com.deniscerri.ytdl.ui.play
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
 import android.content.Context
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import androidx.activity.OnBackPressedCallback
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Build
@@ -22,6 +20,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
@@ -45,9 +44,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.TimeBar
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
@@ -89,6 +90,7 @@ import kotlin.math.roundToInt
 class VideoPlayerActivity : BaseActivity() {
 
     private lateinit var playerView: PlayerView
+    private var centeredSubtitleView: SubtitleView? = null
     private var uiState by mutableStateOf(VideoPlayerUiState())
     private var isPlayerViewInitialized = false
 
@@ -361,21 +363,11 @@ class VideoPlayerActivity : BaseActivity() {
         )
     }
 
-    private fun updateAudioTrackButtonTint() {
-        if (!::playerView.isInitialized) return
-        val btn = playerView.findViewById<ImageButton>(R.id.video_audio_track) ?: return
-        val tracks = VideoPlayerOverlays.getAudioTracks(attachedPlayer ?: PlaybackController.player())
-        if (tracks.isEmpty()) {
-            btn.visibility = View.GONE
-            return
-        }
-        btn.visibility = View.VISIBLE
-        btn.setColorFilter(
-            if (tracks.size > 1) Color.WHITE else Color.argb(150, 255, 255, 255)
-        )
-    }
-
     private val playerListener = object : Player.Listener {
+        override fun onCues(cueGroup: CueGroup) {
+            centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(cueGroup.cues))
+        }
+
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
             val currentId = attachedPlayer?.currentMediaItem?.mediaId
             if (currentId != null && currentId != appliedSubPrefsForMediaId) {
@@ -385,7 +377,6 @@ class VideoPlayerActivity : BaseActivity() {
                 VideoPlayerOverlays.applyPreferredSubtitleSelection(attachedPlayer, this@VideoPlayerActivity)
             }
             updateSubtitleButtonTint()
-            updateAudioTrackButtonTint()
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             // The preview pauses playback on purpose; do not flip the button or drop the
@@ -478,6 +469,22 @@ class VideoPlayerActivity : BaseActivity() {
     private fun initPlayerView(pv: PlayerView) {
         playerView = pv
 
+        // Mount a centered SubtitleView cleanly at the exact z-order of PlayerView's built-in SubtitleView
+        // so YouTube VTT `align:start position:0%` cues never pin captions to the left edge.
+        pv.subtitleView?.let { builtIn ->
+            val parent = builtIn.parent as? ViewGroup
+            if (parent != null) {
+                val index = parent.indexOfChild(builtIn)
+                val customSub = SubtitleView(this).apply {
+                    id = View.generateViewId()
+                    layoutParams = builtIn.layoutParams
+                }
+                builtIn.visibility = View.GONE
+                parent.addView(customSub, index)
+                centeredSubtitleView = customSub
+            }
+        }
+
         // Seek-preview stack lives inside the player's control overlay so it fades with the HUD
         scrubPreview = playerView.findViewById(R.id.video_scrub_preview)
         scrubPreviewThumb = playerView.findViewById(R.id.video_scrub_thumb)
@@ -527,49 +534,10 @@ class VideoPlayerActivity : BaseActivity() {
             handleExit()
         }
 
-        // Title marquee
-        playerView.findViewById<TextView>(R.id.video_title)?.isSelected = true
-
-        // Background Play / Audio Mode toggle (Headphones icon)
-        val bgAudioBtn = playerView.findViewById<ImageButton>(R.id.video_bg_audio)
-        bgAudioBtn?.imageTintList = ColorStateList.valueOf(
-            if (backgroundPlayEnabled) Color.parseColor("#2196F3") else Color.parseColor("#80FFFFFF")
-        )
-        bgAudioBtn?.setOnClickListener {
-            HapticUtil.performToggle(this, playerView)
-            backgroundPlayEnabled = !backgroundPlayEnabled
-            bgAudioBtn.imageTintList = ColorStateList.valueOf(
-                if (backgroundPlayEnabled) Color.parseColor("#2196F3") else Color.parseColor("#80FFFFFF")
-            )
-            showUnifiedFeedback(
-                iconRes = R.drawable.ic_headphones,
-                text = if (backgroundPlayEnabled) getString(R.string.bg_play_enabled) else getString(R.string.bg_play_disabled)
-            )
-        }
-
-        // Top quick speed button
-        val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
-        var speedIndex = 0
-        val topSpeedBtn = playerView.findViewById<TextView>(R.id.video_top_speed)
-        topSpeedBtn?.setOnClickListener {
-            HapticUtil.performTabSelect(this, playerView)
-            speedIndex = (speedIndex + 1) % speeds.size
-            val spd = speeds[speedIndex]
-            attachedPlayer?.playbackParameters = PlaybackParameters(spd, 1.0f)
-            val text = if (spd % 1f == 0f) "${spd.toInt()}X" else "${spd}X"
-            topSpeedBtn.text = text
-        }
-
         // Lock button
         playerView.findViewById<ImageButton>(R.id.video_lock)?.setOnClickListener {
             HapticUtil.performToggle(this, playerView)
             setLocked(!locked)
-        }
-
-        // Resize button
-        playerView.findViewById<ImageButton>(R.id.video_resize)?.setOnClickListener {
-            HapticUtil.performTabSelect(this, playerView)
-            cycleResizeMode()
         }
 
         // PiP button
@@ -578,28 +546,15 @@ class VideoPlayerActivity : BaseActivity() {
             enterPip()
         }
 
-        playerView.findViewById<ImageButton>(R.id.video_sponsorblock)?.setOnClickListener {
-            HapticUtil.performTabSelect(this, playerView)
-            openSponsorBlockSettings()
-        }
-
-        // Previous / Next track navigation
-        VideoPlayerOverlays.applySubtitleStyle(playerView, this)
-        playerView.findViewById<ImageButton>(R.id.video_audio_track)?.setOnClickListener {
-            HapticUtil.performTabSelect(this, playerView)
-            VideoPlayerOverlays.showAudioTrackSheet(
-                context = this,
-                player = attachedPlayer ?: PlaybackController.player(),
-            ) {
-                updateAudioTrackButtonTint()
-            }
-        }
+        // Subtitles selector & style
+        VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
         playerView.findViewById<ImageButton>(R.id.video_subtitles)?.setOnClickListener {
             HapticUtil.performTabSelect(this, playerView)
             VideoPlayerOverlays.showSubtitlesSheet(
                 context = this,
                 player = attachedPlayer ?: PlaybackController.player(),
                 playerView = playerView,
+                subtitleViewOverride = centeredSubtitleView,
                 onImportSubtitle = {
                     importSubtitleLauncher.launch(
                         arrayOf(
@@ -613,6 +568,49 @@ class VideoPlayerActivity : BaseActivity() {
             ) {
                 updateSubtitleButtonTint()
             }
+        }
+
+        // Unified Player Settings sheet (Speed, Screen Fit, Audio Track, Subtitles, Background Play, SponsorBlock)
+        playerView.findViewById<ImageButton>(R.id.video_settings)?.setOnClickListener {
+            HapticUtil.performTabSelect(this, playerView)
+            val player = attachedPlayer ?: PlaybackController.player()
+            VideoPlayerOverlays.showPlayerSettingsSheet(
+                context = this,
+                player = player,
+                playerView = playerView,
+                subtitleViewOverride = centeredSubtitleView,
+                currentResizeMode = resizeMode,
+                backgroundPlayEnabled = backgroundPlayEnabled,
+                onSpeedSelected = { spd ->
+                    player?.playbackParameters = PlaybackParameters(spd, 1.0f)
+                },
+                onResizeModeSelected = { mode ->
+                    setVideoResizeMode(mode)
+                },
+                onBackgroundPlayToggled = { enabled ->
+                    backgroundPlayEnabled = enabled
+                    showUnifiedFeedback(
+                        iconRes = R.drawable.ic_headphones,
+                        text = if (enabled) getString(R.string.bg_play_enabled) else getString(R.string.bg_play_disabled)
+                    )
+                },
+                onOpenSponsorBlock = {
+                    openSponsorBlockSettings()
+                },
+                onImportSubtitle = {
+                    importSubtitleLauncher.launch(
+                        arrayOf(
+                            "text/*",
+                            "application/x-subrip",
+                            "application/octet-stream",
+                            "*/*"
+                        )
+                    )
+                },
+                onSubtitlesOrAudioChanged = {
+                    updateSubtitleButtonTint()
+                },
+            )
         }
         val openChapters = {
             HapticUtil.performTabSelect(this, playerView)
@@ -1210,10 +1208,10 @@ class VideoPlayerActivity : BaseActivity() {
         attachedPlayer = player
         player.addListener(playerListener)
         if (::playerView.isInitialized) {
-            VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+            VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
             VideoPlayerOverlays.applyPreferredSubtitleSelection(player, this)
+            centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(player.currentCues.cues))
             updateSubtitleButtonTint()
-            updateAudioTrackButtonTint()
             playerView.post {
                 playerView.player = player
                 playerView.setShutterBackgroundColor(Color.TRANSPARENT)
@@ -1262,15 +1260,6 @@ class VideoPlayerActivity : BaseActivity() {
         runCatching {
             playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
-    }
-
-    private fun cycleResizeMode() {
-        val next = when (resizeMode) {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-        }
-        setVideoResizeMode(next)
     }
 
     private fun setLocked(locked: Boolean) {

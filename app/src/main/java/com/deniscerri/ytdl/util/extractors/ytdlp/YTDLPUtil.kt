@@ -99,7 +99,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             autoCaptionsObj: JSONObject?
         ): List<PlaybackSubtitle> {
             val deviceLang = Locale.getDefault().language.lowercase(Locale.ROOT)
-            val preferredExts = listOf("vtt", "srt", "ttml")
+            val preferredExts = listOf("srt", "ttml", "vtt")
             val result = ArrayList<PlaybackSubtitle>()
             val seenKeys = HashSet<String>()
 

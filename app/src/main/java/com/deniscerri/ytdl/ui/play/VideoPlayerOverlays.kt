@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Layout
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -64,9 +65,13 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.widget.NestedScrollView
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
@@ -249,14 +254,18 @@ object VideoPlayerOverlays {
         }
     }
 
-    fun applySubtitleStyle(playerView: PlayerView, context: Context) {
-        val subtitleView = playerView.subtitleView ?: return
+    fun applySubtitleStyle(playerView: PlayerView, context: Context, overrideSubtitleView: SubtitleView? = null) {
+        applySubtitleStyle(overrideSubtitleView ?: playerView.subtitleView, context)
+    }
+
+    fun applySubtitleStyle(subtitleView: SubtitleView?, context: Context) {
+        val target = subtitleView ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val style = resolveCaptionStyle(prefs)
-        subtitleView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
-        subtitleView.setApplyEmbeddedStyles(style.applyEmbeddedStyles)
-        subtitleView.setApplyEmbeddedFontSizes(style.applyEmbeddedStyles)
-        subtitleView.setStyle(
+        target.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
+        target.setApplyEmbeddedStyles(style.applyEmbeddedStyles)
+        target.setApplyEmbeddedFontSizes(style.applyEmbeddedStyles)
+        target.setStyle(
             CaptionStyleCompat(
                 style.fgColor,
                 style.bgColorWithAlpha,
@@ -266,6 +275,53 @@ object VideoPlayerOverlays {
                 Typeface.SANS_SERIF
             )
         )
+    }
+
+    /**
+     * Normalizes horizontal alignment and anchor to center so YouTube WebVTT cues that specify
+     * `align:start position:0%` always render centered cleanly.
+     */
+    fun centerSubtitleCues(cues: List<Cue>): List<Cue> {
+        if (cues.isEmpty()) return cues
+        return cues.map { cue ->
+            cue.buildUpon()
+                .setTextAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setMultiRowAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setPosition(0.5f)
+                .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+                .setSize(Cue.DIMEN_UNSET)
+                .build()
+        }
+    }
+
+    fun getActiveAudioTrackLabel(player: Player?): String {
+        val tracks = getAudioTracks(player)
+        if (tracks.isEmpty()) return "Unavailable"
+        return tracks.firstOrNull { it.isSelected }?.title ?: tracks.first().title
+    }
+
+    fun getActiveSubtitleLabel(player: Player?, context: Context): String {
+        val controller = player ?: return context.getString(R.string.subtitles_off)
+        if (controller.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+            return context.getString(R.string.subtitles_off)
+        }
+        val textGroups = controller.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+        textGroups.forEach { group ->
+            for (i in 0 until group.length) {
+                if (group.isTrackSelected(i)) {
+                    val fmt = group.getTrackFormat(i)
+                    val lang = fmt.language?.takeIf { it.isNotBlank() && it != C.LANGUAGE_UNDETERMINED }
+                    val langDisplay = lang?.let {
+                        runCatching { Locale.forLanguageTag(it.replace('_', '-')).displayName }.getOrNull()
+                    }?.takeIf { it.isNotBlank() }
+                    return fmt.label?.takeIf { it.isNotBlank() }
+                        ?: langDisplay
+                        ?: lang?.uppercase(Locale.ROOT)
+                        ?: "On"
+                }
+            }
+        }
+        return context.getString(R.string.subtitles_off)
     }
 
     fun getAudioTracks(player: Player?): List<AudioTrackOption> {
@@ -462,6 +518,7 @@ object VideoPlayerOverlays {
         context: Context,
         player: Player?,
         playerView: PlayerView,
+        subtitleViewOverride: SubtitleView? = null,
         onImportSubtitle: (() -> Unit)? = null,
         onSelectionChanged: () -> Unit
     ) {
@@ -615,7 +672,7 @@ object VideoPlayerOverlays {
                                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
                                 .build()
                         }
-                        applySubtitleStyle(playerView, context)
+                        applySubtitleStyle(playerView, context, subtitleViewOverride)
                         onSelectionChanged()
                     }
                 }
@@ -630,7 +687,7 @@ object VideoPlayerOverlays {
                     CaptionStylePickerSection(
                         prefs = prefs,
                         onStyleUpdated = {
-                            applySubtitleStyle(playerView, context)
+                            applySubtitleStyle(playerView, context, subtitleViewOverride)
                         },
                     )
                 }
@@ -1547,6 +1604,337 @@ object VideoPlayerOverlays {
                 )
             }
         }
+    }
+
+    /**
+     * Unified Player Settings bottom sheet consolidating Playback Speed, Screen Fit / Resize,
+     * Audio Track, Subtitles, Background Play, and SponsorBlock cleanly behind one gear button.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun showPlayerSettingsSheet(
+        context: Context,
+        player: Player?,
+        playerView: PlayerView,
+        subtitleViewOverride: SubtitleView? = null,
+        currentResizeMode: Int,
+        backgroundPlayEnabled: Boolean,
+        onSpeedSelected: (Float) -> Unit,
+        onResizeModeSelected: (Int) -> Unit,
+        onBackgroundPlayToggled: (Boolean) -> Unit,
+        onOpenSponsorBlock: () -> Unit,
+        onImportSubtitle: (() -> Unit)? = null,
+        onSubtitlesOrAudioChanged: () -> Unit = {},
+    ) {
+        val dialog = BottomSheetDialog(context)
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        val initialSpeed = player?.playbackParameters?.speed ?: 1.0f
+
+        val composeView = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                YtdlnisTheme {
+                    val cs = MaterialTheme.colorScheme
+                    val view = androidx.compose.ui.platform.LocalView.current
+                    var selectedSpeed by remember { androidx.compose.runtime.mutableFloatStateOf(initialSpeed) }
+                    var selectedResize by remember { mutableIntStateOf(currentResizeMode) }
+                    var bgEnabled by remember { mutableStateOf(backgroundPlayEnabled) }
+
+                    val audioSummary = remember(player) { getActiveAudioTrackLabel(player) }
+                    val subtitleSummary = remember(player) { getActiveSubtitleLabel(player, context) }
+                    val sponsorEnabled = remember(context) { SponsorBlockPrefs.isPlayerEnabled(context) }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = context.getString(R.string.settings),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+
+                        // Quick Playback Speed pills
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Playback speed",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (selectedSpeed % 1f == 0f) "${selectedSpeed.toInt()}x" else "${selectedSpeed}x",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                val speedChoices = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    speedChoices.forEach { spd ->
+                                        val isSelected = kotlin.math.abs(selectedSpeed - spd) < 0.04f
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) cs.primaryContainer else cs.surfaceContainer,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    HapticUtil.performTabSelect(context, view)
+                                                    selectedSpeed = spd
+                                                    onSpeedSelected(spd)
+                                                },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = if (spd % 1f == 0f) "${spd.toInt()}x" else "${spd}x",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Screen fit / Resize mode chips
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = context.getString(R.string.resize_mode),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                val resizeChoices = listOf(
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT to context.getString(R.string.resize_fit),
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to context.getString(R.string.resize_zoom),
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL to context.getString(R.string.resize_fill),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    resizeChoices.forEach { (mode, label) ->
+                                        val isSelected = selectedResize == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) cs.primaryContainer else cs.surfaceContainer,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    HapticUtil.performTabSelect(context, view)
+                                                    selectedResize = mode
+                                                    onResizeModeSelected(mode)
+                                                },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Action rows for Audio track, Subtitles, SponsorBlock, Background play
+                        @androidx.compose.runtime.Composable
+                        fun SettingsNavRow(
+                            iconRes: Int,
+                            title: String,
+                            valueText: String,
+                            onClick: () -> Unit,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        HapticUtil.performTabSelect(context, view)
+                                        onClick()
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(iconRes),
+                                        contentDescription = null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = valueText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsNavRow(
+                            iconRes = R.drawable.ic_language,
+                            title = context.getString(R.string.audio_track),
+                            valueText = audioSummary,
+                        ) {
+                            dialog.dismiss()
+                            showAudioTrackSheet(
+                                context = context,
+                                player = player,
+                                onSelectionChanged = onSubtitlesOrAudioChanged,
+                            )
+                        }
+
+                        SettingsNavRow(
+                            iconRes = R.drawable.ic_subtitles,
+                            title = context.getString(R.string.subtitles),
+                            valueText = subtitleSummary,
+                        ) {
+                            dialog.dismiss()
+                            showSubtitlesSheet(
+                                context = context,
+                                player = player,
+                                playerView = playerView,
+                                subtitleViewOverride = subtitleViewOverride,
+                                onImportSubtitle = onImportSubtitle,
+                                onSelectionChanged = onSubtitlesOrAudioChanged,
+                            )
+                        }
+
+                        SettingsNavRow(
+                            iconRes = R.drawable.ic_sponsorblock,
+                            title = context.getString(R.string.sponsorblock),
+                            valueText = if (sponsorEnabled) "On" else "Off",
+                        ) {
+                            dialog.dismiss()
+                            onOpenSponsorBlock()
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_headphones),
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = context.getString(R.string.background_play),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Keep playing audio when exiting video",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                YtdlSwitch(
+                                    checked = bgEnabled,
+                                    onCheckedChange = { checked ->
+                                        bgEnabled = checked
+                                        onBackgroundPlayToggled(checked)
+                                    },
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { dialog.dismiss() }) {
+                                Text(context.getString(R.string.ok))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.setContentView(composeView)
+        dialog.show()
     }
 
     private fun dp(context: Context, value: Int): Int {
