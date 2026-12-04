@@ -22,8 +22,10 @@ object FrameExtractor {
 
     private val extractionLock = Any()
 
-    /** Source paths whose extraction has already failed in this process lifetime. */
+    /** Variant-scoped source keys whose extraction has already failed in this process lifetime. */
     private val knownMissing = ConcurrentHashMap.newKeySet<String>()
+
+    private fun missingKey(variant: String, sourcePath: String): String = "$variant\u0000$sourcePath"
 
     /** Video frame near the start of the file. */
     fun frameFor(context: Context, sourcePath: String, targetSize: Int = 512): Bitmap? =
@@ -71,7 +73,7 @@ object FrameExtractor {
      * notification at it) avoid decoding the bitmap entirely.
      */
     fun cachedFileFor(context: Context, variant: String, sourcePath: String): File? {
-        if (sourcePath in knownMissing) return null
+        if (missingKey(variant, sourcePath) in knownMissing) return null
         val output = outputFile(context, "$variant\u0000$sourcePath") ?: return null
         if (!output.exists() || output.length() <= 0L) return null
         return output
@@ -82,7 +84,8 @@ object FrameExtractor {
 
     /** Deletes any cached video/cover thumbnails associated with [sourcePath]. */
     fun deleteCachedFor(context: Context, sourcePath: String) {
-        knownMissing.remove(sourcePath)
+        knownMissing.remove(missingKey(VIDEO_VARIANT, sourcePath))
+        knownMissing.remove(missingKey(AUDIO_VARIANT, sourcePath))
         runCatching { outputFile(context, "$VIDEO_VARIANT\u0000$sourcePath")?.delete() }
         runCatching { outputFile(context, "$AUDIO_VARIANT\u0000$sourcePath")?.delete() }
     }
@@ -96,13 +99,14 @@ object FrameExtractor {
     ): Bitmap? {
         val output = outputFile(context, "$variant\u0000$sourcePath") ?: return null
         if (output.exists() && output.length() > 0L) return decodeSampled(output, targetSize)
-        if (sourcePath in knownMissing) return null
-        if (!extract(context, sourcePath, output, targetSize, buildCommands)) return null
+        if (missingKey(variant, sourcePath) in knownMissing) return null
+        if (!extract(context, variant, sourcePath, output, targetSize, buildCommands)) return null
         return decodeSampled(output, targetSize)
     }
 
     private fun extract(
         context: Context,
+        variant: String,
         sourcePath: String,
         output: File,
         targetSize: Int,
@@ -129,12 +133,13 @@ object FrameExtractor {
                     }
                 }
             val success = output.exists() && output.length() > 0L
+            val mKey = missingKey(variant, sourcePath)
             if (success) {
-                knownMissing.remove(sourcePath)
+                knownMissing.remove(mKey)
                 trimCache(context)
                 Log.d(TAG, "ffmpeg extracted ${output.name}")
             } else {
-                knownMissing.add(sourcePath)
+                knownMissing.add(mKey)
                 output.delete()
                 Log.d(TAG, "ffmpeg could not produce ${output.name}")
             }

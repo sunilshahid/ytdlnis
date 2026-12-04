@@ -83,13 +83,20 @@ object LyricsTagReader {
      */
     fun readEmbeddedArtwork(context: Context, uriString: String?): ByteArray? {
         if (uriString.isNullOrBlank()) return null
+        // Probe just the first 16 bytes before reading up to 4 MB so MP3/M4A/MP4/MKV/WebM
+        // files return immediately with near-zero flash I/O.
+        val probe = runCatching { readBytes(context, uriString, 16) }.getOrNull() ?: return null
+        if (probe.size < 4) return null
+        val isOgg = hasOggHeader(probe)
+        val isFlac = !isOgg && hasFlacHeader(probe)
+        if (!isOgg && !isFlac) return null
         val bytes = runCatching { readBytes(context, uriString, DEFAULT_TAG_BYTES) }.getOrNull()
             ?: return null
         if (bytes.size < 16) return null
-        return when {
-            hasOggHeader(bytes) -> runCatching { readOggArtwork(bytes) }.getOrNull()
-            hasFlacHeader(bytes) -> runCatching { readFlacArtwork(bytes) }.getOrNull()
-            else -> null
+        return if (isOgg) {
+            runCatching { readOggArtwork(bytes) }.getOrNull()
+        } else {
+            runCatching { readFlacArtwork(bytes) }.getOrNull()
         }
     }
 

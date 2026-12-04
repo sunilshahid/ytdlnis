@@ -18,9 +18,17 @@ import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.util.FrameExtractor
 import com.squareup.picasso.Picasso
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /**
  * Loads playback artwork for Play tab rows and the audio player.
@@ -34,6 +42,15 @@ object PlaybackArtworkLoader {
     private var appContextRef: Context? = null
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private val loading = mutableSetOf<String>()
+    private val decodeSemaphore = Semaphore(4)
+    private val inFlightLoads = ConcurrentHashMap<String, Deferred<Bitmap?>>()
+    private val knownNoArtwork = ConcurrentHashMap.newKeySet<String>()
+
+    private fun diskThumbFile(context: Context, keySource: String): java.io.File {
+        val digest = MessageDigest.getInstance("MD5").digest(keySource.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return java.io.File(java.io.File(context.cacheDir, "art_thumbs"), "$hex.webp")
+    }
 
     private val cache by lazy {
         object : LruCache<String, Bitmap>(maxCacheSize) {
@@ -174,11 +191,13 @@ object PlaybackArtworkLoader {
         val local = item.localUri?.takeIf { it.isNotBlank() } ?: return null
         val uri = runCatching { Uri.parse(local) }.getOrNull() ?: return null
 
-        // For list thumbnails, check persistent disk thumbnail cache first
-        val safeKey = item.mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val diskThumb = java.io.File(java.io.File(context.cacheDir, "art_thumbs"), "$safeKey.webp")
+        // For list thumbnails, check persistent disk thumbnail cache first (hashed filename avoids ENAMETOOLONG)
+        val diskThumb = diskThumbFile(context, local)
         if (!fullQuality && diskThumb.exists() && diskThumb.length() > 0L) {
-            runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let { return it }
+            runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let {
+                cache.put(local, it)
+                return it
+            }
         }
 
         val targetSize = if (fullQuality) 1440 else THUMBNAIL_SIZE
@@ -253,6 +272,7 @@ object PlaybackArtworkLoader {
                 }
                 tmp.renameTo(diskThumb)
             }
+            cache.put(local, resultBitmap)
             Log.d(TAG, "artwork ready: ${item.title}")
         }
         return resultBitmap
@@ -264,6 +284,12 @@ object PlaybackArtworkLoader {
         return cache.get(cacheKey)?.takeIf { !it.isRecycled }
     }
 
+    fun putBitmap(uriString: String?, bitmap: Bitmap?, fullQuality: Boolean = false) {
+        if (uriString.isNullOrBlank() || bitmap == null || bitmap.isRecycled) return
+        val cacheKey = if (fullQuality) "$uriString|full" else uriString
+        cache.put(cacheKey, bitmap)
+    }
+
     /**
      * Resolves and loads artwork for any URI (content://, file://, or absolute path),
      * with low-quality persistent disk caching (256px WebP) for fast list rendering,
@@ -273,132 +299,189 @@ object PlaybackArtworkLoader {
         if (uriString.isBlank()) return null
         val cacheKey = if (fullQuality) "$uriString|full" else uriString
         cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        if (!fullQuality && cacheKey in knownNoArtwork) return null
 
-        return kotlinx.coroutines.withContext(Dispatchers.IO) {
-            val safeKey = uriString.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val diskThumb = java.io.File(java.io.File(context.cacheDir, "art_thumbs"), "$safeKey.webp")
-
-            // 1. Check low-quality disk cache if not fullQuality
-            if (!fullQuality && diskThumb.exists() && diskThumb.length() > 0L) {
-                runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let {
-                    cache.put(cacheKey, it)
-                    return@withContext it
-                }
-            }
-
-            // 2. Decode from media
-            val targetSize = if (fullQuality) 1440 else THUMBNAIL_SIZE
-            val uri = runCatching { Uri.parse(uriString) }.getOrNull()
-            val path = if (uri != null) localPathOf(context, uri).ifBlank { uri.path ?: uriString } else uriString
-
-            // Fast path: ffmpeg disk cache
-            if (!fullQuality && path.isNotBlank()) {
-                val cached = FrameExtractor.cachedFor(context, FrameExtractor.VIDEO_VARIANT, path, THUMBNAIL_SIZE)
-                    ?: FrameExtractor.cachedFor(context, FrameExtractor.AUDIO_VARIANT, path, THUMBNAIL_SIZE)
-                if (cached != null) {
-                    cache.put(cacheKey, cached)
-                    return@withContext cached
-                }
-            }
-
-            var bitmap: Bitmap? = null
-
-            // Fast pure-Kotlin embedded artwork extraction (Ogg/Opus METADATA_BLOCK_PICTURE & FLAC PICTURE)
-            val embeddedOggOrFlac = com.deniscerri.ytdl.lyrics.LyricsTagReader
-                .readEmbeddedArtwork(context, path.ifBlank { uriString })
-            if (embeddedOggOrFlac != null && embeddedOggOrFlac.isNotEmpty()) {
-                bitmap = if (fullQuality) {
-                    runCatching { BitmapFactory.decodeByteArray(embeddedOggOrFlac, 0, embeddedOggOrFlac.size) }.getOrNull()
-                } else {
-                    decodeSampled(embeddedOggOrFlac, targetSize)
-                }
-            }
-
-            // Android Q+ contentResolver thumbnail
-            if (bitmap == null && uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isFileScheme(uri) && uri.scheme == "content") {
-                bitmap = runCatching {
-                    context.contentResolver.loadThumbnail(uri, Size(targetSize, targetSize), null)
-                }.getOrNull()
-            }
-
-            // MediaMetadataRetriever (embedded ID3/MP4 cover or video frame at 0s / 1s)
-            if (bitmap == null) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    when {
-                        uri != null && isFileScheme(uri) -> retriever.setDataSource(uri.path ?: path)
-                        path.startsWith("/") -> retriever.setDataSource(path)
-                        uri != null -> retriever.setDataSource(context, uri)
-                        else -> retriever.setDataSource(path)
+        // Fast disk-cache check before waiting on heavy decode permits or spawning deduplicated tasks
+        if (!fullQuality) {
+            val fastHit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val diskThumb = diskThumbFile(context, uriString)
+                if (diskThumb.exists() && diskThumb.length() > 0L) {
+                    runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.also {
+                        cache.put(cacheKey, it)
                     }
-                    val embedded = runCatching { retriever.embeddedPicture }.getOrNull()
-                    bitmap = if (embedded != null) {
-                        if (fullQuality) {
-                            BitmapFactory.decodeByteArray(embedded, 0, embedded.size)
-                        } else {
-                            decodeSampled(embedded, targetSize)
-                        }
-                    } else {
-                        if (fullQuality) {
-                            retriever.getFrameAtTime(1_000_000L) ?: retriever.getFrameAtTime(0L)
-                        } else {
-                            videoFrame(retriever, targetSize)
-                        }
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    runCatching { retriever.release() }
-                }
+                } else null
             }
-
-            // Fallback to FrameExtractor (video frame or audio cover for exotic codecs)
-            if (bitmap == null && path.isNotBlank()) {
-                bitmap = FrameExtractor.frameFor(context, path, targetSize)
-                    ?: FrameExtractor.coverFor(context, path, targetSize)
-            }
-
-            // If still null and it might be an image file on disk directly
-            if (bitmap == null && path.isNotBlank()) {
-                val file = java.io.File(path)
-                if (file.exists() && file.isFile) {
-                    bitmap = if (fullQuality) {
-                        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                    } else {
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(file.absolutePath, bounds)
-                        var sample = 1
-                        while ((bounds.outHeight / sample) >= targetSize && (bounds.outWidth / sample) >= targetSize) {
-                            sample *= 2
-                        }
-                        runCatching {
-                            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                        }.getOrNull()
-                    }
-                }
-            }
-
-            // Cache low-quality thumbnail on disk
-            if (bitmap != null && !fullQuality) {
-                runCatching {
-                    diskThumb.parentFile?.mkdirs()
-                    val tmp = java.io.File(diskThumb.parentFile, "${diskThumb.name}.tmp")
-                    tmp.outputStream().use { out ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
-                        }
-                    }
-                    tmp.renameTo(diskThumb)
-                }
-            }
-
-            if (bitmap != null) {
-                cache.put(cacheKey, bitmap)
-            }
-            bitmap
+            if (fastHit != null) return fastHit
         }
+
+        // Join an already in-flight decode for the same URI instead of duplicating native work
+        inFlightLoads[cacheKey]?.let { existing ->
+            return runCatching { existing.await() }.getOrNull()
+        }
+
+        // Wait for a decode permit in the caller's coroutine scope so rows that scroll off-screen
+        // cancel cleanly before consuming native MediaMetadataRetriever / ffmpeg slots.
+        return decodeSemaphore.withPermit {
+            coroutineContext.ensureActive()
+            cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
+            if (!fullQuality && cacheKey in knownNoArtwork) return@withPermit null
+
+            inFlightLoads[cacheKey]?.let { existing ->
+                return@withPermit runCatching { existing.await() }.getOrNull()
+            }
+
+            val appCtx = context.applicationContext
+            val deferred = scope.async(Dispatchers.IO) {
+                decodeLocalUriBitmap(appCtx, uriString, cacheKey, fullQuality)
+            }
+            val prev = inFlightLoads.putIfAbsent(cacheKey, deferred)
+            if (prev != null) {
+                deferred.cancel()
+                return@withPermit runCatching { prev.await() }.getOrNull()
+            }
+            deferred.invokeOnCompletion { inFlightLoads.remove(cacheKey, deferred) }
+            try {
+                deferred.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun decodeLocalUriBitmap(
+        context: Context,
+        uriString: String,
+        cacheKey: String,
+        fullQuality: Boolean,
+    ): Bitmap? {
+        cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        val diskThumb = diskThumbFile(context, uriString)
+
+        // 1. Check low-quality disk cache if not fullQuality
+        if (!fullQuality && diskThumb.exists() && diskThumb.length() > 0L) {
+            runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let {
+                cache.put(cacheKey, it)
+                return it
+            }
+        }
+
+        // 2. Decode from media
+        val targetSize = if (fullQuality) 1440 else THUMBNAIL_SIZE
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+        val path = if (uri != null) localPathOf(context, uri).ifBlank { uri.path ?: uriString } else uriString
+
+        // Fast path: ffmpeg disk cache
+        if (!fullQuality && path.isNotBlank()) {
+            val cached = FrameExtractor.cachedFor(context, FrameExtractor.VIDEO_VARIANT, path, THUMBNAIL_SIZE)
+                ?: FrameExtractor.cachedFor(context, FrameExtractor.AUDIO_VARIANT, path, THUMBNAIL_SIZE)
+            if (cached != null) {
+                cache.put(cacheKey, cached)
+                return cached
+            }
+        }
+
+        var bitmap: Bitmap? = null
+
+        // Fast pure-Kotlin embedded artwork extraction (header-probed Ogg/Opus & FLAC only)
+        val embeddedOggOrFlac = com.deniscerri.ytdl.lyrics.LyricsTagReader
+            .readEmbeddedArtwork(context, path.ifBlank { uriString })
+        if (embeddedOggOrFlac != null && embeddedOggOrFlac.isNotEmpty()) {
+            bitmap = if (fullQuality) {
+                runCatching { BitmapFactory.decodeByteArray(embeddedOggOrFlac, 0, embeddedOggOrFlac.size) }.getOrNull()
+            } else {
+                decodeSampled(embeddedOggOrFlac, targetSize)
+            }
+        }
+
+        // Android Q+ contentResolver thumbnail
+        if (bitmap == null && uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isFileScheme(uri) && uri.scheme == "content") {
+            bitmap = runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(targetSize, targetSize), null)
+            }.getOrNull()
+        }
+
+        // MediaMetadataRetriever (embedded ID3/MP4 cover or video frame at 0s / 1s)
+        if (bitmap == null) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                when {
+                    uri != null && isFileScheme(uri) -> retriever.setDataSource(uri.path ?: path)
+                    path.startsWith("/") -> retriever.setDataSource(path)
+                    uri != null -> retriever.setDataSource(context, uri)
+                    else -> retriever.setDataSource(path)
+                }
+                val embedded = runCatching { retriever.embeddedPicture }.getOrNull()
+                bitmap = if (embedded != null) {
+                    if (fullQuality) {
+                        BitmapFactory.decodeByteArray(embedded, 0, embedded.size)
+                    } else {
+                        decodeSampled(embedded, targetSize)
+                    }
+                } else {
+                    if (fullQuality) {
+                        retriever.getFrameAtTime(1_000_000L) ?: retriever.getFrameAtTime(0L)
+                    } else {
+                        videoFrame(retriever, targetSize)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        // Fallback to FrameExtractor (video frame or audio cover for exotic codecs)
+        if (bitmap == null && path.isNotBlank()) {
+            bitmap = FrameExtractor.frameFor(context, path, targetSize)
+                ?: FrameExtractor.coverFor(context, path, targetSize)
+        }
+
+        // If still null and it might be an image file on disk directly
+        if (bitmap == null && path.isNotBlank()) {
+            val file = java.io.File(path)
+            if (file.exists() && file.isFile) {
+                bitmap = if (fullQuality) {
+                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while ((bounds.outHeight / sample) >= targetSize && (bounds.outWidth / sample) >= targetSize) {
+                        sample *= 2
+                    }
+                    runCatching {
+                        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                    }.getOrNull()
+                }
+            }
+        }
+
+        // Cache low-quality thumbnail on disk
+        if (bitmap != null && !fullQuality) {
+            runCatching {
+                diskThumb.parentFile?.mkdirs()
+                val tmp = java.io.File(diskThumb.parentFile, "${diskThumb.name}.tmp")
+                tmp.outputStream().use { out ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
+                    }
+                }
+                tmp.renameTo(diskThumb)
+            }
+        }
+
+        if (bitmap != null) {
+            knownNoArtwork.remove(cacheKey)
+            cache.put(cacheKey, bitmap)
+        } else if (!fullQuality) {
+            knownNoArtwork.add(cacheKey)
+        }
+        return bitmap
     }
 
     /**

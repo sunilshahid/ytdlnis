@@ -784,6 +784,7 @@ private fun LibraryContent(
     }
 
     if (isGrid) {
+        val uniqueItems = remember(items) { items.distinctBy { it.mediaId } }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 150.dp),
             contentPadding = PaddingValues(
@@ -794,8 +795,8 @@ private fun LibraryContent(
             ),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(items.size, key = { index -> "${items[index].mediaId}_$index" }) { index ->
-                val item = items[index]
+            items(uniqueItems.size, key = { index -> uniqueItems[index].mediaId }) { index ->
+                val item = uniqueItems[index]
                 PlayTrackGridItem(
                     title = item.title,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
@@ -824,8 +825,8 @@ private fun LibraryContent(
             }
         }
     } else if (destination == PlayDestination.HOME) {
-        val videoItems = remember(items) { items.filter { it.type == PlaybackType.VIDEO } }
-        val audioItems = remember(items) { items.filter { it.type == PlaybackType.AUDIO } }
+        val videoItems = remember(items) { items.filter { it.type == PlaybackType.VIDEO }.distinctBy { it.mediaId } }
+        val audioItems = remember(items) { items.filter { it.type == PlaybackType.AUDIO }.distinctBy { it.mediaId } }
         LazyColumn(
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -843,7 +844,7 @@ private fun LibraryContent(
                         count = videoItems.size
                     )
                 }
-                itemsIndexed(videoItems, key = { index, item -> "video_${item.mediaId}_$index" }) { index, item ->
+                itemsIndexed(videoItems, key = { _, item -> "video_${item.mediaId}" }) { index, item ->
                     PlayTrackRow(
                         title = item.title,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
@@ -887,7 +888,7 @@ private fun LibraryContent(
                         count = audioItems.size
                     )
                 }
-                itemsIndexed(audioItems, key = { index, item -> "audio_${item.mediaId}_$index" }) { index, item ->
+                itemsIndexed(audioItems, key = { _, item -> "audio_${item.mediaId}" }) { index, item ->
                     PlayTrackRow(
                         title = item.title,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
@@ -920,6 +921,7 @@ private fun LibraryContent(
         }
     } else {
         // LIKED & RECENTLY PLAYED — clean compact Settings-style segmented containers
+        val uniqueItems = remember(items) { items.distinctBy { it.mediaId } }
         LazyColumn(
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -937,11 +939,11 @@ private fun LibraryContent(
                         PlayDestination.RECENT -> stringResource(R.string.recently_played)
                         else -> stringResource(R.string.play)
                     },
-                    count = items.size
+                    count = uniqueItems.size
                 )
             }
 
-            itemsIndexed(items, key = { index, item -> "${item.mediaId}_$index" }) { index, item ->
+            itemsIndexed(uniqueItems, key = { _, item -> item.mediaId }) { index, item ->
                 PlayTrackRow(
                     title = item.title,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
@@ -953,7 +955,7 @@ private fun LibraryContent(
                     isPlaying = nowPlayingItem?.mediaId == item.mediaId && isPlaying,
                     isSelected = item.mediaId in selectedIds,
                     isSelectionMode = isSelectionMode,
-                    shape = segmentedItemShape(index, items.size),
+                    shape = segmentedItemShape(index, uniqueItems.size),
                     onClick = { onTrackClick(item) },
                     onLongClick = { onTrackLongClick(item) },
                     menuContent = { onDismiss ->
@@ -1198,14 +1200,15 @@ private fun DeviceContent(
                         if (folderIdx > 0) Spacer(Modifier.height(10.dp))
                         PlaySectionHeader(title = folder.label(context), count = folder.items.size)
                     }
-                    itemsIndexed(folder.items, key = { idx, item -> "all_${folder.path}_${item.mediaId}_$idx" }) { idx, item ->
+                    val uniqueFolderItems = folder.items.distinctBy { it.mediaId }
+                    itemsIndexed(uniqueFolderItems, key = { _, item -> "all_${folder.path}_${item.mediaId}" }) { idx, item ->
                         DeviceMediaRowItem(
                             item = item,
                             subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
                             isPlaying = currentPlayingId == item.mediaId,
                             isSelected = item.mediaId in selectedIds,
                             isSelectionMode = isSelectionMode,
-                            shape = segmentedItemShape(idx, folder.items.size),
+                            shape = segmentedItemShape(idx, uniqueFolderItems.size),
                             onClick = { onMediaClick(item) },
                             onLongClick = { onMediaLongClick(item) },
                             menuContent = { onDismiss ->
@@ -1232,14 +1235,15 @@ private fun DeviceContent(
     if (media.isEmpty()) {
         DeviceEmptyBox(topContentPadding)
     } else if (isGrid) {
+        val uniqueMedia = remember(media) { media.distinctBy { it.mediaId } }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 150.dp),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             addGridCarouselIfVisible()
-            items(media.size, key = { index -> "${media[index].mediaId}_$index" }) { index ->
-                val item = media[index]
+            items(uniqueMedia.size, key = { index -> uniqueMedia[index].mediaId }) { index ->
+                val item = uniqueMedia[index]
                 PlayTrackGridItem(
                     title = item.title,
                     subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
@@ -1268,20 +1272,21 @@ private fun DeviceContent(
             }
         }
     } else {
+        val uniqueMedia = remember(media) { media.distinctBy { it.mediaId } }
         LazyColumn(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             addCarouselIfVisible()
-            itemsIndexed(media, key = { index, item -> "${item.mediaId}_$index" }) { index, item ->
+            itemsIndexed(uniqueMedia, key = { _, item -> item.mediaId }) { index, item ->
                 DeviceMediaRowItem(
                     item = item,
                     subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
                     isPlaying = currentPlayingId == item.mediaId,
                     isSelected = item.mediaId in selectedIds,
                     isSelectionMode = isSelectionMode,
-                    shape = segmentedItemShape(index, media.size),
+                    shape = segmentedItemShape(index, uniqueMedia.size),
                     onClick = { onMediaClick(item) },
                     onLongClick = { onMediaLongClick(item) },
                     menuContent = { onDismiss ->

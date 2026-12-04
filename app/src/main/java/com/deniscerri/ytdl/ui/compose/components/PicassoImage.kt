@@ -64,8 +64,16 @@ fun PicassoImage(
 
     if (isRemote && !remoteFailed && activeUrl != null) {
         DisposableEffect(activeUrl, fullQuality) {
+            val cached = PlaybackArtworkLoader.peekBitmap(activeUrl, fullQuality)
+            if (cached != null) {
+                bitmap = cached
+                return@DisposableEffect onDispose {}
+            }
             val target = object : Target {
                 override fun onBitmapLoaded(loadedBitmap: Bitmap?, from: Picasso.LoadedFrom?) {
+                    if (loadedBitmap != null && !loadedBitmap.isRecycled) {
+                        PlaybackArtworkLoader.putBitmap(activeUrl, loadedBitmap, fullQuality)
+                    }
                     bitmap = loadedBitmap
                 }
 

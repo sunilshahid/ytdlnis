@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.MainActivity
 import com.deniscerri.ytdl.R
@@ -47,12 +49,9 @@ import com.deniscerri.ytdl.vault.ingest.VaultImporter
 import com.deniscerri.ytdl.vault.ui.VaultImportActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -208,23 +207,6 @@ class PlayFragment : ComposeFragment() {
             }
             if (!isAdded || generation != deviceLoadGeneration) return@launch
             deviceItems = loaded
-
-            val appContext = context.applicationContext
-            launch(Dispatchers.IO) {
-                val semaphore = Semaphore(3)
-                coroutineScope {
-                    loaded.map { media ->
-                        val uri = media.filePath ?: media.contentUri.toString()
-                        async {
-                            semaphore.withPermit {
-                                runCatching {
-                                    PlaybackArtworkLoader.loadUriBitmap(appContext, uri, fullQuality = false)
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-            }
 
             val needsMeta = loaded.any { media ->
                 media.filePath != null &&
@@ -530,17 +512,39 @@ class PlayFragment : ComposeFragment() {
         }
     }
 
+    private data class PlayPlaybackSummary(
+        val currentItem: PlaybackItem? = null,
+        val playing: Boolean = false,
+        val queueIds: Set<String> = emptySet(),
+    )
+
     @Composable
     override fun Content() {
         val context = requireContext()
         val db = remember { DBManager.getInstance(context) }
-        val playbackState by PlaybackController.state.collectAsState()
-        val likedItems by LikedStore.items.collectAsState()
+        val playbackSummaryFlow = remember {
+            PlaybackController.state
+                .map { s ->
+                    PlayPlaybackSummary(
+                        currentItem = s.currentItem,
+                        playing = s.playing,
+                        queueIds = if (s.queue.isEmpty()) emptySet() else s.queue.mapTo(HashSet(s.queue.size)) { it.mediaId },
+                    )
+                }
+                .distinctUntilChanged()
+        }
+        val playbackSummary by playbackSummaryFlow.collectAsStateWithLifecycle(
+            initialValue = PlayPlaybackSummary(),
+            minActiveState = Lifecycle.State.RESUMED,
+        )
+        val likedItems by LikedStore.items.collectAsStateWithLifecycle(
+            minActiveState = Lifecycle.State.RESUMED,
+        )
 
         val recentHistory by remember { db.playbackHistoryDao.getRecent(100) }
-            .collectAsState(initial = emptyList())
+            .collectAsStateWithLifecycle(initialValue = emptyList(), minActiveState = Lifecycle.State.RESUMED)
         val downloadHistory by remember { db.historyDao.getAllHistory() }
-            .collectAsState(initial = emptyList())
+            .collectAsStateWithLifecycle(initialValue = emptyList(), minActiveState = Lifecycle.State.RESUMED)
 
         val deviceByPath = remember(deviceItems) {
             deviceItems.mapNotNull { media ->
@@ -596,28 +600,6 @@ class PlayFragment : ComposeFragment() {
             }
         }
 
-        LaunchedEffect(downloadQueue, likedItems, recentQueue) {
-            val localUris = (downloadQueue + likedItems + recentQueue)
-                .mapNotNull { it.localUri?.takeIf(String::isNotBlank) }
-                .distinct()
-            if (localUris.isEmpty()) return@LaunchedEffect
-            val appContext = context.applicationContext
-            withContext(Dispatchers.IO) {
-                val semaphore = Semaphore(3)
-                coroutineScope {
-                    localUris.map { uri ->
-                        async {
-                            semaphore.withPermit {
-                                runCatching {
-                                    PlaybackArtworkLoader.loadUriBitmap(appContext, uri, fullQuality = false)
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-            }
-        }
-
         val dateMsById = remember(downloadHistory, recentHistory) {
             buildMap {
                 downloadHistory.forEach { h ->
@@ -664,20 +646,25 @@ class PlayFragment : ComposeFragment() {
             }
         }
 
-        val statusFor: (DeviceMedia) -> DevicePlayStatus = remember(playbackState, recentHistory) {
+        val recentIdSet = remember(recentHistory) {
+            if (recentHistory.isEmpty()) emptySet() else recentHistory.mapTo(HashSet(recentHistory.size)) { it.mediaId }
+        }
+        val currentPlayingId = playbackSummary.currentItem?.mediaId
+        val queueIdSet = playbackSummary.queueIds
+
+        val statusFor: (DeviceMedia) -> DevicePlayStatus = remember(currentPlayingId, queueIdSet, recentIdSet) {
             { media ->
-                val currentId = playbackState.currentItem?.mediaId
                 val canonicalId = runCatching { playbackItemFor(media).mediaId }.getOrNull()
                 when {
-                    currentId == media.mediaId || (canonicalId != null && currentId == canonicalId) -> DevicePlayStatus.PLAYING
-                    playbackState.queue.any { it.mediaId == media.mediaId || (canonicalId != null && it.mediaId == canonicalId) } -> DevicePlayStatus.QUEUED
-                    recentHistory.any { it.mediaId == media.mediaId || (canonicalId != null && it.mediaId == canonicalId) } -> DevicePlayStatus.PLAYED
+                    currentPlayingId == media.mediaId || (canonicalId != null && currentPlayingId == canonicalId) -> DevicePlayStatus.PLAYING
+                    media.mediaId in queueIdSet || (canonicalId != null && canonicalId in queueIdSet) -> DevicePlayStatus.QUEUED
+                    media.mediaId in recentIdSet || (canonicalId != null && canonicalId in recentIdSet) -> DevicePlayStatus.PLAYED
                     else -> DevicePlayStatus.NEW
                 }
             }
         }
 
-        val sortedDeviceFolders = remember(deviceItems, deviceSort, deviceNewestFirst, playedAtById, playbackState) {
+        val sortedDeviceFolders = remember(deviceItems, deviceSort, deviceNewestFirst, playedAtById, statusFor) {
             val rawFolders = groupDeviceFolders(deviceItems)
             sortDeviceFolders(rawFolders, deviceSort, deviceNewestFirst, playedAtById, statusFor).map { folder ->
                 folder.copy(items = sortDeviceMedia(folder.items, deviceSort, deviceNewestFirst, playedAtById, statusFor))
@@ -685,7 +672,7 @@ class PlayFragment : ComposeFragment() {
         }
 
         val sortedDeviceMedia = remember(
-            deviceItems, selectedFolder, searchQuery, deviceSort, deviceNewestFirst, playedAtById, playbackState
+            deviceItems, selectedFolder, searchQuery, deviceSort, deviceNewestFirst, playedAtById, statusFor
         ) {
             val scoped = if (selectedFolder != null) {
                 deviceItems.filter { it.folderPath == selectedFolder }
@@ -707,7 +694,7 @@ class PlayFragment : ComposeFragment() {
             sortDeviceMedia(filtered, deviceSort, deviceNewestFirst, playedAtById, statusFor)
         }
 
-        val deviceSubtitles = remember(deviceItems, deviceFields, recentHistory, playbackState) {
+        val deviceSubtitles = remember(deviceItems, deviceFields, playedAtById, statusFor) {
             deviceItems.associate { media ->
                 val sub = media.detailParts(
                     context = context,
@@ -740,8 +727,8 @@ class PlayFragment : ComposeFragment() {
             deviceSubtitles = deviceSubtitles,
             selectedFolder = selectedFolder,
             hasDevicePermission = hasDevicePermission,
-            nowPlayingItem = playbackState.currentItem,
-            isPlaying = playbackState.playing,
+            nowPlayingItem = playbackSummary.currentItem,
+            isPlaying = playbackSummary.playing,
             likedIds = likedIds,
             homeCount = downloadQueue.size,
             likedCount = likedItems.size,

@@ -195,7 +195,15 @@ object PlaybackController {
                 }
                 return
             }
-            publishPlayerState()
+            val shouldPublish = current != null && (
+                current.isPlaying ||
+                    current.playbackState == Player.STATE_BUFFERING ||
+                    _state.value.playing != current.isPlaying ||
+                    _state.value.buffering != (current.playbackState == Player.STATE_BUFFERING)
+                )
+            if (shouldPublish) {
+                publishPlayerState()
+            }
             handler.postDelayed(this, TICK_MS)
         }
     }
