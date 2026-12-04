@@ -129,8 +129,7 @@ class DownloadWorker(
 
         val confTmp = Configuration(context.resources.configuration)
         confTmp.setLocale(LocaleUtil.currentLocale())
-        val metrics = DisplayMetrics()
-        val resources = Resources(context.assets, metrics, confTmp)
+        val resources = context.createConfigurationContext(confTmp).resources
 
         val openQueueIntent = Intent(context, MainActivity::class.java)
         openQueueIntent.setAction(Intent.ACTION_VIEW)

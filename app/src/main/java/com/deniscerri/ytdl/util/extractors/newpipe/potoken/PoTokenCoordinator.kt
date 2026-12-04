@@ -253,15 +253,14 @@ object PoTokenCoordinator {
 
         val existingGen = cachedGenerator
         val existingBundle = cachedBundle
-        val canReuseBase = !forceRefresh &&
+        if (!forceRefresh &&
             existingGen != null &&
             !existingGen.isExpired() &&
             existingBundle != null &&
             existingBundle.source == PoTokenSource.SESSION_WEBVIEW &&
             !existingBundle.isExpired() &&
             existingBundle.visitorData == sessionVisitorData
-
-        if (canReuseBase && existingGen != null && existingBundle != null) {
+        ) {
             return attachPlayerTokenLocked(existingGen, existingBundle, videoId, retryOnError = {
                 mintSessionBundleLocked(context, videoId, forceRefresh = true)
             })
@@ -308,14 +307,13 @@ object PoTokenCoordinator {
     ): PoTokenBundle? {
         val existingGen = cachedGenerator
         val existingBundle = cachedBundle
-        val canReuseBase = !forceRefresh &&
+        if (!forceRefresh &&
             existingGen != null &&
             !existingGen.isExpired() &&
             existingBundle != null &&
             existingBundle.source == PoTokenSource.ANONYMOUS_WEBVIEW &&
             !existingBundle.isExpired()
-
-        if (canReuseBase && existingGen != null && existingBundle != null) {
+        ) {
             return attachPlayerTokenLocked(existingGen, existingBundle, videoId, retryOnError = {
                 mintAnonymousBundleLocked(context, videoId, forceRefresh = true)
             })

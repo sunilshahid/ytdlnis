@@ -186,7 +186,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             setRecentsScreenshotEnabled(false)
         }
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        @Suppress("DEPRECATION")
         window.statusBarColor = Color.BLACK
+        @Suppress("DEPRECATION")
         window.navigationBarColor = Color.BLACK
         super.onCreate(savedInstanceState)
 

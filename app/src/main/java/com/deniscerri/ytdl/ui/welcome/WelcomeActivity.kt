@@ -131,6 +131,7 @@ class WelcomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeUtil.updateTheme(this)
+        @Suppress("DEPRECATION")
         window.navigationBarColor = SurfaceColors.SURFACE_2.getColor(this)
         super.onCreate(savedInstanceState)
 

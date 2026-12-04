@@ -247,6 +247,7 @@ class VirtualKeysView @JvmOverloads constructor(
             return
         }
 
+        @Suppress("DEPRECATION")
         val hapticEnabled = Settings.System.getInt(
             context.contentResolver,
             Settings.System.HAPTIC_FEEDBACK_ENABLED,

@@ -385,8 +385,7 @@ object UiUtil {
         }
         bottomSheet.setContentView(composeView)
         bottomSheet.show()
-        val displayMetrics = DisplayMetrics()
-        context.windowManager.defaultDisplay.getMetrics(displayMetrics)
+        val displayMetrics = context.resources.displayMetrics
         bottomSheet.behavior.peekHeight = displayMetrics.heightPixels
         bottomSheet.window!!.setLayout(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -595,7 +594,7 @@ object UiUtil {
 
         errDialog.setPositiveButton(R.string.copy_log) { d:DialogInterface?, _:Int ->
             val clipboard: ClipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setText(message)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("ErrorLog", message))
             d?.dismiss()
         }
 
@@ -627,7 +626,7 @@ object UiUtil {
             .setMessage(it)
             .setPositiveButton(android.R.string.copy) { d:DialogInterface?, _:Int ->
                 val clipboard: ClipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setText(it)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Error", it))
                 d?.dismiss()
             }
 

@@ -65,6 +65,7 @@ class YouTubeLoginActivity : BaseActivity() {
                 javaScriptEnabled = true
                 javaScriptCanOpenWindowsAutomatically = true
                 domStorageEnabled = true
+                @Suppress("DEPRECATION")
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 userAgentString = YouTubeSessionEngine.resolveUserAgent(this@YouTubeLoginActivity)

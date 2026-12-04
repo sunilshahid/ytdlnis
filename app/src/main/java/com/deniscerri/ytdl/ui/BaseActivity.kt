@@ -20,6 +20,7 @@ import kotlin.system.exitProcess
 open class BaseActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeUtil.updateTheme(this)
+        @Suppress("DEPRECATION")
         window.navigationBarColor = SurfaceColors.SURFACE_2.getColor(this)
         super.onCreate(savedInstanceState)
     }

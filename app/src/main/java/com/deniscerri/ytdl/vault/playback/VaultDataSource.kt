@@ -129,6 +129,7 @@ class VaultDataSource(
                     cachedChunkPlain = ByteArray(verifiedHeader.chunkSize)
                 }
             }
+            @Suppress("DEPRECATION")
             VaultHeader.VERSION_CTR -> {
                 randomAccess.seek(VaultHeader.HEADER_SIZE.toLong() + dataSpec.position)
                 val cipher = Cipher.getInstance("AES/CTR/NoPadding")
@@ -162,6 +163,7 @@ class VaultDataSource(
 
         return when (hdr.version) {
             VaultHeader.VERSION_GCM_CHUNKS -> readGcm(hdr, buffer, offset, length)
+            @Suppress("DEPRECATION")
             VaultHeader.VERSION_CTR -> readCtr(buffer, offset, length)
             else -> C.RESULT_END_OF_INPUT
         }

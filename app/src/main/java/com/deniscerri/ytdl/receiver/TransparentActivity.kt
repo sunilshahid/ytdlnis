@@ -49,6 +49,7 @@ class TransparentActivity : BaseActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 } else {
+                    @Suppress("DEPRECATION")
                     setType(WindowManager.LayoutParams.TYPE_SYSTEM_ALERT)
                 }
             }

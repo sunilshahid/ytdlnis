@@ -26,7 +26,7 @@ class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
 
         var requestBody: RequestBody? = null
         if (dataToSend != null) {
-            requestBody = RequestBody.create(null, dataToSend)
+            requestBody = okhttp3.RequestBody.Companion.run { dataToSend.toRequestBody(null) }
         }
 
         val requestBuilder: okhttp3.Request.Builder = okhttp3.Request.Builder()

@@ -189,8 +189,7 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
 
         val confTmp = Configuration(application.resources.configuration)
         confTmp.setLocale(LocaleUtil.currentLocale())
-        val metrics = DisplayMetrics()
-        resources = Resources(application.assets, metrics, confTmp)
+        resources = application.createConfigurationContext(confTmp).resources
     }
 
     fun deleteDownload(id: Long) = viewModelScope.launch(Dispatchers.IO) {

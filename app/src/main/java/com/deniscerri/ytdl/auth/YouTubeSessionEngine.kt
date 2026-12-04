@@ -138,6 +138,7 @@ object YouTubeSessionEngine {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                @Suppress("DEPRECATION")
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 userAgentString = resolveUserAgent(appContext)
@@ -185,7 +186,7 @@ object YouTubeSessionEngine {
                 if (url.contains("youtube.com")) {
                     CookieManager.getInstance().flush()
                 }
-                if (view != null && url != null && url.contains("youtube.com", ignoreCase = true) && !url.contains("accounts.google.com", ignoreCase = true)) {
+                if (view != null && url.contains("youtube.com", ignoreCase = true) && !url.contains("accounts.google.com", ignoreCase = true)) {
                     scheduleVisitorDataCapture(view, view.context)
                 }
                 onPageFinished?.invoke(url)

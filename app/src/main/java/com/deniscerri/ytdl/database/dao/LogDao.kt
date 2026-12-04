@@ -46,7 +46,7 @@ interface LogDao {
     @Transaction
     suspend fun updateLog(line: String, id: Long, resetLog: Boolean = false) {
         val l = getByID(id) ?: return
-        var log = l.content ?: ""
+        var log = l.content
         log = if (resetLog) {
             line.appendLineToLog()
         }else{

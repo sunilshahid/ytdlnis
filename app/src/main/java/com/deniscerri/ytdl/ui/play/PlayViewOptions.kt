@@ -14,7 +14,7 @@ import com.deniscerri.ytdl.util.SortOrderLabels
 import java.text.DateFormat
 import java.util.Date
 
-enum class PlaySort(@StringRes val labelRes: Int, val category: SortCategory) {
+enum class PlaySort(@param:StringRes val labelRes: Int, val category: SortCategory) {
     DATE(R.string.device_sort_date, SortCategory.DATE_TIME),
     TITLE(R.string.device_sort_title, SortCategory.ALPHABETICAL),
     ARTIST(R.string.device_field_artist, SortCategory.ALPHABETICAL),
@@ -23,7 +23,7 @@ enum class PlaySort(@StringRes val labelRes: Int, val category: SortCategory) {
     TYPE(R.string.device_sort_type, SortCategory.TYPE)
 }
 
-enum class PlayField(@StringRes val labelRes: Int) {
+enum class PlayField(@param:StringRes val labelRes: Int) {
     ARTIST(R.string.device_field_artist),
     SOURCE(R.string.source),
     TYPE(R.string.device_sort_type),

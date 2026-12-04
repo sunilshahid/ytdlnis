@@ -85,7 +85,7 @@ class DownloadQueueMainFragment : ComposeFragment() {
                     kotlin.runCatching {
                         val item = withContext(Dispatchers.IO) {
                             downloadViewModel.getItemByID(reconfigureID)
-                        } ?: return@launch
+                        }
                         downloadCardViewModel.setResultItem(downloadViewModel.createResultItemFromDownload(item))
                         downloadCardViewModel.setDownloadItem(item)
                         findNavController().navigate(
@@ -166,7 +166,7 @@ class DownloadQueueMainFragment : ComposeFragment() {
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) {
                 downloadViewModel.getItemByID(itemId)
-            } ?: return@launch
+            }
 
             UiUtil.showDownloadItemDetailsCard(
                 item,

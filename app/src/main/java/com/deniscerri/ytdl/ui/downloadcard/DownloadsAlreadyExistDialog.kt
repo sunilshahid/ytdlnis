@@ -52,6 +52,7 @@ class DownloadsAlreadyExistDialog : BottomSheetDialogFragment() {
             duplicateIDs = if (Build.VERSION.SDK_INT >= 33) {
                 arguments?.getParcelableArrayList("duplicates", AlreadyExistsIDs::class.java)!!.toMutableList()
             } else {
+                @Suppress("DEPRECATION")
                 arguments?.getParcelableArrayList<AlreadyExistsIDs>("duplicates")!!.toMutableList()
             }
 

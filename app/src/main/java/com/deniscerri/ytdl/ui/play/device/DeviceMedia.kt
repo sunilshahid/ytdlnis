@@ -19,18 +19,18 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class DeviceShowMode(@StringRes val labelRes: Int) {
+enum class DeviceShowMode(@param:StringRes val labelRes: Int) {
     ALL_FOLDERS(R.string.device_show_all_folders),
     FILES(R.string.device_show_files),
     FOLDERS(R.string.device_show_folders)
 }
 
-enum class DeviceLayoutMode(@StringRes val labelRes: Int) {
+enum class DeviceLayoutMode(@param:StringRes val labelRes: Int) {
     LIST(R.string.list),
     GRID(R.string.grid)
 }
 
-enum class DeviceSort(@StringRes val labelRes: Int, val category: SortCategory) {
+enum class DeviceSort(@param:StringRes val labelRes: Int, val category: SortCategory) {
     DATE(R.string.device_sort_date, SortCategory.DATE_TIME),
     TITLE(R.string.device_sort_title, SortCategory.ALPHABETICAL),
     PLAYED(R.string.device_sort_played, SortCategory.DATE_TIME),
@@ -43,7 +43,7 @@ enum class DeviceSort(@StringRes val labelRes: Int, val category: SortCategory) 
     TYPE(R.string.device_sort_type, SortCategory.TYPE)
 }
 
-enum class DeviceField(@StringRes val labelRes: Int) {
+enum class DeviceField(@param:StringRes val labelRes: Int) {
     ARTIST(R.string.device_field_artist),
     DATE(R.string.device_sort_date),
     PLAYED(R.string.device_sort_played),

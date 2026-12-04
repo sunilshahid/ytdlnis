@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.deniscerri.ytdl.ui.more.settings
 
 import androidx.navigation.NavController

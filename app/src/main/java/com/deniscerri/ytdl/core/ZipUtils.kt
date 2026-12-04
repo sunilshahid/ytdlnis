@@ -46,17 +46,18 @@ object ZipUtils {
 
     fun unzip(inputStream: InputStream?, targetDirectory: File) {
         ZipArchiveInputStream(BufferedInputStream(inputStream)).use { zis ->
-            var entry: ZipArchiveEntry? = null
+            var entry: ZipArchiveEntry?
             while (zis.nextZipEntry.also { entry = it } != null) {
-                val entryDestination = File(targetDirectory, entry!!.name)
+                val currentEntry = entry ?: continue
+                val entryDestination = File(targetDirectory, currentEntry.name)
                 // prevent zipSlip
                 if (!entryDestination.canonicalPath.startsWith(targetDirectory.canonicalPath + File.separator)) {
-                    throw IllegalAccessException("Entry is outside of the target dir: " + entry!!.name)
+                    throw IllegalAccessException("Entry is outside of the target dir: " + currentEntry.name)
                 }
-                if (entry!!.isDirectory) {
+                if (currentEntry.isDirectory) {
                     entryDestination.mkdirs()
                 } else {
-                    entryDestination.parentFile.mkdirs()
+                    entryDestination.parentFile?.mkdirs()
                     FileOutputStream(entryDestination).use { out -> IOUtils.copy(zis, out) }
                 }
             }

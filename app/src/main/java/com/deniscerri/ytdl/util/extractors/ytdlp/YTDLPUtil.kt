@@ -755,6 +755,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
 
         val formatProper = Gson().fromJson(format.toString(), Format::class.java)
+        @Suppress("SENSELESS_COMPARISON")
         if (formatProper.format_note == null) formatProper.format_note = ""
 
         formatProper.filesize = exactSize ?: reportedApprox ?: 0

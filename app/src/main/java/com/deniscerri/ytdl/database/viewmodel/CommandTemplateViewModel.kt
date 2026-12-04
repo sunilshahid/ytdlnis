@@ -175,7 +175,7 @@ class CommandTemplateViewModel(private val application: Application) : AndroidVi
 
             val clipboard: ClipboardManager =
                 application.getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setText(output)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CommandTemplates", output))
         }catch (e: Exception){
             e.printStackTrace()
         }
