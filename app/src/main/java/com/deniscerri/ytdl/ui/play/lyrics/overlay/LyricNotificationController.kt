@@ -25,6 +25,8 @@ object LyricNotificationController {
     const val NOTIFICATION_ID = 49102
     @Volatile
     private var lastNotifiedKey: String? = null
+    @Volatile
+    private var isShowing: Boolean = false
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -98,11 +100,14 @@ object LyricNotificationController {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+            isShowing = true
         }
     }
 
     fun cancel(context: Context) {
+        if (!isShowing && lastNotifiedKey == null) return
         lastNotifiedKey = null
+        isShowing = false
         runCatching {
             NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
         }

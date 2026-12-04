@@ -47,11 +47,18 @@ fun PicassoImage(
     placeholderIconSize: Dp = 22.dp,
     fullQuality: Boolean = false,
     fallbackUri: String? = null,
+    deferLoad: Boolean = false,
 ) {
     val context = LocalContext.current
     val initialCached = remember(url, fallbackUri, fullQuality) {
         PlaybackArtworkLoader.peekBitmap(url, fullQuality)
             ?: PlaybackArtworkLoader.peekBitmap(fallbackUri, fullQuality)
+            ?: if (fullQuality) {
+                PlaybackArtworkLoader.peekBitmap(url, false)
+                    ?: PlaybackArtworkLoader.peekBitmap(fallbackUri, false)
+            } else {
+                null
+            }
     }
     var bitmap by remember(url, fallbackUri, fullQuality) { mutableStateOf<Bitmap?>(initialCached) }
     var remoteFailed by remember(url, fallbackUri, fullQuality) { mutableStateOf(false) }
@@ -63,10 +70,13 @@ fun PicassoImage(
     }
 
     if (isRemote && !remoteFailed && activeUrl != null) {
-        DisposableEffect(activeUrl, fullQuality) {
+        DisposableEffect(activeUrl, fullQuality, deferLoad) {
             val cached = PlaybackArtworkLoader.peekBitmap(activeUrl, fullQuality)
             if (cached != null) {
                 bitmap = cached
+                return@DisposableEffect onDispose {}
+            }
+            if (deferLoad) {
                 return@DisposableEffect onDispose {}
             }
             val target = object : Target {
@@ -105,7 +115,8 @@ fun PicassoImage(
         }
     } else {
         val localSource = if (isRemote) fallbackUri else (activeUrl ?: fallbackUri)
-        LaunchedEffect(localSource, fallbackUri, fullQuality) {
+        LaunchedEffect(localSource, fallbackUri, fullQuality, deferLoad) {
+            if (deferLoad) return@LaunchedEffect
             val primary = localSource?.takeIf { it.isNotBlank() }
             if (primary == null) {
                 bitmap = null

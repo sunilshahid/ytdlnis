@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -34,11 +35,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.deniscerri.ytdl.lyrics.LyricsDocument
+import com.deniscerri.ytdl.ui.compose.play.InAppLyricsOverlay
 import com.deniscerri.ytdl.ui.compose.play.audio.AudioPlayerScreen
 
 /**
  * Root Compose shell hosting persistent edge-to-edge tab content, wide-screen navigation rail,
- * floating Liquid Glass Orion pill with scroll-driven hide/reveal, MiniPlayer, and Incognito banner.
+ * floating Liquid Glass Orion pill with scroll-driven hide/reveal, MiniPlayer, Incognito banner,
+ * spring-morphing Full Audio Player, and smooth slide-up/down in-tree Lyrics Overlay.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -55,7 +59,11 @@ fun MainShellScreen(
     isPlayerExpanded: Boolean = false,
     onClosePlayer: () -> Unit = {},
     onOpenLyrics: () -> Unit = {},
+    isLyricsOpen: Boolean = false,
+    onCloseLyrics: () -> Unit = {},
+    onOpenLyricsSettings: (LyricsDocument?) -> Unit = {},
     playerAnimationsActive: Boolean = true,
+    lyricsAnimationsActive: Boolean = true,
     dockController: MainNavDockController = rememberMainNavDockController(),
     content: @Composable () -> Unit,
 ) {
@@ -65,15 +73,20 @@ fun MainShellScreen(
         }
     }
 
-    BackHandler(enabled = isPlayerExpanded) {
+    // Layered back handling: Lyrics closes first, then AudioPlayer collapses back to MiniPlayer
+    BackHandler(enabled = isPlayerExpanded && !isLyricsOpen) {
         onClosePlayer()
     }
+    BackHandler(enabled = isLyricsOpen) {
+        onCloseLyrics()
+    }
 
+    // Expressive spring curve for the 48dp MiniPlayer artwork <-> large Full Player artwork flight
     val playerBoundsTransform = remember {
         BoundsTransform { _, _ ->
             spring(
-                dampingRatio = 0.78f,
-                stiffness = 380f,
+                dampingRatio = 0.74f,
+                stiffness = 340f,
             )
         }
     }
@@ -132,23 +145,17 @@ fun MainShellScreen(
                                         },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    AnimatedVisibility(
-                                        visible = !isPlayerExpanded,
-                                        enter = fadeIn(tween(180)),
-                                        exit = fadeOut(tween(120)),
-                                    ) {
-                                        MiniPlayer(
-                                            allowed = miniPlayerAllowed,
-                                            onOpenPlayer = onOpenPlayer,
-                                            sharedTransitionScope = this@SharedTransitionLayout,
-                                            animatedVisibilityScope = this,
-                                            boundsTransform = playerBoundsTransform,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp)
-                                                .padding(bottom = if (showBottomBar) 4.dp else 8.dp),
-                                        )
-                                    }
+                                    MiniPlayer(
+                                        allowed = miniPlayerAllowed,
+                                        isPlayerExpanded = isPlayerExpanded,
+                                        onOpenPlayer = onOpenPlayer,
+                                        sharedTransitionScope = this@SharedTransitionLayout,
+                                        boundsTransform = playerBoundsTransform,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp)
+                                            .padding(bottom = if (showBottomBar) 4.dp else 8.dp),
+                                    )
 
                                     AnimatedVisibility(
                                         visible = showBottomBar && !isPlayerExpanded,
@@ -159,7 +166,7 @@ fun MainShellScreen(
                                                     stiffness = Spring.StiffnessMediumLow,
                                                 )
                                             ) { it },
-                                        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it },
+                                        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it },
                                     ) {
                                         MainBottomBar(
                                             tabs = tabs,
@@ -176,36 +183,35 @@ fun MainShellScreen(
                                     }
                                 }
                             } else {
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = !isPlayerExpanded,
-                                    enter = fadeIn(tween(180)),
-                                    exit = fadeOut(tween(120)),
+                                MiniPlayer(
+                                    allowed = miniPlayerAllowed,
+                                    isPlayerExpanded = isPlayerExpanded,
+                                    onOpenPlayer = onOpenPlayer,
+                                    sharedTransitionScope = this@SharedTransitionLayout,
+                                    boundsTransform = playerBoundsTransform,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
                                         .windowInsetsPadding(WindowInsets.navigationBars)
                                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                                ) {
-                                    MiniPlayer(
-                                        allowed = miniPlayerAllowed,
-                                        onOpenPlayer = onOpenPlayer,
-                                        sharedTransitionScope = this@SharedTransitionLayout,
-                                        animatedVisibilityScope = this,
-                                        boundsTransform = playerBoundsTransform,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Full-screen in-Activity Audio Player morphing smoothly from/to the MiniPlayer artwork
+            // Full-screen in-Activity Audio Player whose artwork morphs with spring physics from/to MiniPlayer
             AnimatedVisibility(
                 visible = isPlayerExpanded,
-                enter = fadeIn(tween(200)),
-                exit = fadeOut(tween(170)),
+                enter = fadeIn(tween(240)) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+                    initialOffsetY = { it / 6 },
+                ),
+                exit = fadeOut(tween(220)) + slideOutVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it / 6 },
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(10f),
@@ -217,6 +223,29 @@ fun MainShellScreen(
                     animatedVisibilityScope = this,
                     boundsTransform = playerBoundsTransform,
                     animationsActive = playerAnimationsActive,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Full-screen in-tree Compose Lyrics overlay with guaranteed 60 FPS open & close slide animations
+            AnimatedVisibility(
+                visible = isLyricsOpen,
+                enter = slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                    initialOffsetY = { it },
+                ) + fadeIn(tween(200)),
+                exit = slideOutVertically(
+                    animationSpec = tween(250, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it },
+                ) + fadeOut(tween(180)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f),
+            ) {
+                InAppLyricsOverlay(
+                    onClose = onCloseLyrics,
+                    onOpenSettings = onOpenLyricsSettings,
+                    animationsActive = lyricsAnimationsActive,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

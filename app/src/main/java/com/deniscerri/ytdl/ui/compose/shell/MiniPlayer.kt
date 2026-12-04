@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,52 +58,64 @@ import com.deniscerri.ytdl.playback.model.PlaybackSource
 import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.util.PlaybackColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private data class MiniPlayerChromeState(
+    val item: PlaybackItem? = null,
+    val playing: Boolean = false,
+)
 
 /**
- * Phase 10: Jetpack Compose Mini-Player.
+ * Jetpack Compose Mini-Player.
  *
- * Replaces the legacy `mini_player.xml` with an expressive Material 3 card:
- * - Dynamic artwork glow color derivation blended with surface background.
- * - Reactive state collection from [PlaybackController.state].
- * - Play/Pause, Next, and Dismiss/Close controls.
- * - Smooth vertical slide-in and slide-out transitions.
- * - Click anywhere on the card launches the full AudioPlayer via [PlaybackLauncher].
+ * - Isolates position ticks to [MiniPlayerProgressBar] so the card never recomposes every 500 ms.
+ * - Uses a single [AnimatedVisibility] shared with [SharedTransitionScope] so the 48.dp artwork
+ *   flies smoothly with spring physics into the full [AudioPlayerScreen] artwork card and back.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MiniPlayer(
     modifier: Modifier = Modifier,
     allowed: Boolean = true,
+    isPlayerExpanded: Boolean = false,
     onOpenPlayer: (() -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     boundsTransform: BoundsTransform? = null,
 ) {
     val context = LocalContext.current
-    val uiState by PlaybackController.state.collectAsState()
-    val item = uiState.currentItem
-
-    val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+    val chromeFlow = remember {
+        PlaybackController.state
+            .map { MiniPlayerChromeState(item = it.currentItem, playing = it.playing) }
+            .distinctUntilChanged()
+    }
+    val chrome by chromeFlow.collectAsState(
+        initial = PlaybackController.state.value.let { MiniPlayerChromeState(it.currentItem, it.playing) }
+    )
+    val item = chrome.item
+    val prefs = remember(context) { PreferenceManager.getDefaultSharedPreferences(context) }
     val isDismissed = prefs.getBoolean("playback_dismissed", false)
-    val visible = item != null &&
+    val hasActiveAudio = item != null &&
         allowed &&
         item.type != PlaybackType.VIDEO &&
-        (!isDismissed || uiState.playing)
+        (!isDismissed || chrome.playing)
+
+    val visible = hasActiveAudio && !isPlayerExpanded
 
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+        enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
+        exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 },
         modifier = modifier
     ) {
         if (item != null) {
             MiniPlayerCard(
                 item = item,
-                uiState = uiState,
+                isPlaying = chrome.playing,
                 context = context,
                 onOpenPlayer = onOpenPlayer ?: { PlaybackLauncher.openPlayer(context) },
                 sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
+                animatedVisibilityScope = this,
                 boundsTransform = boundsTransform,
             )
         }
@@ -112,7 +126,7 @@ fun MiniPlayer(
 @Composable
 private fun MiniPlayerCard(
     item: PlaybackItem,
-    uiState: PlaybackController.UiState,
+    isPlaying: Boolean,
     context: Context,
     onOpenPlayer: () -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -121,38 +135,46 @@ private fun MiniPlayerCard(
     modifier: Modifier = Modifier,
 ) {
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+
     val glowColorInt by produceState<Int?>(initialValue = null, key1 = item.mediaId) {
         value = PlaybackColors.artworkGlowColor(context, item)
     }
 
-    val cardBg = if (glowColorInt != null) {
-        val blended = ColorUtils.blendARGB(glowColorInt!!, surfaceColor.toArgb(), 0.72f)
-        Color(blended)
-    } else {
-        surfaceColor
+    val cardBg = remember(glowColorInt, surfaceColor) {
+        if (glowColorInt != null) {
+            Color(ColorUtils.blendARGB(glowColorInt!!, surfaceColor.toArgb(), 0.72f))
+        } else {
+            surfaceColor
+        }
     }
 
-    val playBg = if (glowColorInt != null) {
-        val blended = ColorUtils.blendARGB(glowColorInt!!, android.graphics.Color.WHITE, 0.45f)
-        Color(blended)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
+    val playBg = remember(glowColorInt, primaryContainer) {
+        if (glowColorInt != null) {
+            Color(ColorUtils.blendARGB(glowColorInt!!, android.graphics.Color.WHITE, 0.32f))
+        } else {
+            primaryContainer
+        }
     }
 
-    val onPlayIcon = if (glowColorInt != null) {
-        val playBgInt = ColorUtils.blendARGB(glowColorInt!!, android.graphics.Color.WHITE, 0.45f)
-        if (ColorUtils.calculateLuminance(playBgInt) > 0.45) Color.Black else Color.White
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+    val onPlayIcon = remember(glowColorInt, playBg, onPrimaryContainer) {
+        if (glowColorInt != null) {
+            if (ColorUtils.calculateLuminance(playBg.toArgb()) > 0.45) Color.Black else Color.White
+        } else {
+            onPrimaryContainer
+        }
     }
 
-    val isDarkCard = ColorUtils.calculateLuminance(cardBg.toArgb()) < 0.45
-    val iconTint = if (glowColorInt != null) {
-        val targetColor = if (isDarkCard) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#1E1A29")
-        val blended = ColorUtils.blendARGB(glowColorInt!!, targetColor, 0.78f)
-        Color(blended)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val iconTint = remember(glowColorInt, cardBg, onSurfaceVariant) {
+        if (glowColorInt != null) {
+            val isDarkCard = ColorUtils.calculateLuminance(cardBg.toArgb()) < 0.45
+            val targetColor = if (isDarkCard) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#1E1A29")
+            Color(ColorUtils.blendARGB(glowColorInt!!, targetColor, 0.78f))
+        } else {
+            onSurfaceVariant
+        }
     }
 
     val source = when (item.source) {
@@ -163,29 +185,15 @@ private fun MiniPlayerCard(
     val type = stringResource(
         if (item.type == PlaybackType.VIDEO) R.string.video else R.string.audio
     )
-    val subtitle = listOfNotNull(
-        item.artist?.takeIf { it.isNotBlank() },
-        source,
-        type
-    ).joinToString(" · ")
+    val subtitle = remember(item.artist, source, type) {
+        listOfNotNull(
+            item.artist?.takeIf { it.isNotBlank() },
+            source,
+            type
+        ).joinToString(" · ")
+    }
 
-    val sharedCardModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "player_surface"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "player_surface"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                )
-            }
-        }
-    } else Modifier
-
+    val artShape = remember { RoundedCornerShape(12.dp) }
     val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             if (boundsTransform != null) {
@@ -193,11 +201,13 @@ private fun MiniPlayerCard(
                     sharedContentState = rememberSharedContentState(key = "player_artwork"),
                     animatedVisibilityScope = animatedVisibilityScope,
                     boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(artShape),
                 )
             } else {
                 Modifier.sharedElement(
                     sharedContentState = rememberSharedContentState(key = "player_artwork"),
                     animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(artShape),
                 )
             }
         }
@@ -207,7 +217,6 @@ private fun MiniPlayerCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .then(sharedCardModifier)
             .clickable(onClick = onOpenPlayer),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
@@ -220,12 +229,12 @@ private fun MiniPlayerCard(
                     .padding(start = 12.dp, top = 8.dp, end = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Square-rounded Artwork (shared element target for springy Full Player zoom)
+                // Square-rounded Artwork (shared element anchor for springy Full Player morph)
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .then(sharedArtModifier)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(artShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -287,9 +296,9 @@ private fun MiniPlayerCard(
                 ) {
                     Icon(
                         painter = painterResource(
-                            if (uiState.playing) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
+                            if (isPlaying) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
                         ),
-                        contentDescription = stringResource(if (uiState.playing) R.string.pause else R.string.play),
+                        contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
                         tint = onPlayIcon,
                         modifier = Modifier.size(24.dp)
                     )
@@ -322,18 +331,34 @@ private fun MiniPlayerCard(
                 }
             }
 
-            // Subtle progress indicator along bottom of card
-            if (uiState.durationMs > 0L) {
-                val progress = (uiState.positionMs.toFloat() / uiState.durationMs.toFloat()).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp),
-                    color = playBg,
-                    trackColor = Color.Transparent
-                )
-            }
+            // Isolated leaf progress bar — only this 2.5dp strip updates on position ticks
+            MiniPlayerProgressBar(color = playBg)
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(color: Color) {
+    val progressFlow = remember {
+        PlaybackController.state
+            .map { state ->
+                if (state.durationMs > 0L) {
+                    (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    -1f
+                }
+            }
+            .distinctUntilChanged()
+    }
+    val progress by progressFlow.collectAsState(initial = -1f)
+    if (progress >= 0f) {
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp),
+            color = color,
+            trackColor = Color.Transparent
+        )
     }
 }

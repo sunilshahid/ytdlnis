@@ -50,7 +50,7 @@ import kotlin.random.Random
 object PlaybackController {
     private const val TAG = "PlaybackController"
     private const val TICK_MS = 500L
-    private const val PERSIST_INTERVAL_MS = 5_000L
+    private const val PERSIST_INTERVAL_MS = 15_000L
 
     data class UiState(
         val queue: List<PlaybackItem> = emptyList(),
@@ -102,6 +102,11 @@ object PlaybackController {
     private var pendingStart: PendingStart? = null
     private var retriedMediaId: String? = null
     private var lastResolveError: String? = null
+    private var cachedExtrasMediaId: String? = null
+    private var cachedChapters: List<com.deniscerri.ytdl.playback.model.PlaybackChapter> = emptyList()
+    private var cachedSubtitles: List<com.deniscerri.ytdl.playback.model.PlaybackSubtitle> = emptyList()
+    private var cachedAudioTracks: List<com.deniscerri.ytdl.playback.model.PlaybackAudioTrack> = emptyList()
+    private var cachedActiveAudioTrackId: String? = null
 
     private data class PendingStart(
         val index: Int,
@@ -121,6 +126,7 @@ object PlaybackController {
             val index = _state.value.queue.indexOfFirst { it.mediaId == mediaItem.mediaId }
             if (index >= 0 && index != _state.value.currentIndex) {
                 retriedMediaId = null
+                cachedExtrasMediaId = null
                 _state.update { it.copy(currentIndex = index, positionMs = 0L, error = null) }
                 onTrackChanged(index, player.currentPosition)
             }
@@ -521,6 +527,7 @@ object PlaybackController {
         val currentMedia = player.currentMediaItem ?: return
         val currentIdx = player.currentMediaItemIndex
         if (currentIdx < 0 || currentIdx >= player.mediaItemCount) return
+        cachedExtrasMediaId = null
         val oldExtras = currentMedia.mediaMetadata.extras
         val updatedExtras = Bundle().apply {
             if (oldExtras != null) putAll(oldExtras)
@@ -981,9 +988,29 @@ object PlaybackController {
 
     private fun publishPlayerState() {
         val player = controller ?: return
-        val queue = _state.value.queue
-        val mediaId = player.currentMediaItem?.mediaId
-        val index = queue.indexOfFirst { it.mediaId == mediaId }
+        val currentState = _state.value
+        val queue = currentState.queue
+        val currentMediaItem = player.currentMediaItem
+        val mediaId = currentMediaItem?.mediaId
+        val index = if (mediaId != null && queue.getOrNull(currentState.currentIndex)?.mediaId == mediaId) {
+            currentState.currentIndex
+        } else {
+            queue.indexOfFirst { it.mediaId == mediaId }
+        }
+        if (mediaId != cachedExtrasMediaId) {
+            cachedExtrasMediaId = mediaId
+            val extras = currentMediaItem?.mediaMetadata?.extras
+            cachedChapters = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.chaptersFromJson(
+                extras?.getString(PlaybackItem.KEY_CHAPTERS_JSON)
+            )
+            cachedSubtitles = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.subtitlesFromJson(
+                extras?.getString(PlaybackItem.KEY_SUBTITLES_JSON)
+            )
+            cachedAudioTracks = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.audioTracksFromJson(
+                extras?.getString(PlaybackItem.KEY_AUDIO_TRACKS_JSON)
+            )
+            cachedActiveAudioTrackId = extras?.getString(PlaybackItem.KEY_ACTIVE_AUDIO_TRACK_ID)
+        }
         _state.update {
             it.copy(
                 connected = true,
@@ -995,16 +1022,10 @@ object PlaybackController {
                     ?: it.durationMs,
                 bufferedMs = player.bufferedPosition.coerceAtLeast(0L),
                 repeatMode = player.repeatMode,
-                chapters = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.chaptersFromJson(
-                    player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_CHAPTERS_JSON)
-                ),
-                subtitles = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.subtitlesFromJson(
-                    player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_SUBTITLES_JSON)
-                ),
-                audioTracks = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.audioTracksFromJson(
-                    player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_AUDIO_TRACKS_JSON)
-                ),
-                activeAudioTrackId = player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_ACTIVE_AUDIO_TRACK_ID),
+                chapters = cachedChapters,
+                subtitles = cachedSubtitles,
+                audioTracks = cachedAudioTracks,
+                activeAudioTrackId = cachedActiveAudioTrackId,
                 playbackSpeed = player.playbackParameters.speed,
                 shuffle = it.shuffle
             )
@@ -1027,11 +1048,10 @@ object PlaybackController {
         persistStateSnapshot(state.positionMs)
         scope.launch(Dispatchers.IO) {
             runCatching {
-                DBManager.getInstance(appContext).playbackHistoryDao.updateProgress(
+                DBManager.getInstance(appContext).playbackHistoryDao.updatePositionOnly(
                     item.mediaId,
                     state.positionMs,
-                    state.durationMs,
-                    System.currentTimeMillis()
+                    state.durationMs
                 )
             }
         }

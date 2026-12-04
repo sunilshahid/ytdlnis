@@ -127,9 +127,19 @@ fun SyncedLyricsViewport(
         config.resolvedGradientColors(artColors).map { Color(it) }
     }
     val accentColor = remember(activeColors) { activeColors.firstOrNull() ?: Color(0xFFFF7A6B) }
-    val inactiveBaseColor = remember(config.inactiveColorArgb) {
-        val raw = Color(config.inactiveColorArgb)
-        if (raw.alpha < 0.3f) NEUTRAL_UNLIT_GREY else raw
+    val inactiveBaseColor = remember(config.inactiveColorArgb, config.useAlbumArtColors, artColors) {
+        if (config.useAlbumArtColors && !artColors.isNullOrEmpty() &&
+            config.inactiveColorArgb == 0xFF8E8E93.toInt()
+        ) {
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.colorToHSL(artColors.first(), hsl)
+            hsl[1] = minOf(hsl[1] * 0.35f, 0.28f)
+            hsl[2] = hsl[2].coerceIn(0.68f, 0.82f)
+            Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+        } else {
+            val raw = Color(config.inactiveColorArgb)
+            if (raw.alpha < 0.3f) NEUTRAL_UNLIT_GREY else raw
+        }
     }
     val textAlign = when (config.alignment) {
         LyricsAlignment.LEFT -> TextAlign.Start

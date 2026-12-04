@@ -1,16 +1,18 @@
 package com.deniscerri.ytdl.ui.compose.play.audio
 
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.media.audiofx.AudioEffect
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,7 +21,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,25 +49,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -77,21 +84,47 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.model.PlaybackAudioTrack
+import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
-import com.deniscerri.ytdl.ui.play.GlowView
+import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.PlaybackColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private data class AudioPlayerChromeState(
+    val currentItem: PlaybackItem? = null,
+    val playing: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val shuffle: Boolean = false,
+    val playbackSpeed: Float = 1f,
+    val queue: List<PlaybackItem> = emptyList(),
+    val currentIndex: Int = -1,
+    val audioTracks: List<PlaybackAudioTrack> = emptyList(),
+    val activeAudioTrackId: String? = null,
+)
+
+private data class AudioScrubberState(
+    val mediaId: String? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playing: Boolean = false,
+    val playbackSpeed: Float = 1f,
+)
 
 /**
  * Material 3 Expressive Audio Player Screen.
@@ -120,7 +153,40 @@ fun AudioPlayerScreen(
     boundsTransform: BoundsTransform? = null,
     animationsActive: Boolean = true,
 ) {
-    val state by PlaybackController.state.collectAsState()
+    // Collect ONLY non-position chrome fields so normal playback triggers ZERO screen recompositions
+    val chromeFlow = remember {
+        PlaybackController.state
+            .map {
+                AudioPlayerChromeState(
+                    currentItem = it.currentItem,
+                    playing = it.playing,
+                    repeatMode = it.repeatMode,
+                    shuffle = it.shuffle,
+                    playbackSpeed = it.playbackSpeed,
+                    queue = it.queue,
+                    currentIndex = it.currentIndex,
+                    audioTracks = it.audioTracks,
+                    activeAudioTrackId = it.activeAudioTrackId,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialChrome = remember {
+        PlaybackController.state.value.let {
+            AudioPlayerChromeState(
+                currentItem = it.currentItem,
+                playing = it.playing,
+                repeatMode = it.repeatMode,
+                shuffle = it.shuffle,
+                playbackSpeed = it.playbackSpeed,
+                queue = it.queue,
+                currentIndex = it.currentIndex,
+                audioTracks = it.audioTracks,
+                activeAudioTrackId = it.activeAudioTrackId,
+            )
+        }
+    }
+    val state by chromeFlow.collectAsState(initial = initialChrome)
     val item = state.currentItem
 
     val context = LocalContext.current
@@ -129,27 +195,50 @@ fun AudioPlayerScreen(
         mutableStateOf(item?.let { LikedStore.isLiked(it.mediaId) } ?: false)
     }
 
-    var showRemainingTime by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioInfoSheet by remember { mutableStateOf(false) }
+    var artPalette by remember { mutableStateOf<PlaybackColors.LyricsArtPalette?>(null) }
     var dominantColor by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(item?.mediaId) {
-        dominantColor = PlaybackColors.artworkGlowColor(context, item)
+        artPalette = PlaybackColors.lyricsArtPalette(context, item)
+        dominantColor = artPalette?.primary ?: PlaybackColors.artworkGlowColor(context, item)
     }
 
-    // Material 3 Expressive Accent Container Color (Pastel Lavender from screenshot or dynamic artwork tint)
-    val accentContainerColor = remember(dominantColor) {
+    val targetGlowPrimary = remember(artPalette, dominantColor) {
+        Color(artPalette?.primary ?: dominantColor ?: 0xFF7B61FF.toInt())
+    }
+    val targetGlowSecondary = remember(artPalette, dominantColor) {
+        Color(artPalette?.secondary ?: dominantColor ?: 0xFFA597C3.toInt())
+    }
+    val glowPrimary by animateColorAsState(
+        targetValue = targetGlowPrimary,
+        animationSpec = tween(550),
+        label = "glowPrimary"
+    )
+    val glowSecondary by animateColorAsState(
+        targetValue = targetGlowSecondary,
+        animationSpec = tween(550),
+        label = "glowSecondary"
+    )
+
+    // Material 3 Expressive Accent Container Color (vivid HSL-preserved tint for hero & seekbar)
+    val targetAccentColor = remember(dominantColor) {
         if (dominantColor != null) {
-            val hsv = FloatArray(3)
-            AndroidColor.colorToHSV(dominantColor!!, hsv)
-            hsv[1] = (hsv[1] * 0.45f).coerceIn(0.20f, 0.45f)
-            hsv[2] = (hsv[2] * 1.15f).coerceIn(0.70f, 0.85f)
-            Color(AndroidColor.HSVToColor(hsv))
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.colorToHSL(dominantColor!!, hsl)
+            hsl[1] = hsl[1].coerceIn(0.35f, 0.72f)
+            hsl[2] = hsl[2].coerceIn(0.60f, 0.74f)
+            Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
         } else {
-            Color(0xFFA597C3) // Expressive pastel lavender from screenshot
+            Color(0xFFA597C3)
         }
     }
+    val accentContainerColor by animateColorAsState(
+        targetValue = targetAccentColor,
+        animationSpec = tween(450),
+        label = "accentContainer"
+    )
 
     val controlButtonBg = Color.White.copy(alpha = 0.11f) // Frosted Liquid Glass container
     val controlButtonBorder = Color.White.copy(alpha = 0.18f) // Hairline glass border
@@ -164,27 +253,6 @@ fun AudioPlayerScreen(
         label = "artDragOffset"
     )
 
-    // Scrub state
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubProgress by remember { mutableFloatStateOf(0f) }
-
-    val duration = state.durationMs.coerceAtLeast(0L)
-    val position = if (isScrubbing) {
-        (scrubProgress * duration).toLong()
-    } else {
-        state.positionMs.coerceAtLeast(0L)
-    }
-
-    val progressFraction = if (duration > 0) {
-        (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    // Rounded stroke shared by the wavy track and its unfilled guide line.
-    val density = LocalDensity.current
-    val waveStroke = remember(density) {
-        Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
-    }
-
     var dragDismissY by remember { mutableFloatStateOf(0f) }
     val animatedDismissY by animateFloatAsState(
         targetValue = dragDismissY,
@@ -192,23 +260,7 @@ fun AudioPlayerScreen(
         label = "playerDismissY",
     )
 
-    val sharedRootModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "player_surface"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "player_surface"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                )
-            }
-        }
-    } else Modifier
-
+    val artShape = remember { RoundedCornerShape(28.dp) }
     val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             if (boundsTransform != null) {
@@ -216,20 +268,23 @@ fun AudioPlayerScreen(
                     sharedContentState = rememberSharedContentState(key = "player_artwork"),
                     animatedVisibilityScope = animatedVisibilityScope,
                     boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(artShape),
                 )
             } else {
                 Modifier.sharedElement(
                     sharedContentState = rememberSharedContentState(key = "player_artwork"),
                     animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(artShape),
                 )
             }
         }
     } else Modifier
 
+    val isMorphing = sharedTransitionScope?.isTransitionActive == true
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .then(sharedRootModifier)
             .graphicsLayer {
                 translationY = animatedDismissY.coerceAtLeast(0f)
                 val dismissFrac = (animatedDismissY / 900f).coerceIn(0f, 0.14f)
@@ -239,9 +294,7 @@ fun AudioPlayerScreen(
             .background(screenBg)
     ) {
         // Atmospheric ambient vignette glow at top of screen
-        val ambientColor = remember(dominantColor) {
-            dominantColor?.let { Color(it).copy(alpha = 0.35f) } ?: Color(0xFF382E50).copy(alpha = 0.45f)
-        }
+        val ambientColor = glowPrimary.copy(alpha = 0.32f)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -350,21 +403,11 @@ fun AudioPlayerScreen(
                         .aspectRatio(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Glow View interop (paused when covered by Lyrics overlay)
-                    val glowActive = state.playing && animationsActive
-                    AndroidView(
-                        factory = { ctx ->
-                            GlowView(ctx).apply {
-                                setPulsing(glowActive)
-                                setBeatRate(if (glowActive) 1.8f else 0f)
-                                setColor(dominantColor)
-                            }
-                        },
-                        update = { view ->
-                            view.setPulsing(glowActive)
-                            view.setBeatRate(if (glowActive) 1.8f else 0f)
-                            view.setColor(dominantColor)
-                        },
+                    // Pure Compose dual-tone radial artwork bloom (zero View interop, pauses when covered/morphing)
+                    AudioArtworkGlow(
+                        primaryColor = glowPrimary,
+                        secondaryColor = glowSecondary,
+                        active = state.playing && animationsActive && !isMorphing,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -396,7 +439,7 @@ fun AudioPlayerScreen(
                                     }
                                 )
                             },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = artShape,
                         elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -408,7 +451,9 @@ fun AudioPlayerScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                     placeholderRes = R.drawable.ic_music_downloaded,
-                                    fullQuality = true
+                                    fallbackUri = item?.localUri,
+                                    fullQuality = true,
+                                    deferLoad = isMorphing,
                                 )
                             } else {
                                 Box(
@@ -432,147 +477,11 @@ fun AudioPlayerScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            // 3. Scrubber / Progress Section
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Elapsed time pill [ 0:03 ]
-                Surface(
-                    shape = CircleShape,
-                    color = accentContainerColor,
-                    shadowElevation = 2.dp
-                ) {
-                    Text(
-                        text = position.toStringTimeStamp(),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        ),
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
-
-                // High-frequency wavy track + synced circular dot thumb
-                val activeFraction = (if (isScrubbing) scrubProgress else progressFraction).coerceIn(0f, 1f)
-                val dotSize by animateDpAsState(
-                    targetValue = if (isScrubbing) 18.dp else 13.dp,
-                    label = "dotThumbSize"
-                )
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .padding(horizontal = 6.dp)
-                        .pointerInput(duration) {
-                            val padPx = with(density) { 9.dp.toPx() }
-                            fun fractionAt(x: Float): Float {
-                                val span = (size.width - padPx * 2f).coerceAtLeast(1f)
-                                return ((x - padPx) / span).coerceIn(0f, 1f)
-                            }
-                            detectTapGestures { offset ->
-                                val fraction = fractionAt(offset.x)
-                                scrubProgress = fraction
-                                HapticUtil.performStepTick(context, view)
-                                PlaybackController.seekTo((fraction * duration).toLong())
-                            }
-                        }
-                        .pointerInput(duration) {
-                            val padPx = with(density) { 9.dp.toPx() }
-                            fun fractionAt(x: Float): Float {
-                                val span = (size.width - padPx * 2f).coerceAtLeast(1f)
-                                return ((x - padPx) / span).coerceIn(0f, 1f)
-                            }
-                            var lastStep = -1
-                            detectHorizontalDragGestures(
-                                onDragStart = { offset ->
-                                    isScrubbing = true
-                                    val fraction = fractionAt(offset.x)
-                                    scrubProgress = fraction
-                                    lastStep = (fraction * 25f).roundToInt()
-                                    HapticUtil.performStepTick(context, view)
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    change.consume()
-                                    val fraction = fractionAt(change.position.x)
-                                    scrubProgress = fraction
-                                    val step = (fraction * 25f).roundToInt()
-                                    if (step != lastStep) {
-                                        lastStep = step
-                                        HapticUtil.performStepTick(context, view)
-                                    }
-                                },
-                                onDragEnd = {
-                                    val targetMs = (scrubProgress * duration).toLong()
-                                    isScrubbing = false
-                                    PlaybackController.seekTo(targetMs)
-                                },
-                                onDragCancel = {
-                                    isScrubbing = false
-                                }
-                            )
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    val maxPadPx = with(density) { 9.dp.toPx() }
-                    val dotSizePx = with(density) { dotSize.toPx() }
-                    val trackSpanPx = (constraints.maxWidth - maxPadPx * 2f).coerceAtLeast(0f)
-                    val dotOffsetX = (maxPadPx + trackSpanPx * activeFraction - dotSizePx / 2f).roundToInt()
-
-                    LinearWavyProgressIndicator(
-                        progress = { activeFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 9.dp),
-                        color = accentContainerColor,
-                        trackColor = Color(0xFF383445),
-                        stroke = waveStroke,
-                        trackStroke = waveStroke,
-                        gapSize = 0.dp,
-                        stopSize = 0.dp,
-                        wavelength = 18.dp,
-                        waveSpeed = 24.dp,
-                        amplitude = { _ -> if (state.playing) 1f else 0f },
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(dotOffsetX, 0) }
-                            .size(dotSize)
-                            .background(accentContainerColor, CircleShape)
-                    )
-                }
-
-                // Total or Remaining time pill [ 4:12 ]
-                Surface(
-                    shape = CircleShape,
-                    color = accentContainerColor,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            showRemainingTime = !showRemainingTime
-                        }
-                ) {
-                    Text(
-                        text = if (showRemainingTime && duration > position) {
-                            "-${(duration - position).toStringTimeStamp()}"
-                        } else {
-                            duration.toStringTimeStamp()
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        ),
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
-            }
+            // 3. Isolated 60 FPS Native Material 3 Wavy Scrubber (zero parent recompositions)
+            AudioPlayerScrubber(
+                accentColor = accentContainerColor,
+                animationsActive = animationsActive && !isMorphing,
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -1096,6 +1005,286 @@ fun AudioPlayerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Pure Compose GPU radial artwork halo with smooth HSL dual-tone bloom.
+ * Replaces legacy AndroidView(GlowView) interop and pauses completely when idle or covered.
+ */
+@Composable
+private fun AudioArtworkGlow(
+    primaryColor: Color,
+    secondaryColor: Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var phase by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                if (lastNs != 0L) {
+                    val dtSec = ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phase = (phase + dtSec) % 32f
+                }
+                lastNs = ns
+            }
+        }
+    }
+
+    val stops = remember(primaryColor, secondaryColor) {
+        listOf(
+            primaryColor.copy(alpha = 0.72f),
+            secondaryColor.copy(alpha = 0.42f),
+            primaryColor.copy(alpha = 0.14f),
+            primaryColor.copy(alpha = 0f),
+        )
+    }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val radius = (min(w, h) * 0.5f) * 0.96f
+        val harmonic = if (active) {
+            (0.65f * sin(2.0 * PI * (phase / 3.2f)) + 0.35f * sin(4.0 * PI * (phase / 3.2f) + 0.4)).toFloat()
+        } else {
+            0f
+        }
+        val breathScale = (1f + 0.075f * harmonic).coerceIn(0.94f, 1.10f)
+        val alphaMod = (0.86f + 0.14f * harmonic).coerceIn(0.68f, 1f)
+        val brush = Brush.radialGradient(
+            colors = stops,
+            center = Offset(cx, cy),
+            radius = radius.coerceAtLeast(1f)
+        )
+        scale(breathScale, breathScale, pivot = Offset(cx, cy)) {
+            drawCircle(brush = brush, radius = radius, center = Offset(cx, cy), alpha = alphaMod)
+        }
+    }
+}
+
+/**
+ * Isolated 60 FPS native Material 3 Expressive wavy progress scrubber.
+ *
+ * - Reads smooth frame-interpolated position strictly inside draw/layout lambdas
+ *   (`progress = { ... }`, `Modifier.offset { ... }`) for zero recompositions per frame.
+ * - Throttles elapsed/remaining timestamps to 1 Hz via `derivedStateOf`.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AudioPlayerScrubber(
+    accentColor: Color,
+    animationsActive: Boolean,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+
+    val scrubberFlow = remember {
+        PlaybackController.state
+            .map {
+                AudioScrubberState(
+                    mediaId = it.currentItem?.mediaId,
+                    positionMs = it.positionMs,
+                    durationMs = it.durationMs,
+                    playing = it.playing,
+                    playbackSpeed = it.playbackSpeed,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialScrubber = remember {
+        PlaybackController.state.value.let {
+            AudioScrubberState(
+                mediaId = it.currentItem?.mediaId,
+                positionMs = it.positionMs,
+                durationMs = it.durationMs,
+                playing = it.playing,
+                playbackSpeed = it.playbackSpeed,
+            )
+        }
+    }
+    val scrubber by scrubberFlow.collectAsState(initial = initialScrubber)
+
+    var showRemainingTime by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubProgress by remember { mutableFloatStateOf(0f) }
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+
+    val duration = scrubber.durationMs.coerceAtLeast(0L)
+    val smoothPosState = rememberSmoothPlaybackPositionMs(
+        mediaId = scrubber.mediaId,
+        positionMs = scrubber.positionMs,
+        isPlaying = scrubber.playing && animationsActive && !isScrubbing,
+        playbackSpeed = scrubber.playbackSpeed,
+    )
+
+    val waveStroke = remember(density) {
+        Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
+    }
+    val maxPadPx = remember(density) { with(density) { 9.dp.toPx() } }
+    val dotSize by animateDpAsState(
+        targetValue = if (isScrubbing) 18.dp else 13.dp,
+        label = "dotThumbSize"
+    )
+    val dotSizePx = with(density) { dotSize.toPx() }
+
+    val elapsedSecond by remember(duration) {
+        derivedStateOf {
+            val posMs = if (isScrubbing) {
+                (scrubProgress * duration).toLong()
+            } else {
+                smoothPosState.value.coerceIn(0L, duration.coerceAtLeast(0L))
+            }
+            (posMs / 1000L) * 1000L
+        }
+    }
+
+    fun currentFraction(): Float {
+        if (isScrubbing) return scrubProgress.coerceIn(0f, 1f)
+        if (duration <= 0L) return 0f
+        return (smoothPosState.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val waveActive = scrubber.playing && animationsActive
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Elapsed time pill [ 0:03 ] (recomposes at most 1x/sec)
+        Surface(
+            shape = CircleShape,
+            color = accentColor,
+            shadowElevation = 2.dp
+        ) {
+            Text(
+                text = elapsedSecond.toStringTimeStamp(),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                ),
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp)
+                .padding(horizontal = 6.dp)
+                .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                .pointerInput(duration) {
+                    fun fractionAt(x: Float): Float {
+                        val span = (size.width - maxPadPx * 2f).coerceAtLeast(1f)
+                        return ((x - maxPadPx) / span).coerceIn(0f, 1f)
+                    }
+                    detectTapGestures { offset ->
+                        val fraction = fractionAt(offset.x)
+                        scrubProgress = fraction
+                        HapticUtil.performStepTick(context, view)
+                        PlaybackController.seekTo((fraction * duration).toLong())
+                    }
+                }
+                .pointerInput(duration) {
+                    fun fractionAt(x: Float): Float {
+                        val span = (size.width - maxPadPx * 2f).coerceAtLeast(1f)
+                        return ((x - maxPadPx) / span).coerceIn(0f, 1f)
+                    }
+                    var lastStep = -1
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isScrubbing = true
+                            val fraction = fractionAt(offset.x)
+                            scrubProgress = fraction
+                            lastStep = (fraction * 25f).roundToInt()
+                            HapticUtil.performStepTick(context, view)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val fraction = fractionAt(change.position.x)
+                            scrubProgress = fraction
+                            val step = (fraction * 25f).roundToInt()
+                            if (step != lastStep) {
+                                lastStep = step
+                                HapticUtil.performStepTick(context, view)
+                            }
+                        },
+                        onDragEnd = {
+                            val targetMs = (scrubProgress * duration).toLong()
+                            isScrubbing = false
+                            PlaybackController.seekTo(targetMs)
+                        },
+                        onDragCancel = {
+                            isScrubbing = false
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            LinearWavyProgressIndicator(
+                progress = { currentFraction() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 9.dp),
+                color = accentColor,
+                trackColor = Color(0xFF383445),
+                stroke = waveStroke,
+                trackStroke = waveStroke,
+                gapSize = 0.dp,
+                stopSize = 0.dp,
+                wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
+                waveSpeed = 24.dp,
+                amplitude = { _ -> if (waveActive) 1f else 0f },
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val span = (trackWidthPx - maxPadPx * 2f).coerceAtLeast(0f)
+                        val x = (maxPadPx + span * currentFraction() - dotSizePx * 0.5f).roundToInt()
+                        IntOffset(x, 0)
+                    }
+                    .size(dotSize)
+                    .background(accentColor, CircleShape)
+            )
+        }
+
+        // Total or Remaining time pill [ 4:12 ]
+        Surface(
+            shape = CircleShape,
+            color = accentColor,
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable {
+                    HapticUtil.performTabSelect(context, view)
+                    showRemainingTime = !showRemainingTime
+                }
+        ) {
+            Text(
+                text = if (showRemainingTime && duration > elapsedSecond) {
+                    "-${(duration - elapsedSecond).toStringTimeStamp()}"
+                } else {
+                    duration.toStringTimeStamp()
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                ),
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            )
         }
     }
 }

@@ -200,7 +200,7 @@ object PlaybackArtworkLoader {
             }
         }
 
-        val targetSize = if (fullQuality) 1440 else THUMBNAIL_SIZE
+        val targetSize = if (fullQuality) 900 else THUMBNAIL_SIZE
 
         // Fast path: ffmpeg disk cache already holds artwork for this file (one stat call).
         val cachedPath = localPathOf(context, uri)
@@ -368,7 +368,7 @@ object PlaybackArtworkLoader {
         }
 
         // 2. Decode from media
-        val targetSize = if (fullQuality) 1440 else THUMBNAIL_SIZE
+        val targetSize = if (fullQuality) 900 else THUMBNAIL_SIZE
         val uri = runCatching { Uri.parse(uriString) }.getOrNull()
         val path = if (uri != null) localPathOf(context, uri).ifBlank { uri.path ?: uriString } else uriString
 

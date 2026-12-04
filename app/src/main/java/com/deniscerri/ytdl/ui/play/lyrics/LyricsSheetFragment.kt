@@ -8,11 +8,22 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.DialogFragment
@@ -61,6 +72,18 @@ class LyricsSheetFragment : DialogFragment() {
     private var showSearchDialog by mutableStateOf(false)
     private var searchCandidates by mutableStateOf<List<LyricsCandidate>?>(null)
     private var isSettingsOverlayOpen by mutableStateOf(false)
+    private var sheetVisible by mutableStateOf(false)
+    private var isDismissing = false
+
+    private fun animateDismiss() {
+        if (isDismissing) return
+        isDismissing = true
+        sheetVisible = false
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(260L)
+            if (isAdded) dismissAllowingStateLoss()
+        }
+    }
 
     private val settingsOverlayCallbacks = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
         override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
@@ -113,38 +136,55 @@ class LyricsSheetFragment : DialogFragment() {
                     val uiState by viewModel.state.collectAsState()
                     val playbackState by PlaybackController.state.collectAsState()
 
-                    LyricsSheetContent(
-                        uiState = uiState,
-                        renderedDocument = renderedDocument,
-                        isPlaying = playbackState.playing,
-                        playbackPositionMs = playbackState.positionMs,
-                        playbackSpeed = playbackState.playbackSpeed,
-                        artGradientColors = artGradientStopsState,
-                        currentMode = displayModeState,
-                        romanizeEnabled = romanizeEnabled,
-                        scrollAnchor = scrollAnchorState,
-                        fontScale = fontScaleState,
-                        onBackClick = { dismiss() },
-                        onLineClick = { line ->
-                            val start = line.startMs
-                            if (start != null) {
-                                val offset = renderedDocument?.offsetMs ?: 0L
-                                PlaybackController.seekTo((start + offset).coerceAtLeast(0L))
-                            }
-                        },
-                        onSelectMode = { mode -> selectMode(mode) },
-                        onToggleRomanization = { toggleRomanization() },
-                        onChangeOffset = { delta -> viewModel.changeOffset(delta) },
-                        onResetOffset = { viewModel.resetOffset() },
-                        onSearchClick = { showSearchDialog = true },
-                        onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
-                        onSettingsClick = {
-                            isSettingsOverlayOpen = true
-                            LyricsSettingsDialogFragment.newInstance(renderedDocument = renderedDocument)
-                                .show(parentFragmentManager, "lyricsSettings")
-                        },
-                        animationsActive = !isSettingsOverlayOpen,
-                    )
+                    LaunchedEffect(Unit) {
+                        sheetVisible = true
+                    }
+
+                    AnimatedVisibility(
+                        visible = sheetVisible,
+                        enter = slideInVertically(
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                            initialOffsetY = { it },
+                        ) + fadeIn(tween(200)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it },
+                        ) + fadeOut(tween(180)),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        LyricsSheetContent(
+                            uiState = uiState,
+                            renderedDocument = renderedDocument,
+                            isPlaying = playbackState.playing,
+                            playbackPositionMs = playbackState.positionMs,
+                            playbackSpeed = playbackState.playbackSpeed,
+                            artGradientColors = artGradientStopsState,
+                            currentMode = displayModeState,
+                            romanizeEnabled = romanizeEnabled,
+                            scrollAnchor = scrollAnchorState,
+                            fontScale = fontScaleState,
+                            onBackClick = { animateDismiss() },
+                            onLineClick = { line ->
+                                val start = line.startMs
+                                if (start != null) {
+                                    val offset = renderedDocument?.offsetMs ?: 0L
+                                    PlaybackController.seekTo((start + offset).coerceAtLeast(0L))
+                                }
+                            },
+                            onSelectMode = { mode -> selectMode(mode) },
+                            onToggleRomanization = { toggleRomanization() },
+                            onChangeOffset = { delta -> viewModel.changeOffset(delta) },
+                            onResetOffset = { viewModel.resetOffset() },
+                            onSearchClick = { showSearchDialog = true },
+                            onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
+                            onSettingsClick = {
+                                isSettingsOverlayOpen = true
+                                LyricsSettingsDialogFragment.newInstance(renderedDocument = renderedDocument)
+                                    .show(parentFragmentManager, "lyricsSettings")
+                            },
+                            animationsActive = !isSettingsOverlayOpen && sheetVisible,
+                        )
+                    }
 
                     if (showSearchDialog) {
                         LyricsSearchDialog(
@@ -179,8 +219,14 @@ class LyricsSheetFragment : DialogFragment() {
     }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
-        return super.onCreateDialog(savedInstanceState).apply {
-            window?.setWindowAnimations(R.style.LyricsFullScreenAnimation)
+        return object : android.app.Dialog(requireContext(), theme) {
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() {
+                animateDismiss()
+            }
+        }.apply {
+            window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            window?.setWindowAnimations(0)
         }
     }
 

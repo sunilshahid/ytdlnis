@@ -92,7 +92,6 @@ import com.deniscerri.ytdl.ui.compose.play.lyrics.WordSyncedActiveLine
 import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
 import com.deniscerri.ytdl.ui.compose.play.lyrics.resolveAdjacentDisplayLines
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
-import com.deniscerri.ytdl.ui.play.AudioPlayerActivity
 import com.deniscerri.ytdl.util.PlaybackColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +100,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -146,33 +147,35 @@ class FloatingLyricsService : Service() {
         registerScreenStateReceiver()
 
         scope.launch {
-            PlaybackController.state.collectLatest { pb ->
-                val item = pb.currentItem
-                if (item == null) {
-                    loadedMediaId = null
-                    currentDocument.value = null
-                    currentArtColors.value = null
-                    lookupCompleted.value = true
-                    return@collectLatest
-                }
-                if (item.mediaId != loadedMediaId) {
-                    loadedMediaId = item.mediaId
-                    lookupCompleted.value = false
-                    docLoadJob?.cancel()
-                    docLoadJob = launch {
-                        val doc = lyricsRepository.load(
-                            item = item,
-                            durationMs = pb.durationMs,
-                            forceRefresh = false,
-                            allowNetwork = false
-                        )
-                        currentDocument.value = doc
+            PlaybackController.state
+                .map { it.currentItem to it.durationMs }
+                .distinctUntilChanged { a, b -> a.first?.mediaId == b.first?.mediaId }
+                .collectLatest { (item, durationMs) ->
+                    if (item == null) {
+                        loadedMediaId = null
+                        currentDocument.value = null
+                        currentArtColors.value = null
                         lookupCompleted.value = true
-                        val art = PlaybackColors.lyricsArtPalette(this@FloatingLyricsService, item)
-                        currentArtColors.value = art?.gradientStops()
+                        return@collectLatest
+                    }
+                    if (item.mediaId != loadedMediaId) {
+                        loadedMediaId = item.mediaId
+                        lookupCompleted.value = false
+                        docLoadJob?.cancel()
+                        docLoadJob = scope.launch {
+                            val doc = lyricsRepository.load(
+                                item = item,
+                                durationMs = durationMs,
+                                forceRefresh = false,
+                                allowNetwork = false
+                            )
+                            currentDocument.value = doc
+                            lookupCompleted.value = true
+                            val art = PlaybackColors.lyricsArtPalette(this@FloatingLyricsService, item)
+                            currentArtColors.value = art?.gradientStops()
+                        }
                     }
                 }
-            }
         }
 
         scope.launch {
@@ -412,7 +415,7 @@ class FloatingLyricsService : Service() {
         val smoothPosMs by rememberSmoothPlaybackPositionMs(
             mediaId = pb.currentItem?.mediaId,
             positionMs = pb.positionMs,
-            isPlaying = pb.playing,
+            isPlaying = pb.playing && expanded,
             playbackSpeed = pb.playbackSpeed
         )
 
@@ -473,8 +476,9 @@ class FloatingLyricsService : Service() {
                             }
                             FloatingTapAction.OPEN_PLAYER -> {
                                 startActivity(
-                                    Intent(ctx, AudioPlayerActivity::class.java)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    Intent(ctx, com.deniscerri.ytdl.MainActivity::class.java)
+                                        .putExtra(com.deniscerri.ytdl.MainActivity.EXTRA_OPEN_AUDIO_PLAYER, true)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                 )
                             }
                             FloatingTapAction.TOGGLE_PLAY_PAUSE -> PlaybackController.togglePlayPause()

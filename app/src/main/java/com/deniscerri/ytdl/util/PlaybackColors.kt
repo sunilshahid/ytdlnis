@@ -3,6 +3,7 @@ package com.deniscerri.ytdl.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.core.graphics.ColorUtils
 import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import kotlin.math.abs
@@ -35,9 +36,13 @@ object PlaybackColors {
         val tertiary: Int,
         val base: Int,
         val active: Int,
+        val hasThirdStop: Boolean = true,
+        val inactiveTint: Int = base,
     ) {
-        fun gradientStops(): List<Int> = listOf(primary, secondary, tertiary).distinct().let { list ->
-            if (list.size >= 2) list else listOf(primary, tertiary)
+        fun gradientStops(): List<Int> {
+            val raw = if (hasThirdStop) listOf(primary, secondary, tertiary) else listOf(primary, secondary)
+            val distinct = raw.distinct()
+            return if (distinct.size >= 2) distinct else listOf(primary, secondary)
         }
     }
 
@@ -52,36 +57,34 @@ object PlaybackColors {
 
     /**
      * Resolves the lyrics palette for an item: the user's fixed color when set, otherwise the
-     * artwork's dominant color clamped for readability on the dark sheet background.
+     * artwork's dominant color normalized in HSL space for vivid readability on dark backgrounds.
      */
     suspend fun lyricsPalette(context: Context, item: PlaybackItem?): LyricsPalette {
         val configured = configuredColor(context)
         if (configured != null) {
-            val active = clampForContrast(configured, minLuminance = 0.38f)
+            val active = normalizeForGlow(configured, minSat = 0.50f, minLight = 0.56f, maxLight = 0.82f)
             return LyricsPalette(base = soften(active), active = active)
         }
         val accent = item?.let { dominantArtworkColor(context, it) }
             ?: Color.WHITE
-        // Same vivid treatment the system media-notification tint applies to the artwork.
-        val active = clampForContrast(vibrant(accent), minLuminance = 0.42f)
+        val active = normalizeForGlow(accent, minSat = 0.58f, minLight = 0.56f, maxLight = 0.78f)
         return LyricsPalette(base = soften(active), active = active)
     }
 
-    /** Dominant artwork color for the glow behind the artwork card. */
+    /** Dominant artwork color for the glow behind the artwork card (vivid HSL, never white-washed). */
     suspend fun artworkGlowColor(context: Context, item: PlaybackItem?): Int? {
         item ?: return null
         return dominantArtworkColor(context, item)
-            ?.let { clampForContrast(vibrant(it), minLuminance = 0.34f) }
+            ?.let { normalizeForGlow(it, minSat = 0.56f, minLight = 0.48f, maxLight = 0.68f) }
     }
 
-    /** Multi-stop palette from cover art for Theme Engine gradients & visualizers. */
+    /** Multi-stop palette from cover art for Theme Engine gradients, Audio glow & visualizers. */
     suspend fun lyricsArtPalette(context: Context, item: PlaybackItem?): LyricsArtPalette? {
         item ?: return null
         artPaletteCache.get(item.mediaId)?.let { return it }
         val bitmap = PlaybackArtworkLoader.bitmapFor(context, item) ?: return null
         val palette = extractArtPalette(bitmap) ?: return null
         artPaletteCache.put(item.mediaId, palette)
-        colorCache.put(item.mediaId, palette.primary)
         return palette
     }
 
@@ -112,50 +115,107 @@ object PlaybackColors {
         if (scaled !== bitmap) scaled.recycle()
         if (counts.isEmpty()) return null
 
+        val totalPixels = counts.values.sum().coerceAtLeast(1)
         val scored = counts.entries.map { (bucket, count) ->
             val sum = sums.getValue(bucket)
             val r = (sum[0] / sum[3]).toInt()
             val g = (sum[1] / sum[3]).toInt()
             val b = (sum[2] / sum[3]).toInt()
-            val hsv = FloatArray(3)
-            Color.RGBToHSV(r, g, b, hsv)
-            val score = count * (hsv[1] + 0.08f) * max(0.14f, 1f - abs(hsv[2] - 0.52f) * 1.5f)
-            Triple(Color.rgb(r, g, b), hsv[0], score)
-        }.sortedByDescending { it.third }
+            val hsl = FloatArray(3)
+            ColorUtils.RGBToHSL(r, g, b, hsl)
+            val satWeight = hsl[1] * 1.45f + 0.06f
+            val lightWeight = max(0.14f, 1f - abs(hsl[2] - 0.50f) * 1.65f)
+            val score = count * satWeight * lightWeight
+            Triple(Color.rgb(r, g, b), hsl[0], Pair(score, count))
+        }.sortedByDescending { it.third.first }
 
         val firstRaw = scored.first().first
         val firstHue = scored.first().second
-        val secondRaw = scored.firstOrNull { (_, hue, _) ->
-            val d = abs(hue - firstHue)
-            min(d, 360f - d) >= 28f
-        }?.first ?: shiftHue(firstRaw, 32f)
-        val thirdRaw = scored.firstOrNull { (color, hue, _) ->
-            val d1 = abs(hue - firstHue)
-            val secHsv = FloatArray(3)
-            Color.colorToHSV(secondRaw, secHsv)
-            val d2 = abs(hue - secHsv[0])
-            color != firstRaw && color != secondRaw && min(d1, 360f - d1) >= 48f && min(d2, 360f - d2) >= 24f
-        }?.first ?: shiftHue(secondRaw, 38f)
+        val minCountThreshold = (totalPixels * 0.015f).toInt().coerceAtLeast(4)
 
-        val primary = clampForContrast(vibrant(firstRaw), minLuminance = 0.44f)
-        val secondary = clampForContrast(vibrant(secondRaw), minLuminance = 0.42f)
-        val tertiary = clampForContrast(vibrant(thirdRaw), minLuminance = 0.40f)
+        val secondCandidate = scored.firstOrNull { (color, hue, meta) ->
+            val d = abs(hue - firstHue)
+            val hueDist = min(d, 360f - d)
+            meta.second >= minCountThreshold && hueDist >= 24f && rgbManhattan(color, firstRaw) >= 60
+        }?.first
+
+        val primary = normalizeForGlow(firstRaw, minSat = 0.58f, minLight = 0.56f, maxLight = 0.76f)
+        val secondary = if (secondCandidate != null) {
+            normalizeForGlow(secondCandidate, minSat = 0.56f, minLight = 0.56f, maxLight = 0.78f)
+        } else {
+            // Monochromatic artwork: preserve exact hue and lift lightness instead of inventing fake hues
+            stepLightness(primary, deltaL = 0.16f)
+        }
+
+        val secHsl = FloatArray(3)
+        ColorUtils.colorToHSL(secondary, secHsl)
+        val thirdCandidate = scored.firstOrNull { (color, hue, meta) ->
+            val d1 = abs(hue - firstHue)
+            val d2 = abs(hue - secHsl[0])
+            meta.second >= minCountThreshold &&
+                min(d1, 360f - d1) >= 38f &&
+                min(d2, 360f - d2) >= 24f &&
+                rgbManhattan(color, firstRaw) >= 60 &&
+                rgbManhattan(color, secondCandidate ?: firstRaw) >= 60
+        }?.first
+
+        val hasThird = thirdCandidate != null
+        val tertiary = if (thirdCandidate != null) {
+            normalizeForGlow(thirdCandidate, minSat = 0.54f, minLight = 0.55f, maxLight = 0.78f)
+        } else {
+            secondary
+        }
+        val inactiveTint = mutedTintFrom(firstRaw)
         return LyricsArtPalette(
             primary = primary,
             secondary = secondary,
             tertiary = tertiary,
-            base = soften(primary),
-            active = primary
+            base = inactiveTint,
+            active = primary,
+            hasThirdStop = hasThird,
+            inactiveTint = inactiveTint,
         )
     }
 
-    private fun shiftHue(color: Int, deltaDeg: Float): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(color, hsv)
-        hsv[0] = (hsv[0] + deltaDeg) % 360f
-        hsv[1] = max(hsv[1], 0.55f)
-        hsv[2] = max(hsv[2], 0.72f)
-        return Color.HSVToColor(hsv)
+    private fun rgbManhattan(a: Int, b: Int): Int {
+        return abs(Color.red(a) - Color.red(b)) +
+            abs(Color.green(a) - Color.green(b)) +
+            abs(Color.blue(a) - Color.blue(b))
+    }
+
+    /**
+     * Adjusts an artwork swatch in HSL space so vivid reds, blues, and purples stay richly
+     * saturated and luminous on dark/OLED backdrops instead of washing out toward white.
+     */
+    fun normalizeForGlow(
+        color: Int,
+        minSat: Float = 0.58f,
+        minLight: Float = 0.56f,
+        maxLight: Float = 0.78f,
+    ): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(color, hsl)
+        if (hsl[1] >= 0.08f) {
+            hsl[1] = hsl[1].coerceAtLeast(minSat).coerceAtMost(0.95f)
+        }
+        hsl[2] = hsl[2].coerceIn(minLight, maxLight)
+        return ColorUtils.HSLToColor(hsl)
+    }
+
+    private fun stepLightness(color: Int, deltaL: Float): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(color, hsl)
+        val target = hsl[2] + deltaL
+        hsl[2] = if (target <= 0.88f) target.coerceIn(0.45f, 0.88f) else (hsl[2] - deltaL).coerceIn(0.42f, 0.82f)
+        return ColorUtils.HSLToColor(hsl)
+    }
+
+    private fun mutedTintFrom(color: Int): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(color, hsl)
+        hsl[1] = min(hsl[1] * 0.45f, 0.36f)
+        hsl[2] = hsl[2].coerceIn(0.66f, 0.84f)
+        return ColorUtils.HSLToColor(hsl)
     }
 
     /**

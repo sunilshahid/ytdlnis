@@ -105,19 +105,20 @@ class MainActivity : BaseActivity() {
     private var currentDestinationId by mutableStateOf(0)
     private var isAudioPlayerExpanded by mutableStateOf(false)
     private var isLyricsSheetOpen by mutableStateOf(false)
+    private var isLyricsSettingsOpen by mutableStateOf(false)
     private var inSubScreen = false
 
     private val lyricsOverlayCallbacks = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
         override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
-            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = true
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment) isLyricsSettingsOpen = true
         }
 
         override fun onFragmentStopped(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
-            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = false
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment) isLyricsSettingsOpen = false
         }
 
         override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
-            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = false
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment) isLyricsSettingsOpen = false
         }
     }
 
@@ -127,14 +128,25 @@ class MainActivity : BaseActivity() {
     }
 
     fun closeInAppAudioPlayer() {
+        isLyricsSheetOpen = false
         isAudioPlayerExpanded = false
     }
 
     private fun openInAppLyricsSheet() {
         PlaybackController.state.value.currentItem ?: return
-        if (supportFragmentManager.findFragmentByTag("lyrics_sheet") != null) return
         isLyricsSheetOpen = true
-        com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment().show(supportFragmentManager, "lyrics_sheet")
+    }
+
+    private fun closeInAppLyricsSheet() {
+        isLyricsSheetOpen = false
+    }
+
+    private fun openInAppLyricsSettings(renderedDocument: com.deniscerri.ytdl.lyrics.LyricsDocument?) {
+        if (supportFragmentManager.findFragmentByTag("lyricsSettings") != null) return
+        isLyricsSettingsOpen = true
+        com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment
+            .newInstance(renderedDocument = renderedDocument)
+            .show(supportFragmentManager, "lyricsSettings")
     }
     private var activeDownloadCount = 0
     private var shellNavTabs by mutableStateOf<List<ShellNavTab>>(emptyList())
@@ -235,7 +247,11 @@ class MainActivity : BaseActivity() {
                     isPlayerExpanded = isAudioPlayerExpanded,
                     onClosePlayer = { closeInAppAudioPlayer() },
                     onOpenLyrics = { openInAppLyricsSheet() },
+                    isLyricsOpen = isLyricsSheetOpen,
+                    onCloseLyrics = { closeInAppLyricsSheet() },
+                    onOpenLyricsSettings = { doc -> openInAppLyricsSettings(doc) },
                     playerAnimationsActive = !isLyricsSheetOpen,
+                    lyricsAnimationsActive = !isLyricsSettingsOpen,
                     dockController = controller,
                 ) {
                     AndroidView(
@@ -560,6 +576,11 @@ class MainActivity : BaseActivity() {
 
     private fun handleIntents(intent: Intent?) {
         intent ?: return
+        if (intent.getBooleanExtra(EXTRA_OPEN_AUDIO_PLAYER, false)) {
+            intent.removeExtra(EXTRA_OPEN_AUDIO_PLAYER)
+            openInAppAudioPlayer()
+            return
+        }
         if (!::navController.isInitialized) {
             pendingIntent = intent
             return
@@ -676,5 +697,6 @@ class MainActivity : BaseActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        const val EXTRA_OPEN_AUDIO_PLAYER = "open_audio_player"
     }
 }

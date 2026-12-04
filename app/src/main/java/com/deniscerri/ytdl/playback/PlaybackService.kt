@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -45,7 +46,6 @@ import androidx.media3.session.SessionResult
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.playback.model.PlaybackType
-import com.deniscerri.ytdl.ui.play.AudioPlayerActivity
 import com.deniscerri.ytdl.ui.play.VideoPlayerActivity
 import com.deniscerri.ytdl.util.VideoPlayerUtil
 import com.google.common.collect.ImmutableList
@@ -111,8 +111,9 @@ class PlaybackService : MediaSessionService() {
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, AudioPlayerActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(this, com.deniscerri.ytdl.MainActivity::class.java)
+                .putExtra(com.deniscerri.ytdl.MainActivity.EXTRA_OPEN_AUDIO_PLAYER, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -351,12 +352,13 @@ class PlaybackService : MediaSessionService() {
     /** Opens the matching full player (audio or video) from the notification/lockscreen. */
     private fun updateSessionActivity(mediaItem: MediaItem?) {
         val type = mediaItem?.let { PlaybackItem.fromMediaItem(it)?.type }
-        val target = if (type == PlaybackType.VIDEO) {
-            VideoPlayerActivity::class.java
+        val intent = if (type == PlaybackType.VIDEO) {
+            Intent(this, VideoPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         } else {
-            AudioPlayerActivity::class.java
+            Intent(this, com.deniscerri.ytdl.MainActivity::class.java)
+                .putExtra(com.deniscerri.ytdl.MainActivity.EXTRA_OPEN_AUDIO_PLAYER, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val intent = Intent(this, target).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(
             this,
             0,
@@ -395,34 +397,42 @@ class PlaybackService : MediaSessionService() {
     private fun startLyricNotificationLoop() {
         lyricNotifJob?.cancel()
         lyricNotifJob = serviceScope.launch {
-            while (isActive) {
-                val cfg = LyricsThemeStore.config.value
-                val exo = player
-                val currentItem = PlaybackController.state.value.currentItem
-                val playing = exo?.isPlaying == true
-                if (cfg.showLyricNotification && currentItem != null && playing) {
-                    if (cachedLyricMediaId != currentItem.mediaId) {
-                        cachedLyricMediaId = currentItem.mediaId
-                        cachedLyricDoc = lyricsRepository.load(
-                            item = currentItem,
-                            durationMs = exo.duration.coerceAtLeast(0L),
-                            forceRefresh = false,
-                            allowNetwork = false
-                        )
+            LyricsThemeStore.config
+                .map { it.showLyricNotification }
+                .distinctUntilChanged()
+                .collectLatest { enabled ->
+                    if (!enabled) {
+                        LyricNotificationController.cancel(this@PlaybackService)
+                        return@collectLatest
                     }
-                    LyricNotificationController.update(
-                        context = this@PlaybackService,
-                        enabled = true,
-                        item = currentItem,
-                        isPlaying = true,
-                        positionMs = exo.currentPosition,
-                        document = cachedLyricDoc
-                    )
-                } else {
-                    LyricNotificationController.cancel(this@PlaybackService)
+                    while (isActive) {
+                        val exo = player
+                        val currentItem = PlaybackController.state.value.currentItem
+                        val playing = exo?.isPlaying == true
+                        if (currentItem != null && playing) {
+                            if (cachedLyricMediaId != currentItem.mediaId) {
+                                cachedLyricMediaId = currentItem.mediaId
+                                cachedLyricDoc = lyricsRepository.load(
+                                    item = currentItem,
+                                    durationMs = exo.duration.coerceAtLeast(0L),
+                                    forceRefresh = false,
+                                    allowNetwork = false
+                                )
+                            }
+                            LyricNotificationController.update(
+                                context = this@PlaybackService,
+                                enabled = true,
+                                item = currentItem,
+                                isPlaying = true,
+                                positionMs = exo.currentPosition,
+                                document = cachedLyricDoc
+                            )
+                        } else {
+                            LyricNotificationController.cancel(this@PlaybackService)
+                        }
+                        delay(750L)
+                    }
                 }
-                delay(750L)
-            }
         }
     }
 

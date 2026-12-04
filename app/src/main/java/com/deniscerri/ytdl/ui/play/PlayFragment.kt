@@ -541,8 +541,18 @@ class PlayFragment : ComposeFragment() {
             minActiveState = Lifecycle.State.RESUMED,
         )
 
-        val recentHistory by remember { db.playbackHistoryDao.getRecent(100) }
-            .collectAsStateWithLifecycle(initialValue = emptyList(), minActiveState = Lifecycle.State.RESUMED)
+        val recentHistory by remember {
+            db.playbackHistoryDao.getRecent(100).distinctUntilChanged { old, new ->
+                old.size == new.size && old.indices.all { i ->
+                    val a = old[i]
+                    val b = new[i]
+                    a.mediaId == b.mediaId &&
+                        a.lastPlayedAt == b.lastPlayedAt &&
+                        a.title == b.title &&
+                        a.artworkUri == b.artworkUri
+                }
+            }
+        }.collectAsStateWithLifecycle(initialValue = emptyList(), minActiveState = Lifecycle.State.RESUMED)
         val downloadHistory by remember { db.historyDao.getAllHistory() }
             .collectAsStateWithLifecycle(initialValue = emptyList(), minActiveState = Lifecycle.State.RESUMED)
 

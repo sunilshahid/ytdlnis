@@ -380,6 +380,7 @@ fun WordSyncedActiveLine(
                     val revealWindowMs = config.perWordRevealMs.coerceIn(50, 800).toFloat()
                     val wordCount = wordsSlice.size.coerceAtLeast(1)
                     val cachedLineBrush = angledLinearBrush(safeColors, canvasWidth, size.height, angleDeg)
+                    val rowMeta = buildRowMeta(wordBoxes, safeColors, angleDeg, size.height)
                     val progressBuffer = FloatArray(wordCount)
 
                     onDrawBehind {
@@ -427,11 +428,10 @@ fun WordSyncedActiveLine(
                         if (effect == LyricsWordEffect.WIPE || effect == LyricsWordEffect.GLOW) {
                             drawContinuousSweep(
                                 layout = layout,
-                                lineBrush = cachedLineBrush,
+                                rowMeta = rowMeta,
                                 wordBoxes = wordBoxes,
                                 progress = progressBuffer,
                                 colors = safeColors,
-                                canvasWidth = canvasWidth,
                                 featherPx = featherPx,
                                 glowRadiusPx = glowRadiusPx,
                                 glowSweep = glowSweep,
@@ -444,6 +444,7 @@ fun WordSyncedActiveLine(
                         drawPerWordEffects(
                             layout = layout,
                             lineBrush = cachedLineBrush,
+                            rowMeta = rowMeta,
                             wordBoxes = wordBoxes,
                             progress = progressBuffer,
                             colors = safeColors,
@@ -550,13 +551,78 @@ private fun Modifier.applyLineEntrance(
     }
 }
 
+private data class VisualRowMeta(
+    val startIdx: Int,
+    val endIdx: Int,
+    val rowLeft: Float,
+    val rowRight: Float,
+    val clipTop: Float,
+    val clipBottom: Float,
+    val rtl: Boolean,
+    val rowBrush: Brush,
+)
+
+private fun buildRowMeta(
+    wordBoxes: List<WordBox>,
+    colors: List<Color>,
+    angleDeg: Float,
+    totalHeight: Float,
+): List<VisualRowMeta> {
+    if (wordBoxes.isEmpty()) return emptyList()
+    val rows = ArrayList<VisualRowMeta>(4)
+    var idx = 0
+    while (idx < wordBoxes.size) {
+        val lineTop = wordBoxes[idx].top
+        var endIdx = idx
+        while (endIdx + 1 < wordBoxes.size && abs(wordBoxes[endIdx + 1].top - lineTop) < 2f) {
+            endIdx++
+        }
+        var minLeft = Float.MAX_VALUE
+        var maxRight = Float.MIN_VALUE
+        for (i in idx..endIdx) {
+            val b = wordBoxes[i]
+            if (b.left < minLeft) minLeft = b.left
+            if (b.right > maxRight) maxRight = b.right
+        }
+        val rLeft = if (minLeft == Float.MAX_VALUE) 0f else minLeft
+        val rRight = if (maxRight <= rLeft) rLeft + 1f else maxRight
+        val rowBrush = if (colors.size <= 1) {
+            Brush.horizontalGradient(listOf(colors.firstOrNull() ?: Color.White, colors.firstOrNull() ?: Color.White))
+        } else if (abs(angleDeg) < 1f) {
+            Brush.horizontalGradient(colors = colors, startX = rLeft, endX = rRight)
+        } else {
+            val rad = Math.toRadians(angleDeg.toDouble())
+            val w = (rRight - rLeft).coerceAtLeast(1f)
+            val h = (wordBoxes[endIdx].bottom - wordBoxes[idx].top).coerceAtLeast(totalHeight.coerceAtLeast(1f))
+            val dx = (cos(rad) * w * 0.5).toFloat()
+            val dy = (sin(rad) * h * 0.5).toFloat()
+            val cx = (rLeft + rRight) * 0.5f
+            val cy = (wordBoxes[idx].top + wordBoxes[endIdx].bottom) * 0.5f
+            Brush.linearGradient(colors = colors, start = Offset(cx - dx, cy - dy), end = Offset(cx + dx, cy + dy))
+        }
+        rows.add(
+            VisualRowMeta(
+                startIdx = idx,
+                endIdx = endIdx,
+                rowLeft = rLeft,
+                rowRight = rRight,
+                clipTop = wordBoxes[idx].clipTop,
+                clipBottom = wordBoxes[endIdx].clipBottom,
+                rtl = wordBoxes[idx].isRtl,
+                rowBrush = rowBrush,
+            )
+        )
+        idx = endIdx + 1
+    }
+    return rows
+}
+
 private fun DrawScope.drawContinuousSweep(
     layout: TextLayoutResult,
-    lineBrush: Brush,
+    rowMeta: List<VisualRowMeta>,
     wordBoxes: List<WordBox>,
     progress: FloatArray,
     colors: List<Color>,
-    canvasWidth: Float,
     featherPx: Float,
     glowRadiusPx: Float,
     glowSweep: Boolean,
@@ -566,26 +632,14 @@ private fun DrawScope.drawContinuousSweep(
     // Draw unlit upcoming baseline across the whole line first
     drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
 
-    // Group visual boxes by wrapped visual line (`top`) so multi-line lyrics sweep smoothly line by line
-    var hotBox: WordBox? = null
-    var hotProgress = 0f
-
-    var idx = 0
-    while (idx < wordBoxes.size) {
-        val lineTop = wordBoxes[idx].top
-        var lineEndIdx = idx
-        while (lineEndIdx + 1 < wordBoxes.size && abs(wordBoxes[lineEndIdx + 1].top - lineTop) < 2f) {
-            lineEndIdx++
-        }
-
-        // Sweep across this single visual row cleanly
-        val firstBox = wordBoxes[idx]
-        val rtlRow = firstBox.isRtl
+    for (rIdx in rowMeta.indices) {
+        val row = rowMeta[rIdx]
+        val rtlRow = row.rtl
         var rowLitAny = false
         var rowComplete = true
-        var rowSweepX = if (rtlRow) firstBox.right else firstBox.left
+        var rowSweepX = if (rtlRow) row.rowRight else row.rowLeft
 
-        for (bIdx in idx..lineEndIdx) {
+        for (bIdx in row.startIdx..row.endIdx) {
             val box = wordBoxes[bIdx]
             val p = progress.getOrElse(box.wordIndex) { 0f }
             if (p >= 1f) {
@@ -595,8 +649,6 @@ private fun DrawScope.drawContinuousSweep(
                 rowLitAny = true
                 rowComplete = false
                 rowSweepX = if (rtlRow) box.right - box.width * p else box.left + box.width * p
-                hotBox = box
-                hotProgress = p
                 break
             } else {
                 rowComplete = false
@@ -604,46 +656,102 @@ private fun DrawScope.drawContinuousSweep(
             }
         }
 
-        if (rowLitAny) {
-            val rowTop = firstBox.clipTop
-            val rowBottom = wordBoxes[lineEndIdx].clipBottom
-            if (rowComplete) {
-                clipRect(0f, rowTop, canvasWidth, rowBottom) {
-                    drawText(
-                        textLayoutResult = layout,
-                        brush = lineBrush,
-                        topLeft = Offset.Zero
-                    )
+        if (!rowLitAny) continue
+
+        val rowWidth = (row.rowRight - row.rowLeft).coerceAtLeast(1f)
+        if (rowComplete) {
+            clipRect(row.rowLeft - 8f, row.clipTop, row.rowRight + 8f, row.clipBottom) {
+                drawText(
+                    textLayoutResult = layout,
+                    brush = row.rowBrush,
+                    topLeft = Offset.Zero
+                )
+            }
+            continue
+        }
+
+        val edgeFrac = ((rowSweepX - row.rowLeft) / rowWidth).coerceIn(0f, 1f)
+        val edgeColor = sampleComposeGradient(colors, edgeFrac)
+
+        if (!rtlRow) {
+            // 1. Fully lit segment up to the start of the soft feather (uses cached rowBrush — zero alloc)
+            val solidEnd = (rowSweepX - featherPx * 0.85f).coerceAtLeast(row.rowLeft)
+            if (solidEnd > row.rowLeft) {
+                clipRect(row.rowLeft - 8f, row.clipTop, solidEnd, row.clipBottom) {
+                    drawText(textLayoutResult = layout, brush = row.rowBrush, topLeft = Offset.Zero)
                 }
-            } else {
-                clipRect(0f, rowTop, canvasWidth, rowBottom) {
-                    drawText(
-                        textLayoutResult = layout,
-                        brush = sweepBrushRow(wordBoxes, idx, lineEndIdx, colors, canvasWidth, rowSweepX, featherPx, rtlRow),
-                        topLeft = Offset.Zero
-                    )
+            }
+            // 2. Clean chroma-pure feather (edgeColor -> edgeColor.copy(alpha = 0f), NEVER transparent black)
+            val featherEnd = (rowSweepX + featherPx * 0.25f).coerceAtMost(row.rowRight + 4f)
+            if (featherEnd > solidEnd + 0.5f) {
+                val featherBrush = Brush.horizontalGradient(
+                    colors = listOf(edgeColor, edgeColor.copy(alpha = 0f)),
+                    startX = solidEnd,
+                    endX = featherEnd
+                )
+                clipRect(solidEnd, row.clipTop, featherEnd, row.clipBottom) {
+                    drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
+                }
+            }
+            // 3. Focused leading-edge karaoke glow strictly around sweep front (no bleed onto unsung text)
+            if (glowSweep || amplifiedGlow) {
+                val radius = glowRadiusPx * (if (amplifiedGlow) 1.45f else 1.0f)
+                val glowLeft = (rowSweepX - radius * 1.5f).coerceAtLeast(row.rowLeft - 6f)
+                val glowRight = (rowSweepX + radius * 0.45f).coerceAtMost(row.rowRight + 6f)
+                if (glowRight > glowLeft + 1f) {
+                    val glowAlpha = if (amplifiedGlow) 0.90f else 0.78f
+                    clipRect(glowLeft, row.clipTop, glowRight, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = row.rowBrush,
+                            topLeft = Offset.Zero,
+                            shadow = Shadow(color = edgeColor.copy(alpha = glowAlpha), blurRadius = radius)
+                        )
+                    }
+                }
+            }
+        } else {
+            val solidStart = (rowSweepX + featherPx * 0.85f).coerceAtMost(row.rowRight)
+            if (row.rowRight > solidStart) {
+                clipRect(solidStart, row.clipTop, row.rowRight + 8f, row.clipBottom) {
+                    drawText(textLayoutResult = layout, brush = row.rowBrush, topLeft = Offset.Zero)
+                }
+            }
+            val featherStart = (rowSweepX - featherPx * 0.25f).coerceAtLeast(row.rowLeft - 4f)
+            if (solidStart > featherStart + 0.5f) {
+                val featherBrush = Brush.horizontalGradient(
+                    colors = listOf(edgeColor.copy(alpha = 0f), edgeColor),
+                    startX = featherStart,
+                    endX = solidStart
+                )
+                clipRect(featherStart, row.clipTop, solidStart, row.clipBottom) {
+                    drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
+                }
+            }
+            if (glowSweep || amplifiedGlow) {
+                val radius = glowRadiusPx * (if (amplifiedGlow) 1.45f else 1.0f)
+                val glowLeft = (rowSweepX - radius * 0.45f).coerceAtLeast(row.rowLeft - 6f)
+                val glowRight = (rowSweepX + radius * 1.5f).coerceAtMost(row.rowRight + 6f)
+                if (glowRight > glowLeft + 1f) {
+                    val glowAlpha = if (amplifiedGlow) 0.90f else 0.78f
+                    clipRect(glowLeft, row.clipTop, glowRight, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = row.rowBrush,
+                            topLeft = Offset.Zero,
+                            shadow = Shadow(color = edgeColor.copy(alpha = glowAlpha), blurRadius = radius)
+                        )
+                    }
                 }
             }
         }
-        idx = lineEndIdx + 1
-    }
-
-    if ((glowSweep || amplifiedGlow) && hotBox != null) {
-        val box = hotBox
-        drawTravellingGlow(
-            layout = layout,
-            box = box,
-            wordProgress = hotProgress,
-            color = sampleComposeGradient(colors, (box.centerX / canvasWidth).coerceIn(0f, 1f)),
-            baseRadiusPx = glowRadiusPx,
-            amplified = amplifiedGlow
-        )
     }
 }
 
 private fun DrawScope.drawPerWordEffects(
     layout: TextLayoutResult,
     lineBrush: Brush,
+    rowMeta: List<VisualRowMeta>,
     wordBoxes: List<WordBox>,
     progress: FloatArray,
     colors: List<Color>,
@@ -658,17 +766,24 @@ private fun DrawScope.drawPerWordEffects(
 ) {
     val timeSec = positionMs / 1000.0
 
+    fun rowForBox(box: WordBox): VisualRowMeta? =
+        rowMeta.firstOrNull { box.visualLine == wordBoxes[it.startIdx].visualLine }
+
     wordBoxes.forEach { box ->
         val p = progress.getOrElse(box.wordIndex) { 0f }
         val isSinging = p > 0f && p < 1f
         val isSung = p >= 1f
+        val row = rowForBox(box)
+        val rowLeft = row?.rowLeft ?: 0f
+        val rowWidth = ((row?.rowRight ?: canvasWidth) - rowLeft).coerceAtLeast(1f)
+        val activeRowBrush = row?.rowBrush ?: lineBrush
 
         if (effect == LyricsWordEffect.LETTER_BY_LETTER && box.chars.isNotEmpty()) {
             // Fast path: stationary unlit or completely sung words draw in a single clipped pass
             if (!isSinging) {
                 clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
                     if (isSung) {
-                        drawText(layout, brush = lineBrush, topLeft = Offset.Zero)
+                        drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                     } else {
                         drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                     }
@@ -689,7 +804,7 @@ private fun DrawScope.drawPerWordEffects(
                 }
                 val charDy = -4.2f * density * lift
                 val charScale = 1f + 0.09f * lift
-                val charColor = sampleComposeGradient(colors, (ch.centerX / canvasWidth).coerceIn(0f, 1f))
+                val charColor = sampleComposeGradient(colors, ((ch.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f))
                 val drawColor = when {
                     charP <= 0f -> unlitGrey
                     charP >= 0.98f -> charColor
@@ -697,8 +812,8 @@ private fun DrawScope.drawPerWordEffects(
                 }
                 val charShadow = if (glowSweep && lift > 0.12f) {
                     Shadow(
-                        color = charColor.copy(alpha = 0.50f * lift),
-                        blurRadius = glowRadiusPx * 0.65f * lift
+                        color = charColor.copy(alpha = 0.65f * lift),
+                        blurRadius = glowRadiusPx * 0.75f * lift
                     )
                 } else null
                 val pivot = Offset(ch.centerX, wordYMid)
@@ -741,7 +856,7 @@ private fun DrawScope.drawPerWordEffects(
             return@forEach
         }
 
-        val wordColor = sampleComposeGradient(colors, (box.centerX / canvasWidth).coerceIn(0f, 1f))
+        val wordColor = sampleComposeGradient(colors, ((box.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f))
         val sinWave = if (isSinging) sin(p * PI.toFloat()).coerceIn(0f, 1f) else 0f
         var dy = 0f
         var wordScale = 1f
@@ -764,7 +879,7 @@ private fun DrawScope.drawPerWordEffects(
             else -> Unit
         }
 
-        val glowAlpha = if (glowSweep && isSinging) 0.55f * sinWave else 0f
+        val glowAlpha = if (glowSweep && isSinging) 0.65f * sinWave else 0f
         val glowRadius = if (glowSweep && isSinging) glowRadiusPx * sinWave else 0f
         val shadow = if (glowRadius > 0.5f) {
             Shadow(color = wordColor.copy(alpha = glowAlpha), blurRadius = glowRadius)
@@ -788,7 +903,7 @@ private fun DrawScope.drawPerWordEffects(
                 dy = dy,
                 scale = wordScale,
                 pivot = pivot,
-                activeBrush = wordCompositeSweepBrush(box, unlitGrey, colors, canvasWidth, p, featherPx),
+                activeBrush = wordCompositeSweepBrush(box, unlitGrey, colors, rowLeft, rowWidth, p, featherPx),
                 glowColor = wordColor.copy(alpha = glowAlpha),
                 glowRadius = glowRadius,
                 glowClipLeft = litLeft,
@@ -806,7 +921,7 @@ private fun DrawScope.drawPerWordEffects(
                         }
                         effect == LyricsWordEffect.COLOR_FADE -> {
                             if (p >= 0.98f) {
-                                drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
+                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
                             } else {
                                 drawText(
                                     textLayoutResult = layout,
@@ -818,13 +933,13 @@ private fun DrawScope.drawPerWordEffects(
                         }
                         effect == LyricsWordEffect.INSTANT_SWAP -> {
                             if (p >= 0.04f) {
-                                drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
+                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
                             } else {
                                 drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                             }
                         }
                         else -> {
-                            drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = shadow)
+                            drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
                         }
                     }
                 }
@@ -884,29 +999,6 @@ private fun DrawScope.drawUnifiedGlyphCell(
     }
 }
 
-private fun DrawScope.drawTravellingGlow(
-    layout: TextLayoutResult,
-    box: WordBox,
-    wordProgress: Float,
-    color: Color,
-    baseRadiusPx: Float,
-    amplified: Boolean,
-) {
-    val sinWave = sin(wordProgress * PI.toFloat()).coerceIn(0f, 1f)
-    if (sinWave <= 0.01f) return
-    val radius = baseRadiusPx * sinWave * (if (amplified) 1.7f else 1f)
-    if (radius <= 0.5f) return
-    val pad = radius * 1.8f + box.width * 0.06f
-    clipRect(box.left - pad, -pad, box.right + pad, size.height + pad) {
-        drawText(
-            textLayoutResult = layout,
-            color = color.copy(alpha = 0.55f * sinWave),
-            topLeft = Offset.Zero,
-            shadow = Shadow(color = color, blurRadius = radius)
-        )
-    }
-}
-
 fun angledLinearBrush(colors: List<Color>, width: Float, height: Float, angleDeg: Float): Brush {
     if (colors.isEmpty()) return Brush.horizontalGradient(listOf(Color.White, Color.White))
     if (colors.size == 1) return Brush.horizontalGradient(listOf(colors[0], colors[0]))
@@ -927,66 +1019,25 @@ fun angledLinearBrush(colors: List<Color>, width: Float, height: Float, angleDeg
     )
 }
 
-private fun sweepBrushRow(
-    wordBoxes: List<WordBox>,
-    startIdx: Int,
-    endIdx: Int,
-    colors: List<Color>,
-    width: Float,
-    sweepX: Float,
-    featherPx: Float,
-    rtl: Boolean,
-): Brush {
-    val w = width.coerceAtLeast(1f)
-    if (rtl) {
-        val sweepFrac = (sweepX / w).coerceIn(0f, 1f)
-        val raw = ArrayList<Pair<Float, Color>>(6)
-        raw.add(0f to Color.Transparent)
-        raw.add(((sweepX - featherPx) / w).coerceIn(0f, 1f) to Color.Transparent)
-        raw.add(sweepFrac to sampleComposeGradient(colors, sweepFrac))
-        for (i in startIdx..endIdx) {
-            val box = wordBoxes[i]
-            if (box.centerX > sweepX) {
-                val frac = (box.centerX / w).coerceIn(0f, 1f)
-                raw.add(frac to sampleComposeGradient(colors, frac))
-            }
-        }
-        raw.add(1f to colors.last())
-        raw.sortBy { it.first }
-        return Brush.horizontalGradient(*normalizeStops(raw), startX = 0f, endX = w)
-    }
-    val sweepFraction = (sweepX / w).coerceIn(0f, 1f)
-    val raw = ArrayList<Pair<Float, Color>>(endIdx - startIdx + 4)
-    for (i in startIdx..endIdx) {
-        val box = wordBoxes[i]
-        if (box.centerX < sweepX) {
-            val fraction = (box.centerX / w).coerceIn(0f, 1f)
-            raw.add(fraction to sampleComposeGradient(colors, fraction))
-        }
-    }
-    raw.add(sweepFraction to sampleComposeGradient(colors, sweepFraction))
-    raw.add(((sweepX + featherPx) / w).coerceIn(0f, 1f) to Color.Transparent)
-    raw.add(1f to Color.Transparent)
-    return Brush.horizontalGradient(*normalizeStops(raw), startX = 0f, endX = w)
-}
-
 private fun wordCompositeSweepBrush(
     box: WordBox,
     unlitGrey: Color,
     colors: List<Color>,
-    canvasWidth: Float,
+    rowLeft: Float,
+    rowWidth: Float,
     progress: Float,
     featherPx: Float,
 ): Brush {
     val w = box.width.coerceAtLeast(1f)
+    val rw = rowWidth.coerceAtLeast(1f)
     val p = progress.coerceIn(0f, 1f)
     val edge = (p * w).coerceIn(0f, w)
-    val startColor = sampleComposeGradient(colors, (box.left / canvasWidth).coerceIn(0f, 1f))
-    val endColor = sampleComposeGradient(colors, (box.right / canvasWidth).coerceIn(0f, 1f))
-    val midColor = sampleComposeGradient(colors, ((box.left + edge) / canvasWidth).coerceIn(0f, 1f))
+    val startColor = sampleComposeGradient(colors, ((box.left - rowLeft) / rw).coerceIn(0f, 1f))
+    val endColor = sampleComposeGradient(colors, ((box.right - rowLeft) / rw).coerceIn(0f, 1f))
+    val midColor = sampleComposeGradient(colors, ((box.left + edge - rowLeft) / rw).coerceIn(0f, 1f))
     val raw = if (box.isRtl) {
         val leftEdge = (w - edge).coerceIn(0f, w)
-        val rtlEdgeColor = sampleComposeGradient(colors, ((box.left + leftEdge) / canvasWidth).coerceIn(0f, 1f))
+        val rtlEdgeColor = sampleComposeGradient(colors, ((box.left + leftEdge - rowLeft) / rw).coerceIn(0f, 1f))
         arrayListOf(
             0f to unlitGrey,
             ((leftEdge - featherPx) / w).coerceIn(0f, 0.98f) to unlitGrey,

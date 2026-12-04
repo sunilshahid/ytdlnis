@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.playback
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.playback.model.PlaybackItem
@@ -30,10 +31,18 @@ object PlaybackLauncher {
         openPlayer(context, items[startIndex.coerceIn(items.indices)])
     }
 
+    private tailrec fun Context.findMainActivity(): com.deniscerri.ytdl.MainActivity? = when (this) {
+        is com.deniscerri.ytdl.MainActivity -> this
+        is ContextWrapper -> baseContext.findMainActivity()
+        else -> null
+    }
+
     fun openPlayer(context: Context, item: PlaybackItem, sharedView: android.view.View? = null) {
-        if (item.type != PlaybackType.VIDEO && context is com.deniscerri.ytdl.MainActivity) {
-            context.openInAppAudioPlayer()
-            return
+        if (item.type != PlaybackType.VIDEO) {
+            context.findMainActivity()?.let { main ->
+                main.openInAppAudioPlayer()
+                return
+            }
         }
         val intent = if (item.type == PlaybackType.VIDEO) {
             Intent(context, VideoPlayerActivity::class.java)

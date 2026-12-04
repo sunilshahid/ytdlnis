@@ -1,0 +1,275 @@
+package com.deniscerri.ytdl.ui.compose.play
+
+import android.app.Activity
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.net.Uri
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.preference.PreferenceManager
+import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.lyrics.LyricsDocument
+import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
+import com.deniscerri.ytdl.lyrics.romanize.Romanizer
+import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
+import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
+import com.deniscerri.ytdl.ui.play.lyrics.LyricsViewModel
+import com.deniscerri.ytdl.util.PlaybackColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private const val PREF_INAPP_LYRICS_MODE = "lyrics_display_mode"
+private const val PREF_INAPP_LYRICS_ROMANIZE = "lyrics_romanize"
+private const val PREF_INAPP_LYRICS_SCROLL_ANCHOR = "lyrics_scroll_anchor"
+private const val PREF_INAPP_LYRICS_FONT_SCALE = "lyrics_font_scale"
+
+private tailrec fun android.content.Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+/**
+ * In-tree Jetpack Compose Lyrics overlay hosted inside [com.deniscerri.ytdl.ui.compose.shell.MainShellScreen].
+ *
+ * Eliminates the extra Dialog window + 1440p EGL surface allocation of a DialogFragment and delivers
+ * guaranteed 60 FPS spring slide-up open and slide-down close animations on every Android version.
+ */
+@Composable
+fun InAppLyricsOverlay(
+    onClose: () -> Unit,
+    onOpenSettings: (LyricsDocument?) -> Unit,
+    animationsActive: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findHostActivity() }
+    val scope = rememberCoroutineScope()
+
+    val viewModel = remember(activity) {
+        val owner = (activity as? ViewModelStoreOwner)
+            ?: error("InAppLyricsOverlay requires a ViewModelStoreOwner host")
+        ViewModelProvider(owner)[LyricsViewModel::class.java]
+    }
+
+    LaunchedEffect(Unit) {
+        PlaybackController.init(context)
+        LyricsThemeStore.init(context)
+    }
+
+    val prefs = remember(context) { PreferenceManager.getDefaultSharedPreferences(context) }
+    var romanizeEnabled by remember { mutableStateOf(prefs.getBoolean(PREF_INAPP_LYRICS_ROMANIZE, false)) }
+    var displayModeState by remember { mutableStateOf(LyricsDisplayMode.SYNCED) }
+    var scrollAnchorState by remember { mutableFloatStateOf(prefs.getFloat(PREF_INAPP_LYRICS_SCROLL_ANCHOR, 0.42f)) }
+    var fontScaleState by remember { mutableFloatStateOf(prefs.getFloat(PREF_INAPP_LYRICS_FONT_SCALE, 1.0f)) }
+    var renderedDocument by remember { mutableStateOf<LyricsDocument?>(null) }
+    var artGradientStopsState by remember { mutableStateOf<List<Int>?>(null) }
+    var coloredForMediaId by remember { mutableStateOf<String?>(null) }
+
+    var showSearchDialog by remember { mutableStateOf(false) }
+    var searchCandidates by remember { mutableStateOf<List<LyricsCandidate>?>(null) }
+
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            when (key) {
+                PREF_INAPP_LYRICS_SCROLL_ANCHOR -> scrollAnchorState = sp.getFloat(key, 0.42f)
+                PREF_INAPP_LYRICS_FONT_SCALE -> fontScaleState = sp.getFloat(key, 1.0f)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    val importLyricsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.importLyrics(uri)
+    }
+
+    val uiState by viewModel.state.collectAsState()
+    val playbackState by PlaybackController.state.collectAsState()
+
+    // Sync track changes to LyricsViewModel
+    LaunchedEffect(playbackState.currentItem?.mediaId) {
+        val item = playbackState.currentItem
+        viewModel.onItemChanged(item, playbackState.durationMs)
+    }
+
+    // Keep screen awake while lyrics are open and audio is playing
+    DisposableEffect(activity, playbackState.playing) {
+        val window = activity?.window
+        if (playbackState.playing) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Toast messages from LyricsViewModel
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Extract HSL album art palette when item changes
+    LaunchedEffect(uiState.item?.mediaId) {
+        val item = uiState.item ?: return@LaunchedEffect
+        if (coloredForMediaId == item.mediaId) return@LaunchedEffect
+        coloredForMediaId = item.mediaId
+        val artPalette = PlaybackColors.lyricsArtPalette(context, item)
+        artGradientStopsState = artPalette?.gradientStops()
+    }
+
+    // Update rendered document + saved display mode + romanization
+    LaunchedEffect(uiState.document, romanizeEnabled) {
+        val doc = uiState.document
+        if (doc == null) {
+            renderedDocument = null
+            return@LaunchedEffect
+        }
+        val prev = renderedDocument
+        val sameContent = prev != null &&
+            prev.mediaId == doc.mediaId &&
+            prev.lines.size == doc.lines.size &&
+            prev.lines.zip(doc.lines).all { (a, b) -> a.text == b.text }
+        if (sameContent) {
+            val base = prev.withOffset(doc.offsetMs)
+            renderedDocument = if (romanizeEnabled && Romanizer.canRomanizeDocument(doc)) {
+                Romanizer.romanizeDocument(doc)
+            } else {
+                base
+            }
+        } else {
+            val savedMode = prefs.getString(PREF_INAPP_LYRICS_MODE, null)?.let { name ->
+                runCatching { LyricsDisplayMode.valueOf(name) }.getOrNull()
+            }
+            displayModeState = when {
+                !doc.isSynced -> LyricsDisplayMode.SYNCED
+                savedMode != null -> savedMode
+                doc.hasWordTimings -> LyricsDisplayMode.KARAOKE
+                else -> LyricsDisplayMode.SYNCED
+            }
+            renderedDocument = if (romanizeEnabled && Romanizer.canRomanizeDocument(doc)) {
+                Romanizer.romanizeDocument(doc)
+            } else {
+                doc
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        LyricsSheetContent(
+            uiState = uiState,
+            renderedDocument = renderedDocument,
+            isPlaying = playbackState.playing,
+            playbackPositionMs = playbackState.positionMs,
+            playbackSpeed = playbackState.playbackSpeed,
+            artGradientColors = artGradientStopsState,
+            currentMode = displayModeState,
+            romanizeEnabled = romanizeEnabled,
+            scrollAnchor = scrollAnchorState,
+            fontScale = fontScaleState,
+            onBackClick = onClose,
+            onLineClick = { line ->
+                val start = line.startMs
+                if (start != null) {
+                    val offset = renderedDocument?.offsetMs ?: 0L
+                    PlaybackController.seekTo((start + offset).coerceAtLeast(0L))
+                }
+            },
+            onSelectMode = { mode ->
+                val doc = renderedDocument
+                if (doc != null && doc.isSynced) {
+                    displayModeState = mode
+                    prefs.edit().putString(PREF_INAPP_LYRICS_MODE, mode.name).apply()
+                }
+            },
+            onToggleRomanization = {
+                romanizeEnabled = !romanizeEnabled
+                prefs.edit().putBoolean(PREF_INAPP_LYRICS_ROMANIZE, romanizeEnabled).apply()
+            },
+            onChangeOffset = { delta -> viewModel.changeOffset(delta) },
+            onResetOffset = { viewModel.resetOffset() },
+            onSearchClick = { showSearchDialog = true },
+            onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
+            onSettingsClick = { onOpenSettings(renderedDocument) },
+            animationsActive = animationsActive,
+        )
+
+        if (showSearchDialog) {
+            LyricsSearchDialog(
+                initialTitle = uiState.item?.title.orEmpty(),
+                initialArtist = uiState.item?.artist.orEmpty(),
+                onDismiss = { showSearchDialog = false },
+                onSearch = { title, artist ->
+                    showSearchDialog = false
+                    scope.launch {
+                        try {
+                            Toast.makeText(context, R.string.lyrics_searching_providers, Toast.LENGTH_SHORT).show()
+                            val candidates = viewModel.findCandidates(title, artist)
+                            if (candidates.isEmpty()) {
+                                Toast.makeText(context, R.string.lyrics_not_found, Toast.LENGTH_SHORT).show()
+                            } else {
+                                searchCandidates = candidates
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Toast.makeText(context, R.string.lyrics_not_found, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+        }
+
+        val candidates = searchCandidates
+        if (!candidates.isNullOrEmpty()) {
+            val currentDurationSec = (renderedDocument?.lines?.lastOrNull()?.endMs?.let { it / 1000L }
+                ?: (playbackState.durationMs / 1000L)).toInt()
+            LyricsCandidatesDialog(
+                candidates = candidates,
+                currentDurationSec = currentDurationSec,
+                onDismiss = { searchCandidates = null },
+                onSelect = { candidate ->
+                    searchCandidates = null
+                    viewModel.applyCandidate(candidate)
+                }
+            )
+        }
+    }
+}

@@ -31,6 +31,13 @@ abstract class PlaybackHistoryDao {
         lastPlayedAt: Long = System.currentTimeMillis()
     )
 
+    @Query("UPDATE playback_history SET positionMs = :positionMs, durationMs = :durationMs WHERE mediaId = :mediaId")
+    abstract suspend fun updatePositionOnly(
+        mediaId: String,
+        positionMs: Long,
+        durationMs: Long
+    )
+
     @Query("DELETE FROM playback_history WHERE mediaId = :mediaId")
     abstract suspend fun delete(mediaId: String)
 
