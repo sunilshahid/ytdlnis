@@ -78,6 +78,7 @@ fun LyricsVisualizerCanvas(
 
     LaunchedEffect(enabled, isPlaying, accurateMode, style, playbackSpeed) {
         var lastNs = 0L
+        var pausedSettleSec = 0f
         while (true) {
             withFrameNanos { ns ->
                 val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
@@ -94,7 +95,14 @@ fun LyricsVisualizerCanvas(
                 val n = min(sampledLevels.size, latest.size)
                 for (i in 0 until n) sampledLevels[i] = latest[i]
                 frameTick++
+                if (!isPlaying) {
+                    pausedSettleSec += dt
+                } else {
+                    pausedSettleSec = 0f
+                }
             }
+            // Stop spinning the 60 FPS frame callback once bars settle while paused
+            if (!isPlaying && pausedSettleSec >= 0.45f) break
         }
     }
 
@@ -106,23 +114,12 @@ fun LyricsVisualizerCanvas(
             else -> list
         }
     }
+    val cachedPalette = remember(safeColors, alphaScale) {
+        VisualizerPaletteCache(safeColors, alphaScale)
+    }
 
-    Canvas(
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Smooth top-edge ambient fade into pure black / background
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.42f to Color.Black.copy(alpha = 0.72f),
-                        1.0f to Color.Black
-                    ),
-                    blendMode = BlendMode.DstIn
-                )
-            }
-    ) {
+    // No CompositingStrategy.Offscreen FBO — draw bars/wave directly with pre-allocated alpha colors
+    Canvas(modifier = modifier) {
         // Touch frameTick so Compose invalidates strictly once per display frame
         if (frameTick < 0) return@Canvas
         drawVisualizerFrame(
@@ -130,6 +127,7 @@ fun LyricsVisualizerCanvas(
             levels = sampledLevels,
             colors = safeColors,
             alphaScale = alphaScale,
+            palette = cachedPalette,
             fillPath = reusableFillPath,
             strokePath = reusableStrokePath
         )
@@ -155,15 +153,42 @@ fun VisualizerStylePreviewCanvas(
     val fillPath = remember { Path() }
     val strokePath = remember { Path() }
     val previewColors = remember(accentColor) { listOf(accentColor, accentColor.copy(alpha = 0.5f)) }
+    val palette = remember(previewColors) { VisualizerPaletteCache(previewColors, 0.9f) }
     Canvas(modifier = modifier) {
         drawVisualizerFrame(
             style = style,
             levels = staticLevels,
             colors = previewColors,
             alphaScale = 0.9f,
+            palette = palette,
             fillPath = fillPath,
             strokePath = strokePath
         )
+    }
+}
+
+private class VisualizerPaletteCache(colors: List<Color>, alphaScale: Float) {
+    val baseBrush: Brush = Brush.horizontalGradient(colors.map { it.copy(alpha = it.alpha * alphaScale) })
+    val waveFillBrush: Brush = Brush.verticalGradient(
+        listOf(
+            colors.first().copy(alpha = 0.42f * alphaScale),
+            colors.last().copy(alpha = 0.08f * alphaScale)
+        )
+    )
+    val barColors32: Array<Color> = Array(32) { i ->
+        sampleColor(colors, i.toFloat() / 31f).copy(alpha = 0.78f * alphaScale)
+    }
+    val barTipColors32: Array<Color> = Array(32) { i ->
+        sampleColor(colors, i.toFloat() / 31f).copy(alpha = 0.34f * alphaScale)
+    }
+    val spectrumColors30: Array<Color> = Array(30) { i ->
+        sampleColor(colors, i.toFloat() / 29f).copy(alpha = 0.85f * alphaScale)
+    }
+    val dotColors28: Array<Color> = Array(28) { i ->
+        sampleColor(colors, i.toFloat() / 27f)
+    }
+    val radialColors36: Array<Color> = Array(36) { i ->
+        sampleColor(colors, i.toFloat() / 36f)
     }
 }
 
@@ -172,6 +197,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
     levels: FloatArray,
     colors: List<Color>,
     alphaScale: Float,
+    palette: VisualizerPaletteCache? = null,
     fillPath: Path = Path(),
     strokePath: Path = Path(),
 ) {
@@ -179,7 +205,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
     val h = size.height
     if (w <= 2f || h <= 2f || levels.isEmpty()) return
 
-    val baseBrush = Brush.horizontalGradient(colors.map { it.copy(alpha = it.alpha * alphaScale) })
+    val baseBrush = palette?.baseBrush ?: Brush.horizontalGradient(colors.map { it.copy(alpha = it.alpha * alphaScale) })
 
     when (style) {
         VisualizerStyle.BARS -> {
@@ -192,19 +218,21 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val lvl = levels[i * levels.size / count].coerceIn(0.06f, 1f)
                 val barH = max(barW * 1.4f, h * lvl * 0.94f)
                 val x = i * cellW + leftInset
-                val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
+                val bodyColor = palette?.barColors32?.get(i)
+                    ?: sampleColor(colors, i.toFloat() / max(1, count - 1)).copy(alpha = 0.78f * alphaScale)
+                val tipColor = palette?.barTipColors32?.get(i)
+                    ?: bodyColor.copy(alpha = 0.34f * alphaScale)
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.Transparent,
-                            color.copy(alpha = 0.45f * alphaScale),
-                            color.copy(alpha = 0.92f * alphaScale)
-                        ),
-                        startY = h - barH,
-                        endY = h
-                    ),
+                    color = tipColor,
                     topLeft = Offset(x, h - barH),
                     size = Size(barW, barH),
+                    cornerRadius = radius
+                )
+                val coreH = barH * 0.68f
+                drawRoundRect(
+                    color = bodyColor,
+                    topLeft = Offset(x, h - coreH),
+                    size = Size(barW, coreH),
                     cornerRadius = radius
                 )
             }
@@ -220,19 +248,21 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val lvl = levels[i * levels.size / count].coerceIn(0.08f, 1f)
                 val halfH = max(barW * 0.6f, midY * lvl * 0.88f)
                 val x = i * cellW + leftInset
-                val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
+                val bodyColor = palette?.barColors32?.get(i)
+                    ?: sampleColor(colors, i.toFloat() / max(1, count - 1)).copy(alpha = 0.78f * alphaScale)
+                val tipColor = palette?.barTipColors32?.get(i)
+                    ?: bodyColor.copy(alpha = 0.34f * alphaScale)
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.Transparent,
-                            color.copy(alpha = 0.95f * alphaScale),
-                            Color.Transparent
-                        ),
-                        startY = midY - halfH,
-                        endY = midY + halfH
-                    ),
+                    color = tipColor,
                     topLeft = Offset(x, midY - halfH),
                     size = Size(barW, halfH * 2f),
+                    cornerRadius = radius
+                )
+                val coreHalf = halfH * 0.60f
+                drawRoundRect(
+                    color = bodyColor,
+                    topLeft = Offset(x, midY - coreHalf),
+                    size = Size(barW, coreHalf * 2f),
                     cornerRadius = radius
                 )
             }
@@ -262,7 +292,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             fillPath.close()
             drawPath(
                 fillPath,
-                brush = Brush.verticalGradient(
+                brush = palette?.waveFillBrush ?: Brush.verticalGradient(
                     listOf(
                         colors.first().copy(alpha = 0.42f * alphaScale),
                         colors.last().copy(alpha = 0.08f * alphaScale)
@@ -280,7 +310,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             for (c in 0 until cols) {
                 val lvl = levels[c * levels.size / cols].coerceIn(0.05f, 1f)
                 val litRows = (lvl * rows).toInt().coerceIn(1, rows)
-                val color = sampleColor(colors, c.toFloat() / max(1, cols - 1))
+                val color = palette?.dotColors28?.get(c) ?: sampleColor(colors, c.toFloat() / max(1, cols - 1))
                 for (r in 0 until litRows) {
                     val cy = h - (r + 0.5f) * cellH
                     val cx = (c + 0.5f) * cellW
@@ -302,7 +332,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val sy = center.y + sin(angle) * innerR
                 val ex = center.x + cos(angle) * len
                 val ey = center.y + sin(angle) * len
-                val color = sampleColor(colors, i.toFloat() / rayCount)
+                val color = palette?.radialColors36?.get(i) ?: sampleColor(colors, i.toFloat() / rayCount)
                 drawLine(
                     color = color.copy(alpha = (0.4f + 0.6f * lvl) * alphaScale),
                     start = Offset(sx, sy),
@@ -321,20 +351,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val lvl = levels[i * levels.size / count].coerceIn(0.06f, 1f)
                 val x = (i + 0.5f) * gap
                 val topY = h - max(nodeR * 2f, h * lvl * 0.88f)
-                val color = sampleColor(colors, i.toFloat() / max(1, count - 1))
+                val color = palette?.spectrumColors30?.get(i)
+                    ?: sampleColor(colors, i.toFloat() / max(1, count - 1)).copy(alpha = 0.85f * alphaScale)
                 drawLine(
-                    brush = Brush.verticalGradient(
-                        listOf(color.copy(alpha = 0.25f * alphaScale), color.copy(alpha = 0.90f * alphaScale)),
-                        startY = topY,
-                        endY = h
-                    ),
+                    color = color.copy(alpha = color.alpha * 0.72f),
                     start = Offset(x, h),
                     end = Offset(x, topY),
                     strokeWidth = lineW,
                     cap = StrokeCap.Round
                 )
                 drawCircle(
-                    color = color.copy(alpha = 0.95f * alphaScale),
+                    color = color,
                     radius = nodeR,
                     center = Offset(x, topY)
                 )

@@ -109,6 +109,7 @@ fun LyricsSheetContent(
     onSearchClick: () -> Unit,
     onImportClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    animationsActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var showOffsetPill by remember { mutableStateOf(false) }
@@ -126,7 +127,7 @@ fun LyricsSheetContent(
     val smoothPosMs by rememberSmoothPlaybackPositionMs(
         mediaId = item?.mediaId,
         positionMs = playbackPositionMs,
-        isPlaying = isPlaying,
+        isPlaying = isPlaying && animationsActive,
         playbackSpeed = playbackSpeed
     )
     val activeLineIndex by remember(document) {
@@ -197,11 +198,13 @@ fun LyricsSheetContent(
                     LyricsFontManager.resolveComposeFontFamily(ctx, themeConfig.fontId, themeConfig.inactiveFontWeight)
                 }
 
-                val showVisualizerHere = themeConfig.visualizerEnabled &&
+                val showVisualizerHere = animationsActive && themeConfig.visualizerEnabled &&
                     (document != null || themeConfig.visualizerShowNoLyricsAnim)
 
                 if (showVisualizerHere) {
-                    val visColors = themeConfig.resolvedGradientColors(artGradientColors)
+                    val visColors = remember(themeConfig, artGradientColors) {
+                        themeConfig.resolvedGradientColors(artGradientColors)
+                    }
                     LyricsVisualizerCanvas(
                         style = themeConfig.visualizerStyle,
                         colors = visColors,
@@ -228,7 +231,7 @@ fun LyricsSheetContent(
                         document = document,
                         positionMs = { smoothPosMs },
                         activeLineIndex = activeLineIndex,
-                        isPlaying = isPlaying,
+                        isPlaying = isPlaying && animationsActive,
                         config = themeConfig,
                         artColors = artGradientColors,
                         activeFontFamily = activeFont,
@@ -239,6 +242,7 @@ fun LyricsSheetContent(
                         showRomanization = romanizeEnabled,
                         interactive = true,
                         showBackToCurrentPill = true,
+                        edgeFadeColor = MaterialTheme.colorScheme.surface,
                         onLineClick = onLineClick,
                         onScrollDirectionChange = { isScrollingUp ->
                             isHeaderVisible = isScrollingUp

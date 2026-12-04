@@ -25,12 +25,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,6 +36,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -156,6 +155,7 @@ private class CharBox(
     var clipLeft: Float,
     var clipRight: Float,
     val isRtl: Boolean,
+    val charLayout: TextLayoutResult? = null,
 ) {
     val centerX: Float get() = (left + right) * 0.5f
 }
@@ -204,9 +204,11 @@ fun WordSyncedActiveLine(
     entranceKey: Any? = lineIndex,
     maxLines: Int = 6,
     maxWordsForPreview: Int = 64,
+    availableWidthPx: Int? = null,
+    sharedTextMeasurer: TextMeasurer? = null,
 ) {
     val localDensity = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer(cacheSize = 8)
+    val textMeasurer = sharedTextMeasurer ?: rememberTextMeasurer(cacheSize = 8)
 
     val safeColors = remember(activeColors) {
         when {
@@ -290,8 +292,7 @@ fun WordSyncedActiveLine(
         ((doc != null && doc.isSynced) || syntheticLineProgress != null)
 
     if (!useWordSync) {
-        BoxWithConstraints(modifier = modifier.fillMaxWidth().then(entranceModifier)) {
-            val widthPx = constraints.maxWidth.coerceAtLeast(1)
+        val renderWholeLine: @Composable (Int) -> Unit = { widthPx ->
             val brush = remember(safeColors, widthPx, angleDeg, fontSizeSp) {
                 angledLinearBrush(safeColors, widthPx.toFloat(), fontSizeSp * 2.4f, angleDeg)
             }
@@ -311,14 +312,20 @@ fun WordSyncedActiveLine(
                 textAlign = textAlign,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                modifier = if (availableWidthPx != null) modifier.fillMaxWidth().then(entranceModifier) else Modifier.fillMaxWidth()
             )
+        }
+        if (availableWidthPx != null && availableWidthPx > 0) {
+            renderWholeLine(availableWidthPx)
+        } else {
+            BoxWithConstraints(modifier = modifier.fillMaxWidth().then(entranceModifier)) {
+                renderWholeLine(constraints.maxWidth.coerceAtLeast(1))
+            }
         }
         return
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().then(entranceModifier)) {
-        val widthPx = constraints.maxWidth.coerceAtLeast(1)
+    val renderWordSynced: @Composable (Int, Modifier) -> Unit = { widthPx, canvasModifier ->
         val baseStyle = remember(
             fontFamily,
             config.activeFontWeight,
@@ -345,17 +352,23 @@ fun WordSyncedActiveLine(
                 constraints = Constraints(maxWidth = widthPx)
             )
         }
-        val wordBoxes = remember(layout, displayText, wordsSlice) {
-            buildWordBoxes(layout, displayText, wordsSlice)
+        val needsCharLayouts = config.wordEffect == LyricsWordEffect.LETTER_BY_LETTER
+        val wordBoxes = remember(layout, displayText, wordsSlice, baseStyle, needsCharLayouts) {
+            buildWordBoxes(
+                layout = layout,
+                text = displayText,
+                words = wordsSlice,
+                charMeasurer = if (needsCharLayouts) textMeasurer else null,
+                charStyle = if (needsCharLayouts) baseStyle.copy(textAlign = TextAlign.Start) else null,
+            )
         }
         val lineHeightDp = with(localDensity) { layout.size.height.toDp() }
         val lineEndFallback = remember(line, doc, lineIndex) {
             if (doc != null && lineIndex >= 0) doc.estimateLineSingingEndMs(lineIndex) else null
         }
 
-        val layerPaint = remember { Paint() }
         Spacer(
-            modifier = Modifier
+            modifier = canvasModifier
                 .fillMaxWidth()
                 .height(lineHeightDp)
                 .drawWithCache {
@@ -366,6 +379,8 @@ fun WordSyncedActiveLine(
                     val glowRadiusPx = 11.dp.toPx()
                     val revealWindowMs = config.perWordRevealMs.coerceIn(50, 800).toFloat()
                     val wordCount = wordsSlice.size.coerceAtLeast(1)
+                    val cachedLineBrush = angledLinearBrush(safeColors, canvasWidth, size.height, angleDeg)
+                    val progressBuffer = FloatArray(wordCount)
 
                     onDrawBehind {
                         val pos = positionMs()
@@ -407,17 +422,16 @@ fun WordSyncedActiveLine(
                             return@onDrawBehind
                         }
 
-                        val progress = FloatArray(wordCount)
-                        for (i in progress.indices) progress[i] = progressOf(i)
+                        for (i in progressBuffer.indices) progressBuffer[i] = progressOf(i)
 
                         if (effect == LyricsWordEffect.WIPE || effect == LyricsWordEffect.GLOW) {
                             drawContinuousSweep(
                                 layout = layout,
+                                lineBrush = cachedLineBrush,
                                 wordBoxes = wordBoxes,
-                                progress = progress,
+                                progress = progressBuffer,
                                 colors = safeColors,
                                 canvasWidth = canvasWidth,
-                                angleDeg = angleDeg,
                                 featherPx = featherPx,
                                 glowRadiusPx = glowRadiusPx,
                                 glowSweep = glowSweep,
@@ -429,12 +443,11 @@ fun WordSyncedActiveLine(
 
                         drawPerWordEffects(
                             layout = layout,
-                            layerPaint = layerPaint,
+                            lineBrush = cachedLineBrush,
                             wordBoxes = wordBoxes,
-                            progress = progress,
+                            progress = progressBuffer,
                             colors = safeColors,
                             canvasWidth = canvasWidth,
-                            angleDeg = angleDeg,
                             featherPx = featherPx,
                             glowRadiusPx = glowRadiusPx,
                             glowSweep = glowSweep,
@@ -446,6 +459,14 @@ fun WordSyncedActiveLine(
                     }
                 }
         )
+    }
+
+    if (availableWidthPx != null && availableWidthPx > 0) {
+        renderWordSynced(availableWidthPx, modifier.then(entranceModifier))
+    } else {
+        BoxWithConstraints(modifier = modifier.fillMaxWidth().then(entranceModifier)) {
+            renderWordSynced(constraints.maxWidth.coerceAtLeast(1), Modifier)
+        }
     }
 }
 
@@ -531,11 +552,11 @@ private fun Modifier.applyLineEntrance(
 
 private fun DrawScope.drawContinuousSweep(
     layout: TextLayoutResult,
+    lineBrush: Brush,
     wordBoxes: List<WordBox>,
     progress: FloatArray,
     colors: List<Color>,
     canvasWidth: Float,
-    angleDeg: Float,
     featherPx: Float,
     glowRadiusPx: Float,
     glowSweep: Boolean,
@@ -590,7 +611,7 @@ private fun DrawScope.drawContinuousSweep(
                 clipRect(0f, rowTop, canvasWidth, rowBottom) {
                     drawText(
                         textLayoutResult = layout,
-                        brush = angledLinearBrush(colors, canvasWidth, size.height, angleDeg),
+                        brush = lineBrush,
                         topLeft = Offset.Zero
                     )
                 }
@@ -622,12 +643,11 @@ private fun DrawScope.drawContinuousSweep(
 
 private fun DrawScope.drawPerWordEffects(
     layout: TextLayoutResult,
-    layerPaint: Paint,
+    lineBrush: Brush,
     wordBoxes: List<WordBox>,
     progress: FloatArray,
     colors: List<Color>,
     canvasWidth: Float,
-    angleDeg: Float,
     featherPx: Float,
     glowRadiusPx: Float,
     glowSweep: Boolean,
@@ -637,7 +657,6 @@ private fun DrawScope.drawPerWordEffects(
     positionMs: Long,
 ) {
     val timeSec = positionMs / 1000.0
-    val lineBrush = angledLinearBrush(colors, canvasWidth, size.height, angleDeg)
 
     wordBoxes.forEach { box ->
         val p = progress.getOrElse(box.wordIndex) { 0f }
@@ -645,6 +664,17 @@ private fun DrawScope.drawPerWordEffects(
         val isSung = p >= 1f
 
         if (effect == LyricsWordEffect.LETTER_BY_LETTER && box.chars.isNotEmpty()) {
+            // Fast path: stationary unlit or completely sung words draw in a single clipped pass
+            if (!isSinging) {
+                clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
+                    if (isSung) {
+                        drawText(layout, brush = lineBrush, topLeft = Offset.Zero)
+                    } else {
+                        drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+                    }
+                }
+                return@forEach
+            }
             val wordYMid = (box.top + box.bottom) * 0.5f
             box.chars.forEach { ch ->
                 val n = ch.charCountInWord.coerceAtLeast(1)
@@ -660,23 +690,46 @@ private fun DrawScope.drawPerWordEffects(
                 val charDy = -4.2f * density * lift
                 val charScale = 1f + 0.09f * lift
                 val charColor = sampleComposeGradient(colors, (ch.centerX / canvasWidth).coerceIn(0f, 1f))
-                val charShadow = if (glowSweep && lift > 0.02f) {
+                val drawColor = when {
+                    charP <= 0f -> unlitGrey
+                    charP >= 0.98f -> charColor
+                    else -> lerp(unlitGrey, charColor, charP)
+                }
+                val charShadow = if (glowSweep && lift > 0.12f) {
                     Shadow(
-                        color = charColor.copy(alpha = 0.55f * lift),
-                        blurRadius = glowRadiusPx * lift
+                        color = charColor.copy(alpha = 0.50f * lift),
+                        blurRadius = glowRadiusPx * 0.65f * lift
                     )
                 } else null
                 val pivot = Offset(ch.centerX, wordYMid)
+                val singleCharLayout = ch.charLayout
 
-                translate(0f, charDy) {
-                    scale(charScale, charScale, pivot) {
-                        clipRect(ch.clipLeft, box.clipTop, ch.clipRight, box.clipBottom) {
-                            when {
-                                charP <= 0f -> drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
-                                charP >= 0.98f -> drawText(layout, brush = lineBrush, topLeft = Offset.Zero, shadow = charShadow)
-                                else -> drawText(
+                if (singleCharLayout != null) {
+                    if (lift > 0.01f) {
+                        translate(0f, charDy) {
+                            scale(charScale, charScale, pivot) {
+                                drawText(
+                                    textLayoutResult = singleCharLayout,
+                                    color = drawColor,
+                                    topLeft = Offset(ch.left, box.top),
+                                    shadow = charShadow
+                                )
+                            }
+                        }
+                    } else {
+                        drawText(
+                            textLayoutResult = singleCharLayout,
+                            color = drawColor,
+                            topLeft = Offset(ch.left, box.top)
+                        )
+                    }
+                } else {
+                    translate(0f, charDy) {
+                        scale(charScale, charScale, pivot) {
+                            clipRect(ch.clipLeft, box.clipTop, ch.clipRight, box.clipBottom) {
+                                drawText(
                                     textLayoutResult = layout,
-                                    color = lerp(unlitGrey, charColor, charP),
+                                    color = drawColor,
                                     topLeft = Offset.Zero,
                                     shadow = charShadow
                                 )
@@ -719,7 +772,7 @@ private fun DrawScope.drawPerWordEffects(
 
         val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
 
-        // Every word draws inside its single unified transform — never a separate static base underneath
+        // Single-pass unified transform with composite sweep brush — zero saveLayer FBO stalls, zero layer split
         if (isSinging &&
             effect != LyricsWordEffect.COLOR_FADE &&
             effect != LyricsWordEffect.INSTANT_SWAP
@@ -728,7 +781,6 @@ private fun DrawScope.drawPerWordEffects(
             val litRight = if (box.isRtl) box.clipRight else (box.left + box.width * p).coerceIn(box.left, box.clipRight)
             drawUnifiedGlyphCell(
                 layout = layout,
-                layerPaint = layerPaint,
                 clipLeft = box.clipLeft,
                 clipTop = box.clipTop,
                 clipRight = box.clipRight,
@@ -783,7 +835,6 @@ private fun DrawScope.drawPerWordEffects(
 
 private fun DrawScope.drawUnifiedGlyphCell(
     layout: TextLayoutResult,
-    layerPaint: Paint,
     clipLeft: Float,
     clipTop: Float,
     clipRight: Float,
@@ -821,19 +872,13 @@ private fun DrawScope.drawUnifiedGlyphCell(
                 }
             }
 
+            // Direct single-pass brush text draw inside the unified transform — zero offscreen saveLayer FBO!
             clipRect(cLeft, cTop, cRight, cBottom) {
-                val bounds = Rect(cLeft - 2f, cTop - 2f, cRight + 2f, cBottom + 2f)
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(bounds, layerPaint)
-                    drawText(layout, color = Color.Black, topLeft = Offset.Zero)
-                    drawRect(
-                        brush = activeBrush,
-                        topLeft = bounds.topLeft,
-                        size = bounds.size,
-                        blendMode = BlendMode.SrcIn
-                    )
-                    canvas.restore()
-                }
+                drawText(
+                    textLayoutResult = layout,
+                    brush = activeBrush,
+                    topLeft = Offset.Zero
+                )
             }
         }
     }
@@ -987,6 +1032,8 @@ private fun buildWordBoxes(
     layout: TextLayoutResult,
     text: String,
     words: List<LyricsWord>,
+    charMeasurer: TextMeasurer? = null,
+    charStyle: TextStyle? = null,
 ): List<WordBox> {
     if (words.isEmpty() || text.isEmpty()) return emptyList()
     val length = text.length
@@ -1032,6 +1079,17 @@ private fun buildWordBoxes(
             ranges.forEachIndexed { cIdx, (cS, cE) ->
                 val ca = layout.getHorizontalPosition(cS, true)
                 val cb = layout.getHorizontalPosition(cE, false)
+                val charText = if (charMeasurer != null && charStyle != null) text.substring(cS, cE) else null
+                val measuredChar = if (charMeasurer != null && charStyle != null && !charText.isNullOrEmpty()) {
+                    runCatching {
+                        charMeasurer.measure(
+                            text = AnnotatedString(charText),
+                            style = charStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }.getOrNull()
+                } else null
                 chars.add(
                     CharBox(
                         charIndexInWord = cIdx,
@@ -1040,7 +1098,8 @@ private fun buildWordBoxes(
                         right = maxOf(ca, cb),
                         clipLeft = minOf(ca, cb),
                         clipRight = maxOf(ca, cb),
-                        isRtl = ca > cb
+                        isRtl = ca > cb,
+                        charLayout = measuredChar,
                     )
                 )
             }

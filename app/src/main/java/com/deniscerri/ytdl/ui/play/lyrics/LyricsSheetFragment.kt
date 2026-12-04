@@ -60,6 +60,21 @@ class LyricsSheetFragment : DialogFragment() {
     // Dialog states
     private var showSearchDialog by mutableStateOf(false)
     private var searchCandidates by mutableStateOf<List<LyricsCandidate>?>(null)
+    private var isSettingsOverlayOpen by mutableStateOf(false)
+
+    private val settingsOverlayCallbacks = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is LyricsSettingsDialogFragment) isSettingsOverlayOpen = true
+        }
+
+        override fun onFragmentStopped(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is LyricsSettingsDialogFragment) isSettingsOverlayOpen = false
+        }
+
+        override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is LyricsSettingsDialogFragment) isSettingsOverlayOpen = false
+        }
+    }
 
     private val importLyricsLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -124,9 +139,11 @@ class LyricsSheetFragment : DialogFragment() {
                         onSearchClick = { showSearchDialog = true },
                         onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
                         onSettingsClick = {
+                            isSettingsOverlayOpen = true
                             LyricsSettingsDialogFragment.newInstance(renderedDocument = renderedDocument)
                                 .show(parentFragmentManager, "lyricsSettings")
-                        }
+                        },
+                        animationsActive = !isSettingsOverlayOpen,
                     )
 
                     if (showSearchDialog) {
@@ -163,6 +180,8 @@ class LyricsSheetFragment : DialogFragment() {
 
     override fun onStart() {
         super.onStart()
+        parentFragmentManager.registerFragmentLifecycleCallbacks(settingsOverlayCallbacks, false)
+        isSettingsOverlayOpen = parentFragmentManager.findFragmentByTag("lyricsSettings") != null
         dialog?.window?.apply {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setWindowAnimations(R.style.LyricsFullScreenAnimation)
@@ -173,6 +192,7 @@ class LyricsSheetFragment : DialogFragment() {
     }
 
     override fun onStop() {
+        parentFragmentManager.unregisterFragmentLifecycleCallbacks(settingsOverlayCallbacks)
         dialog?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
     }

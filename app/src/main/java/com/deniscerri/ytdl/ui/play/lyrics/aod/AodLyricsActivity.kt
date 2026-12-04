@@ -261,8 +261,11 @@ private fun AodScreenRoot(
     val shiftX by animateFloatAsState(targetShift.first, tween(1800), label = "aodShiftX")
     val shiftY by animateFloatAsState(targetShift.second, tween(1800), label = "aodShiftY")
 
-    val activeColors = remember(config, artColors) {
-        config.resolvedGradientColors(artColors).map { Color(it) }
+    val activeColorInts = remember(config, artColors) {
+        config.resolvedGradientColors(artColors)
+    }
+    val activeColors = remember(activeColorInts) {
+        activeColorInts.map { Color(it) }
     }
     val accent = activeColors.firstOrNull() ?: Color(0xFFFF7A6B)
     val activeFontFamily = remember(config.fontId, config.activeFontWeight, fontRev) {
@@ -394,6 +397,7 @@ private fun AodScreenRoot(
                                     showBackToCurrentPill = false,
                                     horizontalPadding = 14.dp,
                                     edgeFadeHeight = 20.dp,
+                                    edgeFadeColor = if (config.aodBlurredArtBg && bgBitmap != null) Color.Transparent else Color.Black,
                                     onLineClick = { line ->
                                         line.startMs?.let { start ->
                                             PlaybackController.seekTo((start + currentDoc.offsetMs).coerceAtLeast(0L))
@@ -441,7 +445,7 @@ private fun AodScreenRoot(
                         AodElementId.VISUALIZER -> {
                             LyricsVisualizerCanvas(
                                 style = config.visualizerStyle,
-                                colors = config.resolvedGradientColors(artColors),
+                                colors = activeColorInts,
                                 isPlaying = pb.playing,
                                 enabled = config.visualizerEnabled && (doc != null || config.visualizerShowNoLyricsAnim),
                                 accurateMode = config.visualizerAccurate,

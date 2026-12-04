@@ -147,9 +147,18 @@ class AudioVisualizerSampler(
         }
     }
 
-    private fun isMediaMuted(): Boolean {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
-        return am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+    private val audioManager: AudioManager? by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    private var cachedMediaMuted = false
+    private var lastMuteCheckMs = 0L
+
+    private fun isMediaMuted(nowMs: Long): Boolean {
+        if (nowMs - lastMuteCheckMs >= 500L) {
+            lastMuteCheckMs = nowMs
+            cachedMediaMuted = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1) == 0
+        }
+        return cachedMediaMuted
     }
 
     /**
@@ -164,7 +173,7 @@ class AudioVisualizerSampler(
     ): FloatArray {
         val now = android.os.SystemClock.elapsedRealtime()
         val useAccurateNow = isPlaying && accurate && nativeVisualizer != null &&
-            !isMediaMuted() && hasFreshFftData && (now - lastFftTimestampMs) < 900L
+            !isMediaMuted(now) && hasFreshFftData && (now - lastFftTimestampMs) < 900L
 
         for (i in 0 until bandCount) {
             val target = when {

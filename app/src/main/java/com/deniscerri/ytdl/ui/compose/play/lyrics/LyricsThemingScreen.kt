@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -100,34 +101,48 @@ fun LyricsThemingScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        val listState = rememberLazyListState()
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.height(topPadding))
 
-            // Pinned Sticky Live Preview card right below top bar (reset lives in TopBar)
+            // Pinned Sticky Live Preview card right below top bar — pauses heavy preview animation during active scroll
             StickyLiveLyricsPreview(
                 config = config,
                 artColors = artPaletteColors,
+                animationsPaused = listState.isScrollInProgress,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Card 1: Colours & Gradients
-                item(key = "theming_colors", contentType = "card") {
-                    ColoursAndGradientsCard(
+                // Card 1a: Colours & Album Art Swatches
+                item(key = "theming_colors", contentType = "colors") {
+                    ColoursAndSwatchesCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
-                        advancedExpanded = advancedGradientExpanded,
-                        onToggleAdvanced = { advancedGradientExpanded = !advancedGradientExpanded },
                         onOpenColorPicker = { target -> colorDialogTarget = target }
                     )
                 }
 
+                // Card 1b: Preset & Custom Gradients (split out so 14 gradient tiles recycle independently)
+                if (config.useActiveGradient) {
+                    item(key = "theming_gradients", contentType = "gradients") {
+                        GradientsCard(
+                            config = config,
+                            dynamicAccent = dynamicAccent,
+                            advancedExpanded = advancedGradientExpanded,
+                            onToggleAdvanced = { advancedGradientExpanded = !advancedGradientExpanded },
+                            onOpenColorPicker = { target -> colorDialogTarget = target }
+                        )
+                    }
+                }
+
                 // Card 2: Placement & Font
-                item(key = "theming_placement", contentType = "card") {
+                item(key = "theming_placement", contentType = "placement") {
                     PlacementAndFontCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -137,7 +152,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 3: Size & Spacing
-                item(key = "theming_sizing", contentType = "card") {
+                item(key = "theming_sizing", contentType = "sizing") {
                     SizeAndSpacingCard(
                         config = config,
                         dynamicAccent = dynamicAccent
@@ -145,7 +160,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 4: Line Animations
-                item(key = "theming_line_anim", contentType = "card") {
+                item(key = "theming_line_anim", contentType = "line_anim") {
                     LineAnimationsCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -155,7 +170,7 @@ fun LyricsThemingScreen(
                 }
 
                 // Card 5: Word-by-Word Effect
-                item(key = "theming_word_fx", contentType = "card") {
+                item(key = "theming_word_fx", contentType = "word_fx") {
                     WordEffectsCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
@@ -229,17 +244,14 @@ private sealed interface ColorPickerTarget {
 }
 
 @Composable
-private fun ColoursAndGradientsCard(
+private fun ColoursAndSwatchesCard(
     config: LyricsThemeConfig,
     dynamicAccent: Color,
-    advancedExpanded: Boolean,
-    onToggleAdvanced: () -> Unit,
     onOpenColorPicker: (ColorPickerTarget) -> Unit,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
 
-    LyricsSegmentedGroupCard(index = 0, count = 5) {
+    LyricsSegmentedGroupCard(index = 0, count = if (config.useActiveGradient) 6 else 5) {
         Text("Colours", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
         Row(
@@ -328,115 +340,133 @@ private fun ColoursAndGradientsCard(
                 accentColor = dynamicAccent
             )
         }
+    }
+}
 
-        AnimatedVisibility(visible = config.useActiveGradient) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Preset gradients", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                val rows = remember { LyricsThemeCatalog.PRESET_GRADIENTS.chunked(3) }
-                rows.forEach { chunk ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        chunk.forEach { preset ->
-                            val isSelected = config.gradientPresetId == preset.id
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Brush.horizontalGradient(preset.colors.map { Color(it) }))
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable {
-                                        HapticUtil.performTabSelect(context, view)
-                                        LyricsThemeStore.update(context) {
-                                            it.copy(useActiveGradient = true, gradientPresetId = preset.id)
-                                        }
-                                    }
+@Composable
+private fun GradientsCard(
+    config: LyricsThemeConfig,
+    dynamicAccent: Color,
+    advancedExpanded: Boolean,
+    onToggleAdvanced: () -> Unit,
+    onOpenColorPicker: (ColorPickerTarget) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val presetRows = remember { LyricsThemeCatalog.PRESET_GRADIENTS.chunked(3) }
+    val presetBrushes = remember {
+        LyricsThemeCatalog.PRESET_GRADIENTS.associate { preset ->
+            preset.id to Brush.horizontalGradient(preset.colors.map { Color(it) })
+        }
+    }
+
+    LyricsSegmentedGroupCard(index = 1, count = 6) {
+        Text("Preset gradients", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        presetRows.forEach { chunk ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                chunk.forEach { preset ->
+                    val isSelected = config.gradientPresetId == preset.id
+                    val brush = presetBrushes[preset.id] ?: Brush.horizontalGradient(listOf(dynamicAccent, dynamicAccent))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(brush)
+                            .border(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(14.dp)
                             )
-                        }
-                        repeat(3 - chunk.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-
-                val selectedPreset = LyricsThemeCatalog.PRESET_GRADIENTS.firstOrNull { it.id == config.gradientPresetId }
-                if (selectedPreset != null) {
-                    Text(
-                        "${selectedPreset.name} — ${selectedPreset.subtitle}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        selectedPreset.pairHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Advanced gradient accordion
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleAdvanced() }
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Advanced gradient", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Icon(
-                                painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
-                                contentDescription = null
-                            )
-                        }
-                        AnimatedVisibility(visible = advancedExpanded) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    "Tap any gradient stop to build a custom active palette.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    config.customGradientStops.take(4).forEachIndexed { idx, argb ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(argb))
-                                                .border(2.dp, Color.White, CircleShape)
-                                                .clickable { onOpenColorPicker(ColorPickerTarget.GradientStop(idx)) }
-                                        )
-                                    }
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                LyricsThemeStore.update(context) {
+                                    it.copy(useActiveGradient = true, gradientPresetId = preset.id)
                                 }
-                                Text(
-                                    "Gradient angle: ${config.customGradientAngleDeg.roundToInt()}°",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                                DynamicAccentSlider(
-                                    value = config.customGradientAngleDeg,
-                                    onValueChange = { angle ->
-                                        LyricsThemeStore.update(context) {
-                                            it.copy(
-                                                gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
-                                                customGradientAngleDeg = angle
-                                            )
-                                        }
-                                    },
-                                    valueRange = 0f..180f,
-                                    accentColor = dynamicAccent
+                            }
+                    )
+                }
+                repeat(3 - chunk.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        val selectedPreset = remember(config.gradientPresetId) {
+            LyricsThemeCatalog.PRESET_GRADIENTS.firstOrNull { it.id == config.gradientPresetId }
+        }
+        if (selectedPreset != null) {
+            Text(
+                "${selectedPreset.name} — ${selectedPreset.subtitle}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                selectedPreset.pairHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Advanced gradient accordion
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleAdvanced() }
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Advanced gradient", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Icon(
+                        painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                        contentDescription = null
+                    )
+                }
+                AnimatedVisibility(visible = advancedExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Tap any gradient stop to build a custom active palette.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            config.customGradientStops.take(4).forEachIndexed { idx, argb ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(2.dp, Color.White, CircleShape)
+                                        .clickable { onOpenColorPicker(ColorPickerTarget.GradientStop(idx)) }
                                 )
                             }
                         }
+                        Text(
+                            "Gradient angle: ${config.customGradientAngleDeg.roundToInt()}°",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        DynamicAccentSlider(
+                            value = config.customGradientAngleDeg,
+                            onValueChange = { angle ->
+                                LyricsThemeStore.updateDebounced(context) {
+                                    it.copy(
+                                        gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
+                                        customGradientAngleDeg = angle
+                                    )
+                                }
+                            },
+                            valueRange = 0f..180f,
+                            accentColor = dynamicAccent
+                        )
                     }
                 }
             }
@@ -454,7 +484,9 @@ private fun PlacementAndFontCard(
     val context = LocalContext.current
     val view = LocalView.current
 
-    LyricsSegmentedGroupCard(index = 1, count = 5) {
+    val cardOffset = if (config.useActiveGradient) 1 else 0
+    val totalCards = 5 + cardOffset
+    LyricsSegmentedGroupCard(index = 1 + cardOffset, count = totalCards) {
         Text("Placement & Font", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
         // Left / Center / Right segmented pill
@@ -560,7 +592,7 @@ private fun PlacementAndFontCard(
             value = config.activeFontWeight.toFloat(),
             onValueChange = { v ->
                 val snapped = ((v / 100f).roundToInt() * 100).coerceIn(300, 900)
-                LyricsThemeStore.update(context) { it.copy(activeFontWeight = snapped) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(activeFontWeight = snapped) }
             },
             valueRange = 300f..900f,
             steps = 5,
@@ -572,7 +604,7 @@ private fun PlacementAndFontCard(
             value = config.inactiveFontWeight.toFloat(),
             onValueChange = { v ->
                 val snapped = ((v / 100f).roundToInt() * 100).coerceIn(200, 800)
-                LyricsThemeStore.update(context) { it.copy(inactiveFontWeight = snapped) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(inactiveFontWeight = snapped) }
             },
             valueRange = 200f..800f,
             steps = 5,
@@ -588,14 +620,16 @@ private fun SizeAndSpacingCard(
 ) {
     val context = LocalContext.current
 
-    LyricsSegmentedGroupCard(index = 2, count = 5) {
+    val cardOffset = if (config.useActiveGradient) 1 else 0
+    val totalCards = 5 + cardOffset
+    LyricsSegmentedGroupCard(index = 2 + cardOffset, count = totalCards) {
         Text("Size & spacing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
         Text("Active size: ${config.activeSizeSp.roundToInt()} sp", style = MaterialTheme.typography.labelLarge)
         DynamicAccentSlider(
             value = config.activeSizeSp,
             onValueChange = { v ->
-                LyricsThemeStore.update(context) { it.copy(activeSizeSp = v) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(activeSizeSp = v) }
             },
             valueRange = 18f..48f,
             accentColor = dynamicAccent
@@ -605,7 +639,7 @@ private fun SizeAndSpacingCard(
         DynamicAccentSlider(
             value = config.inactiveSizeSp,
             onValueChange = { v ->
-                LyricsThemeStore.update(context) { it.copy(inactiveSizeSp = v) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(inactiveSizeSp = v) }
             },
             valueRange = 12f..32f,
             accentColor = dynamicAccent
@@ -618,7 +652,7 @@ private fun SizeAndSpacingCard(
         DynamicAccentSlider(
             value = config.lineHeightFactor,
             onValueChange = { v ->
-                LyricsThemeStore.update(context) { it.copy(lineHeightFactor = v) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(lineHeightFactor = v) }
             },
             valueRange = 1.0f..1.8f,
             accentColor = dynamicAccent
@@ -631,7 +665,7 @@ private fun SizeAndSpacingCard(
         DynamicAccentSlider(
             value = config.letterSpacingSp,
             onValueChange = { v ->
-                LyricsThemeStore.update(context) { it.copy(letterSpacingSp = v) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(letterSpacingSp = v) }
             },
             valueRange = -0.5f..4.0f,
             accentColor = dynamicAccent
@@ -649,7 +683,9 @@ private fun LineAnimationsCard(
     val context = LocalContext.current
     val view = LocalView.current
 
-    LyricsSegmentedGroupCard(index = 3, count = 5) {
+    val cardOffset = if (config.useActiveGradient) 1 else 0
+    val totalCards = 5 + cardOffset
+    LyricsSegmentedGroupCard(index = 3 + cardOffset, count = totalCards) {
         Text("Line animations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text("Line appearance", style = MaterialTheme.typography.labelLarge)
 
@@ -704,7 +740,7 @@ private fun LineAnimationsCard(
             value = config.lineTransitionMs.toFloat(),
             onValueChange = { v ->
                 val snapped = ((v / 25f).roundToInt() * 25).coerceIn(0, 1500)
-                LyricsThemeStore.update(context) { it.copy(lineTransitionMs = snapped) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(lineTransitionMs = snapped) }
             },
             valueRange = 0f..1500f,
             accentColor = dynamicAccent
@@ -722,7 +758,9 @@ private fun WordEffectsCard(
     val context = LocalContext.current
     val view = LocalView.current
 
-    LyricsSegmentedGroupCard(index = 4, count = 5) {
+    val cardOffset = if (config.useActiveGradient) 1 else 0
+    val totalCards = 5 + cardOffset
+    LyricsSegmentedGroupCard(index = 4 + cardOffset, count = totalCards) {
         Text("Word-by-word effect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
         Text("Highlight mode", style = MaterialTheme.typography.labelLarge)
@@ -824,7 +862,7 @@ private fun WordEffectsCard(
             value = config.perWordRevealMs.toFloat(),
             onValueChange = { v ->
                 val snapped = ((v / 25f).roundToInt() * 25).coerceIn(50, 800)
-                LyricsThemeStore.update(context) { it.copy(perWordRevealMs = snapped) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(perWordRevealMs = snapped) }
             },
             valueRange = 50f..800f,
             accentColor = dynamicAccent

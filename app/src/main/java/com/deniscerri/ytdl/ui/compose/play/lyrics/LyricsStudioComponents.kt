@@ -159,28 +159,32 @@ fun StickyLiveLyricsPreview(
     config: LyricsThemeConfig,
     artColors: List<Int>?,
     modifier: Modifier = Modifier,
+    animationsPaused: Boolean = false,
 ) {
     val context = LocalContext.current
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
     var lineIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(animationsPaused) {
+        if (animationsPaused) return@LaunchedEffect
         while (true) {
             delay(2600L)
             lineIndex = (lineIndex + 1) % SAMPLE_LINES.size
         }
     }
 
-    val sweepAnim = rememberInfiniteTransition(label = "previewSweep")
-    val lineSweepProgress = sweepAnim.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "lineSweep"
-    )
+    val lineSweepProgress = if (!animationsPaused) {
+        val sweepAnim = rememberInfiniteTransition(label = "previewSweep")
+        sweepAnim.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "lineSweep"
+        )
+    } else null
 
     @Suppress("UNUSED_EXPRESSION")
     fontRev
@@ -191,8 +195,13 @@ fun StickyLiveLyricsPreview(
         LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.inactiveFontWeight)
     }
 
-    val activeColors = config.resolvedGradientColors(artColors).map { Color(it) }
-    val inactiveColor = Color(config.inactiveColorArgb).copy(alpha = 0.72f)
+    val activeColorInts = remember(config, artColors) {
+        config.resolvedGradientColors(artColors)
+    }
+    val activeColors = remember(activeColorInts) { activeColorInts.map { Color(it) } }
+    val inactiveColor = remember(config.inactiveColorArgb) {
+        Color(config.inactiveColorArgb).copy(alpha = 0.72f)
+    }
 
     val textAlign = when (config.alignment) {
         LyricsAlignment.LEFT -> TextAlign.Start
@@ -224,8 +233,8 @@ fun StickyLiveLyricsPreview(
             if (config.visualizerEnabled) {
                 LyricsVisualizerCanvas(
                     style = config.visualizerStyle,
-                    colors = config.resolvedGradientColors(artColors),
-                    isPlaying = true,
+                    colors = activeColorInts,
+                    isPlaying = !animationsPaused,
                     enabled = true,
                     accurateMode = false,
                     batterySaverAware = config.batterySaverAware,
@@ -264,14 +273,14 @@ fun StickyLiveLyricsPreview(
                     lineIndex = -1,
                     doc = null,
                     fallbackText = currLine,
-                    positionMs = { (lineSweepProgress.value * 2600L).toLong() },
-                    syntheticLineProgress = { lineSweepProgress.value },
-                    isPlaying = true,
+                    positionMs = { ((lineSweepProgress?.value ?: 0.55f) * 2600L).toLong() },
+                    syntheticLineProgress = { lineSweepProgress?.value ?: 0.55f },
+                    isPlaying = !animationsPaused,
                     config = config,
                     activeColors = activeColors,
                     fontFamily = activeFontFamily,
                     fontSizeSp = (config.activeSizeSp * 0.90f).coerceIn(18f, 34f),
-                    applyLineEntrance = true,
+                    applyLineEntrance = !animationsPaused,
                     entranceKey = lineIndex,
                     modifier = Modifier.fillMaxWidth()
                 )

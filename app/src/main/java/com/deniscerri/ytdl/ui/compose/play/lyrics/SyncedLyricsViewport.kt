@@ -57,11 +57,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -109,13 +112,16 @@ fun SyncedLyricsViewport(
     showBackToCurrentPill: Boolean = true,
     horizontalPadding: Dp = 18.dp,
     edgeFadeHeight: Dp = 28.dp,
+    edgeFadeColor: Color = MaterialTheme.colorScheme.surface,
     onLineClick: ((LyricsLine) -> Unit)? = null,
     onEmptyDoubleTap: (() -> Unit)? = null,
     onScrollDirectionChange: ((isScrollingUp: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 32)
 
     val activeColors = remember(config, artColors) {
         config.resolvedGradientColors(artColors).map { Color(it) }
@@ -185,6 +191,7 @@ fun SyncedLyricsViewport(
                         applyLineEntrance = true,
                         entranceKey = clampedIdx,
                         maxLines = 8,
+                        sharedTextMeasurer = sharedTextMeasurer,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (showRomanization && !activeLine.romanization.isNullOrBlank()) {
@@ -298,6 +305,7 @@ fun SyncedLyricsViewport(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val viewportHeight = maxHeight
         val padHalf = (viewportHeight * 0.44f).coerceAtLeast(14.dp)
+        val contentWidthPx = (constraints.maxWidth - with(density) { (horizontalPadding * 2).roundToPx() }).coerceAtLeast(1)
 
         // Smooth pixel-accurate centering on the active line whenever activeLineIndex advances
         LaunchedEffect(activeLineIndex, isUserBrowsing, document.mediaId, lastSnapRequestToken, scrollAnchor) {
@@ -341,29 +349,11 @@ fun SyncedLyricsViewport(
             }
         }
 
-        val edgeFadeModifier = if (edgeFadeHeight > 0.dp) {
-            Modifier
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val hPx = size.height
-                    val fadePx = edgeFadeHeight.toPx().coerceAtMost(hPx * 0.25f)
-                    if (fadePx > 1f) {
-                        val topStop = (fadePx / hPx).coerceIn(0.01f, 0.25f)
-                        val bottomStop = (1f - topStop).coerceIn(0.75f, 0.99f)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                topStop to Color.Black,
-                                bottomStop to Color.Black,
-                                1.0f to Color.Transparent
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                }
-        } else {
-            Modifier
+        val topFadeBrush = remember(edgeFadeColor) {
+            Brush.verticalGradient(listOf(edgeFadeColor, edgeFadeColor.copy(alpha = 0f)))
+        }
+        val bottomFadeBrush = remember(edgeFadeColor) {
+            Brush.verticalGradient(listOf(edgeFadeColor.copy(alpha = 0f), edgeFadeColor))
         }
 
         LazyColumn(
@@ -386,12 +376,11 @@ fun SyncedLyricsViewport(
                         }
                     } else Modifier
                 )
-                .then(edgeFadeModifier)
         ) {
             itemsIndexed(
                 items = document.lines,
                 key = { idx, line -> "${document.mediaId}_${idx}_${line.startMs ?: -1L}" },
-                contentType = { idx, _ -> if (idx == activeLineIndex) "active" else "inactive" }
+                contentType = { _, _ -> "lyric_line" }
             ) { idx, line ->
                 val isActive = document.isSynced && idx == activeLineIndex
                 val lineAlpha = when {
@@ -436,6 +425,8 @@ fun SyncedLyricsViewport(
                             applyLineEntrance = true,
                             entranceKey = idx,
                             maxLines = 6,
+                            availableWidthPx = contentWidthPx,
+                            sharedTextMeasurer = sharedTextMeasurer,
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
@@ -480,6 +471,23 @@ fun SyncedLyricsViewport(
                     }
                 }
             }
+        }
+
+        if (edgeFadeHeight > 0.dp && edgeFadeColor.alpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(edgeFadeHeight)
+                    .background(topFadeBrush)
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(edgeFadeHeight)
+                    .background(bottomFadeBrush)
+            )
         }
 
         // LyricGlow-style floating "Back to current line" pill while user is scrolling manually

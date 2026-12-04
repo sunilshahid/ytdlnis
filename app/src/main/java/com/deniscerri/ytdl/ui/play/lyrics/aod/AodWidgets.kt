@@ -266,16 +266,15 @@ fun AodAlbumArtWidget(
     modifier: Modifier = Modifier,
 ) {
     val shouldSpin = style == AodAlbumArtStyle.SPINNING_DISC && isPlaying
-    val rotationAngle = if (shouldSpin) {
+    val rotationState = if (shouldSpin) {
         val transition = rememberInfiniteTransition(label = "aodDiscSpin")
-        val anim by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(durationMillis = 14000, easing = LinearEasing)),
             label = "aodDiscRot"
         )
-        anim
-    } else 0f
+    } else null
 
     val shape = if (style == AodAlbumArtStyle.SQUARE) {
         RoundedCornerShape(16.dp)
@@ -291,7 +290,7 @@ fun AodAlbumArtWidget(
             modifier = Modifier
                 .fillMaxHeight(0.90f)
                 .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                .graphicsLayer { rotationZ = rotationAngle }
+                .graphicsLayer { rotationZ = rotationState?.value ?: 0f }
                 .clip(shape)
                 .background(Color(0xFF161922)),
             contentAlignment = Alignment.Center
@@ -434,12 +433,15 @@ fun AodProgressBarWidget(
             )
         }
         Spacer(Modifier.height(2.dp))
+        val elapsedSec by remember {
+            androidx.compose.runtime.derivedStateOf { (positionMs() / 1000L).coerceAtLeast(0L) }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = formatAodMs(positionMs()),
+                text = formatAodMs(elapsedSec * 1000L),
                 color = Color.White.copy(alpha = 0.58f),
                 fontSize = 10.sp
             )

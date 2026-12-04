@@ -2,6 +2,8 @@ package com.deniscerri.ytdl.lyrics.theme
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import androidx.preference.PreferenceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,12 +44,41 @@ object LyricsThemeStore {
         _config.value = readFromPrefs(prefs)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingPersistRunnable: Runnable? = null
+
     fun update(context: Context, transform: (LyricsThemeConfig) -> LyricsThemeConfig) {
         init(context)
         val updated = transform(_config.value)
         _config.value = updated
+        pendingPersistRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingPersistRunnable = null
         val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
         writeToPrefs(prefs, updated)
+    }
+
+    /**
+     * Updates live in-memory theme state immediately (for smooth slider drags) while coalescing
+     * SharedPreferences writes so rapid drag frames never spam 55-key preference edits.
+     */
+    fun updateDebounced(
+        context: Context,
+        delayMs: Long = 220L,
+        transform: (LyricsThemeConfig) -> LyricsThemeConfig,
+    ) {
+        init(context)
+        val updated = transform(_config.value)
+        if (updated == _config.value) return
+        _config.value = updated
+        val appCtx = context.applicationContext
+        pendingPersistRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingPersistRunnable = null
+            val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
+            writeToPrefs(prefs, _config.value)
+        }
+        pendingPersistRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     fun resetTheming(context: Context) {
