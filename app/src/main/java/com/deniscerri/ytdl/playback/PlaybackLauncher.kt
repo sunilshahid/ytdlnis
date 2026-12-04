@@ -31,6 +31,10 @@ object PlaybackLauncher {
     }
 
     fun openPlayer(context: Context, item: PlaybackItem, sharedView: android.view.View? = null) {
+        if (item.type != PlaybackType.VIDEO && context is com.deniscerri.ytdl.MainActivity) {
+            context.openInAppAudioPlayer()
+            return
+        }
         val intent = if (item.type == PlaybackType.VIDEO) {
             Intent(context, VideoPlayerActivity::class.java)
         } else {

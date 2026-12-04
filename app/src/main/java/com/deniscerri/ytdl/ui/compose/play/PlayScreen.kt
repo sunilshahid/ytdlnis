@@ -3,8 +3,14 @@ package com.deniscerri.ytdl.ui.compose.play
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -215,65 +221,74 @@ fun PlayScreen(
                 .fillMaxSize()
                 .background(cs.surface)
         ) {
-            if (destination == PlayDestination.DEVICE) {
-                DeviceContent(
-                    context = context,
-                    hasPermission = hasDevicePermission,
-                    showMode = deviceShowMode,
-                    showCarousel = deviceShowCarousel,
-                    isGrid = isGrid,
-                    searchQuery = searchQuery,
-                    folders = deviceFolders,
-                    media = deviceMedia,
-                    subtitles = deviceSubtitles,
-                    selectedFolder = selectedFolder,
-                    currentPlayingId = nowPlayingItem?.mediaId,
-                    isPlaying = isPlaying,
-                    selectedIds = selectedIds,
-                    isSelectionMode = isSelectionMode,
-                    topContentPadding = contentTopPadding,
-                    onRequestPermission = onRequestDevicePermission,
-                    onSelectFolder = onDeviceFolderSelect,
-                    onMediaClick = { media ->
-                        if (isSelectionMode) toggleSelection(media.mediaId) else onDeviceMediaClick(media)
-                    },
-                    onMediaLongClick = { media -> enterSelection(media.mediaId) },
-                    isMediaLiked = isDeviceMediaLiked,
-                    onToggleDeviceLike = onToggleDeviceLike,
-                    onPlayDeviceNext = onPlayDeviceNext,
-                    onAddDeviceToQueue = onAddDeviceToQueue,
-                    onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
-                    onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
-                )
-            } else {
-                LibraryContent(
-                    destination = destination,
-                    items = items,
-                    itemSubtitles = itemSubtitles,
-                    isGrid = isGrid && destination != PlayDestination.HOME,
-                    nowPlayingItem = nowPlayingItem,
-                    isPlaying = isPlaying,
-                    likedIds = likedIds,
-                    selectedIds = selectedIds,
-                    isSelectionMode = isSelectionMode,
-                    topContentPadding = contentTopPadding,
-                    onTrackClick = { item ->
-                        if (isSelectionMode) toggleSelection(item.mediaId) else onTrackClick(item)
-                    },
-                    onTrackLongClick = { item -> enterSelection(item.mediaId) },
-                    onToggleLike = onToggleLike,
-                    onPlayNext = onPlayNext,
-                    onAddToQueue = onAddToQueue,
-                    canMoveToVault = canMoveTrackToVault,
-                    onMoveToVault = { item -> onMoveTracksToVault(listOf(item)) },
-                    onRequestDeleteTrack = { item ->
-                        if (destination == PlayDestination.HOME) {
-                            pendingDeleteTracks = listOf(item)
-                        } else {
-                            onDeleteTracks(listOf(item))
-                        }
-                    },
-                )
+            AnimatedContent(
+                targetState = destination,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(200))) togetherWith
+                        fadeOut(tween(130))
+                },
+                label = "playDestinationTransition",
+            ) { activeDest ->
+                if (activeDest == PlayDestination.DEVICE) {
+                    DeviceContent(
+                        context = context,
+                        hasPermission = hasDevicePermission,
+                        showMode = deviceShowMode,
+                        showCarousel = deviceShowCarousel,
+                        isGrid = isGrid,
+                        searchQuery = searchQuery,
+                        folders = deviceFolders,
+                        media = deviceMedia,
+                        subtitles = deviceSubtitles,
+                        selectedFolder = selectedFolder,
+                        currentPlayingId = nowPlayingItem?.mediaId,
+                        isPlaying = isPlaying,
+                        selectedIds = selectedIds,
+                        isSelectionMode = isSelectionMode,
+                        topContentPadding = contentTopPadding,
+                        onRequestPermission = onRequestDevicePermission,
+                        onSelectFolder = onDeviceFolderSelect,
+                        onMediaClick = { media ->
+                            if (isSelectionMode) toggleSelection(media.mediaId) else onDeviceMediaClick(media)
+                        },
+                        onMediaLongClick = { media -> enterSelection(media.mediaId) },
+                        isMediaLiked = isDeviceMediaLiked,
+                        onToggleDeviceLike = onToggleDeviceLike,
+                        onPlayDeviceNext = onPlayDeviceNext,
+                        onAddDeviceToQueue = onAddDeviceToQueue,
+                        onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
+                        onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
+                    )
+                } else {
+                    LibraryContent(
+                        destination = activeDest,
+                        items = items,
+                        itemSubtitles = itemSubtitles,
+                        isGrid = isGrid && activeDest != PlayDestination.HOME,
+                        nowPlayingItem = nowPlayingItem,
+                        isPlaying = isPlaying,
+                        likedIds = likedIds,
+                        selectedIds = selectedIds,
+                        isSelectionMode = isSelectionMode,
+                        topContentPadding = contentTopPadding,
+                        onTrackClick = { item ->
+                            if (isSelectionMode) toggleSelection(item.mediaId) else onTrackClick(item)
+                        },
+                        onTrackLongClick = { item -> enterSelection(item.mediaId) },
+                        onToggleLike = onToggleLike,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        canMoveToVault = canMoveTrackToVault,
+                        onMoveToVault = { item -> onMoveTracksToVault(listOf(item)) },
+                        onRequestDeleteTrack = { item ->
+                            if (activeDest == PlayDestination.HOME) {
+                                pendingDeleteTracks = listOf(item)
+                            } else {
+                                onDeleteTracks(listOf(item))
+                            }
+                        },
+                    )
+                }
             }
 
             if (isSelectionMode) {

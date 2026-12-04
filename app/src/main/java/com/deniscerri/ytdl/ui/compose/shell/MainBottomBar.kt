@@ -43,6 +43,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -54,6 +55,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -66,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.height
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassSurface
 import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.CoroutineScope
@@ -167,8 +171,26 @@ fun MainBottomBar(
 
     val context = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val cs = MaterialTheme.colorScheme
     val isDark = cs.surface.luminance() < 0.5f
+
+    // Track each tab's (leftPx, widthPx, heightPx) inside the Row to drive a single sliding highlight pill
+    val tabBounds = remember { mutableStateMapOf<Int, Triple<Float, Float, Float>>() }
+    val selectedBounds = tabBounds[selectedId]
+    val indicatorX by animateFloatAsState(
+        targetValue = selectedBounds?.first ?: 0f,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 950f),
+        label = "navPillSlideX",
+    )
+    val indicatorWidthPx by animateFloatAsState(
+        targetValue = selectedBounds?.second ?: 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 1050f),
+        label = "navPillSlideW",
+    )
+    val indicatorHeightPx = selectedBounds?.third ?: 0f
+    val indicatorBg = if (isDark) cs.primary.copy(alpha = 0.24f) else cs.primaryContainer.copy(alpha = 0.88f)
+    val indicatorBorder = cs.primary.copy(alpha = if (isDark) 0.45f else 0.35f)
 
     Box(
         modifier = modifier,
@@ -178,144 +200,148 @@ fun MainBottomBar(
             shape = CircleShape,
             glowColor = cs.primary,
             borderWidth = 1.15.dp,
-            shadowElevation = if (isDark) 14.dp else 8.dp,
+            shadowElevation = if (isDark) 12.dp else 7.dp,
             showAmbientTopGlow = true,
         ) {
-            Row(
+            Box(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                contentAlignment = Alignment.CenterStart,
             ) {
-                tabs.forEach { tab ->
-                    val selected = tab.id == selectedId
-                    val label = stringResource(tab.labelRes)
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val pressed by interactionSource.collectIsPressedAsState()
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (pressed) 0.90f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "navPillPress",
-                    )
-
-                    val targetPillBg = if (selected) {
-                        if (isDark) cs.primary.copy(alpha = 0.24f) else cs.primaryContainer.copy(alpha = 0.88f)
-                    } else {
-                        Color.Transparent
-                    }
-                    val pillBg by animateColorAsState(
-                        targetValue = targetPillBg,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "navPillBg",
-                    )
-                    val targetContentColor = if (selected) {
-                        if (isDark) cs.onSurface else cs.onPrimaryContainer
-                    } else {
-                        cs.onSurfaceVariant.copy(alpha = 0.88f)
-                    }
-                    val contentColor by animateColorAsState(
-                        targetValue = targetContentColor,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "navPillContent",
-                    )
-                    val horizontalPad by animateDpAsState(
-                        targetValue = if (selected) 13.dp else 11.dp,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "navPillPad",
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                // Single gliding pill indicator behind the tab Row
+                if (selectedBounds != null && indicatorWidthPx > 1f && indicatorHeightPx > 1f) {
+                    Box(
                         modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            }
+                            .graphicsLayer { translationX = indicatorX }
+                            .width(with(density) { indicatorWidthPx.toDp() })
+                            .height(with(density) { indicatorHeightPx.toDp() })
                             .clip(CircleShape)
-                            .background(pillBg, CircleShape)
-                            .then(
-                                if (selected) {
-                                    Modifier.border(
-                                        width = 0.9.dp,
-                                        color = cs.primary.copy(alpha = if (isDark) 0.45f else 0.35f),
-                                        shape = CircleShape,
-                                    )
-                                } else {
-                                    Modifier
+                            .background(indicatorBg, CircleShape)
+                            .border(width = 0.9.dp, color = indicatorBorder, shape = CircleShape)
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = tab.id == selectedId
+                        val label = stringResource(tab.labelRes)
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val pressed by interactionSource.collectIsPressedAsState()
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (pressed) 0.92f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "navPillPress",
+                        )
+
+                        val targetContentColor = if (selected) {
+                            if (isDark) cs.onSurface else cs.onPrimaryContainer
+                        } else {
+                            cs.onSurfaceVariant.copy(alpha = 0.88f)
+                        }
+                        val contentColor by animateColorAsState(
+                            targetValue = targetContentColor,
+                            animationSpec = tween(durationMillis = 110),
+                            label = "navPillContent",
+                        )
+                        val horizontalPad by animateDpAsState(
+                            targetValue = if (selected) 13.dp else 11.dp,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 1200f,
+                            ),
+                            label = "navPillPad",
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    val posX = coords.positionInParent().x
+                                    val w = coords.size.width.toFloat()
+                                    val h = coords.size.height.toFloat()
+                                    val cur = tabBounds[tab.id]
+                                    if (cur == null || abs(cur.first - posX) > 0.5f || abs(cur.second - w) > 0.5f || abs(cur.third - h) > 0.5f) {
+                                        tabBounds[tab.id] = Triple(posX, w, h)
+                                    }
                                 }
-                            )
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = ripple(bounded = true),
-                                role = Role.Tab,
-                                onClick = {
-                                    HapticUtil.performTabSelect(context, view)
-                                    if (selected) onReselect(tab.id) else onSelect(tab.id)
-                                },
-                            )
-                            .padding(horizontal = horizontalPad, vertical = 9.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                painter = painterResource(tab.iconRes),
-                                contentDescription = label,
-                                tint = contentColor,
-                                modifier = Modifier.size(21.dp),
-                            )
-                            if (tab.badgeCount > 0) {
-                                val badgeText = if (tab.badgeCount > 99) "99+" else tab.badgeCount.toString()
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 6.dp, y = (-4).dp)
-                                        .sizeIn(minWidth = 15.dp, minHeight = 15.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.error)
-                                        .padding(horizontal = 3.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = badgeText,
-                                        color = cs.onError,
-                                        fontSize = 8.5.sp,
-                                        lineHeight = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                    )
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = ripple(bounded = true),
+                                    role = Role.Tab,
+                                    onClick = {
+                                        HapticUtil.performTabSelect(context, view)
+                                        if (selected) onReselect(tab.id) else onSelect(tab.id)
+                                    },
+                                )
+                                .padding(horizontal = horizontalPad, vertical = 9.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                Icon(
+                                    painter = painterResource(tab.iconRes),
+                                    contentDescription = label,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                if (tab.badgeCount > 0) {
+                                    val badgeText = if (tab.badgeCount > 99) "99+" else tab.badgeCount.toString()
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = 6.dp, y = (-4).dp)
+                                            .sizeIn(minWidth = 15.dp, minHeight = 15.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.error)
+                                            .padding(horizontal = 3.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            color = cs.onError,
+                                            fontSize = 8.5.sp,
+                                            lineHeight = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        AnimatedVisibility(
-                            visible = selected,
-                            enter = expandHorizontally(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                )
-                            ) + fadeIn(tween(150)),
-                            exit = shrinkHorizontally(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                )
-                            ) + fadeOut(tween(100)),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            AnimatedVisibility(
+                                visible = selected,
+                                enter = expandHorizontally(
+                                    animationSpec = spring(
+                                        dampingRatio = 0.88f,
+                                        stiffness = 1200f,
+                                    )
+                                ) + fadeIn(tween(110)),
+                                exit = shrinkHorizontally(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = 1400f,
+                                    )
+                                ) + fadeOut(tween(80)),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = contentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

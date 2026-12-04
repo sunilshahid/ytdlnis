@@ -3,6 +3,10 @@ package com.deniscerri.ytdl.ui.compose.play.audio
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.audiofx.AudioEffect
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -12,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -100,12 +105,20 @@ import kotlin.math.roundToInt
  * - Speed indicator: [ 1x ] clickable to cycle speeds
  * - Interactive Audio Details & Queue modal bottom sheets
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalSharedTransitionApi::class,
+)
 @Composable
 fun AudioPlayerScreen(
     onBackClick: () -> Unit,
     onOpenLyrics: () -> Unit,
     modifier: Modifier = Modifier,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    boundsTransform: BoundsTransform? = null,
+    animationsActive: Boolean = true,
 ) {
     val state by PlaybackController.state.collectAsState()
     val item = state.currentItem
@@ -172,9 +185,57 @@ fun AudioPlayerScreen(
         Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
     }
 
+    var dragDismissY by remember { mutableFloatStateOf(0f) }
+    val animatedDismissY by animateFloatAsState(
+        targetValue = dragDismissY,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f),
+        label = "playerDismissY",
+    )
+
+    val sharedRootModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "player_surface"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "player_surface"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                )
+            }
+        }
+    } else Modifier
+
+    val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "player_artwork"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                )
+            } else {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "player_artwork"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                )
+            }
+        }
+    } else Modifier
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .then(sharedRootModifier)
+            .graphicsLayer {
+                translationY = animatedDismissY.coerceAtLeast(0f)
+                val dismissFrac = (animatedDismissY / 900f).coerceIn(0f, 0.14f)
+                scaleX = 1f - dismissFrac * 0.35f
+                scaleY = 1f - dismissFrac * 0.35f
+            }
             .background(screenBg)
     ) {
         // Atmospheric ambient vignette glow at top of screen
@@ -202,10 +263,26 @@ fun AudioPlayerScreen(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist
+            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist (supports swipe-down to collapse)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(onBackClick) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragDismissY > 140f) {
+                                    dragDismissY = 0f
+                                    onBackClick()
+                                } else {
+                                    dragDismissY = 0f
+                                }
+                            },
+                            onDragCancel = { dragDismissY = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragDismissY = (dragDismissY + dragAmount).coerceAtLeast(0f)
+                            }
+                        )
+                    }
                     .padding(top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -273,27 +350,29 @@ fun AudioPlayerScreen(
                         .aspectRatio(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Glow View interop
+                    // Glow View interop (paused when covered by Lyrics overlay)
+                    val glowActive = state.playing && animationsActive
                     AndroidView(
                         factory = { ctx ->
                             GlowView(ctx).apply {
-                                setPulsing(state.playing)
-                                setBeatRate(if (state.playing) 1.8f else 0f)
+                                setPulsing(glowActive)
+                                setBeatRate(if (glowActive) 1.8f else 0f)
                                 setColor(dominantColor)
                             }
                         },
                         update = { view ->
-                            view.setPulsing(state.playing)
-                            view.setBeatRate(if (state.playing) 1.8f else 0f)
+                            view.setPulsing(glowActive)
+                            view.setBeatRate(if (glowActive) 1.8f else 0f)
                             view.setColor(dominantColor)
                         },
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Artwork Card with Swipe-to-skip gestures
+                    // Artwork Card with shared-element spring morph + swipe-to-skip gestures
                     Card(
                         modifier = Modifier
                             .fillMaxSize(0.92f)
+                            .then(sharedArtModifier)
                             .graphicsLayer {
                                 translationX = animatedOffsetX
                                 rotationZ = (animatedOffsetX / 300f) * 8f

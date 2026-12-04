@@ -9,6 +9,13 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -114,15 +121,18 @@ fun LyricsStudioHostScreen(
 ) {
     val backStack = remember { mutableStateListOf(initialRoute) }
     val currentRoute = backStack.lastOrNull() ?: LyricsStudioRoute.HUB
+    var navigatingForward by remember { mutableStateOf(true) }
 
     fun pushRoute(target: LyricsStudioRoute) {
         if (backStack.lastOrNull() != target) {
+            navigatingForward = true
             backStack.add(target)
         }
     }
 
     fun popRoute() {
         if (backStack.size > 1) {
+            navigatingForward = false
             backStack.removeAt(backStack.lastIndex)
         } else {
             onDismiss()
@@ -133,42 +143,56 @@ fun LyricsStudioHostScreen(
         popRoute()
     }
 
-    when (currentRoute) {
-        LyricsStudioRoute.HUB -> LyricsStudioHubScreen(
-            artPaletteColors = artPaletteColors,
-            onNavigate = { pushRoute(it) },
-            onLaunchAodPreview = onLaunchAodPreview,
-            onSyncOverlayService = onSyncOverlayService,
-            onBackClick = onDismiss
-        )
-        LyricsStudioRoute.THEMING -> LyricsThemingScreen(
-            artPaletteColors = artPaletteColors,
-            onBackClick = { popRoute() }
-        )
-        LyricsStudioRoute.SETTINGS -> LyricsStudioSettingsScreen(
-            artPaletteColors = artPaletteColors,
-            currentAnchor = currentAnchor,
-            currentScale = currentScale,
-            providers = providers,
-            providerEnabledMap = providerEnabledMap,
-            onAnchorChange = onAnchorChange,
-            onScaleChange = onScaleChange,
-            onProviderToggle = onProviderToggle,
-            onMoveProvider = onMoveProvider,
-            onOpenLayoutEditor = { pushRoute(LyricsStudioRoute.LAYOUT_EDITOR) },
-            onOpenPermissions = { pushRoute(LyricsStudioRoute.PERMISSIONS) },
-            onSyncOverlayService = onSyncOverlayService,
-            onBackClick = { popRoute() }
-        )
-        LyricsStudioRoute.PERMISSIONS -> LyricsPermissionsScreen(
-            artPaletteColors = artPaletteColors,
-            onBackClick = { popRoute() }
-        )
-        LyricsStudioRoute.LAYOUT_EDITOR -> AodLayoutEditorScreen(
-            artPaletteColors = artPaletteColors,
-            onBackClick = { popRoute() },
-            onPreviewAodClick = onLaunchAodPreview
-        )
+    AnimatedContent(
+        targetState = currentRoute,
+        transitionSpec = {
+            if (navigatingForward) {
+                (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(220)) { -it / 6 } + fadeOut(tween(160)))
+            } else {
+                (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(160)))
+            }
+        },
+        label = "lyricsStudioRouteTransition",
+    ) { route ->
+        when (route) {
+            LyricsStudioRoute.HUB -> LyricsStudioHubScreen(
+                artPaletteColors = artPaletteColors,
+                onNavigate = { pushRoute(it) },
+                onLaunchAodPreview = onLaunchAodPreview,
+                onSyncOverlayService = onSyncOverlayService,
+                onBackClick = onDismiss
+            )
+            LyricsStudioRoute.THEMING -> LyricsThemingScreen(
+                artPaletteColors = artPaletteColors,
+                onBackClick = { popRoute() }
+            )
+            LyricsStudioRoute.SETTINGS -> LyricsStudioSettingsScreen(
+                artPaletteColors = artPaletteColors,
+                currentAnchor = currentAnchor,
+                currentScale = currentScale,
+                providers = providers,
+                providerEnabledMap = providerEnabledMap,
+                onAnchorChange = onAnchorChange,
+                onScaleChange = onScaleChange,
+                onProviderToggle = onProviderToggle,
+                onMoveProvider = onMoveProvider,
+                onOpenLayoutEditor = { pushRoute(LyricsStudioRoute.LAYOUT_EDITOR) },
+                onOpenPermissions = { pushRoute(LyricsStudioRoute.PERMISSIONS) },
+                onSyncOverlayService = onSyncOverlayService,
+                onBackClick = { popRoute() }
+            )
+            LyricsStudioRoute.PERMISSIONS -> LyricsPermissionsScreen(
+                artPaletteColors = artPaletteColors,
+                onBackClick = { popRoute() }
+            )
+            LyricsStudioRoute.LAYOUT_EDITOR -> AodLayoutEditorScreen(
+                artPaletteColors = artPaletteColors,
+                onBackClick = { popRoute() },
+                onPreviewAodClick = onLaunchAodPreview
+            )
+        }
     }
 }
 

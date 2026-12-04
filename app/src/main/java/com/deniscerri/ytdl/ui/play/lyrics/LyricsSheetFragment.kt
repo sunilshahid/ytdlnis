@@ -178,13 +178,18 @@ class LyricsSheetFragment : DialogFragment() {
         }
     }
 
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
+        return super.onCreateDialog(savedInstanceState).apply {
+            window?.setWindowAnimations(R.style.LyricsFullScreenAnimation)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         parentFragmentManager.registerFragmentLifecycleCallbacks(settingsOverlayCallbacks, false)
         isSettingsOverlayOpen = parentFragmentManager.findFragmentByTag("lyricsSettings") != null
         dialog?.window?.apply {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setWindowAnimations(R.style.LyricsFullScreenAnimation)
             if (isPlayingState) {
                 addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }

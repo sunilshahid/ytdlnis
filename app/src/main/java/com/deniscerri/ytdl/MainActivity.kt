@@ -103,7 +103,39 @@ class MainActivity : BaseActivity() {
     var showBottomBar by mutableStateOf(true)
     private var isIncognito by mutableStateOf(false)
     private var currentDestinationId by mutableStateOf(0)
+    private var isAudioPlayerExpanded by mutableStateOf(false)
+    private var isLyricsSheetOpen by mutableStateOf(false)
     private var inSubScreen = false
+
+    private val lyricsOverlayCallbacks = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = true
+        }
+
+        override fun onFragmentStopped(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = false
+        }
+
+        override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+            if (f is com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment) isLyricsSheetOpen = false
+        }
+    }
+
+    fun openInAppAudioPlayer() {
+        com.deniscerri.ytdl.playback.LikedStore.init(this)
+        isAudioPlayerExpanded = true
+    }
+
+    fun closeInAppAudioPlayer() {
+        isAudioPlayerExpanded = false
+    }
+
+    private fun openInAppLyricsSheet() {
+        PlaybackController.state.value.currentItem ?: return
+        if (supportFragmentManager.findFragmentByTag("lyrics_sheet") != null) return
+        isLyricsSheetOpen = true
+        com.deniscerri.ytdl.ui.play.lyrics.LyricsSheetFragment().show(supportFragmentManager, "lyrics_sheet")
+    }
     private var activeDownloadCount = 0
     private var shellNavTabs by mutableStateOf<List<ShellNavTab>>(emptyList())
     private var pendingIntent: Intent? = null
@@ -167,6 +199,8 @@ class MainActivity : BaseActivity() {
         askPermissions(includeOptional = !preferences.getBoolean(WelcomeActivity.PREF_COMPLETED, false))
 
         NavbarUtil.init(this)
+        com.deniscerri.ytdl.playback.LikedStore.init(this)
+        supportFragmentManager.registerFragmentLifecycleCallbacks(lyricsOverlayCallbacks, false)
         currentDestinationId = savedInstanceState?.getInt("shell_tab_id")?.takeIf { it != 0 }
             ?: resolvedStartTabId()
         updateShellTabs()
@@ -197,7 +231,11 @@ class MainActivity : BaseActivity() {
                         isIncognito = false
                         Snackbar.make(window.decorView, R.string.incognito_session_cleared, Snackbar.LENGTH_SHORT).show()
                     },
-                    onOpenPlayer = { PlaybackLauncher.openPlayer(this@MainActivity) },
+                    onOpenPlayer = { openInAppAudioPlayer() },
+                    isPlayerExpanded = isAudioPlayerExpanded,
+                    onClosePlayer = { closeInAppAudioPlayer() },
+                    onOpenLyrics = { openInAppLyricsSheet() },
+                    playerAnimationsActive = !isLyricsSheetOpen,
                     dockController = controller,
                 ) {
                     AndroidView(

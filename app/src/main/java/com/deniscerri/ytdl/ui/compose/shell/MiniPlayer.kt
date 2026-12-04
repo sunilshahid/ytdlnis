@@ -2,6 +2,10 @@ package com.deniscerri.ytdl.ui.compose.shell
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -63,11 +67,15 @@ import com.deniscerri.ytdl.util.PlaybackColors
  * - Smooth vertical slide-in and slide-out transitions.
  * - Click anywhere on the card launches the full AudioPlayer via [PlaybackLauncher].
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MiniPlayer(
     modifier: Modifier = Modifier,
     allowed: Boolean = true,
     onOpenPlayer: (() -> Unit)? = null,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    boundsTransform: BoundsTransform? = null,
 ) {
     val context = LocalContext.current
     val uiState by PlaybackController.state.collectAsState()
@@ -91,18 +99,25 @@ fun MiniPlayer(
                 item = item,
                 uiState = uiState,
                 context = context,
-                onOpenPlayer = onOpenPlayer ?: { PlaybackLauncher.openPlayer(context) }
+                onOpenPlayer = onOpenPlayer ?: { PlaybackLauncher.openPlayer(context) },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                boundsTransform = boundsTransform,
             )
         }
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun MiniPlayerCard(
     item: PlaybackItem,
     uiState: PlaybackController.UiState,
     context: Context,
     onOpenPlayer: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    boundsTransform: BoundsTransform? = null,
     modifier: Modifier = Modifier,
 ) {
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -154,10 +169,45 @@ private fun MiniPlayerCard(
         type
     ).joinToString(" · ")
 
+    val sharedCardModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "player_surface"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "player_surface"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                )
+            }
+        }
+    } else Modifier
+
+    val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "player_artwork"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                )
+            } else {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "player_artwork"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                )
+            }
+        }
+    } else Modifier
+
     Card(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
+            .then(sharedCardModifier)
             .clickable(onClick = onOpenPlayer),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
@@ -170,10 +220,11 @@ private fun MiniPlayerCard(
                     .padding(start = 12.dp, top = 8.dp, end = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Square-rounded Artwork
+                // Square-rounded Artwork (shared element target for springy Full Player zoom)
                 Box(
                     modifier = Modifier
                         .size(48.dp)
+                        .then(sharedArtModifier)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
