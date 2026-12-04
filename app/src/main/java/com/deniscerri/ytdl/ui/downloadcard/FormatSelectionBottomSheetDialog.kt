@@ -86,18 +86,30 @@ class FormatSelectionBottomSheetDialog(
                 YtdlnisTheme {
                     val formatRows by formatViewModel.formats.collectAsState(initial = emptyList())
                     val formats = remember(formatRows) { formatRows.mapNotNull { it.format } }
+                    val canMultiSelectAudio by formatViewModel.canMultiSelectAudio.collectAsState()
                     val isUpdating by resultViewModel.updatingFormats.collectAsState()
                     var selectedFormat by remember { mutableStateOf<Format?>(null) }
+                    var selectedAudioFormats by remember { mutableStateOf<List<Format>>(emptyList()) }
                     var detailFormat by remember { mutableStateOf<Format?>(null) }
 
                     FormatSelectionSheet(
                         formats = formats,
                         selectedFormat = selectedFormat,
                         isLoading = isUpdating,
+                        canMultiSelectAudio = canMultiSelectAudio && multipleFormatsListener != null,
+                        selectedAudioFormats = selectedAudioFormats,
+                        onAudioFormatsSelected = { audioList ->
+                            selectedAudioFormats = audioList
+                            if (audioList.isNotEmpty()) {
+                                multipleFormatsListener?.onMultipleFormatClick(audioList)
+                            }
+                        },
                         onFormatSelected = { format ->
                             selectedFormat = format
                             listener?.onFormatClick(format)
-                            multipleFormatsListener?.onMultipleFormatClick(listOf(format))
+                            multipleFormatsListener?.onMultipleFormatClick(
+                                if (selectedAudioFormats.isNotEmpty()) listOf(format) + selectedAudioFormats else listOf(format)
+                            )
                             dismiss()
                         },
                         onShowFormatDetails = { format ->

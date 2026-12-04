@@ -200,6 +200,9 @@ fun FormatSelectionSheet(
                     }
                 }
             } else {
+                val multiSelectedIds = remember(selectedAudioFormats) {
+                    selectedAudioFormats.map { it.format_id }.toSet()
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -281,7 +284,12 @@ fun FormatSelectionSheet(
                         items = filteredFormats,
                         key = { index, it -> "${it.format_id}_$index" },
                     ) { index, format ->
-                        val isSelected = selectedFormat?.format_id == format.format_id
+                        val isAudioFmt = format.isAudioOnlyFormat()
+                        val isSelected = if (canMultiSelectAudio && isAudioFmt && onAudioFormatsSelected != null) {
+                            format.format_id in multiSelectedIds
+                        } else {
+                            selectedFormat?.format_id == format.format_id
+                        }
                         FormatRow(
                             format = format,
                             isSelected = isSelected,
@@ -290,12 +298,50 @@ fun FormatSelectionSheet(
                             reduceMotion = reduceMotion,
                             onSelect = {
                                 HapticUtil.performToggle(context, view)
-                                onFormatSelected(format)
+                                if (canMultiSelectAudio && isAudioFmt && onAudioFormatsSelected != null) {
+                                    val updated = if (format.format_id in multiSelectedIds) {
+                                        selectedAudioFormats.filterNot { it.format_id == format.format_id }
+                                    } else {
+                                        selectedAudioFormats + format
+                                    }
+                                    onAudioFormatsSelected(updated)
+                                } else {
+                                    onFormatSelected(format)
+                                }
                             },
                             onDetails = {
                                 HapticUtil.performTabSelect(context, view)
                                 onShowFormatDetails(format)
                             }
+                        )
+                    }
+                    if (canMultiSelectAudio && selectedAudioFormats.isNotEmpty() && onAudioFormatsSelected != null) {
+                        item(key = "multi_audio_confirm_spacer") {
+                            Spacer(Modifier.height(72.dp))
+                        }
+                    }
+                }
+
+                if (canMultiSelectAudio && selectedAudioFormats.isNotEmpty() && onAudioFormatsSelected != null) {
+                    Surface(
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            onAudioFormatsSelected(selectedAudioFormats)
+                            onDismiss()
+                        },
+                        shape = CircleShape,
+                        color = cs.primary,
+                        contentColor = cs.onPrimary,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp),
+                    ) {
+                        Text(
+                            text = "Confirm ${selectedAudioFormats.size} audio ${if (selectedAudioFormats.size == 1) "track" else "tracks"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                         )
                     }
                 }

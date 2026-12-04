@@ -79,7 +79,9 @@ data class PlaybackStreamInfo(
     val isLive: Boolean = false,
     val chapters: List<ChapterItem> = emptyList(),
     val playbackChapters: List<PlaybackChapter> = emptyList(),
-    val subtitles: List<PlaybackSubtitle> = emptyList()
+    val subtitles: List<PlaybackSubtitle> = emptyList(),
+    val audioTracks: List<com.deniscerri.ytdl.playback.model.PlaybackAudioTrack> = emptyList(),
+    val activeAudioTrackId: String? = null,
 ) {
     val isEmpty: Boolean
         get() = singleUrl.isNullOrBlank() && videoUrl.isNullOrBlank() && audioUrl.isNullOrBlank()
@@ -93,6 +95,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     private companion object {
         const val PLAYBACK_META_MARKER = "YTDLNIS_META:"
         const val PLAYBACK_FORMATS_MARKER = "YTDLNIS_FORMATS:"
+        const val PLAYBACK_ALL_FORMATS_MARKER = "YTDLNIS_ALL_FORMATS:"
 
         fun parsePlaybackSubtitles(
             subtitlesObj: JSONObject?,
@@ -832,6 +835,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             // handled by parsePlaybackOutput().
             request.addOption("--print", "$PLAYBACK_META_MARKER%(.{url,duration,is_live,protocol,vcodec,acodec,chapters,subtitles,automatic_captions})j")
             request.addOption("--print", "$PLAYBACK_FORMATS_MARKER%(requested_formats)j")
+            request.addOption("--print", "$PLAYBACK_ALL_FORMATS_MARKER%(formats)j")
 
             if (audioOnly) {
                 // Prefer AAC/M4A for broad device decoder support; Opus/WebM remains the fallback.
@@ -946,6 +950,21 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 meta?.optJSONObject("subtitles"),
                 meta?.optJSONObject("automatic_captions")
             )
+            val audioTracks = PlaybackExtrasCodec.parseYtDlpAudioTracks(output.allFormats)
+            val activeAudioUri = audio ?: single
+            var activeAudioTrackId = audioTracks.firstOrNull { it.uri == activeAudioUri }?.formatId
+            if (activeAudioTrackId == null && audioTracks.isNotEmpty()) {
+                val prefLang = sharedPreferences.getString("audio_language", null)?.trim()?.lowercase(Locale.ROOT)
+                val preferredTrack = prefLang?.takeIf { it.isNotEmpty() }?.let { lang ->
+                    audioTracks.firstOrNull { it.language?.lowercase(Locale.ROOT)?.startsWith(lang) == true }
+                } ?: audioTracks.firstOrNull { it.isDefault } ?: audioTracks.first()
+                activeAudioTrackId = preferredTrack.formatId
+                if (audio != null && video != null) {
+                    audio = preferredTrack.uri
+                } else if (audioOnly && single != null) {
+                    single = preferredTrack.uri
+                }
+            }
             val info = PlaybackStreamInfo(
                 singleUrl = single,
                 videoUrl = video,
@@ -955,7 +974,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 isLive = meta?.optBoolean("is_live", false) ?: false,
                 chapters = chapters,
                 playbackChapters = playbackChapters,
-                subtitles = subtitles
+                subtitles = subtitles,
+                audioTracks = audioTracks,
+                activeAudioTrackId = activeAudioTrackId,
             )
             return if (info.isEmpty) {
                 Result.failure(Exception("No playable stream found"))
@@ -978,7 +999,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
     private data class ParsedPlaybackOutput(
         val meta: JSONObject?,
-        val requestedFormats: JSONArray?
+        val requestedFormats: JSONArray?,
+        val allFormats: JSONArray? = null,
     )
 
     /**
@@ -988,6 +1010,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     private fun parsePlaybackOutput(raw: String): ParsedPlaybackOutput? {
         var meta: JSONObject? = null
         var formats: JSONArray? = null
+        var allFormats: JSONArray? = null
         var fallback: JSONObject? = null
 
         raw.lineSequence().forEach { line ->
@@ -1003,6 +1026,11 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     formats = runCatching { JSONArray(json) }.getOrNull()
                 }
 
+                trimmed.startsWith(PLAYBACK_ALL_FORMATS_MARKER) -> {
+                    val json = trimmed.removePrefix(PLAYBACK_ALL_FORMATS_MARKER).trim()
+                    allFormats = runCatching { JSONArray(json) }.getOrNull()
+                }
+
                 trimmed.startsWith("{") && trimmed.endsWith("}") -> {
                     fallback = runCatching { JSONObject(trimmed) }.getOrNull()
                 }
@@ -1012,7 +1040,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         if (meta == null && formats == null && fallback == null) return null
         return ParsedPlaybackOutput(
             meta = meta ?: fallback,
-            requestedFormats = formats ?: (meta ?: fallback)?.optJSONArray("requested_formats")
+            requestedFormats = formats ?: (meta ?: fallback)?.optJSONArray("requested_formats"),
+            allFormats = allFormats ?: (meta ?: fallback)?.optJSONArray("formats"),
         )
     }
 

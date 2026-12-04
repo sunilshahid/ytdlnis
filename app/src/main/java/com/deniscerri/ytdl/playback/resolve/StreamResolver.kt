@@ -21,6 +21,8 @@ data class ResolvedStream(
     val chapters: List<ChapterItem> = emptyList(),
     val playbackChapters: List<com.deniscerri.ytdl.playback.model.PlaybackChapter> = emptyList(),
     val subtitles: List<com.deniscerri.ytdl.playback.model.PlaybackSubtitle> = emptyList(),
+    val audioTracks: List<com.deniscerri.ytdl.playback.model.PlaybackAudioTrack> = emptyList(),
+    val activeAudioTrackId: String? = null,
     val expiresAtMs: Long? = null,
     val resolverName: String = "unknown"
 ) {

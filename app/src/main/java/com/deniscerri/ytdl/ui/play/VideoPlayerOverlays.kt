@@ -295,6 +295,13 @@ object VideoPlayerOverlays {
     }
 
     fun getActiveAudioTrackLabel(player: Player?): String {
+        val pbState = com.deniscerri.ytdl.playback.PlaybackController.state.value
+        if (pbState.audioTracks.size > 1) {
+            val active = pbState.audioTracks.firstOrNull { it.formatId == pbState.activeAudioTrackId }
+                ?: pbState.audioTracks.firstOrNull { it.isDefault }
+                ?: pbState.audioTracks.first()
+            return active.label
+        }
         val tracks = getAudioTracks(player)
         if (tracks.isEmpty()) return "Unavailable"
         return tracks.firstOrNull { it.isSelected }?.title ?: tracks.first().title
@@ -1074,8 +1081,12 @@ object VideoPlayerOverlays {
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
-        val tracks = getAudioTracks(controller)
-        val singleTrackOnly = tracks.size <= 1
+        val pbState = com.deniscerri.ytdl.playback.PlaybackController.state.value
+        val ytAudioTracks = pbState.audioTracks
+        val useYouTubeDubs = ytAudioTracks.size > 1
+        val tracks = if (useYouTubeDubs) emptyList() else getAudioTracks(controller)
+        val totalCount = if (useYouTubeDubs) ytAudioTracks.size else tracks.size
+        val singleTrackOnly = totalCount <= 1
 
         val composeView = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -1098,16 +1109,16 @@ object VideoPlayerOverlays {
                             )
                             Text(
                                 text = when {
-                                    tracks.isEmpty() -> "No audio tracks detected in this video"
-                                    tracks.size == 1 -> "Single audio track available"
-                                    else -> "${tracks.size} audio tracks available"
+                                    totalCount == 0 -> "No audio tracks detected in this media"
+                                    totalCount == 1 -> "Single audio track available"
+                                    else -> "$totalCount audio tracks available"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
                         }
 
-                        if (tracks.isEmpty()) {
+                        if (totalCount == 0) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = cs.surfaceContainerHigh,
@@ -1119,6 +1130,93 @@ object VideoPlayerOverlays {
                                     color = cs.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp),
                                 )
+                            }
+                        } else if (useYouTubeDubs) {
+                            val activeId = pbState.activeAudioTrackId
+                            ytAudioTracks.forEach { ytTrack ->
+                                val selected = if (activeId != null) {
+                                    ytTrack.formatId == activeId
+                                } else {
+                                    ytTrack.isDefault
+                                }
+                                val chText = when (ytTrack.channels) {
+                                    1 -> "Mono"
+                                    2 -> "Stereo"
+                                    6 -> "5.1"
+                                    else -> if (ytTrack.channels > 0) "${ytTrack.channels} ch" else null
+                                }
+                                val brText = if (ytTrack.bitrateKbps > 0) "${ytTrack.bitrateKbps} kbps" else null
+                                val spec = listOfNotNull(chText, brText, ytTrack.codec).joinToString(" · ")
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    contentColor = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.4.dp else 1.dp,
+                                        color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = !selected) {
+                                            HapticUtil.performTabSelect(context, view)
+                                            com.deniscerri.ytdl.playback.PlaybackController.switchAudioTrack(ytTrack)
+                                            onSelectionChanged()
+                                            dialog.dismiss()
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_language),
+                                            contentDescription = null,
+                                            tint = if (selected) cs.primary else cs.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ytTrack.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (spec.isNotBlank()) {
+                                                Text(
+                                                    text = spec,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) {
+                                                        cs.onPrimaryContainer.copy(alpha = 0.80f)
+                                                    } else {
+                                                        cs.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(cs.primary)
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Active",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             tracks.forEach { opt ->

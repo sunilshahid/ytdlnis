@@ -22,6 +22,17 @@ data class PlaybackChapter(
     val title: String
 )
 
+data class PlaybackAudioTrack(
+    val formatId: String,
+    val uri: String,
+    val language: String? = null,
+    val label: String,
+    val codec: String? = null,
+    val bitrateKbps: Int = 0,
+    val channels: Int = 0,
+    val isDefault: Boolean = false,
+)
+
 object PlaybackExtrasCodec {
 
     fun subtitlesToJson(list: List<PlaybackSubtitle>): String {
@@ -95,6 +106,173 @@ object PlaybackExtrasCodec {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun audioTracksToJson(list: List<PlaybackAudioTrack>): String {
+        val arr = JSONArray()
+        list.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("formatId", t.formatId)
+                    put("uri", t.uri)
+                    t.language?.let { put("language", it) }
+                    put("label", t.label)
+                    t.codec?.let { put("codec", it) }
+                    put("bitrateKbps", t.bitrateKbps)
+                    put("channels", t.channels)
+                    put("isDefault", t.isDefault)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun audioTracksFromJson(raw: String?): List<PlaybackAudioTrack> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri").takeIf { it.isNotBlank() } ?: continue
+                    val formatId = obj.optString("formatId").ifBlank { "audio_$i" }
+                    val language = obj.optString("language").takeIf { it.isNotBlank() }
+                    val label = obj.optString("label").ifBlank { language ?: "Audio ${i + 1}" }
+                    val codec = obj.optString("codec").takeIf { it.isNotBlank() }
+                    add(
+                        PlaybackAudioTrack(
+                            formatId = formatId,
+                            uri = uri,
+                            language = language,
+                            label = label,
+                            codec = codec,
+                            bitrateKbps = obj.optInt("bitrateKbps", 0),
+                            channels = obj.optInt("channels", 0),
+                            isDefault = obj.optBoolean("isDefault", false),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Extracts distinct multi-language / multi-dub audio tracks from yt-dlp `formats` JSON.
+     * Picks the best compatible audio stream (preferring AAC/mp4a then Opus) per (language, role)
+     * so the player can hot-swap dubs without opening N simultaneous HTTP streams.
+     */
+    fun parseYtDlpAudioTracks(formatsArr: JSONArray?): List<PlaybackAudioTrack> {
+        formatsArr ?: return emptyList()
+        data class Candidate(
+            val track: PlaybackAudioTrack,
+            val groupKey: String,
+            val codecRank: Int,
+            val langPref: Int,
+        )
+
+        val bestByGroup = LinkedHashMap<String, Candidate>()
+        for (i in 0 until formatsArr.length()) {
+            val f = formatsArr.optJSONObject(i) ?: continue
+            val url = f.optString("url").takeIf { it.startsWith("http", ignoreCase = true) } ?: continue
+            val vcodec = f.optString("vcodec").trim()
+            if (vcodec.isNotEmpty() && !vcodec.equals("none", ignoreCase = true)) continue
+            val acodec = f.optString("acodec").trim()
+            if (acodec.isEmpty() || acodec.equals("none", ignoreCase = true)) continue
+            val protocol = f.optString("protocol").lowercase(Locale.ROOT)
+            if (protocol.contains("m3u8") || protocol.contains("mhtml")) continue
+
+            val formatId = f.optString("format_id").ifBlank { "a_$i" }
+            val rawLang = f.optString("language").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("und", ignoreCase = true) }
+            val note = f.optString("format_note").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }.orEmpty()
+            val langPref = f.optInt("language_preference", 0)
+            val isOriginal = note.contains("original", ignoreCase = true) || langPref >= 10
+            val isDescriptive = note.contains("descriptive", ignoreCase = true) || note.contains("description", ignoreCase = true)
+            val isDub = !isOriginal && !isDescriptive && (note.contains("dub", ignoreCase = true) || rawLang != null)
+
+            val roleTag = when {
+                isOriginal -> "original"
+                isDescriptive -> "descriptive"
+                else -> "dub"
+            }
+            val normalizedLang = rawLang?.lowercase(Locale.ROOT) ?: "default"
+            val groupKey = "$normalizedLang|$roleTag"
+
+            val langDisplay = rawLang?.let { tag ->
+                runCatching {
+                    val loc = Locale.forLanguageTag(tag.replace('_', '-'))
+                    val name = loc.getDisplayLanguage(Locale.getDefault())
+                    if (name.isNotBlank() && !name.equals(tag, ignoreCase = true)) {
+                        name.replaceFirstChar { ch -> ch.titlecase(Locale.getDefault()) }
+                    } else tag.uppercase(Locale.ROOT)
+                }.getOrNull()
+            }
+            val roleSuffix = when {
+                isOriginal -> "Original"
+                isDescriptive -> "Audio Description"
+                isDub && langDisplay != null -> "Dub"
+                else -> null
+            }
+            val label = when {
+                langDisplay != null && roleSuffix != null -> "$langDisplay ($roleSuffix)"
+                langDisplay != null -> langDisplay
+                note.isNotBlank() -> note
+                else -> "Audio track"
+            }
+
+            val codecLabel = when {
+                acodec.startsWith("mp4a", ignoreCase = true) -> "AAC"
+                acodec.contains("opus", ignoreCase = true) -> "Opus"
+                acodec.contains("vorbis", ignoreCase = true) -> "Vorbis"
+                acodec.contains("ec-3", ignoreCase = true) || acodec.contains("eac3", ignoreCase = true) -> "E-AC3"
+                acodec.contains("ac-3", ignoreCase = true) -> "AC3"
+                else -> acodec.substringBefore('.').uppercase(Locale.ROOT)
+            }
+            val codecRank = when {
+                acodec.startsWith("mp4a", ignoreCase = true) -> 3
+                acodec.contains("opus", ignoreCase = true) -> 2
+                else -> 1
+            }
+            val abr = f.optDouble("abr", 0.0).takeIf { !it.isNaN() && it > 0.0 }?.roundToLong()?.toInt()
+                ?: f.optDouble("tbr", 0.0).takeIf { !it.isNaN() && it > 0.0 }?.roundToLong()?.toInt()
+                ?: 0
+            val channels = f.optInt("audio_channels", 0).coerceAtLeast(0)
+
+            val candidate = Candidate(
+                track = PlaybackAudioTrack(
+                    formatId = formatId,
+                    uri = url,
+                    language = rawLang,
+                    label = label,
+                    codec = codecLabel,
+                    bitrateKbps = abr,
+                    channels = channels,
+                    isDefault = isOriginal,
+                ),
+                groupKey = groupKey,
+                codecRank = codecRank,
+                langPref = langPref,
+            )
+
+            val existing = bestByGroup[groupKey]
+            val better = existing == null ||
+                candidate.codecRank > existing.codecRank ||
+                (candidate.codecRank == existing.codecRank && candidate.track.bitrateKbps > existing.track.bitrateKbps)
+            if (better) {
+                bestByGroup[groupKey] = candidate
+            }
+        }
+
+        if (bestByGroup.size <= 1) return emptyList()
+        val deviceLang = Locale.getDefault().language.lowercase(Locale.ROOT)
+        return bestByGroup.values
+            .sortedWith(
+                compareByDescending<Candidate> { it.track.isDefault }
+                    .thenByDescending { it.langPref }
+                    .thenByDescending { it.track.language?.lowercase(Locale.ROOT)?.startsWith(deviceLang) == true }
+                    .thenBy { it.track.label.lowercase(Locale.ROOT) }
+            )
+            .map { it.track }
     }
 
     fun parseYtDlpChapters(arr: JSONArray?): List<PlaybackChapter> {

@@ -47,7 +47,9 @@ data class PlaybackItem(
         videoUri: String? = null,
         mimeType: String? = null,
         subtitles: List<PlaybackSubtitle> = emptyList(),
-        chapters: List<PlaybackChapter> = emptyList()
+        chapters: List<PlaybackChapter> = emptyList(),
+        audioTracks: List<PlaybackAudioTrack> = emptyList(),
+        activeAudioTrackId: String? = null,
     ): MediaItem {
         if (isVault) {
             return MediaItem.Builder()
@@ -77,6 +79,10 @@ data class PlaybackItem(
             if (chapters.isNotEmpty()) {
                 putString(KEY_CHAPTERS_JSON, PlaybackExtrasCodec.chaptersToJson(chapters))
             }
+            if (audioTracks.isNotEmpty()) {
+                putString(KEY_AUDIO_TRACKS_JSON, PlaybackExtrasCodec.audioTracksToJson(audioTracks))
+            }
+            activeAudioTrackId?.let { putString(KEY_ACTIVE_AUDIO_TRACK_ID, it) }
         }
 
         val metadata = MediaMetadata.Builder()
@@ -160,6 +166,8 @@ data class PlaybackItem(
         const val KEY_MIME_TYPE = "playback.mime"
         const val KEY_SUBTITLES_JSON = "playback.subtitles.json"
         const val KEY_CHAPTERS_JSON = "playback.chapters.json"
+        const val KEY_AUDIO_TRACKS_JSON = "playback.audioTracks.json"
+        const val KEY_ACTIVE_AUDIO_TRACK_ID = "playback.audioTrackId"
         const val KEY_STREAM_EXPIRES_AT = "playback.expiresAt"
 
         fun fromJson(raw: String): PlaybackItem? = runCatching {

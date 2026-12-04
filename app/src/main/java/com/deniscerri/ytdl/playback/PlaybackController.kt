@@ -65,6 +65,8 @@ object PlaybackController {
         val shuffle: Boolean = false,
         val chapters: List<com.deniscerri.ytdl.playback.model.PlaybackChapter> = emptyList(),
         val subtitles: List<com.deniscerri.ytdl.playback.model.PlaybackSubtitle> = emptyList(),
+        val audioTracks: List<com.deniscerri.ytdl.playback.model.PlaybackAudioTrack> = emptyList(),
+        val activeAudioTrackId: String? = null,
         val playbackSpeed: Float = 1f,
         val error: String? = null
     ) {
@@ -510,6 +512,41 @@ object PlaybackController {
         controller?.pause()
     }
 
+    /**
+     * Hot-swaps the active YouTube audio dub track without opening simultaneous HTTP streams for
+     * every language. Preserves exact playback position, play state, subtitles, and chapters.
+     */
+    fun switchAudioTrack(track: com.deniscerri.ytdl.playback.model.PlaybackAudioTrack) {
+        val player = controller ?: return
+        val currentMedia = player.currentMediaItem ?: return
+        val currentIdx = player.currentMediaItemIndex
+        if (currentIdx < 0 || currentIdx >= player.mediaItemCount) return
+        val oldExtras = currentMedia.mediaMetadata.extras
+        val updatedExtras = Bundle().apply {
+            if (oldExtras != null) putAll(oldExtras)
+            putString(PlaybackItem.KEY_AUDIO_URI, track.uri)
+            putString(PlaybackItem.KEY_ACTIVE_AUDIO_TRACK_ID, track.formatId)
+        }
+        val updatedMetadata = currentMedia.mediaMetadata.buildUpon()
+            .setExtras(updatedExtras)
+            .build()
+        val updatedMedia = currentMedia.buildUpon()
+            .setMediaMetadata(updatedMetadata)
+            .build()
+
+        val resumePos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.isPlaying
+        resolvedItems[currentMedia.mediaId]?.let { cached ->
+            resolvedItems[currentMedia.mediaId] = cached.copy(item = updatedMedia)
+        }
+        player.replaceMediaItem(currentIdx, updatedMedia)
+        player.seekTo(currentIdx, resumePos)
+        player.prepare()
+        if (wasPlaying) player.play()
+        _state.update { it.copy(activeAudioTrackId = track.formatId) }
+        publishPlayerState()
+    }
+
     fun seekTo(positionMs: Long) {
         controller?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs) }
@@ -815,7 +852,9 @@ object PlaybackController {
                     videoUri = video,
                     mimeType = if (video.isNullOrBlank()) resolved.mimeType else null,
                     subtitles = resolved.subtitles,
-                    chapters = chapters
+                    chapters = chapters,
+                    audioTracks = resolved.audioTracks,
+                    activeAudioTrackId = resolved.activeAudioTrackId,
                 )
                 lastResolveError = null
                 CachedMediaItem(mediaItem, resolved.expiresAtMs)
@@ -962,6 +1001,10 @@ object PlaybackController {
                 subtitles = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.subtitlesFromJson(
                     player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_SUBTITLES_JSON)
                 ),
+                audioTracks = com.deniscerri.ytdl.playback.model.PlaybackExtrasCodec.audioTracksFromJson(
+                    player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_AUDIO_TRACKS_JSON)
+                ),
+                activeAudioTrackId = player.currentMediaItem?.mediaMetadata?.extras?.getString(PlaybackItem.KEY_ACTIVE_AUDIO_TRACK_ID),
                 playbackSpeed = player.playbackParameters.speed,
                 shuffle = it.shuffle
             )

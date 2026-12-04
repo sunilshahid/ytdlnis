@@ -307,16 +307,10 @@ void CopyPlane(const uint8_t* source, int source_stride, uint8_t* destination,
 }
 
 constexpr int GetColorSpace(Dav1dColorPrimaries primary) {
-  switch (primary) {
-    case DAV1D_COLOR_PRI_BT601:
-      return kColorSpaceBT601;
-    case DAV1D_COLOR_PRI_BT709:
-      return kColorSpaceBT709;
-    case DAV1D_COLOR_PRI_BT2020:
-      return kColorSpaceBT2020;
-    default:
-      return kColorSpaceUnknown;
-  }
+  return primary == DAV1D_COLOR_PRI_BT601 ? kColorSpaceBT601
+       : primary == DAV1D_COLOR_PRI_BT709 ? kColorSpaceBT709
+       : primary == DAV1D_COLOR_PRI_BT2020 ? kColorSpaceBT2020
+       : kColorSpaceUnknown;
 }
 void Dav1dDataFreeCallback(const uint8_t* data, void* cookie) {
   Cookie* cookie_ptr = reinterpret_cast<Cookie*>(cookie);

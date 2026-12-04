@@ -90,6 +90,8 @@ class PlaybackStreamResolver(context: Context) {
             chapters = info.chapters,
             playbackChapters = info.playbackChapters,
             subtitles = info.subtitles,
+            audioTracks = info.audioTracks,
+            activeAudioTrackId = info.activeAudioTrackId,
             expiresAtMs = if (info.isLive) null else System.currentTimeMillis() + DEFAULT_URL_TTL_MS,
             resolverName = "yt-dlp"
         )
