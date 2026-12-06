@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,8 @@ fun VaultUnlockContent(
     modifier: Modifier = Modifier,
     isBusy: Boolean = false,
     busyLabel: String = "",
+    pendingResetAtMs: Long = 0L,
+    onForgotPassword: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
 ) {
     var password by remember { mutableStateOf("") }
@@ -210,13 +213,16 @@ fun VaultUnlockContent(
                         enabled = !isLockedOut && !isBusy,
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (!isLockedOut && !isBusy && password.isNotBlank()) {
-                                    onUnlockPassword(password)
+                                    val submitted = password
+                                    password = ""
+                                    onUnlockPassword(submitted)
                                 }
                             }
                         ),
@@ -273,7 +279,9 @@ fun VaultUnlockContent(
                         Button(
                             onClick = {
                                 if (!isLockedOut && !isBusy && password.isNotBlank()) {
-                                    onUnlockPassword(password)
+                                    val submitted = password
+                                    password = ""
+                                    onUnlockPassword(submitted)
                                 }
                             },
                             enabled = !isLockedOut && !isBusy && password.isNotBlank(),
@@ -335,6 +343,42 @@ fun VaultUnlockContent(
                                     painter = painterResource(R.drawable.baseline_security_24),
                                     contentDescription = stringResource(R.string.vault_biometric_title),
                                     modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (pendingResetAtMs > 0L) {
+                        val rem = (pendingResetAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = if (rem > 0L) {
+                                stringResource(R.string.vault_reset_scheduled_banner, formatVaultCooldownRemaining(rem))
+                            } else {
+                                stringResource(R.string.vault_reset_ready_summary)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (onForgotPassword != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TextButton(
+                                onClick = { if (!isBusy) onForgotPassword() },
+                                enabled = !isBusy
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.vault_forgot_password),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.primary
                                 )
                             }
                         }

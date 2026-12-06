@@ -69,6 +69,7 @@ fun VaultSettingsContent(
     onClearDecoy: () -> Unit,
     onChangePassword: () -> Unit,
     onSelectAutoWipe: () -> Unit,
+    onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
     onWipeVault: () -> Unit,
     onBackClick: () -> Unit,
@@ -150,9 +151,23 @@ fun VaultSettingsContent(
 
             SettingsActionCard(
                 title = stringResource(R.string.vault_setting_auto_wipe),
-                subtitle = "${settings.autoWipeThreshold} attempts",
+                subtitle = if (settings.autoWipeThreshold <= 0) {
+                    stringResource(R.string.vault_auto_wipe_off)
+                } else {
+                    stringResource(R.string.vault_auto_wipe_attempts, settings.autoWipeThreshold)
+                },
                 iconRes = R.drawable.baseline_error_24,
                 onClick = onSelectAutoWipe
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            SettingsSwitchCard(
+                title = stringResource(R.string.vault_setting_reset_cooldown),
+                subtitle = stringResource(R.string.vault_setting_reset_cooldown_summary),
+                checked = settings.resetCooldownEnabled,
+                iconRes = R.drawable.ic_clock,
+                onCheckedChange = onToggleResetCooldown
             )
 
             Spacer(Modifier.height(20.dp))
@@ -191,7 +206,10 @@ fun VaultSettingsContent(
                                     onValueChange = { stealthPinInput = it },
                                     label = { Text("PIN") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    keyboardOptions = KeyboardOptions(
+                                        autoCorrectEnabled = false,
+                                        keyboardType = KeyboardType.NumberPassword
+                                    ),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                                         focusedLabelColor = MaterialTheme.colorScheme.primary,

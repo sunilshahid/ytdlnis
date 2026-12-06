@@ -203,6 +203,7 @@ data class VaultSettings(
     val keepOpenOnPlayerBack: Boolean = false,
     val biometricsEnabled: Boolean = false,
     val passwordManagerEnabled: Boolean = false,
+    val resetCooldownEnabled: Boolean = true,
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -225,6 +226,7 @@ data class VaultSettings(
         addProperty("keepOpenOnPlayerBack", keepOpenOnPlayerBack)
         addProperty("biometricsEnabled", biometricsEnabled)
         addProperty("passwordManagerEnabled", passwordManagerEnabled)
+        addProperty("resetCooldownEnabled", resetCooldownEnabled)
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -289,6 +291,7 @@ data class VaultSettings(
                 keepOpenOnPlayerBack = optBool("keepOpenOnPlayerBack", false),
                 biometricsEnabled = optBool("biometricsEnabled", false),
                 passwordManagerEnabled = optBool("passwordManagerEnabled", false),
+                resetCooldownEnabled = optBool("resetCooldownEnabled", true),
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),
@@ -339,7 +342,9 @@ data class VaultEnvelope(
     val decoyWrappedDekCtB64: String? = null,
     val failedAttempts: Int = 0,
     val lockoutUntilMs: Long = 0L,
-    val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD
+    val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
+    val resetCooldownEnabled: Boolean = true,
+    val pendingResetAtMs: Long = 0L
 ) {
     fun hasDecoy(): Boolean =
         !decoySaltB64.isNullOrBlank() &&
@@ -376,6 +381,8 @@ data class VaultEnvelope(
         put("failedAttempts", failedAttempts)
         put("lockoutUntilMs", lockoutUntilMs)
         put("autoWipeThreshold", autoWipeThreshold)
+        put("resetCooldownEnabled", resetCooldownEnabled)
+        put("pendingResetAtMs", pendingResetAtMs)
     }.toString()
 
     companion object {
@@ -409,7 +416,9 @@ data class VaultEnvelope(
                 decoyWrappedDekCtB64 = o.optStringOrNull("decoyWrappedDekCtB64"),
                 failedAttempts = o.optInt("failedAttempts", 0),
                 lockoutUntilMs = o.optLong("lockoutUntilMs", 0L),
-                autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD)
+                autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD),
+                resetCooldownEnabled = o.optBoolean("resetCooldownEnabled", true),
+                pendingResetAtMs = o.optLong("pendingResetAtMs", 0L)
             )
         }
     }

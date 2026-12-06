@@ -890,7 +890,16 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) setupImmersiveMode()
+        if (hasFocus) {
+            if (!panicLocked && !smoothExitInFlight && VaultSessionManager.isUnlocked.value) {
+                uiState = uiState.copy(isBlackout = false)
+            }
+            setupImmersiveMode()
+        } else if (!exitingToGallery && !smoothExitInFlight && !panicLocked) {
+            // Notification shade / overlay popup appeared: immediately pause & veil private video
+            player?.pause()
+            uiState = uiState.copy(isBlackout = true)
+        }
     }
 
     companion object {

@@ -37,9 +37,28 @@ import java.util.Locale
 object VaultRepository {
 
     private const val SETTINGS_ITEM_ID = "vault_settings"
+    const val RESET_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
     fun isInitialized(context: Context): Boolean =
         VaultStorage.envelopeFile(context).exists()
+
+    fun scheduleResetCooldown(context: Context, nowMs: Long = System.currentTimeMillis()): Long? {
+        val env = loadEnvelopeOrNull(context) ?: return null
+        val targetMs = nowMs + RESET_COOLDOWN_MS
+        saveEnvelope(context, env.copy(pendingResetAtMs = targetMs))
+        return targetMs
+    }
+
+    fun cancelPendingReset(context: Context) {
+        val env = loadEnvelopeOrNull(context) ?: return
+        if (env.pendingResetAtMs != 0L) {
+            saveEnvelope(context, env.copy(pendingResetAtMs = 0L))
+        }
+    }
+
+    suspend fun resetAndWipeForNewVault(context: Context) = withContext(Dispatchers.IO) {
+        VaultStorage.wipeEntireVault(context)
+    }
 
     fun loadEnvelopeOrNull(context: Context): VaultEnvelope? {
         val file = VaultStorage.envelopeFile(context)
@@ -93,10 +112,16 @@ object VaultRepository {
             val outcome = VaultEnvelopeEngine.unlockWithPassword(envelope, passwordChars)
             when (outcome) {
                 is VaultEnvelopeEngine.UnlockOutcome.Success -> {
-                    val cleanEnvelope = if (!outcome.isDecoy && outcome.updatedEnvelope.biometricInvalidated) {
+                    val baseEnv = if (!outcome.isDecoy && outcome.updatedEnvelope.biometricInvalidated) {
                         outcome.updatedEnvelope.copy(biometricInvalidated = false)
                     } else {
                         outcome.updatedEnvelope
+                    }
+                    // Primary unlock automatically cancels any pending outside reset request
+                    val cleanEnvelope = if (!outcome.isDecoy && baseEnv.pendingResetAtMs != 0L) {
+                        baseEnv.copy(pendingResetAtMs = 0L)
+                    } else {
+                        baseEnv
                     }
                     saveEnvelope(context, cleanEnvelope)
                     if (!outcome.isDecoy) {
@@ -173,7 +198,11 @@ object VaultRepository {
             return@withContext
         }
         try {
-            val resetEnv = env.copy(failedAttempts = 0, lockoutUntilMs = 0L)
+            val resetEnv = env.copy(
+                failedAttempts = 0,
+                lockoutUntilMs = 0L,
+                pendingResetAtMs = 0L
+            )
             saveEnvelope(context, resetEnv)
             reconcilePendingSealedItems(context, resetEnv, dek)
             VaultSessionManager.unlockWithKey(dek, decoy = false)
@@ -273,7 +302,8 @@ object VaultRepository {
             val env = loadEnvelopeOrNull(context) ?: return
             var updated = env.copy(
                 autoWipeThreshold = newSettings.autoWipeThreshold,
-                passwordManagerEnabled = newSettings.passwordManagerEnabled
+                passwordManagerEnabled = newSettings.passwordManagerEnabled,
+                resetCooldownEnabled = newSettings.resetCooldownEnabled
             )
             if (!newSettings.stealthMode) {
                 updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = false, pinChars = null)

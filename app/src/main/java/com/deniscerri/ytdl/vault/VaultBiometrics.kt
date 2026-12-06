@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.vault
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -278,6 +280,68 @@ object VaultBiometrics {
                 )
             }
         }
+    }
+
+    /** True when the device has a lock screen (PIN, pattern, password, or biometrics) configured. */
+    fun isDeviceSecure(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isDeviceSecure
+    }
+
+    /**
+     * Builds the system device-credential confirmation intent for API 24–29 (Android 7–10).
+     * Returns null on API 30+ (use [authenticateDeviceOwnerApi30Plus]) or if no device lock is set.
+     */
+    @Suppress("DEPRECATION")
+    fun createLegacyDeviceCredentialIntent(
+        context: Context,
+        title: String,
+        description: String
+    ): Intent? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return null
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return null
+        if (!km.isDeviceSecure) return null
+        return runCatching { km.createConfirmDeviceCredentialIntent(title, description) }.getOrNull()
+    }
+
+    /**
+     * Prompts for device owner verification (Strong Biometrics or Device PIN/Pattern/Password)
+     * on Android 11+ (API 30+). Used to gate destructive outside-vault resets against unauthorized tampering.
+     */
+    fun authenticateDeviceOwnerApi30Plus(
+        context: Context,
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onFailure("Use legacy device credential intent below API 30")
+            return
+        }
+        val cancelSignal = CancellationSignal()
+        val prompt = BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+
+        prompt.authenticate(
+            cancelSignal,
+            context.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    onFailure(errString?.toString() ?: "Verification cancelled")
+                }
+            }
+        )
     }
 
     // Internal dummy context placeholder because deleteEntry doesn't actually need a Context.

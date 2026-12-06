@@ -47,6 +47,7 @@ fun VaultScreen(
     // Unlock
     onUnlockPassword: (password: String) -> Unit,
     onUnlockBiometric: () -> Unit,
+    onForgotPassword: () -> Unit,
     // Gallery
     onItemClick: (VaultUiItem) -> Unit,
     onItemLongClick: (VaultUiItem) -> Unit,
@@ -73,6 +74,7 @@ fun VaultScreen(
     onClearDecoy: () -> Unit,
     onChangePassword: () -> Unit,
     onSelectAutoWipe: () -> Unit,
+    onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
     onWipeVault: () -> Unit,
     // Picker
@@ -127,6 +129,8 @@ fun VaultScreen(
                         onUnlockBiometric = onUnlockBiometric,
                         isBusy = state.isBusy,
                         busyLabel = state.busyLabel,
+                        pendingResetAtMs = state.pendingResetAtMs,
+                        onForgotPassword = onForgotPassword,
                         onBackClick = onBackClick
                     )
                 }
@@ -171,6 +175,7 @@ fun VaultScreen(
                         onClearDecoy = onClearDecoy,
                         onChangePassword = onChangePassword,
                         onSelectAutoWipe = onSelectAutoWipe,
+                        onToggleResetCooldown = onToggleResetCooldown,
                         onToggleKeepOpen = onToggleKeepOpen,
                         onWipeVault = onWipeVault,
                         onBackClick = onCloseSettings

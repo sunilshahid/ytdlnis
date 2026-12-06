@@ -2,15 +2,24 @@ package com.deniscerri.ytdl.ui.compose.play.audio
 
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -57,8 +66,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -95,11 +107,16 @@ import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
 import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
+import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.PlaybackColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
@@ -245,13 +262,82 @@ fun AudioPlayerScreen(
     val heroContentColor = Color(0xFF1E1A29) // High-contrast dark charcoal for play/pause icon
     val screenBg = Color(0xFF141218) // Expressive dark background
 
-    // Swipe gesture state
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    val animatedOffsetX by animateFloatAsState(
-        targetValue = dragOffsetX,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
-        label = "artDragOffset"
-    )
+    // Swipe gesture & directional spring artwork deck state
+    val coroutineScope = rememberCoroutineScope()
+    val dragAnim = remember { Animatable(0f) }
+    var artContainerWidthPx by remember { mutableFloatStateOf(900f) }
+    var swipeDirection by remember { mutableIntStateOf(1) } // +1 = forward (next), -1 = backward (previous)
+    var optimisticItem by remember { mutableStateOf<PlaybackItem?>(null) }
+    var hiddenMediaId by remember { mutableStateOf<String?>(null) }
+    var frozenExitMediaId by remember { mutableStateOf<String?>(null) }
+    var frozenExitOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    val audioQueueIndices = remember(state.queue) {
+        state.queue.indices.filter { state.queue[it].type == PlaybackType.AUDIO }
+    }
+    val audioPos = remember(audioQueueIndices, state.currentIndex) {
+        audioQueueIndices.indexOf(state.currentIndex)
+    }
+    val nextItem = remember(state.queue, audioQueueIndices, audioPos, state.repeatMode, state.shuffle) {
+        if (state.shuffle || audioPos < 0 || audioQueueIndices.isEmpty()) null
+        else when {
+            audioPos + 1 < audioQueueIndices.size -> state.queue[audioQueueIndices[audioPos + 1]]
+            state.repeatMode == Player.REPEAT_MODE_ALL -> state.queue[audioQueueIndices.first()]
+            else -> null
+        }
+    }
+    val prevItem = remember(state.queue, audioQueueIndices, audioPos, state.repeatMode, state.shuffle) {
+        if (state.shuffle || audioPos < 0 || audioQueueIndices.isEmpty()) null
+        else when {
+            audioPos - 1 >= 0 -> state.queue[audioQueueIndices[audioPos - 1]]
+            state.repeatMode == Player.REPEAT_MODE_ALL -> state.queue[audioQueueIndices.last()]
+            else -> null
+        }
+    }
+
+    // Pre-warm adjacent track bitmaps into RAM LRU cache so incoming swiped artwork renders on frame 0
+    LaunchedEffect(nextItem?.mediaId, prevItem?.mediaId) {
+        withContext(Dispatchers.IO) {
+            listOfNotNull(nextItem, prevItem).forEach { adj ->
+                val uri = adj.artworkUri?.takeIf { it.isNotBlank() } ?: adj.localUri
+                if (!uri.isNullOrBlank() &&
+                    !uri.startsWith("http://", ignoreCase = true) &&
+                    !uri.startsWith("https://", ignoreCase = true) &&
+                    PlaybackArtworkLoader.peekBitmap(uri, fullQuality = true) == null
+                ) {
+                    runCatching { PlaybackArtworkLoader.loadUriBitmap(context, uri, fullQuality = true) }
+                }
+            }
+        }
+    }
+
+    // Sync real track changes & clear any optimistic/hidden swipe state cleanly
+    LaunchedEffect(item?.mediaId) {
+        optimisticItem = null
+        hiddenMediaId = null
+        frozenExitMediaId = null
+        frozenExitOffsetPx = 0f
+        dragAnim.snapTo(0f)
+    }
+
+    // Safety fallback if a swipe triggered no track change (e.g. end of queue or playback error)
+    LaunchedEffect(optimisticItem?.mediaId, hiddenMediaId) {
+        if (optimisticItem != null || hiddenMediaId != null) {
+            delay(850L)
+            optimisticItem = null
+            hiddenMediaId = null
+            frozenExitMediaId = null
+            frozenExitOffsetPx = 0f
+            dragAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+        }
+    }
+
+    val displayedItem = optimisticItem ?: item
+    val latestNextItem by rememberUpdatedState(nextItem)
+    val latestPrevItem by rememberUpdatedState(prevItem)
+    val latestItem by rememberUpdatedState(item)
+    val latestShuffle by rememberUpdatedState(state.shuffle)
+    val latestAudioCount by rememberUpdatedState(audioQueueIndices.size)
 
     var dragDismissY by remember { mutableFloatStateOf(0f) }
     val animatedDismissY by animateFloatAsState(
@@ -411,63 +497,184 @@ fun AudioPlayerScreen(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Artwork Card with shared-element spring morph + swipe-to-skip gestures
-                    Card(
+                    // Artwork deck with shared-element spring morph + natural directional swipe-to-skip
+                    // Right-to-left drag (< 0) -> Forward (Next); Left-to-right drag (> 0) -> Backward (Previous)
+                    Box(
                         modifier = Modifier
                             .fillMaxSize(0.92f)
-                            .then(sharedArtModifier)
-                            .graphicsLayer {
-                                translationX = animatedOffsetX
-                                rotationZ = (animatedOffsetX / 300f) * 8f
-                                alpha = (1f - (abs(animatedOffsetX) / 600f)).coerceIn(0.5f, 1f)
+                            .onSizeChanged { size ->
+                                if (size.width > 0) artContainerWidthPx = size.width.toFloat()
                             }
+                            .then(sharedArtModifier)
                             .pointerInput(Unit) {
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
-                                        if (dragOffsetX > 140f) {
-                                            HapticUtil.performTabSelect(context, view)
-                                            PlaybackController.next()
-                                        } else if (dragOffsetX < -140f) {
-                                            HapticUtil.performTabSelect(context, view)
-                                            PlaybackController.previous()
+                                        val currentOffset = dragAnim.value
+                                        val threshold = (artContainerWidthPx * 0.22f).coerceIn(110f, 220f)
+                                        when {
+                                            // Right-to-left swipe -> Forward (Next track)
+                                            currentOffset < -threshold -> {
+                                                swipeDirection = 1
+                                                HapticUtil.performTabSelect(context, view)
+                                                val targetNext = latestNextItem
+                                                val cur = latestItem
+                                                if (targetNext != null && targetNext.mediaId != cur?.mediaId) {
+                                                    frozenExitMediaId = cur?.mediaId
+                                                    frozenExitOffsetPx = currentOffset
+                                                    optimisticItem = targetNext
+                                                    coroutineScope.launch { dragAnim.snapTo(0f) }
+                                                    PlaybackController.next()
+                                                } else if (latestShuffle && latestAudioCount > 1) {
+                                                    hiddenMediaId = cur?.mediaId
+                                                    PlaybackController.next()
+                                                    coroutineScope.launch {
+                                                        dragAnim.animateTo(
+                                                            targetValue = -artContainerWidthPx * 1.2f,
+                                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f)
+                                                        )
+                                                    }
+                                                } else {
+                                                    PlaybackController.next()
+                                                    coroutineScope.launch {
+                                                        dragAnim.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.66f, stiffness = 380f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            // Left-to-right swipe -> Backward (Previous track)
+                                            currentOffset > threshold -> {
+                                                swipeDirection = -1
+                                                HapticUtil.performTabSelect(context, view)
+                                                val willRestartOnly = PlaybackController.state.value.positionMs > 3_000L
+                                                val targetPrev = latestPrevItem
+                                                val cur = latestItem
+                                                if (!willRestartOnly && targetPrev != null && targetPrev.mediaId != cur?.mediaId) {
+                                                    frozenExitMediaId = cur?.mediaId
+                                                    frozenExitOffsetPx = currentOffset
+                                                    optimisticItem = targetPrev
+                                                    coroutineScope.launch { dragAnim.snapTo(0f) }
+                                                    PlaybackController.previous()
+                                                } else if (!willRestartOnly && latestShuffle && latestAudioCount > 1) {
+                                                    hiddenMediaId = cur?.mediaId
+                                                    PlaybackController.previous()
+                                                    coroutineScope.launch {
+                                                        dragAnim.animateTo(
+                                                            targetValue = artContainerWidthPx * 1.2f,
+                                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f)
+                                                        )
+                                                    }
+                                                } else {
+                                                    PlaybackController.previous()
+                                                    coroutineScope.launch {
+                                                        dragAnim.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.66f, stiffness = 380f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                coroutineScope.launch {
+                                                    dragAnim.animateTo(
+                                                        0f,
+                                                        spring(dampingRatio = 0.64f, stiffness = 380f)
+                                                    )
+                                                }
+                                            }
                                         }
-                                        dragOffsetX = 0f
                                     },
-                                    onDragCancel = { dragOffsetX = 0f },
+                                    onDragCancel = {
+                                        coroutineScope.launch {
+                                            dragAnim.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.64f, stiffness = 380f)
+                                            )
+                                        }
+                                    },
                                     onHorizontalDrag = { _, dragAmount ->
-                                        dragOffsetX += dragAmount * 0.8f
+                                        coroutineScope.launch {
+                                            dragAnim.snapTo(dragAnim.value + dragAmount * 0.92f)
+                                        }
                                     }
                                 )
                             },
-                        shape = artShape,
-                        elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            val artUrl = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri
-                            if (artUrl != null) {
-                                PicassoImage(
-                                    url = artUrl,
-                                    contentDescription = item?.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                    placeholderRes = R.drawable.ic_music_downloaded,
-                                    fallbackUri = item?.localUri,
-                                    fullQuality = true,
-                                    deferLoad = isMorphing,
+                        AnimatedContent(
+                            targetState = displayedItem,
+                            contentKey = { it?.mediaId ?: "__empty__" },
+                            transitionSpec = {
+                                val dir = swipeDirection
+                                val enterSpec = spring<IntOffset>(dampingRatio = 0.74f, stiffness = 340f)
+                                val exitSpec = spring<IntOffset>(dampingRatio = 0.88f, stiffness = 420f)
+                                val scaleEnterSpec = spring<Float>(dampingRatio = 0.74f, stiffness = 340f)
+                                (slideInHorizontally(animationSpec = enterSpec) { fullWidth ->
+                                    if (dir >= 0) fullWidth else -fullWidth
+                                } + scaleIn(
+                                    initialScale = 0.88f,
+                                    animationSpec = scaleEnterSpec
+                                ) + fadeIn(tween(180))).togetherWith(
+                                    slideOutHorizontally(animationSpec = exitSpec) { fullWidth ->
+                                        if (dir >= 0) -fullWidth else fullWidth
+                                    } + scaleOut(
+                                        targetScale = 0.90f,
+                                        animationSpec = tween(220)
+                                    ) + fadeOut(tween(180))
                                 )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color(0xFF23202C)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_music_downloaded),
-                                        contentDescription = null,
-                                        tint = Color.White.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(72.dp)
-                                    )
+                            },
+                            label = "artwork_deck_transition"
+                        ) { cardItem ->
+                            val isHiddenSwipedOut = cardItem?.mediaId != null && cardItem.mediaId == hiddenMediaId
+                            val isFrozenExiting = cardItem?.mediaId != null && cardItem.mediaId == frozenExitMediaId && cardItem.mediaId != displayedItem?.mediaId
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val tx = when {
+                                            isFrozenExiting -> frozenExitOffsetPx
+                                            else -> dragAnim.value
+                                        }
+                                        translationX = tx
+                                        rotationZ = (tx / 340f).coerceIn(-10f, 10f) * 0.75f
+                                        val dragFrac = (abs(tx) / artContainerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                        val s = 1f - dragFrac * 0.08f
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = if (isHiddenSwipedOut && dragFrac > 0.95f) 0f else (1f - dragFrac * 0.45f).coerceIn(0.25f, 1f)
+                                    },
+                                shape = artShape,
+                                elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    val artUrl = cardItem?.artworkUri?.takeIf { it.isNotBlank() } ?: cardItem?.localUri
+                                    if (artUrl != null) {
+                                        PicassoImage(
+                                            url = artUrl,
+                                            contentDescription = cardItem?.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                            placeholderRes = R.drawable.ic_music_downloaded,
+                                            fallbackUri = cardItem?.localUri,
+                                            fullQuality = true,
+                                            deferLoad = isMorphing,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0xFF23202C)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_music_downloaded),
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.4f),
+                                                modifier = Modifier.size(72.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -636,6 +843,7 @@ fun AudioPlayerScreen(
                         .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
                         .clickable {
                             HapticUtil.performTabSelect(context, view)
+                            swipeDirection = -1
                             PlaybackController.previous()
                         },
                     contentAlignment = Alignment.Center
@@ -684,6 +892,7 @@ fun AudioPlayerScreen(
                         .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
                         .clickable {
                             HapticUtil.performTabSelect(context, view)
+                            swipeDirection = 1
                             PlaybackController.next()
                         },
                     contentAlignment = Alignment.Center

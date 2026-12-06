@@ -28,6 +28,7 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.common.MediaViewOptionsSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultPickerState
+import com.deniscerri.ytdl.ui.compose.vault.VaultProtectedResetDialog
 import com.deniscerri.ytdl.ui.compose.vault.VaultScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultSettingsData
 import com.deniscerri.ytdl.ui.compose.vault.VaultStage
@@ -66,6 +67,7 @@ import kotlinx.coroutines.withContext
 class VaultActivity : AppCompatActivity() {
 
     private var uiState by mutableStateOf(VaultUiState())
+    private var showProtectedResetDialog by mutableStateOf(false)
 
     private lateinit var pickerRepo: DeviceMediaRepository
     private lateinit var pickerThumbnails: DeviceThumbnailLoader
@@ -190,6 +192,7 @@ class VaultActivity : AppCompatActivity() {
                         onCreateVault = { pw, confirm -> handleCreateVault(pw, confirm) },
                         onUnlockPassword = { pw -> handlePasswordUnlock(pw) },
                         onUnlockBiometric = { triggerBiometricUnlock() },
+                        onForgotPassword = { showProtectedResetDialog = true },
                         onItemClick = { item ->
                             if (uiState.isSelectionMode) {
                                 toggleItemSelection(item)
@@ -230,6 +233,7 @@ class VaultActivity : AppCompatActivity() {
                         onClearDecoy = { handleClearDecoy() },
                         onChangePassword = { showChangePasswordDialog() },
                         onSelectAutoWipe = { promptSelectAutoWipe() },
+                        onToggleResetCooldown = { enable -> handleToggleResetCooldown(enable) },
                         onToggleKeepOpen = { enable -> handleToggleKeepOpen(enable) },
                         onWipeVault = { confirmWipeVault() },
                         onClosePicker = { closeInAppVideoPicker() },
@@ -255,6 +259,23 @@ class VaultActivity : AppCompatActivity() {
                         onPickerOpenOptions = { openVaultPickerViewOptions() },
                         onPickerBrowseSystem = { launchExternalDocumentPicker() }
                     )
+
+                    if (showProtectedResetDialog) {
+                        VaultProtectedResetDialog(
+                            onDismiss = { showProtectedResetDialog = false },
+                            onResetComplete = {
+                                showProtectedResetDialog = false
+                                renderCurrentState(autoTriggerBiometrics = false)
+                            },
+                            onAuthOverlayStateChange = { inFlight ->
+                                externalOverlayInFlight = inFlight
+                            },
+                            onStateChanged = {
+                                val latestEnv = VaultRepository.loadEnvelopeOrNull(this@VaultActivity)
+                                uiState = uiState.copy(pendingResetAtMs = latestEnv?.pendingResetAtMs ?: 0L)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -392,7 +413,8 @@ class VaultActivity : AppCompatActivity() {
             isInitialized = true,
             isUnlocked = false,
             unlockError = if (invalidatedNow) getString(R.string.vault_biometric_invalidated) else null,
-            canBiometricUnlock = canBio
+            canBiometricUnlock = canBio,
+            pendingResetAtMs = env.pendingResetAtMs
         )
 
         if (canBio && autoTriggerBiometrics && !isLockedOut) {
@@ -1134,7 +1156,8 @@ class VaultActivity : AppCompatActivity() {
         stealthMode: Boolean? = null,
         keepOpenOnPlayerBack: Boolean? = null,
         biometricsEnabled: Boolean? = null,
-        passwordManagerEnabled: Boolean? = null
+        passwordManagerEnabled: Boolean? = null,
+        resetCooldownEnabled: Boolean? = null
     ) {
         if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
         val cur = VaultRepository.loadSettings(this)
@@ -1144,7 +1167,8 @@ class VaultActivity : AppCompatActivity() {
             stealthMode = stealthMode ?: (env?.stealthEnabled ?: cur.stealthMode),
             keepOpenOnPlayerBack = keepOpenOnPlayerBack ?: cur.keepOpenOnPlayerBack,
             biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
-            passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled
+            passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
+            resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled
         )
         if (stealthMode == true && env?.hasStealthPin() == true && !env.stealthEnabled) {
             VaultRepository.updateSettings(this, updated.copy(stealthMode = true))
@@ -1181,7 +1205,8 @@ class VaultActivity : AppCompatActivity() {
                 stealthPin = if (env?.hasStealthPin() == true) "••••" else "",
                 decoyConfigured = env?.hasDecoy() == true,
                 autoWipeThreshold = currentSettings.autoWipeThreshold,
-                keepOpenInSession = currentSettings.keepOpenOnPlayerBack
+                keepOpenInSession = currentSettings.keepOpenOnPlayerBack,
+                resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled
             )
         )
     }
@@ -1225,6 +1250,11 @@ class VaultActivity : AppCompatActivity() {
         refreshSettingsState()
     }
 
+    private fun handleToggleResetCooldown(enable: Boolean) {
+        persistQuickSettings(resetCooldownEnabled = enable)
+        refreshSettingsState()
+    }
+
     private fun promptSelectAutoWipe() {
         val cur = VaultRepository.loadSettings(this)
         val idx = autoWipeOptions.indexOf(cur.autoWipeThreshold).let { if (it < 0) 2 else it }
@@ -1237,10 +1267,16 @@ class VaultActivity : AppCompatActivity() {
         val env = VaultRepository.loadEnvelopeOrNull(this)
         if (!enable) {
             persistQuickSettings(stealthMode = false)
+            refreshSettingsState()
         } else if (env?.hasStealthPin() == true) {
             persistQuickSettings(stealthMode = true)
+            refreshSettingsState()
+        } else {
+            // Reveal PIN setup card so user can save their initial stealth PIN
+            uiState = uiState.copy(
+                settingsData = uiState.settingsData.copy(stealthEnabled = true)
+            )
         }
-        refreshSettingsState()
     }
 
     private fun handleSaveStealthPin(pin: String) {
@@ -1533,6 +1569,18 @@ class VaultActivity : AppCompatActivity() {
         uiState = uiState.copy(isBlackout = false)
         if (VaultSessionManager.isUnlocked.value) {
             loadGallery()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!panicExited &&
+            !smoothExitInFlight &&
+            !internalChildInFlight &&
+            !externalOverlayInFlight &&
+            VaultSessionManager.isUnlocked.value
+        ) {
+            uiState = uiState.copy(isBlackout = !hasFocus)
         }
     }
 

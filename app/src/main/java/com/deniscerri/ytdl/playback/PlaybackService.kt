@@ -96,6 +96,43 @@ class PlaybackService : MediaSessionService() {
                     FloatingLyricsService.syncState(this@PlaybackService)
                 }
         }
+        serviceScope.launch {
+            LyricsRepository.updates.collect { event ->
+                val currentItem = PlaybackController.state.value.currentItem
+                val targetId = currentItem?.mediaId ?: cachedLyricMediaId
+                if (targetId != null && event.mediaId == targetId) {
+                    when {
+                        event.cleared -> {
+                            cachedLyricDoc = null
+                            cachedLyricMediaId = null
+                        }
+                        event.document != null -> {
+                            cachedLyricMediaId = event.mediaId
+                            cachedLyricDoc = event.document
+                        }
+                        event.offsetMs != null -> {
+                            cachedLyricDoc = cachedLyricDoc?.withOffset(event.offsetMs)
+                        }
+                    }
+                    val exo = player
+                    val cfg = LyricsThemeStore.config.value
+                    if (cfg.showLyricNotification &&
+                        currentItem != null &&
+                        currentItem.type == PlaybackType.AUDIO &&
+                        exo?.isPlaying == true
+                    ) {
+                        LyricNotificationController.update(
+                            context = this@PlaybackService,
+                            enabled = true,
+                            item = currentItem,
+                            isPlaying = true,
+                            positionMs = exo.currentPosition,
+                            document = cachedLyricDoc
+                        )
+                    }
+                }
+            }
+        }
         startLyricNotificationLoop()
 
         setMediaNotificationProvider(AppMediaNotificationProvider(this))
@@ -409,7 +446,7 @@ class PlaybackService : MediaSessionService() {
                         val exo = player
                         val currentItem = PlaybackController.state.value.currentItem
                         val playing = exo?.isPlaying == true
-                        if (currentItem != null && playing) {
+                        if (currentItem != null && currentItem.type == PlaybackType.AUDIO && playing) {
                             if (cachedLyricMediaId != currentItem.mediaId) {
                                 cachedLyricMediaId = currentItem.mediaId
                                 cachedLyricDoc = lyricsRepository.load(

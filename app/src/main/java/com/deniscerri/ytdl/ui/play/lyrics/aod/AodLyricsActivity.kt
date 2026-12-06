@@ -244,6 +244,24 @@ private fun AodScreenRoot(
         artBitmap = PlaybackArtworkLoader.bitmapFor(context, currentItem)
     }
 
+    LaunchedEffect(currentItem?.mediaId) {
+        val activeId = currentItem?.mediaId ?: return@LaunchedEffect
+        LyricsRepository.updates.collect { event ->
+            if (event.mediaId == activeId) {
+                when {
+                    event.cleared -> doc = null
+                    event.document != null -> {
+                        doc = event.document
+                        lookupCompleted = true
+                    }
+                    event.offsetMs != null -> {
+                        doc = doc?.withOffset(event.offsetMs)
+                    }
+                }
+            }
+        }
+    }
+
     // Fast cross-API (Android 7–16) StackBlur cached per artwork + quantized blur strength
     val blurStep = (config.aodBlurStrength.coerceIn(0f, 1f) * 20f).roundToInt()
     LaunchedEffect(artBitmap, config.aodBlurredArtBg, blurStep) {

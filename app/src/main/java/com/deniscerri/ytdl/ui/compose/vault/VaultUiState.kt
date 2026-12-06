@@ -26,6 +26,7 @@ data class VaultSettingsData(
     val decoyConfigured: Boolean = false,
     val autoWipeThreshold: Int = 10,
     val keepOpenInSession: Boolean = false,
+    val resetCooldownEnabled: Boolean = true,
 )
 
 data class VaultPickerState(
@@ -61,6 +62,7 @@ data class VaultUiState(
     val unlockError: String? = null,
     val lockoutRemainingSeconds: Int? = null,
     val canBiometricUnlock: Boolean = false,
+    val pendingResetAtMs: Long = 0L,
     // Busy overlay
     val isBusy: Boolean = false,
     val busyLabel: String = "",

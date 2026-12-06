@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -42,10 +45,12 @@ class LyricsRepository(private val context: Context) {
         var unsyncedEmbedded: LyricsDocument? = null
 
         if (!forceRefresh) {
-            // Stored synced searches / imports win cleanly; unsynced cache allows embedded/local sidecars to win first
+            // Explicit user searches/imports (ONLINE/USER) always take priority over embedded tags;
+            // other synced cached sources also win over plain embedded text.
             dao.getByMediaId(item.mediaId)?.let { cached ->
                 val cachedSource = runCatching { LyricsSource.valueOf(cached.source) }.getOrNull()
-                if (cachedSource != null && cachedSource != LyricsSource.EMBEDDED && cached.isSynced) {
+                val isUserSelected = cachedSource == LyricsSource.ONLINE || cachedSource == LyricsSource.USER
+                if (cachedSource != null && (isUserSelected || (cachedSource != LyricsSource.EMBEDDED && cached.isSynced))) {
                     val document = LyricsParserRegistry.parse(
                         raw = cached.rawLyrics,
                         formatHint = runCatching { LyricsFormat.valueOf(cached.format) }.getOrNull(),
@@ -334,10 +339,12 @@ class LyricsRepository(private val context: Context) {
 
     suspend fun updateOffset(mediaId: String, offsetMs: Long) {
         dao.updateOffset(mediaId, offsetMs)
+        _updates.tryEmit(LyricsChangeEvent(mediaId = mediaId, offsetMs = offsetMs))
     }
 
     suspend fun clear(mediaId: String) {
         dao.delete(mediaId)
+        _updates.tryEmit(LyricsChangeEvent(mediaId = mediaId, cleared = true))
     }
 
     private suspend fun cache(item: PlaybackItem, document: LyricsDocument, durationMs: Long) {
@@ -359,6 +366,7 @@ class LyricsRepository(private val context: Context) {
                     isSynced = document.isSynced
                 )
             )
+            _updates.tryEmit(LyricsChangeEvent(mediaId = item.mediaId, document = document))
         }.onFailure { Log.w(TAG, "Could not cache lyrics for ${item.mediaId}", it) }
     }
 
@@ -399,7 +407,16 @@ class LyricsRepository(private val context: Context) {
         java.util.Locale.US, "<%02d:%02d.%02d>", ms / 60_000, (ms % 60_000) / 1000, (ms % 1000) / 10
     )
 
+    data class LyricsChangeEvent(
+        val mediaId: String,
+        val document: LyricsDocument? = null,
+        val offsetMs: Long? = null,
+        val cleared: Boolean = false
+    )
+
     companion object {
         private const val TAG = "LyricsRepository"
+        private val _updates = MutableSharedFlow<LyricsChangeEvent>(extraBufferCapacity = 16)
+        val updates: SharedFlow<LyricsChangeEvent> = _updates.asSharedFlow()
     }
 }

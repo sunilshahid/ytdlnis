@@ -24,8 +24,10 @@ class AodScreenOffReceiver : BroadcastReceiver() {
         if (!cfg.overlayMasterEnabled || !cfg.aodEnabled) return
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         if (cfg.batterySaverAware && pm.isPowerSaveMode) return
-        val playing = PlaybackController.state.value.playing || servicePlayingHint
+        val currentState = PlaybackController.state.value
+        val playing = currentState.playing || servicePlayingHint
         if (!playing) return
+        if (currentState.currentItem?.type == com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO) return
         if (AodLyricsActivity.isActive) return
 
         val now = SystemClock.elapsedRealtime()

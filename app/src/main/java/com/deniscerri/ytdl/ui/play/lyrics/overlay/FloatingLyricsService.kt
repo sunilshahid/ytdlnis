@@ -179,6 +179,24 @@ class FloatingLyricsService : Service() {
         }
 
         scope.launch {
+            LyricsRepository.updates.collect { event ->
+                val activeId = loadedMediaId ?: PlaybackController.state.value.currentItem?.mediaId
+                if (activeId != null && event.mediaId == activeId) {
+                    when {
+                        event.cleared -> currentDocument.value = null
+                        event.document != null -> {
+                            currentDocument.value = event.document
+                            lookupCompleted.value = true
+                        }
+                        event.offsetMs != null -> {
+                            currentDocument.value = currentDocument.value?.withOffset(event.offsetMs)
+                        }
+                    }
+                }
+            }
+        }
+
+        scope.launch {
             LyricsThemeStore.config.collectLatest { cfg ->
                 if (!shouldRun(this@FloatingLyricsService, cfg)) {
                     stopSelf()

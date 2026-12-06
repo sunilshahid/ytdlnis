@@ -1,6 +1,11 @@
 package com.deniscerri.ytdl.vault
 
 import android.content.Context
+import com.deniscerri.ytdl.database.DBManager
+import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
@@ -102,10 +107,17 @@ object VaultStorage {
         }
     }
 
-    /** Completely destroys every vault file, decoy file, staging temp dir, and keystore handle. */
+    /** Completely destroys every vault file, decoy file, staging temp dir, pending queue, and keystore handle. */
     fun wipeEntireVault(context: Context) {
         VaultSessionManager.lockAndZeroize()
         runCatching { VaultBiometrics.deleteKey(context) }
+        runCatching { VaultPendingDownloadStore.clearAll() }
+        runCatching {
+            val appCtx = context.applicationContext
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { DBManager.getInstance(appCtx).downloadDao.deleteAllVaultDownloads() }
+            }
+        }
         // vault_tmp holds plaintext staging material; scrub it before removal. Everything under
         // vault/ is already encrypted (.enc sidecars/containers), so a plain delete is fine there.
         runCatching { File(context.noBackupFilesDir, VAULT_DIR_NAME).deleteRecursively() }

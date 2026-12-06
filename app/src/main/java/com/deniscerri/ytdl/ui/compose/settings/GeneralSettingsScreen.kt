@@ -35,8 +35,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.vault.VaultProtectedResetDialog
+import com.deniscerri.ytdl.ui.compose.vault.formatVaultCooldownRemaining
 import com.deniscerri.ytdl.util.NavbarUtil
 import com.deniscerri.ytdl.util.ThemeUtil
+import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.ui.VaultActivity
 
 @Composable
 fun GeneralSettingsScreen(
@@ -47,6 +51,9 @@ fun GeneralSettingsScreen(
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
     var showNavBarDialog by remember { mutableStateOf(false) }
+    var showVaultResetDialog by remember { mutableStateOf(false) }
+    var vaultStateTick by remember { mutableIntStateOf(0) }
+    val vaultEnvelope = remember(vaultStateTick) { VaultRepository.loadEnvelopeOrNull(context) }
 
     val historyQuickActionEntries = stringArrayResource(R.array.history_quick_action_entries).toList()
     val historyQuickActionValues = stringArrayResource(R.array.history_quick_action_values).toList()
@@ -307,6 +314,30 @@ fun GeneralSettingsScreen(
         )
     }
 
+    // Private Vault outside-reset option (strictly hidden when Stealth Mode is active so nothing leaks)
+    if (vaultEnvelope != null && !vaultEnvelope.stealthEnabled) {
+        val pendingAt = vaultEnvelope.pendingResetAtMs
+        val remMs = (pendingAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        val resetSummary = when {
+            pendingAt > 0L && remMs > 0L -> stringResource(
+                R.string.vault_reset_scheduled_summary,
+                formatVaultCooldownRemaining(remMs)
+            )
+            pendingAt > 0L -> stringResource(R.string.vault_reset_ready_summary)
+            else -> stringResource(R.string.vault_reset_summary)
+        }
+        SettingsGroup(title = stringResource(R.string.private_vault)) {
+            SettingsPreference(
+                title = stringResource(R.string.vault_reset_title),
+                summary = resetSummary,
+                iconRes = R.drawable.baseline_security_24,
+                showChevron = true,
+                showDivider = false,
+                onClick = { showVaultResetDialog = true }
+            )
+        }
+    }
+
     // Reset
     ResetPreferencesPreference(
         onReset = onReset
@@ -315,6 +346,23 @@ fun GeneralSettingsScreen(
 
     if (showNavBarDialog) {
         NavBarOptionsDialog(onDismiss = { showNavBarDialog = false })
+    }
+
+    if (showVaultResetDialog) {
+        VaultProtectedResetDialog(
+            onDismiss = {
+                showVaultResetDialog = false
+                vaultStateTick++
+            },
+            onResetComplete = {
+                showVaultResetDialog = false
+                vaultStateTick++
+                context.startActivity(VaultActivity.createIntent(context))
+            },
+            onStateChanged = {
+                vaultStateTick++
+            }
+        )
     }
 }
 

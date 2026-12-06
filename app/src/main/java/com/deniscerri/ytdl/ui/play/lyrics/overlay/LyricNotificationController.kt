@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.playback.model.PlaybackItem
+import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.play.lyrics.aod.AodLyricsActivity
 
 /**
@@ -55,7 +56,7 @@ object LyricNotificationController {
         positionMs: Long,
         document: LyricsDocument?
     ) {
-        if (!enabled || item == null || !isPlaying) {
+        if (!enabled || item == null || item.type != PlaybackType.AUDIO || !isPlaying) {
             cancel(context)
             return
         }
@@ -67,7 +68,8 @@ object LyricNotificationController {
         ensureChannel(context)
         val lineIndex = document?.activeLineIndex(positionMs) ?: -1
         val activeLine = document?.lines?.getOrNull(lineIndex)?.text?.takeIf { it.isNotBlank() }
-        val key = "${item.mediaId}|$lineIndex|$isPlaying|${activeLine.orEmpty()}"
+        val docSig = "${document?.source?.name.orEmpty()}:${document?.offsetMs ?: 0L}:${document?.lines?.size ?: 0}"
+        val key = "${item.mediaId}|$docSig|$lineIndex|$isPlaying|${activeLine.orEmpty()}"
         if (key == lastNotifiedKey) return
         lastNotifiedKey = key
         val contentTitle = activeLine ?: item.title.ifBlank { "Now Playing" }
