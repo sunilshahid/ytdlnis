@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,6 +62,7 @@ import com.deniscerri.ytdl.lyrics.theme.AodElementId
 import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.ui.compose.play.lyrics.LyricsVisualizerCanvas
 import com.deniscerri.ytdl.ui.compose.play.lyrics.NoLyricsStage
 import com.deniscerri.ytdl.ui.compose.play.lyrics.SyncedLyricsViewport
@@ -70,8 +71,19 @@ import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.util.PlaybackColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+private data class AodPlaybackChrome(
+    val currentItem: PlaybackItem? = null,
+    val playing: Boolean = false,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1f,
+)
 
 /**
  * Pure `#000000` OLED Always-On Display (AOD) / Lock Screen Lyrics Activity.
@@ -106,12 +118,14 @@ class AodLyricsActivity : ComponentActivity() {
         LyricsThemeStore.init(this)
         lyricsRepository = LyricsRepository(applicationContext)
         val isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) == true
+        val isAutoLaunched = intent?.getBooleanExtra(EXTRA_AUTO_LAUNCHED, false) == true
 
         setContent {
             YtdlnisTheme {
                 AodScreenRoot(
                     lyricsRepository = lyricsRepository,
                     isPreview = isPreview,
+                    isAutoLaunched = isAutoLaunched,
                     onDismiss = { finish() }
                 )
             }
@@ -160,6 +174,7 @@ class AodLyricsActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_IS_PREVIEW = "extra_is_preview"
+        const val EXTRA_AUTO_LAUNCHED = "extra_auto_launched"
 
         @Volatile
         var isActive: Boolean = false
@@ -171,18 +186,39 @@ class AodLyricsActivity : ComponentActivity() {
 private fun AodScreenRoot(
     lyricsRepository: LyricsRepository,
     isPreview: Boolean,
+    isAutoLaunched: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val config by LyricsThemeStore.config.collectAsStateWithLifecycle()
-    val pb by PlaybackController.state.collectAsStateWithLifecycle()
+    val chromeFlow = remember {
+        PlaybackController.state
+            .map {
+                AodPlaybackChrome(
+                    currentItem = it.currentItem,
+                    playing = it.playing,
+                    durationMs = it.durationMs,
+                    playbackSpeed = it.playbackSpeed,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialChrome = remember {
+        PlaybackController.state.value.let {
+            AodPlaybackChrome(it.currentItem, it.playing, it.durationMs, it.playbackSpeed)
+        }
+    }
+    val pb by chromeFlow.collectAsState(initial = initialChrome)
+    val posFlow = remember { PlaybackController.state.map { it.positionMs }.distinctUntilChanged() }
+    val reportedPosMs by posFlow.collectAsState(initial = PlaybackController.state.value.positionMs)
     val audioSessionId by PlaybackController.audioSessionId.collectAsStateWithLifecycle()
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
     var doc by remember { mutableStateOf<LyricsDocument?>(null) }
     var artColors by remember { mutableStateOf<List<Int>?>(null) }
     var artBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var blurredArtBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lookupCompleted by remember(pb.currentItem?.mediaId) { mutableStateOf(false) }
 
     val currentItem = pb.currentItem
@@ -192,6 +228,7 @@ private fun AodScreenRoot(
             doc = null
             artColors = null
             artBitmap = null
+            blurredArtBitmap = null
             lookupCompleted = true
             return@LaunchedEffect
         }
@@ -207,12 +244,30 @@ private fun AodScreenRoot(
         artBitmap = PlaybackArtworkLoader.bitmapFor(context, currentItem)
     }
 
+    // Fast cross-API (Android 7–16) StackBlur cached per artwork + quantized blur strength
+    val blurStep = (config.aodBlurStrength.coerceIn(0f, 1f) * 20f).roundToInt()
+    LaunchedEffect(artBitmap, config.aodBlurredArtBg, blurStep) {
+        val src = artBitmap
+        if (!config.aodBlurredArtBg || src == null || src.isRecycled) {
+            blurredArtBitmap = null
+            return@LaunchedEffect
+        }
+        val radius = (blurStep * 1.15f).roundToInt().coerceIn(0, 24)
+        blurredArtBitmap = if (radius <= 0) {
+            src
+        } else {
+            withContext(Dispatchers.Default) {
+                fastStackBlurBitmap(src, radius)
+            }
+        }
+    }
+
     // Apply user-configured AOD brightness & refresh cadence cleanly
-    LaunchedEffect(config.aodAutoBrightness, config.aodBrightness, pb.playing) {
+    LaunchedEffect(config.aodAutoBrightness, config.aodBrightness, pb.playing, isAutoLaunched) {
         val win = (context as? Activity)?.window ?: return@LaunchedEffect
         win.attributes = win.attributes.apply {
             screenBrightness = if (config.aodAutoBrightness) {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                if (isAutoLaunched) 0.18f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             } else {
                 config.aodBrightness.coerceIn(0.01f, 1.0f)
             }
@@ -232,7 +287,7 @@ private fun AodScreenRoot(
 
     val smoothPosMs by rememberSmoothPlaybackPositionMs(
         mediaId = currentItem?.mediaId,
-        positionMs = pb.positionMs,
+        positionMs = reportedPosMs,
         isPlaying = pb.playing,
         playbackSpeed = pb.playbackSpeed
     )
@@ -300,21 +355,20 @@ private fun AodScreenRoot(
         val screenW = with(density) { rootMaxW.toPx() }.coerceAtLeast(1f)
         val screenH = with(density) { rootMaxH.toPx() }.coerceAtLeast(1f)
 
-        // Optional atmospheric blurred album art backdrop
-        val bgBitmap = artBitmap
-        if (config.aodBlurredArtBg && bgBitmap != null) {
+        // Optional atmospheric blurred album art backdrop (true cross-API blur on Android 7–16)
+        val bgBitmap = blurredArtBitmap ?: artBitmap
+        if (config.aodBlurredArtBg && bgBitmap != null && !bgBitmap.isRecycled) {
             Image(
                 bitmap = bgBitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(30.dp) else Modifier)
+                modifier = Modifier.fillMaxSize()
             )
+            val scrimAlpha = (0.52f + 0.22f * config.aodBlurStrength.coerceIn(0f, 1f)).coerceIn(0.45f, 0.78f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(Color.Black.copy(alpha = scrimAlpha))
             )
         }
 
@@ -526,4 +580,82 @@ private fun AodScreenRoot(
             }
         }
     }
+}
+
+/**
+ * Fast, allocation-light multi-pass separable box blur on a downscaled copy of [source].
+ * Works identically across Android 7–16 (including Android 9 where Compose Modifier.blur is a no-op).
+ */
+private fun fastStackBlurBitmap(source: Bitmap, radius: Int): Bitmap {
+    val r = radius.coerceIn(1, 24)
+    val maxDim = 128
+    val scaleW: Int
+    val scaleH: Int
+    if (source.width >= source.height) {
+        scaleW = maxDim
+        scaleH = ((source.height.toFloat() / source.width.coerceAtLeast(1)) * maxDim).roundToInt().coerceAtLeast(16)
+    } else {
+        scaleH = maxDim
+        scaleW = ((source.width.toFloat() / source.height.coerceAtLeast(1)) * maxDim).roundToInt().coerceAtLeast(16)
+    }
+    val scaled = Bitmap.createScaledBitmap(source, scaleW, scaleH, true)
+    val out = scaled.copy(Bitmap.Config.ARGB_8888, true)
+    if (scaled !== source) scaled.recycle()
+
+    val w = out.width
+    val h = out.height
+    val pixels = IntArray(w * h)
+    val temp = IntArray(w * h)
+    out.getPixels(pixels, 0, w, 0, 0, w, h)
+
+    // Two separable box-blur passes approximate a smooth Gaussian blur cleanly
+    val passes = if (r >= 10) 3 else 2
+    val passR = (r / passes).coerceAtLeast(1)
+    val window = passR * 2 + 1
+    repeat(passes) {
+        // Horizontal pass
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for (k in -passR..passR) {
+                val px = pixels[rowOff + k.coerceIn(0, w - 1)]
+                rSum += (px shr 16) and 0xFF
+                gSum += (px shr 8) and 0xFF
+                bSum += px and 0xFF
+            }
+            for (x in 0 until w) {
+                temp[rowOff + x] = (0xFF shl 24) or ((rSum / window) shl 16) or ((gSum / window) shl 8) or (bSum / window)
+                val outPx = pixels[rowOff + (x - passR).coerceIn(0, w - 1)]
+                val inPx = pixels[rowOff + (x + passR + 1).coerceIn(0, w - 1)]
+                rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+        // Vertical pass
+        for (x in 0 until w) {
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for (k in -passR..passR) {
+                val px = temp[k.coerceIn(0, h - 1) * w + x]
+                rSum += (px shr 16) and 0xFF
+                gSum += (px shr 8) and 0xFF
+                bSum += px and 0xFF
+            }
+            for (y in 0 until h) {
+                pixels[y * w + x] = (0xFF shl 24) or ((rSum / window) shl 16) or ((gSum / window) shl 8) or (bSum / window)
+                val outPx = temp[(y - passR).coerceIn(0, h - 1) * w + x]
+                val inPx = temp[(y + passR + 1).coerceIn(0, h - 1) * w + x]
+                rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+
+    out.setPixels(pixels, 0, w, 0, 0, w, h)
+    return out
 }

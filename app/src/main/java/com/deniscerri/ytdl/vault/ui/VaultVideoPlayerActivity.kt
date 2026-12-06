@@ -29,9 +29,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
@@ -211,11 +213,12 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
+                    val paletteAccentArgb = MaterialTheme.colorScheme.primary.toArgb()
                     VaultPlayerScreen(
                         state = uiState,
                         player = player,
                         onPlayerReady = { pv ->
-                            initPlayerView(pv, title)
+                            initPlayerView(pv, title, paletteAccentArgb)
                         },
                         onUnlockClick = {
                             setLocked(false)
@@ -245,11 +248,15 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         initPlayer(uuid)
     }
 
-    private fun initPlayerView(pv: PlayerView, title: String) {
+    private fun initPlayerView(pv: PlayerView, title: String, accentArgb: Int) {
         playerView = pv
         if (playerView.findViewById<View>(R.id.vault_player_back) == null) {
             val vaultControls = LayoutInflater.from(this).inflate(R.layout.exo_vault_player_control_view, playerView, false)
             playerView.addView(vaultControls)
+        }
+        playerView.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+            setPlayedColor(accentArgb)
+            setScrubberColor(accentArgb)
         }
         playerView.setShutterBackgroundColor(Color.TRANSPARENT)
         playerView.setControllerShowTimeoutMs(3500)
@@ -279,7 +286,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         playerView.findViewById<TextView>(R.id.vault_player_title)?.apply {
             text = title
-            isSelected = true
         }
 
         val speedBtn = playerView.findViewById<TextView>(R.id.vault_player_speed)

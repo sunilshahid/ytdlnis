@@ -18,14 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -93,16 +89,18 @@ fun rememberSmoothPlaybackPositionMs(
                 val est = anchorMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
                 val reported = latestPosition
                 val drift = reported - est
-                if (abs(drift) > 120L) {
+                if (abs(drift) > 450L) {
+                    // Real user seek or track transition — snap immediately
                     anchorMs = reported
                     anchorElapsedMs = nowElapsedMs
                     smoothPosMs.longValue = reported
                 } else {
-                    // Gently pull minor clock skew toward player position without visible steps
-                    if (abs(drift) > 16L) {
-                        anchorMs += (drift * 0.08f).toLong()
+                    // Gently pull clock skew toward ExoPlayer without backward jumps or visible flicker
+                    if (abs(drift) > 18L) {
+                        anchorMs += (drift * 0.06f).toLong()
                     }
-                    smoothPosMs.longValue = anchorMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
+                    val nextPos = anchorMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
+                    smoothPosMs.longValue = max(smoothPosMs.longValue, nextPos)
                 }
             }
         }
@@ -305,9 +303,6 @@ fun WordSyncedActiveLine(
                     lineHeight = (fontSizeSp * config.lineHeightFactor).sp,
                     letterSpacing = config.letterSpacingSp.sp,
                     brush = brush,
-                    shadow = if (effectiveHighlightStyle == LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP) {
-                        Shadow(color = safeColors.first().copy(alpha = 0.40f), blurRadius = 14f)
-                    } else null
                 ),
                 textAlign = textAlign,
                 maxLines = maxLines,
@@ -349,10 +344,12 @@ fun WordSyncedActiveLine(
                 style = baseStyle,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = maxLines,
-                constraints = Constraints(maxWidth = widthPx)
+                constraints = Constraints.fixedWidth(widthPx)
             )
         }
-        val needsCharLayouts = config.wordEffect == LyricsWordEffect.LETTER_BY_LETTER
+        // Keep HarfBuzz ligatures & matras intact for complex Indic/Arabic/Thai scripts
+        val hasComplexScript = remember(displayText) { containsComplexShapingScript(displayText) }
+        val needsCharLayouts = config.wordEffect == LyricsWordEffect.LETTER_BY_LETTER && !hasComplexScript
         val wordBoxes = remember(layout, displayText, wordsSlice, baseStyle, needsCharLayouts) {
             buildWordBoxes(
                 layout = layout,
@@ -401,10 +398,9 @@ fun WordSyncedActiveLine(
                                 val rawP = doc.effectiveWordProgress(start, resolvedEnd, pos) ?: 0f
                                 if (resolvedEnd != null && resolvedEnd > start &&
                                     (effect == LyricsWordEffect.COLOR_FADE ||
-                                        effect == LyricsWordEffect.GLOW ||
                                         effect == LyricsWordEffect.LETTER_BY_LETTER)
                                 ) {
-                                    // Per-word reveal shapes attack speed inside the word's true span without spilling past wordEnd
+                                    // Per-word reveal shapes attack speed for fade/letter effects; GLOW follows full vocal span smoothly
                                     val span = (resolvedEnd - start).toFloat().coerceAtLeast(1f)
                                     val attackSpan = minOf(span, revealWindowMs)
                                     val shifted = (pos - doc.offsetMs)
@@ -520,29 +516,33 @@ private fun Modifier.applyLineEntrance(
         }
         LyricsLineAnimation.CASCADE -> graphicsLayer {
             val t = progress()
-            translationY = (1f - t) * 12.dp.toPx()
-            alpha = (0.35f + 0.65f * t).coerceIn(0f, 1f)
+            translationY = (1f - t) * 20.dp.toPx()
+            val s = 0.94f + 0.06f * t
+            scaleX = s
+            scaleY = s
+            transformOrigin = origin
+            alpha = (0.25f + 0.75f * t).coerceIn(0f, 1f)
         }
-        LyricsLineAnimation.WIPE -> clipToBounds().drawWithCache {
+        LyricsLineAnimation.WIPE -> drawWithCache {
             onDrawWithContent {
                 val t = progress().coerceIn(0f, 1f)
                 if (t >= 0.995f) {
                     drawContent()
                 } else {
-                    clipRect(left = 0f, top = -16f, right = size.width * t, bottom = size.height + 16f) {
+                    clipRect(left = -12f, top = -48f, right = size.width * t + 12f, bottom = size.height + 48f) {
                         this@onDrawWithContent.drawContent()
                     }
                 }
             }
         }
-        LyricsLineAnimation.EXPAND_FROM_CENTER -> clipToBounds().drawWithCache {
+        LyricsLineAnimation.EXPAND_FROM_CENTER -> drawWithCache {
             onDrawWithContent {
                 val t = progress().coerceIn(0f, 1f)
                 if (t >= 0.995f) {
                     drawContent()
                 } else {
-                    val half = size.width * 0.5f * t
-                    clipRect(left = size.width * 0.5f - half, top = -16f, right = size.width * 0.5f + half, bottom = size.height + 16f) {
+                    val half = size.width * 0.5f * t + 8f
+                    clipRect(left = size.width * 0.5f - half, top = -48f, right = size.width * 0.5f + half, bottom = size.height + 48f) {
                         this@onDrawWithContent.drawContent()
                     }
                 }
@@ -556,11 +556,29 @@ private data class VisualRowMeta(
     val endIdx: Int,
     val rowLeft: Float,
     val rowRight: Float,
+    val rowMidY: Float,
+    val rowHeight: Float,
     val clipTop: Float,
     val clipBottom: Float,
     val rtl: Boolean,
     val rowBrush: Brush,
 )
+
+private fun containsComplexShapingScript(text: String): Boolean {
+    for (i in text.indices) {
+        val code = text[i].code
+        if (
+            code in 0x0600..0x06FF || // Arabic
+            code in 0x0750..0x077F || // Arabic Supplement
+            code in 0x0900..0x0DFF || // Devanagari, Bengali, Gurmukhi, Gujarati, Tamil, Telugu, etc.
+            code in 0x0E00..0x0E7F || // Thai
+            code in 0x0300..0x036F    // Combining diacritics
+        ) {
+            return true
+        }
+    }
+    return false
+}
 
 private fun buildRowMeta(
     wordBoxes: List<WordBox>,
@@ -606,6 +624,8 @@ private fun buildRowMeta(
                 endIdx = endIdx,
                 rowLeft = rLeft,
                 rowRight = rRight,
+                rowMidY = (wordBoxes[idx].top + wordBoxes[endIdx].bottom) * 0.5f,
+                rowHeight = (wordBoxes[endIdx].bottom - wordBoxes[idx].top).coerceAtLeast(16f),
                 clipTop = wordBoxes[idx].clipTop,
                 clipBottom = wordBoxes[endIdx].clipBottom,
                 rtl = wordBoxes[idx].isRtl,
@@ -673,6 +693,26 @@ private fun DrawScope.drawContinuousSweep(
         val edgeFrac = ((rowSweepX - row.rowLeft) / rowWidth).coerceIn(0f, 1f)
         val edgeColor = sampleComposeGradient(colors, edgeFrac)
 
+        // 0. Pure GPU soft oval ambient aura BEHIND the active sweep front — ZERO hard rectangular clip,
+        //    ZERO CPU Paint.setShadowLayer() blur stalls on Android 9!
+        if (glowSweep || amplifiedGlow) {
+            val auraAlpha = if (amplifiedGlow) 0.34f else 0.22f
+            val auraRadius = (row.rowHeight * if (amplifiedGlow) 1.05f else 0.85f).coerceAtLeast(glowRadiusPx * 2.2f)
+            val center = Offset(rowSweepX.coerceIn(row.rowLeft, row.rowRight), row.rowMidY)
+            val auraBrush = Brush.radialGradient(
+                colors = listOf(
+                    edgeColor.copy(alpha = auraAlpha),
+                    edgeColor.copy(alpha = auraAlpha * 0.36f),
+                    edgeColor.copy(alpha = 0f),
+                ),
+                center = center,
+                radius = auraRadius,
+            )
+            scale(scaleX = 1.55f, scaleY = 0.82f, pivot = center) {
+                drawCircle(brush = auraBrush, radius = auraRadius, center = center)
+            }
+        }
+
         if (!rtlRow) {
             // 1. Fully lit segment up to the start of the soft feather (uses cached rowBrush — zero alloc)
             val solidEnd = (rowSweepX - featherPx * 0.85f).coerceAtLeast(row.rowLeft)
@@ -693,23 +733,6 @@ private fun DrawScope.drawContinuousSweep(
                     drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
                 }
             }
-            // 3. Focused leading-edge karaoke glow strictly around sweep front (no bleed onto unsung text)
-            if (glowSweep || amplifiedGlow) {
-                val radius = glowRadiusPx * (if (amplifiedGlow) 1.45f else 1.0f)
-                val glowLeft = (rowSweepX - radius * 1.5f).coerceAtLeast(row.rowLeft - 6f)
-                val glowRight = (rowSweepX + radius * 0.45f).coerceAtMost(row.rowRight + 6f)
-                if (glowRight > glowLeft + 1f) {
-                    val glowAlpha = if (amplifiedGlow) 0.90f else 0.78f
-                    clipRect(glowLeft, row.clipTop, glowRight, row.clipBottom) {
-                        drawText(
-                            textLayoutResult = layout,
-                            brush = row.rowBrush,
-                            topLeft = Offset.Zero,
-                            shadow = Shadow(color = edgeColor.copy(alpha = glowAlpha), blurRadius = radius)
-                        )
-                    }
-                }
-            }
         } else {
             val solidStart = (rowSweepX + featherPx * 0.85f).coerceAtMost(row.rowRight)
             if (row.rowRight > solidStart) {
@@ -726,22 +749,6 @@ private fun DrawScope.drawContinuousSweep(
                 )
                 clipRect(featherStart, row.clipTop, solidStart, row.clipBottom) {
                     drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
-                }
-            }
-            if (glowSweep || amplifiedGlow) {
-                val radius = glowRadiusPx * (if (amplifiedGlow) 1.45f else 1.0f)
-                val glowLeft = (rowSweepX - radius * 0.45f).coerceAtLeast(row.rowLeft - 6f)
-                val glowRight = (rowSweepX + radius * 1.5f).coerceAtMost(row.rowRight + 6f)
-                if (glowRight > glowLeft + 1f) {
-                    val glowAlpha = if (amplifiedGlow) 0.90f else 0.78f
-                    clipRect(glowLeft, row.clipTop, glowRight, row.clipBottom) {
-                        drawText(
-                            textLayoutResult = layout,
-                            brush = row.rowBrush,
-                            topLeft = Offset.Zero,
-                            shadow = Shadow(color = edgeColor.copy(alpha = glowAlpha), blurRadius = radius)
-                        )
-                    }
                 }
             }
         }
@@ -810,14 +817,20 @@ private fun DrawScope.drawPerWordEffects(
                     charP >= 0.98f -> charColor
                     else -> lerp(unlitGrey, charColor, charP)
                 }
-                val charShadow = if (glowSweep && lift > 0.12f) {
-                    Shadow(
-                        color = charColor.copy(alpha = 0.65f * lift),
-                        blurRadius = glowRadiusPx * 0.75f * lift
-                    )
-                } else null
                 val pivot = Offset(ch.centerX, wordYMid)
                 val singleCharLayout = ch.charLayout
+                if (glowSweep && lift > 0.14f) {
+                    val auraR = ((box.bottom - box.top) * 0.72f).coerceAtLeast(glowRadiusPx * 1.5f)
+                    val auraBrush = Brush.radialGradient(
+                        colors = listOf(
+                            charColor.copy(alpha = 0.24f * lift),
+                            charColor.copy(alpha = 0f),
+                        ),
+                        center = pivot,
+                        radius = auraR,
+                    )
+                    drawCircle(brush = auraBrush, radius = auraR, center = pivot)
+                }
 
                 if (singleCharLayout != null) {
                     if (lift > 0.01f) {
@@ -826,8 +839,7 @@ private fun DrawScope.drawPerWordEffects(
                                 drawText(
                                     textLayoutResult = singleCharLayout,
                                     color = drawColor,
-                                    topLeft = Offset(ch.left, box.top),
-                                    shadow = charShadow
+                                    topLeft = Offset(ch.left, box.top)
                                 )
                             }
                         }
@@ -845,8 +857,7 @@ private fun DrawScope.drawPerWordEffects(
                                 drawText(
                                     textLayoutResult = layout,
                                     color = drawColor,
-                                    topLeft = Offset.Zero,
-                                    shadow = charShadow
+                                    topLeft = Offset.Zero
                                 )
                             }
                         }
@@ -879,21 +890,15 @@ private fun DrawScope.drawPerWordEffects(
             else -> Unit
         }
 
-        val glowAlpha = if (glowSweep && isSinging) 0.65f * sinWave else 0f
-        val glowRadius = if (glowSweep && isSinging) glowRadiusPx * sinWave else 0f
-        val shadow = if (glowRadius > 0.5f) {
-            Shadow(color = wordColor.copy(alpha = glowAlpha), blurRadius = glowRadius)
-        } else null
-
+        val glowAlpha = if (glowSweep && isSinging) 0.28f * sinWave else 0f
+        val glowRadius = if (glowSweep && isSinging) ((box.bottom - box.top) * 0.85f).coerceAtLeast(glowRadiusPx * 2f) else 0f
         val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
 
-        // Single-pass unified transform with composite sweep brush — zero saveLayer FBO stalls, zero layer split
+        // Single-pass unified transform with composite sweep brush — zero saveLayer FBO stalls, zero CPU shadow blur
         if (isSinging &&
             effect != LyricsWordEffect.COLOR_FADE &&
             effect != LyricsWordEffect.INSTANT_SWAP
         ) {
-            val litLeft = if (box.isRtl) (box.right - box.width * p).coerceIn(box.clipLeft, box.right) else box.clipLeft
-            val litRight = if (box.isRtl) box.clipRight else (box.left + box.width * p).coerceIn(box.left, box.clipRight)
             drawUnifiedGlyphCell(
                 layout = layout,
                 clipLeft = box.clipLeft,
@@ -906,10 +911,20 @@ private fun DrawScope.drawPerWordEffects(
                 activeBrush = wordCompositeSweepBrush(box, unlitGrey, colors, rowLeft, rowWidth, p, featherPx),
                 glowColor = wordColor.copy(alpha = glowAlpha),
                 glowRadius = glowRadius,
-                glowClipLeft = litLeft,
-                glowClipRight = litRight,
             )
             return@forEach
+        }
+
+        if (glowRadius > 0.5f && glowAlpha > 0.01f) {
+            val auraCenter = Offset(pivot.x, pivot.y + dy)
+            val auraBrush = Brush.radialGradient(
+                colors = listOf(wordColor.copy(alpha = glowAlpha), wordColor.copy(alpha = 0f)),
+                center = auraCenter,
+                radius = glowRadius,
+            )
+            scale(scaleX = 1.4f, scaleY = 0.85f, pivot = auraCenter) {
+                drawCircle(brush = auraBrush, radius = glowRadius, center = auraCenter)
+            }
         }
 
         translate(0f, dy) {
@@ -921,25 +936,24 @@ private fun DrawScope.drawPerWordEffects(
                         }
                         effect == LyricsWordEffect.COLOR_FADE -> {
                             if (p >= 0.98f) {
-                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
+                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                             } else {
                                 drawText(
                                     textLayoutResult = layout,
                                     color = lerp(unlitGrey, wordColor, p),
-                                    topLeft = Offset.Zero,
-                                    shadow = shadow
+                                    topLeft = Offset.Zero
                                 )
                             }
                         }
                         effect == LyricsWordEffect.INSTANT_SWAP -> {
                             if (p >= 0.04f) {
-                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
+                                drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                             } else {
                                 drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                             }
                         }
                         else -> {
-                            drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero, shadow = shadow)
+                            drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                         }
                     }
                 }
@@ -960,8 +974,6 @@ private fun DrawScope.drawUnifiedGlyphCell(
     activeBrush: Brush,
     glowColor: Color,
     glowRadius: Float,
-    glowClipLeft: Float,
-    glowClipRight: Float,
 ) {
     val cLeft = minOf(clipLeft, clipRight)
     val cRight = maxOf(clipLeft, clipRight)
@@ -969,24 +981,20 @@ private fun DrawScope.drawUnifiedGlyphCell(
     val cBottom = maxOf(clipTop, clipBottom)
     if (cRight - cLeft <= 0.5f || cBottom - cTop <= 0.5f) return
 
+    if (glowRadius > 0.5f && glowColor.alpha > 0.01f) {
+        val auraCenter = Offset(pivot.x, pivot.y + dy)
+        val auraBrush = Brush.radialGradient(
+            colors = listOf(glowColor, glowColor.copy(alpha = 0f)),
+            center = auraCenter,
+            radius = glowRadius,
+        )
+        scale(scaleX = 1.45f, scaleY = 0.85f, pivot = auraCenter) {
+            drawCircle(brush = auraBrush, radius = glowRadius, center = auraCenter)
+        }
+    }
+
     translate(0f, dy) {
         scale(scale, scale, pivot) {
-            if (glowRadius > 0.5f && glowColor.alpha > 0.01f && glowClipRight > glowClipLeft + 0.5f) {
-                clipRect(
-                    left = maxOf(cLeft, glowClipLeft),
-                    top = cTop,
-                    right = minOf(cRight, glowClipRight),
-                    bottom = cBottom
-                ) {
-                    drawText(
-                        textLayoutResult = layout,
-                        color = glowColor,
-                        topLeft = Offset.Zero,
-                        shadow = Shadow(color = glowColor.copy(alpha = 0.85f), blurRadius = glowRadius)
-                    )
-                }
-            }
-
             // Direct single-pass brush text draw inside the unified transform — zero offscreen saveLayer FBO!
             clipRect(cLeft, cTop, cRight, cBottom) {
                 drawText(

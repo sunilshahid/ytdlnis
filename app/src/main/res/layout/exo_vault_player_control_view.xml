@@ -5,7 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- Top Bar: Back, Marquee Title, Speed Pill (matching Play player) -->
+    <!-- Top Bar: Glass Back, Ellipsized Title, Glass Speed Pill (matching main VideoPlayer) -->
     <LinearLayout
         android:id="@+id/video_top_bar"
         android:layout_width="match_parent"
@@ -14,16 +14,16 @@
         android:background="@drawable/bg_video_overlay_top"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
+        android:paddingStart="10dp"
         android:paddingTop="12dp"
-        android:paddingEnd="16dp"
+        android:paddingEnd="14dp"
         android:paddingBottom="20dp">
 
         <ImageButton
             android:id="@+id/vault_player_back"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_glass_circle_btn"
             android:contentDescription="@string/back"
             android:padding="10dp"
             android:src="@drawable/ic_back"
@@ -33,11 +33,11 @@
             android:id="@+id/vault_player_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="12dp"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
             android:layout_weight="1"
-            android:ellipsize="marquee"
-            android:marqueeRepeatLimit="marquee_forever"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:singleLine="true"
             android:textColor="@android:color/white"
             android:textSize="16sp"
@@ -46,21 +46,20 @@
         <TextView
             android:id="@+id/vault_player_speed"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_speed_pill"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_glass_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:minWidth="38dp"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="5dp"
+            android:minWidth="46dp"
+            android:paddingHorizontal="12dp"
             android:text="1X"
             android:textColor="@android:color/white"
             android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Bottom Controls: Progress row + Action buttons (matching Play player) -->
+    <!-- Bottom Controls: Glass Time Pills + Palette SeekBar + Frosted Circle Controls -->
     <LinearLayout
         android:id="@id/exo_bottom_bar"
         android:layout_width="match_parent"
@@ -73,7 +72,7 @@
         android:paddingEnd="16dp"
         android:paddingBottom="14dp">
 
-        <!-- Seek Row: [Elapsed] =======●======= [Duration] -->
+        <!-- Seek Row: [Elapsed Pill] =======●======= [Duration Pill] -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -84,7 +83,11 @@
                 android:id="@id/exo_position"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minWidth="44dp"
+                android:background="@drawable/bg_glass_pill"
+                android:gravity="center"
+                android:minWidth="52dp"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
                 android:textColor="@android:color/white"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -92,16 +95,16 @@
             <androidx.media3.ui.DefaultTimeBar
                 android:id="@id/exo_progress"
                 android:layout_width="0dp"
-                android:layout_height="32dp"
-                android:layout_marginStart="6dp"
-                android:layout_marginEnd="6dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 app:ad_marker_color="#B3FFFFFF"
                 app:ad_marker_width="2dp"
                 app:bar_height="3.5dp"
                 app:buffered_color="#66FFFFFF"
-                app:played_color="#2196F3"
-                app:scrubber_color="#2196F3"
+                app:played_color="?attr/colorPrimary"
+                app:scrubber_color="?attr/colorPrimary"
                 app:scrubber_dragged_size="16dp"
                 app:scrubber_enabled_size="11dp"
                 app:unplayed_color="#40FFFFFF" />
@@ -110,9 +113,12 @@
                 android:id="@id/exo_duration"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="end"
-                android:minWidth="44dp"
-                android:textColor="#CCFFFFFF"
+                android:background="@drawable/bg_glass_pill"
+                android:gravity="center"
+                android:minWidth="52dp"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:textColor="#E6FFFFFF"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -121,17 +127,18 @@
         <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp">
+            android:layout_marginTop="8dp">
 
             <ImageButton
                 android:id="@+id/vault_player_screen_lock"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:layout_alignParentStart="true"
                 android:layout_centerVertical="true"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/bg_glass_circle_btn"
                 android:contentDescription="@string/lock_controls"
                 android:padding="10dp"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_unlock"
                 app:tint="@android:color/white" />
 
@@ -144,33 +151,36 @@
 
                 <ImageButton
                     android:id="@+id/vault_player_rewind"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@null"
-                    android:padding="11dp"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_rewind"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@id/exo_play_pause"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
-                    android:layout_marginStart="14dp"
-                    android:layout_marginEnd="14dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginEnd="12dp"
+                    android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/play"
-                    android:padding="8dp"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_play"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@+id/vault_player_forward"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@null"
-                    android:padding="11dp"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_forward"
                     app:tint="@android:color/white" />
             </LinearLayout>
@@ -185,22 +195,24 @@
 
                 <ImageButton
                     android:id="@+id/vault_player_mute"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/volume"
-                    android:padding="10dp"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_volume_up"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@+id/vault_player_aspect"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="2dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/resize_mode"
-                    android:padding="10dp"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_aspect_ratio"
                     app:tint="@android:color/white" />
             </LinearLayout>

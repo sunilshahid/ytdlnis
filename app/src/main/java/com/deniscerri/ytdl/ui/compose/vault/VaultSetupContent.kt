@@ -3,16 +3,22 @@ package com.deniscerri.ytdl.ui.compose.vault
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +26,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,8 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -45,81 +55,137 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 
 @Composable
 fun VaultSetupContent(
     errorMessage: String?,
     onCreateVault: (password: String, confirm: String) -> Unit,
     modifier: Modifier = Modifier,
+    isBusy: Boolean = false,
+    busyLabel: String = "",
     onBackClick: (() -> Unit)? = null,
 ) {
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmVisible by remember { mutableStateOf(false) }
-    var isPressed by remember { mutableStateOf(false) }
+    var localHintError by remember { mutableStateOf<String?>(null) }
 
+    val cs = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
+        targetValue = if (isPressed && !isBusy) 0.96f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.45f,
+            dampingRatio = 0.55f,
             stiffness = Spring.StiffnessMediumLow
         ),
-        label = "btn_scale"
+        label = "vault_create_btn_scale"
     )
+
+    val tooShortMsg = stringResource(R.string.vault_password_too_short)
+    val mismatchMsg = stringResource(R.string.vault_password_mismatch)
+
+    fun submitVaultCreation() {
+        if (isBusy) return
+        when {
+            password.length < 4 -> localHintError = tooShortMsg
+            password != confirmPassword -> localHintError = mismatchMsg
+            else -> {
+                localHintError = null
+                onCreateVault(password, confirmPassword)
+            }
+        }
+    }
+
+    val displayedError = localHintError ?: errorMessage
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(cs.surface)
     ) {
-        if (onBackClick != null) {
-            IconButton(
-                onClick = onBackClick,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(16.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_back),
-                    contentDescription = stringResource(R.string.back)
+        // Subtle palette-driven top atmospheric glow matching app aesthetic
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(cs.primary.copy(alpha = 0.16f), Color.Transparent)
+                    )
                 )
-            }
-        }
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 48.dp),
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(24.dp))
-
-            // Shield icon badge
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_lock),
-                    contentDescription = null,
-                    modifier = Modifier.size(40.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            if (onBackClick != null) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    LiquidGlassIconButton(
+                        onClick = { if (!isBusy) onBackClick() },
+                        glowColor = cs.primary,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_back),
+                            contentDescription = stringResource(R.string.back),
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
+
+            // Expressive palette shield badge with soft radial halo
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(cs.primary.copy(alpha = 0.28f), Color.Transparent)
+                        ),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lock),
+                        contentDescription = null,
+                        modifier = Modifier.size(34.dp),
+                        tint = cs.onPrimaryContainer
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
 
             Text(
                 text = stringResource(R.string.vault_setup_title),
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = cs.onSurface,
                 textAlign = TextAlign.Center
             )
 
@@ -128,29 +194,46 @@ fun VaultSetupContent(
             Text(
                 text = stringResource(R.string.vault_setup_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 6.dp)
             )
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(28.dp))
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(24.dp)
+                        .padding(22.dp)
                 ) {
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = cs.primary,
+                        unfocusedBorderColor = cs.outlineVariant,
+                        focusedLabelColor = cs.primary,
+                        cursorColor = cs.primary,
+                    )
+
                     OutlinedTextField(
                         value = password,
-                        onValueChange = { password = it },
-                        label = { Text(stringResource(R.string.vault_password_hint)) },
+                        onValueChange = {
+                            password = it
+                            localHintError = null
+                        },
+                        enabled = !isBusy,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.vault_password_hint),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -158,25 +241,40 @@ fun VaultSetupContent(
                             imeAction = ImeAction.Next
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                enabled = !isBusy
+                            ) {
                                 Icon(
                                     painter = painterResource(
                                         if (passwordVisible) R.drawable.baseline_disabled_visible_24 else R.drawable.ic_lock
                                     ),
-                                    contentDescription = null
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant
                                 )
                             }
                         },
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = confirmPassword,
-                        onValueChange = { confirmPassword = it },
-                        label = { Text(stringResource(R.string.vault_confirm_password_hint)) },
+                        onValueChange = {
+                            confirmPassword = it
+                            localHintError = null
+                        },
+                        enabled = !isBusy,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.vault_confirm_password_hint),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         visualTransformation = if (confirmVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -184,65 +282,76 @@ fun VaultSetupContent(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (password.isNotBlank() && confirmPassword.isNotBlank()) {
-                                    onCreateVault(password, confirmPassword)
-                                }
-                            }
+                            onDone = { submitVaultCreation() }
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { confirmVisible = !confirmVisible }) {
+                            IconButton(
+                                onClick = { confirmVisible = !confirmVisible },
+                                enabled = !isBusy
+                            ) {
                                 Icon(
                                     painter = painterResource(
                                         if (confirmVisible) R.drawable.baseline_disabled_visible_24 else R.drawable.ic_lock
                                     ),
-                                    contentDescription = null
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant
                                 )
                             }
                         },
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
 
-                    if (!errorMessage.isNullOrBlank()) {
+                    if (!displayedError.isNullOrBlank()) {
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = errorMessage,
-                            color = MaterialTheme.colorScheme.error,
+                            text = displayedError,
+                            color = cs.error,
                             style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(22.dp))
 
-                    Box(
+                    Button(
+                        onClick = { submitVaultCreation() },
+                        enabled = !isBusy,
+                        interactionSource = interactionSource,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                            disabledContainerColor = cs.primary.copy(alpha = 0.55f),
+                            disabledContentColor = cs.onPrimary.copy(alpha = 0.85f),
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(54.dp)
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
-                            }
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isPressed = true
-                                        tryAwaitRelease()
-                                        isPressed = false
-                                        if (password.isNotBlank() && confirmPassword.isNotBlank()) {
-                                            onCreateVault(password, confirmPassword)
-                                        }
-                                    }
+                            },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        if (isBusy) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = cs.onPrimary,
+                                    strokeWidth = 2.4.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = busyLabel.ifBlank { stringResource(R.string.vault_creating_vault) },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                    ) {
-                        Button(
-                            onClick = { /* handled by pointerInput for tactile animation */ },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
+                        } else {
                             Text(
                                 text = stringResource(R.string.vault_create_button),
                                 fontSize = 16.sp,

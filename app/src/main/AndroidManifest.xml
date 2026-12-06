@@ -705,6 +705,8 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustNothing" />
 

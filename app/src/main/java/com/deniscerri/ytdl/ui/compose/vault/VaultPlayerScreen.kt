@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -66,6 +69,9 @@ fun VaultPlayerScreen(
     onPlayerRelease: (PlayerView) -> Unit = {},
     onUnlockClick: () -> Unit = {},
 ) {
+    val cs = MaterialTheme.colorScheme
+    val accent = cs.primary
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -79,26 +85,34 @@ fun VaultPlayerScreen(
             onRelease = onPlayerRelease,
         )
 
-        // Preparing video loading spinner
+        // Preparing encrypted video loading card (never blank!)
         if (state.isLoading) {
-            Column(
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerHigh.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .wrapContentSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    trackColor = Color(0x33FFFFFF),
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(44.dp),
-                )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = stringResource(R.string.preparing_video),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.22f),
+                        strokeWidth = 3.5.dp,
+                        modifier = Modifier.size(42.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.preparing_video),
+                        color = cs.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                }
             }
         }
 
@@ -109,8 +123,8 @@ fun VaultPlayerScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 20.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xCC1A1A1A))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                    .background(Color(0xD916161C))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -119,7 +133,7 @@ fun VaultPlayerScreen(
                         painter = painterResource(iconRes),
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
-                        tint = Color.White,
+                        tint = accent,
                     )
                 }
                 state.levelProgress?.let { progress ->
@@ -133,7 +147,7 @@ fun VaultPlayerScreen(
                             .width(130.dp)
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp)),
-                        color = Color(0xFF2196F3),
+                        color = accent,
                         trackColor = Color(0x4DFFFFFF),
                     )
                     Spacer(Modifier.width(14.dp))
@@ -155,8 +169,8 @@ fun VaultPlayerScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 20.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xD91E1E1E))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
+                    .background(Color(0xD916161C))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -169,7 +183,7 @@ fun VaultPlayerScreen(
                             val isSelected = index == state.currentBoostIndex
                             Text(
                                 text = "${spd}x",
-                                color = if (isSelected) Color(0xFF2196F3) else Color(0xB3FFFFFF),
+                                color = if (isSelected) accent else Color(0xB3FFFFFF),
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -182,7 +196,7 @@ fun VaultPlayerScreen(
                         painter = painterResource(R.drawable.ic_speed_play),
                         contentDescription = stringResource(R.string.speed),
                         modifier = Modifier.size(16.dp),
-                        tint = Color.White,
+                        tint = accent,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -195,23 +209,23 @@ fun VaultPlayerScreen(
             }
         }
 
-        // Floating Unlock Button
+        // Floating Unlock Button (frosted glass circle with palette border)
         if (state.isLocked) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 20.dp, top = 20.dp)
-                    .size(52.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xCC1A1A1A))
-                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                    .background(Color(0xCC16161C))
+                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
                     .clickable { onUnlockClick() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_lock),
                     contentDescription = stringResource(R.string.unlock_controls),
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                     tint = Color.White,
                 )
             }

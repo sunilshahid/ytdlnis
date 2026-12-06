@@ -35,11 +35,21 @@ import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
 import com.deniscerri.ytdl.lyrics.romanize.Romanizer
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsViewModel
 import com.deniscerri.ytdl.util.PlaybackColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private data class InAppLyricsTrackMeta(
+    val currentItem: PlaybackItem? = null,
+    val playing: Boolean = false,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1f,
+)
 
 private const val PREF_INAPP_LYRICS_MODE = "lyrics_display_mode"
 private const val PREF_INAPP_LYRICS_ROMANIZE = "lyrics_romanize"
@@ -112,18 +122,37 @@ fun InAppLyricsOverlay(
     }
 
     val uiState by viewModel.state.collectAsState()
-    val playbackState by PlaybackController.state.collectAsState()
+    val trackMetaFlow = remember {
+        PlaybackController.state
+            .map {
+                InAppLyricsTrackMeta(
+                    currentItem = it.currentItem,
+                    playing = it.playing,
+                    durationMs = it.durationMs,
+                    playbackSpeed = it.playbackSpeed,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialMeta = remember {
+        PlaybackController.state.value.let {
+            InAppLyricsTrackMeta(it.currentItem, it.playing, it.durationMs, it.playbackSpeed)
+        }
+    }
+    val trackMeta by trackMetaFlow.collectAsState(initial = initialMeta)
+    val posFlow = remember { PlaybackController.state.map { it.positionMs }.distinctUntilChanged() }
+    val playbackPositionMs by posFlow.collectAsState(initial = PlaybackController.state.value.positionMs)
 
     // Sync track changes to LyricsViewModel
-    LaunchedEffect(playbackState.currentItem?.mediaId) {
-        val item = playbackState.currentItem
-        viewModel.onItemChanged(item, playbackState.durationMs)
+    LaunchedEffect(trackMeta.currentItem?.mediaId) {
+        val item = trackMeta.currentItem
+        viewModel.onItemChanged(item, trackMeta.durationMs)
     }
 
     // Keep screen awake while lyrics are open and audio is playing
-    DisposableEffect(activity, playbackState.playing) {
+    DisposableEffect(activity, trackMeta.playing) {
         val window = activity?.window
-        if (playbackState.playing) {
+        if (trackMeta.playing) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -196,9 +225,9 @@ fun InAppLyricsOverlay(
         LyricsSheetContent(
             uiState = uiState,
             renderedDocument = renderedDocument,
-            isPlaying = playbackState.playing,
-            playbackPositionMs = playbackState.positionMs,
-            playbackSpeed = playbackState.playbackSpeed,
+            isPlaying = trackMeta.playing,
+            playbackPositionMs = playbackPositionMs,
+            playbackSpeed = trackMeta.playbackSpeed,
             artGradientColors = artGradientStopsState,
             currentMode = displayModeState,
             romanizeEnabled = romanizeEnabled,
@@ -260,7 +289,7 @@ fun InAppLyricsOverlay(
         val candidates = searchCandidates
         if (!candidates.isNullOrEmpty()) {
             val currentDurationSec = (renderedDocument?.lines?.lastOrNull()?.endMs?.let { it / 1000L }
-                ?: (playbackState.durationMs / 1000L)).toInt()
+                ?: (trackMeta.durationMs / 1000L)).toInt()
             LyricsCandidatesDialog(
                 candidates = candidates,
                 currentDurationSec = currentDurationSec,

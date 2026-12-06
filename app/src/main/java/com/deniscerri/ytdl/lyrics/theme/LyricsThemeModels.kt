@@ -52,7 +52,12 @@ enum class VisualizerStyle(val label: String) {
     WAVE("Wave"),
     DOTS("Dots"),
     RADIAL("Radial"),
-    SPECTRUM("Spectrum")
+    SPECTRUM("Spectrum"),
+    AURORA("Aurora"),
+    PULSE_RINGS("Pulse Rings"),
+    STARLIGHT("Starlight"),
+    LED_PEAKS("LED Peaks"),
+    SILK_WAVE("Silk Wave")
 }
 
 enum class FloatingTapAction(val label: String, val description: String) {
@@ -159,6 +164,7 @@ data class LyricsThemeConfig(
     val aodAutoBrightness: Boolean = true,
     val aodBrightness: Float = 0.30f,
     val aodBlurredArtBg: Boolean = false,
+    val aodBlurStrength: Float = 0.65f,
     val autoDismissNoLyrics: Boolean = false,
     val aodAlbumArtStyle: AodAlbumArtStyle = AodAlbumArtStyle.SPINNING_DISC,
     val aodWeatherCity: String = "",

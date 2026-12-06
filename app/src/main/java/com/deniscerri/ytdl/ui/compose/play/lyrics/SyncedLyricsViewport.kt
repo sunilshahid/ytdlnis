@@ -168,7 +168,7 @@ fun SyncedLyricsViewport(
             0
         }
         val activeLine = document.lines.getOrNull(clampedIdx)
-        Box(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
                 .then(
@@ -181,6 +181,7 @@ fun SyncedLyricsViewport(
                 .padding(horizontal = horizontalPadding),
             contentAlignment = Alignment.Center
         ) {
+            val simpleWidthPx = constraints.maxWidth.coerceAtLeast(1)
             if (activeLine != null) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -196,11 +197,13 @@ fun SyncedLyricsViewport(
                         isPlaying = isPlaying,
                         config = config,
                         activeColors = activeColors,
+                        unlitGrey = inactiveBaseColor.copy(alpha = 0.72f),
                         fontFamily = activeFontFamily,
                         fontSizeSp = effectiveActiveSp,
                         applyLineEntrance = true,
                         entranceKey = clampedIdx,
                         maxLines = 8,
+                        availableWidthPx = simpleWidthPx,
                         sharedTextMeasurer = sharedTextMeasurer,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -428,6 +431,7 @@ fun SyncedLyricsViewport(
                             isPlaying = isPlaying,
                             config = config,
                             activeColors = activeColors,
+                            unlitGrey = inactiveBaseColor.copy(alpha = 0.72f),
                             fontFamily = activeFontFamily,
                             fontSizeSp = effectiveActiveSp,
                             highlightStyleOverride = highlightOverride,

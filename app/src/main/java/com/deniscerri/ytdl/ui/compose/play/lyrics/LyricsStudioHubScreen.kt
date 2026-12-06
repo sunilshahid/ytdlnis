@@ -547,7 +547,7 @@ private fun LyricsStudioSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             FloatingToggleRow(
-                                label = "Auto-launch AOD on screen off",
+                                label = "Wake on Screen Off",
                                 checked = config.aodEnabled,
                                 accent = accent,
                                 onCheckedChange = { checked ->
@@ -561,7 +561,7 @@ private fun LyricsStudioSettingsScreen(
                                 }
                             )
                             FloatingToggleRow(
-                                label = "Auto brightness",
+                                label = "Adaptive Glow",
                                 checked = config.aodAutoBrightness,
                                 accent = accent,
                                 onCheckedChange = { checked ->
@@ -570,28 +570,42 @@ private fun LyricsStudioSettingsScreen(
                             )
                             if (!config.aodAutoBrightness) {
                                 Text(
-                                    "AOD brightness: ${(config.aodBrightness * 100f).roundToInt()}%",
+                                    "Glow brightness: ${(config.aodBrightness * 100f).roundToInt()}%",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                                 DynamicAccentSlider(
                                     value = config.aodBrightness,
                                     onValueChange = { v ->
-                                        LyricsThemeStore.update(context) { it.copy(aodBrightness = v.coerceIn(0.05f, 1.0f)) }
+                                        LyricsThemeStore.updateDebounced(context) { it.copy(aodBrightness = v.coerceIn(0.05f, 1.0f)) }
                                     },
                                     valueRange = 0.05f..1.0f,
                                     accentColor = accent
                                 )
                             }
                             FloatingToggleRow(
-                                label = "Blurred album art background",
+                                label = "Art Backdrop Blur",
                                 checked = config.aodBlurredArtBg,
                                 accent = accent,
                                 onCheckedChange = { checked ->
                                     LyricsThemeStore.update(context) { it.copy(aodBlurredArtBg = checked) }
                                 }
                             )
+                            if (config.aodBlurredArtBg) {
+                                Text(
+                                    "Blur strength: ${(config.aodBlurStrength * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                DynamicAccentSlider(
+                                    value = config.aodBlurStrength,
+                                    onValueChange = { v ->
+                                        LyricsThemeStore.updateDebounced(context) { it.copy(aodBlurStrength = v.coerceIn(0f, 1f)) }
+                                    },
+                                    valueRange = 0f..1f,
+                                    accentColor = accent
+                                )
+                            }
                             FloatingToggleRow(
-                                label = "Auto-dismiss when no lyrics found",
+                                label = "Auto-Hide if Empty",
                                 checked = config.autoDismissNoLyrics,
                                 accent = accent,
                                 onCheckedChange = { checked ->
@@ -606,7 +620,7 @@ private fun LyricsStudioSettingsScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
                                 shape = RoundedCornerShape(50)
                             ) {
-                                Text("Open layout editor", fontWeight = FontWeight.SemiBold)
+                                Text("Customize Layout", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -762,7 +776,7 @@ private fun LyricsStudioSettingsScreen(
                             }
                         )
                         FloatingToggleRow(
-                            label = "Floating bubble",
+                            label = "Floating Bubble",
                             checked = config.floatingBubbleMode,
                             accent = accent,
                             onCheckedChange = { checked ->
@@ -771,7 +785,7 @@ private fun LyricsStudioSettingsScreen(
                             }
                         )
                         FloatingToggleRow(
-                            label = "Open at full screen",
+                            label = "Expand on Tap",
                             checked = config.floatingOpenFullScreen,
                             accent = accent,
                             onCheckedChange = { checked ->
@@ -780,7 +794,7 @@ private fun LyricsStudioSettingsScreen(
                             }
                         )
                         FloatingToggleRow(
-                            label = "Hide resize handles",
+                            label = "Clean Frame",
                             checked = config.floatingHideResizeHandles,
                             accent = accent,
                             onCheckedChange = { checked ->
@@ -1081,9 +1095,15 @@ private fun FloatingToggleRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         DynamicAccentSwitch(checked = checked, onCheckedChange = onCheckedChange, accentColor = accent)
     }
 }

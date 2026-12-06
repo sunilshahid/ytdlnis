@@ -1339,8 +1339,10 @@ class VaultActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             cf.fill('\u0000')
+            showBusy(getString(R.string.vault_setting_change_password))
             lifecycleScope.launch {
                 val ok = VaultRepository.changeMasterPassword(this@VaultActivity, cur, nw)
+                hideBusy()
                 if (ok) {
                     Toast.makeText(this@VaultActivity, R.string.vault_password_changed, Toast.LENGTH_SHORT).show()
                     d.dismiss()
@@ -1403,8 +1405,14 @@ class VaultActivity : AppCompatActivity() {
             .setTitle(R.string.vault_setting_wipe_all)
             .setMessage(R.string.vault_wipe_confirm)
             .setPositiveButton(R.string.delete) { _, _ ->
-                VaultStorage.wipeEntireVault(this)
-                smoothLockAndFinish()
+                showBusy(getString(R.string.vault_setting_wipe_all))
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        VaultStorage.wipeEntireVault(this@VaultActivity)
+                    }
+                    hideBusy()
+                    smoothLockAndFinish()
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .create()

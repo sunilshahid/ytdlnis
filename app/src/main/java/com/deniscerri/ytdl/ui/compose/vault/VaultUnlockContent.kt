@@ -3,17 +3,22 @@ package com.deniscerri.ytdl.ui.compose.vault
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,13 +27,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,8 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -48,9 +57,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 
 @Composable
 fun VaultUnlockContent(
@@ -59,19 +70,23 @@ fun VaultUnlockContent(
     canBiometricUnlock: Boolean,
     onUnlockPassword: (password: String) -> Unit,
     onUnlockBiometric: () -> Unit,
-    onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isBusy: Boolean = false,
+    busyLabel: String = "",
+    onBackClick: (() -> Unit)? = null,
 ) {
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var isUnlockPressed by remember { mutableStateOf(false) }
 
+    val cs = MaterialTheme.colorScheme
     val isLockedOut = (lockoutSeconds ?: 0) > 0
+    val interactionSource = remember { MutableInteractionSource() }
+    val isUnlockPressed by interactionSource.collectIsPressedAsState()
 
     val unlockScale by animateFloatAsState(
-        targetValue = if (isUnlockPressed) 0.95f else 1f,
+        targetValue = if (isUnlockPressed && !isBusy && !isLockedOut) 0.96f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.45f,
+            dampingRatio = 0.55f,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "unlock_scale"
@@ -80,74 +95,119 @@ fun VaultUnlockContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(cs.surface)
     ) {
-        IconButton(
-            onClick = onBackClick,
+        // Subtle palette-driven top glow
+        Box(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(16.dp)
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_back),
-                contentDescription = stringResource(R.string.back)
-            )
-        }
+                .fillMaxWidth()
+                .height(300.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            (if (isLockedOut) cs.error else cs.primary).copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 48.dp),
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(32.dp))
-
-            // Shield icon badge
-            Box(
-                modifier = Modifier
-                    .size(88.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_lock),
-                    contentDescription = null,
-                    modifier = Modifier.size(44.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            if (onBackClick != null) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    LiquidGlassIconButton(
+                        onClick = { if (!isBusy) onBackClick() },
+                        glowColor = cs.primary,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_back),
+                            contentDescription = stringResource(R.string.back),
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
+
+            // Expressive lock shield with ambient palette halo
+            Box(
+                modifier = Modifier
+                    .size(100.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                (if (isLockedOut) cs.error else cs.primary).copy(alpha = 0.28f),
+                                Color.Transparent
+                            )
+                        ),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape)
+                        .background(if (isLockedOut) cs.errorContainer else cs.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lock),
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp),
+                        tint = if (isLockedOut) cs.onErrorContainer else cs.onPrimaryContainer
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
 
             Text(
                 text = stringResource(R.string.vault_unlock_title),
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = cs.onSurface,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(28.dp))
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(24.dp)
+                        .padding(22.dp)
                 ) {
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text(stringResource(R.string.vault_password_hint)) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.vault_password_hint),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
-                        enabled = !isLockedOut,
+                        enabled = !isLockedOut && !isBusy,
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
@@ -155,30 +215,40 @@ fun VaultUnlockContent(
                         ),
                         keyboardActions = KeyboardActions(
                             onDone = {
-                                if (!isLockedOut && password.isNotBlank()) {
+                                if (!isLockedOut && !isBusy && password.isNotBlank()) {
                                     onUnlockPassword(password)
                                 }
                             }
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                enabled = !isBusy
+                            ) {
                                 Icon(
                                     painter = painterResource(
                                         if (passwordVisible) R.drawable.baseline_disabled_visible_24 else R.drawable.ic_lock
                                     ),
-                                    contentDescription = null
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant
                                 )
                             }
                         },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = cs.primary,
+                            unfocusedBorderColor = cs.outlineVariant,
+                            focusedLabelColor = cs.primary,
+                            cursorColor = cs.primary,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
 
                     if (isLockedOut) {
                         Spacer(Modifier.height(12.dp))
                         Text(
                             text = stringResource(R.string.vault_locked_out, lockoutSeconds ?: 0),
-                            color = MaterialTheme.colorScheme.error,
+                            color = cs.error,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.fillMaxWidth()
@@ -187,48 +257,59 @@ fun VaultUnlockContent(
                         Spacer(Modifier.height(12.dp))
                         Text(
                             text = errorMessage,
-                            color = MaterialTheme.colorScheme.error,
+                            color = cs.error,
                             style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(22.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Button(
+                            onClick = {
+                                if (!isLockedOut && !isBusy && password.isNotBlank()) {
+                                    onUnlockPassword(password)
+                                }
+                            },
+                            enabled = !isLockedOut && !isBusy && password.isNotBlank(),
+                            interactionSource = interactionSource,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
+                                disabledContainerColor = cs.primary.copy(alpha = 0.45f),
+                                disabledContentColor = cs.onPrimary.copy(alpha = 0.8f),
+                            ),
                             modifier = Modifier
                                 .weight(1f)
+                                .height(54.dp)
                                 .graphicsLayer {
                                     scaleX = unlockScale
                                     scaleY = unlockScale
-                                }
-                                .pointerInput(isLockedOut) {
-                                    if (!isLockedOut) {
-                                        detectTapGestures(
-                                            onPress = {
-                                                isUnlockPressed = true
-                                                tryAwaitRelease()
-                                                isUnlockPressed = false
-                                                if (password.isNotBlank()) {
-                                                    onUnlockPassword(password)
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
+                                },
+                            shape = RoundedCornerShape(50)
                         ) {
-                            Button(
-                                onClick = { /* handled by pointerInput */ },
-                                enabled = !isLockedOut && password.isNotBlank(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
+                            if (isBusy) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = cs.onPrimary,
+                                        strokeWidth = 2.4.dp
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = busyLabel.ifBlank { stringResource(R.string.vault_unlock_button) },
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
                                 Text(
                                     text = stringResource(R.string.vault_unlock_button),
                                     fontSize = 16.sp,
@@ -240,10 +321,15 @@ fun VaultUnlockContent(
                         if (canBiometricUnlock && !isLockedOut) {
                             Spacer(Modifier.width(12.dp))
                             FilledTonalButton(
-                                onClick = onUnlockBiometric,
-                                modifier = Modifier
-                                    .size(52.dp),
-                                shape = RoundedCornerShape(16.dp)
+                                onClick = { if (!isBusy) onUnlockBiometric() },
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(0.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = cs.secondaryContainer,
+                                    contentColor = cs.onSecondaryContainer,
+                                ),
+                                modifier = Modifier.size(54.dp),
+                                shape = CircleShape
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.baseline_security_24),

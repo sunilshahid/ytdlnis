@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
@@ -109,37 +110,69 @@ fun VaultPickerContent(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_back),
-                            contentDescription = stringResource(R.string.back)
-                        )
+                    Box(modifier = Modifier.padding(start = 8.dp)) {
+                        LiquidGlassIconButton(
+                            onClick = onBackClick,
+                            glowColor = MaterialTheme.colorScheme.primary,
+                            size = 40.dp,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_back),
+                                contentDescription = stringResource(R.string.back),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { isSearchExpanded = !isSearchExpanded }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_search),
-                            contentDescription = stringResource(R.string.search)
-                        )
-                    }
-                    IconButton(onClick = onToggleSelectAll) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_select_all),
-                            contentDescription = stringResource(R.string.select_all)
-                        )
-                    }
-                    IconButton(onClick = onOpenOptions) {
-                        Icon(
-                            painter = painterResource(R.drawable.baseline_more_vert_24),
-                            contentDescription = stringResource(R.string.more)
-                        )
-                    }
-                    IconButton(onClick = onBrowseSystem) {
-                        Icon(
-                            painter = painterResource(R.drawable.baseline_folder_24),
-                            contentDescription = stringResource(R.string.vault_picker_browse_system)
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        LiquidGlassIconButton(
+                            onClick = { isSearchExpanded = !isSearchExpanded },
+                            glowColor = MaterialTheme.colorScheme.primary,
+                            size = 38.dp,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = stringResource(R.string.search),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        LiquidGlassIconButton(
+                            onClick = onToggleSelectAll,
+                            glowColor = MaterialTheme.colorScheme.primary,
+                            size = 38.dp,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_select_all),
+                                contentDescription = stringResource(R.string.select_all),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        LiquidGlassIconButton(
+                            onClick = onOpenOptions,
+                            glowColor = MaterialTheme.colorScheme.primary,
+                            size = 38.dp,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_more_vert_24),
+                                contentDescription = stringResource(R.string.more),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        LiquidGlassIconButton(
+                            onClick = onBrowseSystem,
+                            glowColor = MaterialTheme.colorScheme.primary,
+                            size = 38.dp,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_folder_24),
+                                contentDescription = stringResource(R.string.vault_picker_browse_system),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -159,8 +192,8 @@ fun VaultPickerContent(
                             onClick = onImportSelected,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
-                            shape = RoundedCornerShape(16.dp)
+                                .height(54.dp),
+                            shape = RoundedCornerShape(50)
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_lock),

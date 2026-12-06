@@ -1058,8 +1058,8 @@
     <string name="vault_setup_required_prompt">Create a Vault Master Password first</string>
     <string name="vault_setup_title">Create Private Vault</string>
     <string name="vault_setup_subtitle">Your videos will be encrypted with AES-256-GCM inside private backup-excluded storage. Your Master Password is never stored — if lost, videos cannot be recovered.</string>
-    <string name="vault_password_hint">Master Password</string>
-    <string name="vault_confirm_password_hint">Confirm Master Password</string>
+    <string name="vault_password_hint">Master password</string>
+    <string name="vault_confirm_password_hint">Confirm password</string>
     <string name="vault_password_mismatch">Passwords do not match</string>
     <string name="vault_password_too_short">Password must be at least 4 characters</string>
     <string name="vault_create_button">Create Vault</string>
