@@ -1861,8 +1861,10 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     request.addOption("--use-postprocessor", "BurnSubs:preset=$internalPluginFFmpegPreset")
                 }
 
+                val isMultiAudio = !downloadItem.videoPreferences.removeAudio &&
+                    downloadItem.videoPreferences.audioFormatIDs.size > 1
                 var cont = ""
-                val outputContainer = downloadItem.container
+                val outputContainer = if (isMultiAudio) "mkv" else downloadItem.container
 
                 if(
                     outputContainer.isNotEmpty() &&
@@ -1875,7 +1877,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     val cantRecode = listOf("avi")
                     if (downloadItem.videoPreferences.recodeVideo && !cantRecode.contains(cont)) {
                         request.addOption("--recode-video", outputContainer.lowercase())
-                    }else if (!downloadItem.videoPreferences.compatibilityMode){
+                    }else if (!downloadItem.videoPreferences.compatibilityMode || isMultiAudio){
                         request.addOption("--merge-output-format", outputContainer.lowercase())
                     }
 
@@ -1892,14 +1894,23 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 //format logic
                 var videoF = downloadItem.format.format_id
                 var altAudioF = ""
+                val selectedAudioLangCounts = downloadItem.videoPreferences.audioFormatIDs
+                    .mapNotNull { id -> downloadItem.allFormats.find { it.format_id == id }?.lang?.trim()?.lowercase() }
+                    .filter { it.isNotBlank() && it != "none" }
+                    .groupingBy { it }
+                    .eachCount()
                 var audioF = downloadItem.videoPreferences.audioFormatIDs.joinToString("+") { f ->
                     val format = downloadItem.allFormats.find { it.format_id == f }
                     format?.run {
                         if (this.format_id.matches(".*-[0-9]+".toRegex())) {
-                            if (!this.lang.isNullOrBlank() && this.lang != "None") {
+                            val normalizedLang = this.lang?.trim()?.lowercase().orEmpty()
+                            val hasDuplicateLang = (selectedAudioLangCounts[normalizedLang] ?: 0) > 1
+                            if (normalizedLang.isNotBlank() && normalizedLang != "none" && !hasDuplicateLang) {
                                 "ba[format_id~='^(${this.format_id.split("-")[0]})'][language^=${this.lang}]"
                             } else {
-                                altAudioF = this.format_id.split("-")[0]
+                                if (!isMultiAudio) {
+                                    altAudioF = this.format_id.split("-")[0]
+                                }
                                 this.format_id
                             }
                         } else {
@@ -1925,12 +1936,22 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 val vCodecPrefIndex = context.getStringArray(R.array.video_codec_values).indexOf(preferredCodec)
                 var vCodecPref = context.getStringArray(R.array.video_codec_values_ytdlp)[vCodecPrefIndex]
 
-                if (downloadItem.videoPreferences.compatibilityMode) {
+                if (downloadItem.videoPreferences.compatibilityMode && !isMultiAudio) {
                     request.addOption("--merge-output-format", "mp4")
                     request.addOption("--remux-video", "mp4")
                     request.addOption("--use-postprocessor", "CompatibleRecoder:preset=$internalPluginFFmpegPreset")
                     vCodecPref = "h264"
                     aCodecPref = "aac"
+                }
+
+                if (isMultiAudio) {
+                    val dispositionArgs = buildList {
+                        add("-disposition:a:0 default")
+                        for (idx in 1 until downloadItem.videoPreferences.audioFormatIDs.size) {
+                            add("-disposition:a:$idx 0")
+                        }
+                    }.joinToString(" ")
+                    request.addOption("--ppa", "Merger+ffmpeg_o:$dispositionArgs")
                 }
 
                 val defaultFormats = context.resources.getStringArray(R.array.video_formats_values)

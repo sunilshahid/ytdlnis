@@ -3,6 +3,7 @@ package com.deniscerri.ytdl.ui.compose.downloadcard
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.models.Format
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class FormatPickerTarget {
@@ -56,6 +57,114 @@ internal fun Format.toFormatSubtitle(isAudio: Boolean): String = buildList {
     if (filesize > 0L) add(com.deniscerri.ytdl.util.FileUtil.convertFileSize(filesize))
 }.joinToString(" · ")
 
+internal fun Format.normalizedAudioLang(): String {
+    val raw = lang?.trim().orEmpty()
+    if (raw.isBlank() || raw.equals("none", ignoreCase = true) || raw.equals("und", ignoreCase = true)) {
+        return ""
+    }
+    return raw.lowercase(Locale.ROOT)
+}
+
+internal fun Format.isOriginalAudioTrack(): Boolean =
+    format_note.contains("original", ignoreCase = true) ||
+        format_note.contains("default", ignoreCase = true)
+
+internal fun Format.isDescriptiveAudioTrack(): Boolean =
+    format_note.contains("descriptive", ignoreCase = true) ||
+        format_note.contains("audio description", ignoreCase = true)
+
+internal fun Format.isDrcAudioTrack(): Boolean =
+    format_id.contains("drc", ignoreCase = true) ||
+        format_note.contains("drc", ignoreCase = true)
+
+internal fun Format.numericBitrateKbps(): Double {
+    val raw = tbr?.trim().orEmpty()
+    if (raw.isBlank()) return 0.0
+    return raw.removeSuffix("kbps").removeSuffix("k").trim().toDoubleOrNull() ?: 0.0
+}
+
+private fun Format.multiAudioCodecRank(): Int {
+    val codec = acodec.lowercase(Locale.ROOT)
+    return when {
+        codec.contains("opus") -> 3
+        codec.contains("mp4a") || codec.contains("aac") -> 2
+        codec.isNotBlank() && codec != "none" -> 1
+        else -> 0
+    }
+}
+
+internal fun Format.multiAudioLanguageLabel(): String {
+    val rawLang = lang?.trim().orEmpty()
+    val baseName = if (rawLang.isNotBlank() && !rawLang.equals("none", ignoreCase = true)) {
+        val locale = Locale.forLanguageTag(rawLang.replace('_', '-'))
+        locale.getDisplayName(Locale.getDefault())
+            .takeIf { it.isNotBlank() && !it.equals(rawLang, ignoreCase = true) }
+            ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+            ?: rawLang.uppercase(Locale.ROOT)
+    } else {
+        format_note.ifBlank { format_id }
+    }
+
+    return buildString {
+        append(baseName)
+        if (isOriginalAudioTrack() && !baseName.contains("original", ignoreCase = true)) {
+            append(" (Original)")
+        } else if (isDescriptiveAudioTrack() && !baseName.contains("description", ignoreCase = true)) {
+            append(" (Audio Description)")
+        }
+    }
+}
+
+internal fun Format.multiAudioTechLabel(): String = buildList {
+    val rawCodec = acodec.trim()
+    val cleanCodec = when {
+        rawCodec.startsWith("mp4a", ignoreCase = true) -> "aac"
+        rawCodec.equals("none", ignoreCase = true) || rawCodec.isBlank() -> container.lowercase(Locale.ROOT)
+        else -> rawCodec.substringBefore('.').lowercase(Locale.ROOT)
+    }
+    if (cleanCodec.isNotBlank()) add(cleanCodec)
+    val kbps = numericBitrateKbps().roundToInt()
+    if (kbps > 0) add("${kbps}k")
+    if (filesize > 0L) add(com.deniscerri.ytdl.util.FileUtil.convertFileSize(filesize))
+}.joinToString(" · ")
+
+/**
+ * Extracts one best representative [Format] per distinct audio language/track.
+ * Returns an empty list unless yt-dlp reported 2+ distinct language tracks so
+ * normal single-language videos (with opus + m4a variants) stay clean.
+ */
+internal fun distinctMultiAudioTracks(audioFormats: List<Format>): List<Format> {
+    val realTracks = audioFormats.filter { format ->
+        format.format_id.isNotBlank() &&
+            format.format_id != "ba" &&
+            format.format_id != "wa" &&
+            !format.format_id.endsWith("kbps_ytdlnisgeneric") &&
+            format.normalizedAudioLang().isNotBlank()
+    }
+    if (realTracks.size < 2) return emptyList()
+
+    val grouped = realTracks.groupBy { format ->
+        val kind = if (format.isDescriptiveAudioTrack()) "desc" else "main"
+        "${format.normalizedAudioLang()}|$kind"
+    }
+    if (grouped.size < 2) return emptyList()
+
+    return grouped.values.mapNotNull { candidates ->
+        candidates.maxWithOrNull(
+            compareBy<Format>(
+                { !it.isDrcAudioTrack() },
+                { it.numericBitrateKbps() },
+                { it.multiAudioCodecRank() },
+                { it.filesize },
+            )
+        )
+    }.sortedWith(
+        compareByDescending<Format> { it.isOriginalAudioTrack() }
+            .thenBy { it.isDescriptiveAudioTrack() }
+            .thenBy { it.multiAudioLanguageLabel().lowercase(Locale.getDefault()) }
+    )
+}
+
 /**
  * State representation for the download configuration sheet (Phase 4c / eleXML §5 Group A).
  *
@@ -84,6 +193,10 @@ data class DownloadConfigState(
     val recodeAudio: Boolean = false,
     val compatibilityMode: Boolean = false,
     val removeAudio: Boolean = false,
+    val multiAudioEnabled: Boolean = false,
+    val selectedMultiAudioIds: List<String> = emptyList(),
+    val defaultMultiAudioId: String? = null,
+    val previousVideoContainerBeforeMultiAudio: String? = null,
     val alsoDownloadAsAudio: Boolean = false,
     val embedSubtitles: Boolean = false,
     val writeSubtitles: Boolean = false,
@@ -137,7 +250,7 @@ data class DownloadConfigState(
                     else -> selectedFormat
                 }
                 val targetContainer = when (event.type) {
-                    DownloadType.video -> updatedVideoContainer
+                    DownloadType.video -> if (multiAudioEnabled) "mkv" else updatedVideoContainer
                     DownloadType.audio -> updatedAudioContainer
                     else -> container
                 }
@@ -172,6 +285,25 @@ data class DownloadConfigState(
                 ?: event.genericAudioFormats.firstOrNull()
                 ?: audioFormat
                 ?: selectedAudioFormat
+            val multiTracks = distinctMultiAudioTracks(audioList)
+            val validTrackIds = multiTracks.map { it.format_id }.toSet()
+            val canKeepMultiAudio = multiAudioEnabled && !removeAudio && multiTracks.size >= 2
+            val reconciledMultiIds = if (canKeepMultiAudio) {
+                val kept = selectedMultiAudioIds.filter { it in validTrackIds }
+                if (kept.isNotEmpty()) kept else multiTracks.take(2).map { it.format_id }
+            } else {
+                emptyList()
+            }
+            val reconciledDefaultMultiId = if (canKeepMultiAudio) {
+                defaultMultiAudioId?.takeIf { it in reconciledMultiIds } ?: reconciledMultiIds.firstOrNull()
+            } else {
+                null
+            }
+            val restoredVideoContainer = if (!canKeepMultiAudio && multiAudioEnabled) {
+                previousVideoContainerBeforeMultiAudio ?: videoContainer
+            } else {
+                videoContainer
+            }
             copy(
                 availableFormats = event.formats,
                 availableAudioFormats = audioList,
@@ -183,18 +315,121 @@ data class DownloadConfigState(
                     else -> selectedFormat
                 },
                 selectedAudioFormat = nextAudio,
+                multiAudioEnabled = canKeepMultiAudio,
+                selectedMultiAudioIds = reconciledMultiIds,
+                defaultMultiAudioId = reconciledDefaultMultiId,
+                previousVideoContainerBeforeMultiAudio = if (canKeepMultiAudio) previousVideoContainerBeforeMultiAudio else null,
+                videoContainer = restoredVideoContainer,
+                container = if (downloadType == DownloadType.video) restoredVideoContainer else container,
             )
         }
-        is DownloadConfigEvent.SelectContainer -> copy(
-            container = event.container,
-            videoContainer = if (downloadType == DownloadType.video) event.container else videoContainer,
-            audioContainer = if (downloadType == DownloadType.audio) event.container else audioContainer,
-        )
+        is DownloadConfigEvent.SelectContainer -> {
+            if (downloadType == DownloadType.video && multiAudioEnabled && !event.container.equals("mkv", ignoreCase = true)) {
+                this
+            } else {
+                copy(
+                    container = event.container,
+                    videoContainer = if (downloadType == DownloadType.video) event.container else videoContainer,
+                    audioContainer = if (downloadType == DownloadType.audio) event.container else audioContainer,
+                )
+            }
+        }
         is DownloadConfigEvent.SelectAudioBitrate -> copy(audioBitrate = event.bitrate)
         is DownloadConfigEvent.ToggleRecodeVideo -> copy(recodeVideo = event.enabled)
         is DownloadConfigEvent.ToggleRecodeAudio -> copy(recodeAudio = event.enabled)
-        is DownloadConfigEvent.ToggleCompatibilityMode -> copy(compatibilityMode = event.enabled)
-        is DownloadConfigEvent.ToggleRemoveAudio -> copy(removeAudio = event.enabled)
+        is DownloadConfigEvent.ToggleCompatibilityMode -> {
+            if (event.enabled && multiAudioEnabled) {
+                this
+            } else {
+                copy(compatibilityMode = event.enabled)
+            }
+        }
+        is DownloadConfigEvent.ToggleRemoveAudio -> {
+            if (event.enabled && multiAudioEnabled) {
+                val restored = previousVideoContainerBeforeMultiAudio ?: videoContainer
+                copy(
+                    removeAudio = true,
+                    multiAudioEnabled = false,
+                    previousVideoContainerBeforeMultiAudio = null,
+                    videoContainer = restored,
+                    container = if (downloadType == DownloadType.video) restored else container,
+                )
+            } else {
+                copy(removeAudio = event.enabled)
+            }
+        }
+        is DownloadConfigEvent.ToggleMultiAudio -> {
+            if (event.enabled) {
+                val tracks = distinctMultiAudioTracks(availableAudioFormats)
+                if (tracks.size < 2 || removeAudio) {
+                    this
+                } else {
+                    val validIds = tracks.map { it.format_id }.toSet()
+                    val seeded = selectedMultiAudioIds.filter { it in validIds }.toMutableList()
+                    for (track in tracks) {
+                        if (seeded.size >= 2) break
+                        if (track.format_id !in seeded) seeded.add(track.format_id)
+                    }
+                    val nextDefault = defaultMultiAudioId?.takeIf { it in seeded } ?: seeded.firstOrNull()
+                    val savedContainer = previousVideoContainerBeforeMultiAudio
+                        ?: videoContainer.takeIf { !it.equals("mkv", ignoreCase = true) }
+                        ?: "mp4"
+                    copy(
+                        multiAudioEnabled = true,
+                        selectedMultiAudioIds = seeded,
+                        defaultMultiAudioId = nextDefault,
+                        previousVideoContainerBeforeMultiAudio = savedContainer,
+                        videoContainer = "mkv",
+                        container = if (downloadType == DownloadType.video) "mkv" else container,
+                        compatibilityMode = false,
+                    )
+                }
+            } else {
+                val restored = previousVideoContainerBeforeMultiAudio ?: videoContainer
+                copy(
+                    multiAudioEnabled = false,
+                    previousVideoContainerBeforeMultiAudio = null,
+                    videoContainer = restored,
+                    container = if (downloadType == DownloadType.video) restored else container,
+                )
+            }
+        }
+        is DownloadConfigEvent.ToggleMultiAudioTrack -> {
+            if (event.formatId in selectedMultiAudioIds) {
+                if (selectedMultiAudioIds.size <= 1) {
+                    this
+                } else {
+                    val nextSelected = selectedMultiAudioIds - event.formatId
+                    val nextDefault = if (defaultMultiAudioId == event.formatId) {
+                        nextSelected.firstOrNull()
+                    } else {
+                        defaultMultiAudioId
+                    }
+                    copy(
+                        selectedMultiAudioIds = nextSelected,
+                        defaultMultiAudioId = nextDefault,
+                    )
+                }
+            } else {
+                val nextSelected = selectedMultiAudioIds + event.formatId
+                val nextDefault = defaultMultiAudioId ?: event.formatId
+                copy(
+                    selectedMultiAudioIds = nextSelected,
+                    defaultMultiAudioId = nextDefault,
+                )
+            }
+        }
+        is DownloadConfigEvent.SetDefaultMultiAudioTrack -> {
+            val nextSelected = if (event.formatId in selectedMultiAudioIds) {
+                selectedMultiAudioIds
+            } else {
+                selectedMultiAudioIds + event.formatId
+            }
+            copy(
+                selectedMultiAudioIds = nextSelected,
+                defaultMultiAudioId = event.formatId,
+            )
+        }
         is DownloadConfigEvent.ToggleAlsoDownloadAsAudio -> copy(alsoDownloadAsAudio = event.enabled)
         is DownloadConfigEvent.ToggleEmbedSubtitles -> copy(embedSubtitles = event.enabled)
         is DownloadConfigEvent.ToggleWriteSubtitles -> copy(writeSubtitles = event.enabled)
@@ -319,7 +554,17 @@ data class DownloadConfigState(
         item.videoPreferences.liveFromStart = liveFromStart
         item.videoPreferences.waitForVideoMinutes = waitForVideoMinutes
         item.videoPreferences.cropValues = cropValues
-        if (selectedAudioFormat != null) {
+        if (downloadType == DownloadType.video && !removeAudio && multiAudioEnabled && selectedMultiAudioIds.isNotEmpty()) {
+            val orderedIds = buildList {
+                defaultMultiAudioId?.takeIf { it in selectedMultiAudioIds }?.let { add(it) }
+                selectedMultiAudioIds.forEach { id -> if (id !in this) add(id) }
+            }
+            item.videoPreferences.audioFormatIDs = ArrayList(orderedIds)
+            if (orderedIds.size >= 2) {
+                item.container = "mkv"
+                item.videoPreferences.compatibilityMode = false
+            }
+        } else if (selectedAudioFormat != null) {
             item.videoPreferences.audioFormatIDs = arrayListOf(selectedAudioFormat.format_id)
         }
         item.videoPreferences.sponsorBlockFilters = ArrayList(sponsorBlockFilters)
@@ -375,6 +620,19 @@ data class DownloadConfigState(
             val isAudio = item.type == DownloadType.audio
             val isVideo = item.type == DownloadType.video
             val fetchedAudioList = item.allFormats.filter { it.isAudioOnlyFormat() }
+            val multiTracks = distinctMultiAudioTracks(fetchedAudioList)
+            val initMultiAudioEnabled = isVideo &&
+                !item.videoPreferences.removeAudio &&
+                item.videoPreferences.audioFormatIDs.size >= 2 &&
+                multiTracks.size >= 2
+            val initSelectedMultiAudioIds = if (initMultiAudioEnabled) {
+                val trackIdSet = multiTracks.map { it.format_id }.toSet()
+                item.videoPreferences.audioFormatIDs.filter { it in trackIdSet }
+                    .ifEmpty { multiTracks.take(2).map { it.format_id } }
+            } else {
+                emptyList()
+            }
+            val initDefaultMultiAudioId = initSelectedMultiAudioIds.firstOrNull()
             val preferredAudioId = item.videoPreferences.audioFormatIDs.firstOrNull()
             val resolvedAudioFormat = if (item.allFormats.isNotEmpty()) {
                 preferredAudioId?.let { id -> item.allFormats.find { it.format_id == id } }
@@ -386,7 +644,9 @@ data class DownloadConfigState(
                     ?: genericAudioFormats.firstOrNull()
             }
 
-            val initVideoContainer = if (isVideo && item.container.isNotBlank() && !item.container.equals("Default", ignoreCase = true)) {
+            val initVideoContainer = if (initMultiAudioEnabled) {
+                "mkv"
+            } else if (isVideo && item.container.isNotBlank() && !item.container.equals("Default", ignoreCase = true)) {
                 item.container.lowercase()
             } else {
                 defaultVideoContainer.lowercase().takeIf { it in listOf("mp4", "mkv", "webm") } ?: "mp4"
@@ -423,8 +683,14 @@ data class DownloadConfigState(
                 },
                 audioBitrate = item.audioPreferences.bitrate.ifBlank { "320" },
                 recodeVideo = item.videoPreferences.recodeVideo,
-                compatibilityMode = item.videoPreferences.compatibilityMode,
+                compatibilityMode = if (initMultiAudioEnabled) false else item.videoPreferences.compatibilityMode,
                 removeAudio = item.videoPreferences.removeAudio,
+                multiAudioEnabled = initMultiAudioEnabled,
+                selectedMultiAudioIds = initSelectedMultiAudioIds,
+                defaultMultiAudioId = initDefaultMultiAudioId,
+                previousVideoContainerBeforeMultiAudio = if (initMultiAudioEnabled) {
+                    defaultVideoContainer.lowercase().takeIf { it in listOf("mp4", "webm") } ?: "mp4"
+                } else null,
                 alsoDownloadAsAudio = item.videoPreferences.alsoDownloadAsAudio,
                 embedSubtitles = item.videoPreferences.embedSubs,
                 writeSubtitles = item.videoPreferences.writeSubs,
@@ -481,6 +747,9 @@ sealed interface DownloadConfigEvent {
     data class ToggleRecodeAudio(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleCompatibilityMode(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleRemoveAudio(val enabled: Boolean) : DownloadConfigEvent
+    data class ToggleMultiAudio(val enabled: Boolean) : DownloadConfigEvent
+    data class ToggleMultiAudioTrack(val formatId: String) : DownloadConfigEvent
+    data class SetDefaultMultiAudioTrack(val formatId: String) : DownloadConfigEvent
     data class ToggleAlsoDownloadAsAudio(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleEmbedSubtitles(val enabled: Boolean) : DownloadConfigEvent
     data class ToggleWriteSubtitles(val enabled: Boolean) : DownloadConfigEvent

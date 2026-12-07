@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import androidx.paging.filter
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.DBManager.SORTING
@@ -21,12 +22,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HistoryViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,13 +90,24 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        paginatedItems = filtersFlow.flatMapLatest { f ->
-            withContext(Dispatchers.IO) {
-                totalCount.value = repository.getFilteredIDs(f.query, f.type, f.website, f.sortType, f.sortOrder, f.status).size
+        // Compute totalCount concurrently off-thread so it NEVER blocks Pager from emitting page 1
+        viewModelScope.launch(Dispatchers.IO) {
+            filtersFlow.collectLatest { f ->
+                totalCount.value = repository.getFilteredIDs(
+                    f.query, f.type, f.website, f.sortType, f.sortOrder, f.status
+                ).size
             }
+        }
 
+        // Cache paged stream in viewModelScope so revisiting History renders cards on frame 0
+        paginatedItems = filtersFlow.flatMapLatest { f ->
             Pager(
-                config = PagingConfig(pageSize = 20, initialLoadSize = 20, prefetchDistance = 1),
+                config = PagingConfig(
+                    pageSize = 30,
+                    initialLoadSize = 30,
+                    prefetchDistance = 10,
+                    enablePlaceholders = false,
+                ),
                 pagingSourceFactory = {
                     repository.getPaginatedSource(f.query, f.type, f.website, f.sortType, f.sortOrder)
                 }
@@ -110,7 +122,7 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
                     else -> pagingData
                 }
             }
-        }
+        }.cachedIn(viewModelScope)
     }
 
     fun setSorting(sort: HistorySortType) {

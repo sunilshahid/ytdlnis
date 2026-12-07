@@ -6,6 +6,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -31,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -865,6 +870,10 @@ private fun VideoOptionsSection(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val multiAudioTracks = remember(state.availableAudioFormats) {
+        distinctMultiAudioTracks(state.availableAudioFormats)
+    }
+    val hasMultiAudioTracks = multiAudioTracks.size >= 2
 
     Column(modifier = Modifier.fillMaxWidth()) {
         ConfigSectionHeader(title = stringResource(R.string.video))
@@ -879,7 +888,7 @@ private fun VideoOptionsSection(
                 onPickFormat()
             },
         )
-        AnimatedVisibility(visible = !state.removeAudio) {
+        AnimatedVisibility(visible = !state.removeAudio && !state.multiAudioEnabled) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 FormatSelectorPill(
@@ -898,23 +907,63 @@ private fun VideoOptionsSection(
         }
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Container Group
+        // Container + Multi-Audio Group
         ConfigSegmentedGroup {
             ConfigRowSurface(reduceMotion = reduceMotion) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    Text(
-                        text = "Container",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Container",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        AnimatedVisibility(
+                            visible = state.multiAudioEnabled,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Text(
+                                    text = "Switched to MKV for multi-audio",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     ConnectedOptionGroup(
                         options = listOf("mp4", "mkv", "webm"),
                         selectedOption = state.container,
+                        disabledOptions = if (state.multiAudioEnabled) setOf("mp4", "webm") else emptySet(),
                         labelTransform = { it.uppercase() },
                         onSelect = { onEvent(DownloadConfigEvent.SelectContainer(it)) },
                     )
                 }
+            }
+
+            if (!state.removeAudio) {
+                MultiAudioSectionRows(
+                    tracks = multiAudioTracks,
+                    hasMultiAudioTracks = hasMultiAudioTracks,
+                    formatsLoaded = state.availableFormats.isNotEmpty(),
+                    enabled = state.multiAudioEnabled,
+                    selectedIds = state.selectedMultiAudioIds,
+                    defaultId = state.defaultMultiAudioId,
+                    reduceMotion = reduceMotion,
+                    onToggleMultiAudio = { onEvent(DownloadConfigEvent.ToggleMultiAudio(it)) },
+                    onToggleTrack = { onEvent(DownloadConfigEvent.ToggleMultiAudioTrack(it)) },
+                    onSetDefaultTrack = { onEvent(DownloadConfigEvent.SetDefaultMultiAudioTrack(it)) },
+                )
             }
         }
 
@@ -1044,7 +1093,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = "Compatibility Mode",
+                subtitle = if (state.multiAudioEnabled) "Unavailable while Multi-audio is active" else null,
                 checked = state.compatibilityMode,
+                enabled = !state.multiAudioEnabled,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleCompatibilityMode(it)) }
             )
@@ -1309,9 +1360,206 @@ private fun FormatSelectorPill(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun MultiAudioSectionRows(
+    tracks: List<Format>,
+    hasMultiAudioTracks: Boolean,
+    formatsLoaded: Boolean,
+    enabled: Boolean,
+    selectedIds: List<String>,
+    defaultId: String?,
+    reduceMotion: Boolean,
+    onToggleMultiAudio: (Boolean) -> Unit,
+    onToggleTrack: (String) -> Unit,
+    onSetDefaultTrack: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
+
+    val subtitle = when {
+        enabled && selectedIds.size < 2 -> "Select at least 2 tracks to merge"
+        enabled -> "${selectedIds.size} of ${tracks.size} tracks selected · MKV"
+        hasMultiAudioTracks -> "Merge multiple language tracks"
+        !formatsLoaded -> "Checking audio tracks…"
+        else -> "Single audio track only"
+    }
+
+    ConfigRowSurface(
+        reduceMotion = reduceMotion,
+        onClick = if (hasMultiAudioTracks) {
+            {
+                HapticUtil.performToggle(context, view)
+                onToggleMultiAudio(!enabled)
+            }
+        } else null,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (hasMultiAudioTracks) 1f else 0.5f)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+            ) {
+                Text(
+                    text = "Multi-audio",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enabled && selectedIds.size < 2) cs.error else cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            YtdlSwitch(
+                checked = enabled,
+                enabled = hasMultiAudioTracks,
+                onCheckedChange = { onToggleMultiAudio(it) },
+            )
+        }
+    }
+
+    val expandEnter = if (reduceMotion) {
+        fadeIn(snap())
+    } else {
+        expandVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec())
+    }
+    val expandExit = if (reduceMotion) {
+        fadeOut(snap())
+    } else {
+        shrinkVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec())
+    }
+
+    AnimatedVisibility(
+        visible = enabled && hasMultiAudioTracks,
+        enter = expandEnter,
+        exit = expandExit,
+    ) {
+        ConfigRowSurface(reduceMotion = reduceMotion) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "AUDIO TRACKS · TAP STAR FOR DEFAULT",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+
+                tracks.forEach { track ->
+                    val isSelected = track.format_id in selectedIds
+                    val isDefault = isSelected && track.format_id == defaultId
+                    val languageLabel = remember(track) { track.multiAudioLanguageLabel() }
+                    val techLabel = remember(track) { track.multiAudioTechLabel() }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(
+                                onClick = {
+                                    HapticUtil.performToggle(context, view)
+                                    onToggleTrack(track.format_id)
+                                },
+                            )
+                            .padding(start = 2.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = {
+                                HapticUtil.performToggle(context, view)
+                                onToggleTrack(track.format_id)
+                            },
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        ) {
+                            Text(
+                                text = languageLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) cs.onSurface else cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (techLabel.isNotBlank()) {
+                                Text(
+                                    text = techLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        if (isSelected) {
+                            Surface(
+                                onClick = {
+                                    HapticUtil.performTabSelect(context, view)
+                                    onSetDefaultTrack(track.format_id)
+                                },
+                                shape = CircleShape,
+                                color = if (isDefault) cs.primaryContainer else cs.surfaceContainerHighest,
+                                contentColor = if (isDefault) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                border = if (!isDefault) {
+                                    BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f))
+                                } else null,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_stars_24),
+                                        contentDescription = if (isDefault) "Default audio track" else "Set as default audio track",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (isDefault) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                    )
+                                    Text(
+                                        text = if (isDefault) "Default" else "Set default",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isDefault) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun ConnectedOptionGroup(
     options: List<String>,
     selectedOption: String,
+    disabledOptions: Set<String> = emptySet(),
     labelTransform: (String) -> String = { it.uppercase() },
     onSelect: (String) -> Unit,
 ) {
@@ -1324,6 +1572,7 @@ private fun ConnectedOptionGroup(
     ) {
         options.forEachIndexed { index, option ->
             val isSelected = selectedOption.equals(option, ignoreCase = true)
+            val isDisabled = disabledOptions.any { it.equals(option, ignoreCase = true) }
             val shapes = when (index) {
                 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                 options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
@@ -1331,16 +1580,23 @@ private fun ConnectedOptionGroup(
             }
             ToggleButton(
                 checked = isSelected,
+                enabled = !isDisabled,
                 onCheckedChange = {
-                    HapticUtil.performTabSelect(context, view)
-                    onSelect(option)
+                    if (!isDisabled) {
+                        HapticUtil.performTabSelect(context, view)
+                        onSelect(option)
+                    }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .alpha(if (isDisabled) 0.38f else 1f),
                 shapes = shapes,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                 colors = ToggleButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ),
@@ -1363,6 +1619,8 @@ private fun ConfigSwitchRow(
     title: String,
     checked: Boolean,
     reduceMotion: Boolean,
+    subtitle: String? = null,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1370,28 +1628,42 @@ private fun ConfigSwitchRow(
 
     ConfigRowSurface(
         reduceMotion = reduceMotion,
-        onClick = {
-            HapticUtil.performToggle(context, view)
-            onCheckedChange(!checked)
-        },
+        onClick = if (enabled) {
+            {
+                HapticUtil.performToggle(context, view)
+                onCheckedChange(!checked)
+            }
+        } else null,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .alpha(if (enabled) 1f else 0.5f)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 12.dp),
-            )
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             YtdlSwitch(
                 checked = checked,
+                enabled = enabled,
                 onCheckedChange = onCheckedChange,
             )
         }

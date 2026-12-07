@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,36 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * In-memory cache of file-existence probes keyed by joined download paths.
+ * Keeps `HistoryCard` first-frame composition free of synchronous main-thread
+ * disk `stat()` syscalls while updating reactively from [Dispatchers.IO].
+ */
+private val historyFilePresenceCache = ConcurrentHashMap<String, Boolean>()
+
+@Composable
+private fun rememberHistoryFilePresent(downloadPath: List<String>): Boolean {
+    val cacheKey = remember(downloadPath) {
+        downloadPath.filter { it.isNotBlank() }.joinToString(separator = "\u0000")
+    }
+    if (cacheKey.isEmpty()) return false
+    val cached = historyFilePresenceCache[cacheKey]
+    val present by produceState(
+        initialValue = cached ?: true,
+        key1 = cacheKey,
+    ) {
+        val exists = withContext(Dispatchers.IO) {
+            downloadPath.any { path -> path.isNotBlank() && File(path).exists() }
+        }
+        historyFilePresenceCache[cacheKey] = exists
+        value = exists
+    }
+    return present
+}
 
 /**
  * Material 3 History Card (Phase 5).
@@ -249,17 +280,13 @@ private fun HistoryStandardCardDesign(
         dateTimeFormat.format(Date(item.time * 1000L))
     }
 
-    val typeIcon = when (item.type) {
-        DownloadType.audio -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_music_downloaded else R.drawable.ic_music
-        DownloadType.video -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_video_downloaded else R.drawable.ic_video
-        DownloadType.command -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_terminal else R.drawable.baseline_code_off_24
-        else -> if (item.downloadPath.any { it.isNotBlank() && File(it).exists() }) R.drawable.ic_video_downloaded else R.drawable.ic_video
-    }
+    val filePresent = rememberHistoryFilePresent(item.downloadPath)
 
-    val filePresent = remember(item.downloadPath) {
-        item.downloadPath.isNotEmpty() && item.downloadPath.any { path ->
-            path.isNotBlank() && File(path).exists()
-        }
+    val typeIcon = when (item.type) {
+        DownloadType.audio -> if (filePresent) R.drawable.ic_music_downloaded else R.drawable.ic_music
+        DownloadType.video -> if (filePresent) R.drawable.ic_video_downloaded else R.drawable.ic_video
+        DownloadType.command -> if (filePresent) R.drawable.ic_terminal else R.drawable.baseline_code_off_24
+        else -> if (filePresent) R.drawable.ic_video_downloaded else R.drawable.ic_video
     }
 
     Surface(
@@ -468,11 +495,7 @@ private fun HistoryDownloadCardDesign(
 
     val cardInteractionSource = remember { MutableInteractionSource() }
 
-    val filePresent = remember(item.downloadPath) {
-        item.downloadPath.isNotEmpty() && item.downloadPath.any { path ->
-            path.isNotBlank() && File(path).exists()
-        }
-    }
+    val filePresent = rememberHistoryFilePresent(item.downloadPath)
 
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {

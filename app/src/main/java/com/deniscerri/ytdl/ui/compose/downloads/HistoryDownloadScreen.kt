@@ -290,7 +290,8 @@ fun HistoryDownloadScreen(
                     }
                 }
 
-            if (totalCount == 0 && items.itemCount == 0) {
+            val refreshSettled = items.loadState?.refresh is androidx.paging.LoadState.NotLoading
+            if (refreshSettled && totalCount == 0 && items.itemCount == 0) {
                 item(key = "history_empty_state") {
                     EmptyState(
                         iconRes = R.drawable.ic_no_results,

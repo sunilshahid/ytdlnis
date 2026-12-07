@@ -27,12 +27,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.deniscerri.ytdl.lyrics.LyricsDocument
@@ -135,38 +140,49 @@ fun MainShellScreen(
                             }
 
                             if (!isWideScreen) {
-                                Column(
+                                val density = LocalDensity.current
+                                val defaultNavHeightPx = remember(density) { with(density) { 80.dp.roundToPx() } }
+                                var measuredBottomBarHeightPx by remember { mutableIntStateOf(defaultNavHeightPx) }
+
+                                // Keep MiniPlayer decoupled from MainBottomBar with real layout coordinates (no
+                                // graphicsLayer translationY) so it NEVER clips at the bottom edge on scroll and
+                                // SharedTransitionLayout always launches/lands the artwork morph with pixel accuracy.
+                                val effectiveBarHeightPx = if (measuredBottomBarHeightPx > 0) measuredBottomBarHeightPx else defaultNavHeightPx
+                                val miniBottomClearanceDp = if (showBottomBar) {
+                                    with(density) {
+                                        (effectiveBarHeightPx * (1f - dockController.hiddenFraction)).toDp()
+                                    }.coerceAtLeast(8.dp)
+                                } else {
+                                    8.dp
+                                }
+
+                                // Bottom navigation pill: independent overlay so expanding Full Player never
+                                // collapses/shifts MiniPlayer's layout bounds mid-transition.
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showBottomBar,
+                                    enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                                        slideInVertically(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            )
+                                        ) { it },
+                                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
                                         .windowInsetsPadding(WindowInsets.navigationBars)
+                                        .onSizeChanged { size ->
+                                            if (size.height > 0) measuredBottomBarHeightPx = size.height
+                                        }
                                         .graphicsLayer {
-                                            translationY = if (showBottomBar) dockController.offsetPx else 0f
+                                            translationY = dockController.offsetPx
+                                            alpha = (1f - dockController.hiddenFraction * 0.9f).coerceIn(0f, 1f)
                                         },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    MiniPlayer(
-                                        allowed = miniPlayerAllowed,
-                                        isPlayerExpanded = isPlayerExpanded,
-                                        onOpenPlayer = onOpenPlayer,
-                                        sharedTransitionScope = this@SharedTransitionLayout,
-                                        boundsTransform = playerBoundsTransform,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp)
-                                            .padding(bottom = if (showBottomBar) 4.dp else 8.dp),
-                                    )
-
-                                    AnimatedVisibility(
-                                        visible = showBottomBar && !isPlayerExpanded,
-                                        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                                            slideInVertically(
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
-                                                )
-                                            ) { it },
-                                        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it },
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         MainBottomBar(
                                             tabs = tabs,
@@ -174,14 +190,24 @@ fun MainShellScreen(
                                             onSelect = onSelectTab,
                                             onReselect = onReselectTab,
                                             visible = true,
-                                            modifier = Modifier
-                                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                                .graphicsLayer {
-                                                    alpha = (1f - dockController.hiddenFraction * 0.9f).coerceIn(0f, 1f)
-                                                },
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                         )
                                     }
                                 }
+
+                                MiniPlayer(
+                                    allowed = miniPlayerAllowed,
+                                    isPlayerExpanded = isPlayerExpanded,
+                                    onOpenPlayer = onOpenPlayer,
+                                    sharedTransitionScope = this@SharedTransitionLayout,
+                                    boundsTransform = playerBoundsTransform,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .windowInsetsPadding(WindowInsets.navigationBars)
+                                        .padding(horizontal = 10.dp)
+                                        .padding(bottom = miniBottomClearanceDp),
+                                )
                             } else {
                                 MiniPlayer(
                                     allowed = miniPlayerAllowed,

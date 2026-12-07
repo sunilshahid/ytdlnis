@@ -78,6 +78,7 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsWordHighlightStyle
 import com.deniscerri.ytdl.ui.play.lyrics.LyricsDisplayMode
 import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -288,14 +289,19 @@ fun SyncedLyricsViewport(
         }
     }
 
-    // In AOD / non-pill viewports, resume auto-follow cleanly 5 seconds after user stops dragging
-    LaunchedEffect(isUserBrowsing, lastUserDragInteractionMs, showBackToCurrentPill) {
-        if (isUserBrowsing && !showBackToCurrentPill) {
-            delay(5000L)
-            if (!listState.isScrollInProgress) {
-                isUserBrowsing = false
+    // Auto-resume focus on the active lyric 1.3s after user stops scrolling (works in both In-App & AOD)
+    LaunchedEffect(isUserBrowsing, lastUserDragInteractionMs, document.mediaId) {
+        if (!isUserBrowsing) return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress }
+            .collectLatest { scrolling ->
+                if (!scrolling) {
+                    delay(1300L)
+                    if (!listState.isScrollInProgress) {
+                        isUserBrowsing = false
+                        lastSnapRequestToken++
+                    }
+                }
             }
-        }
     }
 
     val forceLineOnly = !respectThemeHighlightDirectly && mode == LyricsDisplayMode.SYNCED

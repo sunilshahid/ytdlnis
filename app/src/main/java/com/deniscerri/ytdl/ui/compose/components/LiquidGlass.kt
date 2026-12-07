@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -185,18 +186,27 @@ fun LiquidGlassIconButton(
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                    }
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = ripple(bounded = true),
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            onClick()
-                        },
-                    ),
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                content()
+                // Keep clickable + bounded ripple strictly INSIDE LiquidGlassSurface's CircleShape clip
+                // so tapping never flashes a rectangular ripple box outside the circular glass ring.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onClick()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    content()
+                }
             }
         }
     }

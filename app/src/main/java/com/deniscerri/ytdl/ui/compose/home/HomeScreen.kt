@@ -6,6 +6,7 @@ import android.util.Patterns
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,15 +101,20 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.ResultItem
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
+import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.compose.components.EmptyState
 import com.deniscerri.ytdl.ui.compose.components.YtdlActionChip
 import com.deniscerri.ytdl.ui.compose.components.YtdlChip
 import com.deniscerri.ytdl.ui.compose.dialogs.FailedFetchesSheet
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Screen composable for the Home tab (Phase 4a & 4b).
@@ -239,10 +247,35 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
+            // Keep FABs cleanly above the floating Liquid Glass bottom bar (and MiniPlayer when active)
+            val prefs = remember(context) { PreferenceManager.getDefaultSharedPreferences(context) }
+            val hasMiniPlayerFlow = remember(prefs) {
+                PlaybackController.state
+                    .map { pb ->
+                        val item = pb.currentItem
+                        val dismissed = prefs.getBoolean("playback_dismissed", false)
+                        item != null && item.type != PlaybackType.VIDEO && (!dismissed || pb.playing)
+                    }
+                    .distinctUntilChanged()
+            }
+            val initialMiniPlayer = remember(prefs) {
+                val pb = PlaybackController.state.value
+                val item = pb.currentItem
+                val dismissed = prefs.getBoolean("playback_dismissed", false)
+                item != null && item.type != PlaybackType.VIDEO && (!dismissed || pb.playing)
+            }
+            val hasMiniPlayer by hasMiniPlayerFlow.collectAsState(initial = initialMiniPlayer)
+            val fabBottomClearance by animateDpAsState(
+                targetValue = if (hasMiniPlayer) 168.dp else 94.dp,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "homeFabBottomClearance",
+            )
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(bottom = 16.dp),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = fabBottomClearance),
             ) {
                 // Copied URL FAB
                 AnimatedVisibility(
