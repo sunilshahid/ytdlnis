@@ -55,5 +55,7 @@ data class DownloadItem(
     @ColumnInfo(defaultValue = "0")
     var vaultMode: Boolean = false,
     @ColumnInfo(defaultValue = "")
-    var vaultJobUuid: String = ""
+    var vaultJobUuid: String = "",
+    @ColumnInfo(defaultValue = "")
+    var searchTags: String = ""
 ) : Parcelable

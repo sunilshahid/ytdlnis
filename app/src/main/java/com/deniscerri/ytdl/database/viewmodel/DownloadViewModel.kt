@@ -358,7 +358,8 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
             playlistURL = resultItem.playlistURL,
             playlistIndex = resultItem.playlistIndex,
             incognito = sharedPreferences.getBoolean("incognito", false),
-            availableSubtitles = resultItem.availableSubtitles
+            availableSubtitles = resultItem.availableSubtitles,
+            searchTags = resultItem.searchTags
         )
     }
 
@@ -377,7 +378,8 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
             arrayListOf(),
             downloadItem.playlistURL,
             downloadItem.playlistIndex,
-            System.currentTimeMillis()
+            System.currentTimeMillis(),
+            searchTags = downloadItem.searchTags
         )
     }
 

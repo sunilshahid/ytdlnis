@@ -458,6 +458,26 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 }
             }
 
+            val searchTags = buildList {
+                val seen = HashSet<String>()
+                fun appendJsonArray(key: String) {
+                    val arr = jsonObject.optJSONArray(key) ?: return
+                    for (i in 0 until arr.length()) {
+                        val raw = arr.optString(i, "").trim()
+                        if (raw.isNotBlank() && seen.add(raw.lowercase(Locale.ROOT))) {
+                            add(raw)
+                        }
+                        if (size >= 20) break
+                    }
+                }
+                appendJsonArray("tags")
+                appendJsonArray("categories")
+                val genre = jsonObject.optString("genre", "").trim()
+                if (genre.isNotBlank() && seen.add(genre.lowercase(Locale.ROOT))) add(genre)
+                val album = jsonObject.optString("album", "").trim()
+                if (album.isNotBlank() && seen.add(album.lowercase(Locale.ROOT))) add(album)
+            }.joinToString(", ").take(420)
+
             val res = ResultItem(
                 0,
                 url = url,
@@ -472,7 +492,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 chapters = chapters,
                 playlistURL = playlistURL,
                 playlistIndex = playlistIndex,
-                availableSubtitles = availableSubtitles
+                availableSubtitles = availableSubtitles,
+                searchTags = searchTags
             )
 
             items.add(res)

@@ -367,6 +367,7 @@ class LyricsRepository(private val context: Context) {
                 )
             )
             _updates.tryEmit(LyricsChangeEvent(mediaId = item.mediaId, document = document))
+            com.deniscerri.ytdl.search.MediaSearchIndexer.indexLyricsAsync(context, item, raw)
         }.onFailure { Log.w(TAG, "Could not cache lyrics for ${item.mediaId}", it) }
     }
 

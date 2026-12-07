@@ -14,6 +14,9 @@ abstract class LyricsCacheDao {
     @Query("SELECT * FROM lyrics_cache WHERE mediaId = :mediaId LIMIT 1")
     abstract suspend fun getByMediaId(mediaId: String): LyricsCacheItem?
 
+    @Query("SELECT * FROM lyrics_cache")
+    abstract suspend fun getAll(): List<LyricsCacheItem>
+
     @Query("SELECT * FROM lyrics_cache WHERE mediaId = :mediaId LIMIT 1")
     abstract fun getByMediaIdFlow(mediaId: String): Flow<LyricsCacheItem?>
 

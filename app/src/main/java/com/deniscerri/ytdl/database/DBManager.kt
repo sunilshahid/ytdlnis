@@ -12,6 +12,7 @@ import com.deniscerri.ytdl.database.dao.DownloadDao
 import com.deniscerri.ytdl.database.dao.HistoryDao
 import com.deniscerri.ytdl.database.dao.LogDao
 import com.deniscerri.ytdl.database.dao.LyricsCacheDao
+import com.deniscerri.ytdl.database.dao.MediaSearchDao
 import com.deniscerri.ytdl.database.dao.ObserveSourcesDao
 import com.deniscerri.ytdl.database.dao.PlaybackHistoryDao
 import com.deniscerri.ytdl.database.dao.PlaybackQueueDao
@@ -24,6 +25,8 @@ import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.database.models.LogItem
 import com.deniscerri.ytdl.database.models.LyricsCacheItem
+import com.deniscerri.ytdl.database.models.MediaSearchFts
+import com.deniscerri.ytdl.database.models.MediaSearchIndex
 import com.deniscerri.ytdl.database.models.PlaybackHistoryItem
 import com.deniscerri.ytdl.database.models.PlaybackQueueItem
 import com.deniscerri.ytdl.database.models.PlaybackQueueState
@@ -49,9 +52,11 @@ import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
         PlaybackQueueState::class,
         PlaybackQueueItem::class,
         PlaybackHistoryItem::class,
-        LyricsCacheItem::class
+        LyricsCacheItem::class,
+        MediaSearchIndex::class,
+        MediaSearchFts::class
    ],
-    version = 31,
+    version = 32,
     autoMigrations = [
         AutoMigration (from = 1, to = 2),
         AutoMigration (from = 2, to = 3),
@@ -82,7 +87,8 @@ import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
         AutoMigration(from = 27, to = 28),
         AutoMigration(from = 28, to = 29),
         AutoMigration(from = 29, to = 30),
-        AutoMigration(from = 30, to = 31)
+        AutoMigration(from = 30, to = 31),
+        AutoMigration(from = 31, to = 32)
     ]
 )
 abstract class DBManager : RoomDatabase(){
@@ -98,6 +104,7 @@ abstract class DBManager : RoomDatabase(){
     abstract val playbackQueueDao: PlaybackQueueDao
     abstract val playbackHistoryDao: PlaybackHistoryDao
     abstract val lyricsCacheDao: LyricsCacheDao
+    abstract val mediaSearchDao: MediaSearchDao
 
     enum class SORTING{
         DESC, ASC

@@ -96,7 +96,7 @@ interface HistoryDao {
     fun getURLsFromIDs(ids: List<Long>) : List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(item: HistoryItem)
+    suspend fun insert(item: HistoryItem): Long
 
     @Query("DELETE FROM history WHERE id=:id")
     suspend fun delete(id: Long)

@@ -586,9 +586,15 @@ class DownloadWorker(
                                                 downloadItem.format,
                                                 downloadItem.format.filesize,
                                                 downloadItem.id,
-                                                commandString
+                                                commandString,
+                                                searchTags = downloadItem.searchTags
                                             )
-                                            historyDao.insert(historyItem)
+                                            val insertedHistoryId = historyDao.insert(historyItem)
+                                            com.deniscerri.ytdl.search.MediaSearchIndexer.indexHistoryItemAsync(
+                                                context = context,
+                                                historyItem = historyItem.copy(id = insertedHistoryId),
+                                                isIncognitoOrVault = downloadItem.incognito || downloadItem.vaultMode,
+                                            )
                                         }
                                     }
                                 }
