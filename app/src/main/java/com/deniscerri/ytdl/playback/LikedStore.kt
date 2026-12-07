@@ -20,10 +20,12 @@ object LikedStore {
     private const val PREFS_NAME = "ytdlnis_liked"
     private const val KEY_ITEMS = "items"
 
+    @Volatile
     private var prefs: SharedPreferences? = null
     private val _items = MutableStateFlow<List<PlaybackItem>>(emptyList())
     val items: StateFlow<List<PlaybackItem>> = _items.asStateFlow()
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

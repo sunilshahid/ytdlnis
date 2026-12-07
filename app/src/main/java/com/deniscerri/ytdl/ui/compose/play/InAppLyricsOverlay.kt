@@ -17,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,8 +25,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.LyricsDocument
@@ -121,7 +124,11 @@ fun InAppLyricsOverlay(
         if (uri != null) viewModel.importLyrics(uri)
     }
 
-    val uiState by viewModel.state.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val effectiveAnimationsActive = animationsActive && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+
+    val uiState by viewModel.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.STARTED)
     val trackMetaFlow = remember {
         PlaybackController.state
             .map {
@@ -139,9 +146,15 @@ fun InAppLyricsOverlay(
             InAppLyricsTrackMeta(it.currentItem, it.playing, it.durationMs, it.playbackSpeed)
         }
     }
-    val trackMeta by trackMetaFlow.collectAsState(initial = initialMeta)
+    val trackMeta by trackMetaFlow.collectAsStateWithLifecycle(
+        initialValue = initialMeta,
+        minActiveState = Lifecycle.State.STARTED,
+    )
     val posFlow = remember { PlaybackController.state.map { it.positionMs }.distinctUntilChanged() }
-    val playbackPositionMs by posFlow.collectAsState(initial = PlaybackController.state.value.positionMs)
+    val playbackPositionMs by posFlow.collectAsStateWithLifecycle(
+        initialValue = PlaybackController.state.value.positionMs,
+        minActiveState = Lifecycle.State.STARTED,
+    )
 
     // Sync track changes to LyricsViewModel
     LaunchedEffect(trackMeta.currentItem?.mediaId) {
@@ -257,7 +270,7 @@ fun InAppLyricsOverlay(
             onSearchClick = { showSearchDialog = true },
             onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
             onSettingsClick = { onOpenSettings(renderedDocument) },
-            animationsActive = animationsActive,
+            animationsActive = effectiveAnimationsActive,
         )
 
         if (showSearchDialog) {

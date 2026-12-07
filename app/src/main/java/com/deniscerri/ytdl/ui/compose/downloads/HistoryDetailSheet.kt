@@ -907,6 +907,33 @@ fun DownloadDetailSheetContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        // Explicit Adjust download button for Cancelled, Errored, and Saved items (mirrors notification action)
+        if (status == DownloadRepository.Status.Cancelled ||
+            status == DownloadRepository.Status.Error ||
+            status == DownloadRepository.Status.Saved
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onLongClickDownloadButton(item)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_edit),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.configure_download),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         // Action buttons: Remove and Download
         Row(
             modifier = Modifier.fillMaxWidth(),

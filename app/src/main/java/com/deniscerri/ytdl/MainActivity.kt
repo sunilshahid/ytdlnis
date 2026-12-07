@@ -211,7 +211,9 @@ class MainActivity : BaseActivity() {
         askPermissions(includeOptional = !preferences.getBoolean(WelcomeActivity.PREF_COMPLETED, false))
 
         NavbarUtil.init(this)
-        com.deniscerri.ytdl.playback.LikedStore.init(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.deniscerri.ytdl.playback.LikedStore.init(this@MainActivity)
+        }
         supportFragmentManager.registerFragmentLifecycleCallbacks(lyricsOverlayCallbacks, false)
         currentDestinationId = savedInstanceState?.getInt("shell_tab_id")?.takeIf { it != 0 }
             ?: resolvedStartTabId()

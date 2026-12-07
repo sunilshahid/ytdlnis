@@ -62,17 +62,19 @@ import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,7 +108,6 @@ import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
-import com.deniscerri.ytdl.ui.compose.play.lyrics.rememberSmoothPlaybackPositionMs
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
@@ -203,7 +204,10 @@ fun AudioPlayerScreen(
             )
         }
     }
-    val state by chromeFlow.collectAsState(initial = initialChrome)
+    val state by chromeFlow.collectAsStateWithLifecycle(
+        initialValue = initialChrome,
+        minActiveState = Lifecycle.State.STARTED,
+    )
     val item = state.currentItem
 
     val context = LocalContext.current
@@ -1320,7 +1324,10 @@ private fun AudioPlayerScrubber(
             )
         }
     }
-    val scrubber by scrubberFlow.collectAsState(initial = initialScrubber)
+    val scrubber by scrubberFlow.collectAsStateWithLifecycle(
+        initialValue = initialScrubber,
+        minActiveState = Lifecycle.State.STARTED,
+    )
 
     var showRemainingTime by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -1328,12 +1335,28 @@ private fun AudioPlayerScrubber(
     var trackWidthPx by remember { mutableFloatStateOf(0f) }
 
     val duration = scrubber.durationMs.coerceAtLeast(0L)
-    val smoothPosState = rememberSmoothPlaybackPositionMs(
-        mediaId = scrubber.mediaId,
-        positionMs = scrubber.positionMs,
-        isPlaying = scrubber.playing && animationsActive && !isScrubbing,
-        playbackSpeed = scrubber.playbackSpeed,
-    )
+    val smoothPosState = remember { mutableLongStateOf(scrubber.positionMs) }
+    LaunchedEffect(scrubber.mediaId, scrubber.positionMs) {
+        smoothPosState.longValue = scrubber.positionMs
+    }
+    LaunchedEffect(scrubber.mediaId, scrubber.playing, scrubber.playbackSpeed, animationsActive, isScrubbing) {
+        if (!scrubber.playing || !animationsActive || isScrubbing) return@LaunchedEffect
+        var anchorPos = scrubber.positionMs
+        var anchorUptime = android.os.SystemClock.uptimeMillis()
+        while (true) {
+            delay(250L)
+            val now = android.os.SystemClock.uptimeMillis()
+            val latestBase = PlaybackController.state.value.positionMs
+            val estRaw = anchorPos + ((now - anchorUptime) * scrubber.playbackSpeed).toLong()
+            if (abs(latestBase - estRaw) > 600L) {
+                anchorPos = latestBase
+                anchorUptime = now
+                smoothPosState.longValue = latestBase.coerceIn(0L, duration.coerceAtLeast(latestBase))
+            } else {
+                smoothPosState.longValue = estRaw.coerceIn(0L, duration.coerceAtLeast(estRaw))
+            }
+        }
+    }
 
     val waveStroke = remember(density) {
         Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
@@ -1350,7 +1373,7 @@ private fun AudioPlayerScrubber(
             val posMs = if (isScrubbing) {
                 (scrubProgress * duration).toLong()
             } else {
-                smoothPosState.value.coerceIn(0L, duration.coerceAtLeast(0L))
+                smoothPosState.longValue.coerceIn(0L, duration.coerceAtLeast(0L))
             }
             (posMs / 1000L) * 1000L
         }
@@ -1359,7 +1382,7 @@ private fun AudioPlayerScrubber(
     fun currentFraction(): Float {
         if (isScrubbing) return scrubProgress.coerceIn(0f, 1f)
         if (duration <= 0L) return 0f
-        return (smoothPosState.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+        return (smoothPosState.longValue.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     }
 
     val waveActive = scrubber.playing && animationsActive

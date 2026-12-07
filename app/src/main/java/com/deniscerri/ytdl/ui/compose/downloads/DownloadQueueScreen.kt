@@ -121,6 +121,7 @@ fun DownloadQueueScreen(
     onTabChanged: ((DownloadTab) -> Unit)? = null,
     onNavigateToLog: (Long) -> Unit = {},
     onShowDetailsCard: (Long) -> Unit = {},
+    onAdjustDownload: (Long) -> Unit = {},
     preferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(LocalContext.current),
 ) {
     val context = LocalContext.current
@@ -271,6 +272,7 @@ fun DownloadQueueScreen(
                         topContentPadding = listTopPadding,
                         listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
+                        onAdjustDownload = onAdjustDownload,
                     )
                 }
 
@@ -284,7 +286,9 @@ fun DownloadQueueScreen(
                         onSelectedIdsChange = { selectedIds = it },
                         topContentPadding = listTopPadding,
                         listState = pageListState,
+                        onNavigateToLog = onNavigateToLog,
                         onShowDetailsCard = onShowDetailsCard,
+                        onAdjustDownload = onAdjustDownload,
                     )
                 }
 
@@ -299,6 +303,7 @@ fun DownloadQueueScreen(
                         topContentPadding = listTopPadding,
                         listState = pageListState,
                         onShowDetailsCard = onShowDetailsCard,
+                        onAdjustDownload = onAdjustDownload,
                     )
                 }
             }
@@ -1002,6 +1007,7 @@ fun DownloadsMainScreen(
     onTabChanged: ((DownloadTab) -> Unit)? = null,
     onNavigateToLog: (Long) -> Unit = {},
     onShowDetailsCard: (Long) -> Unit = {},
+    onAdjustDownload: (Long) -> Unit = {},
     preferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(LocalContext.current),
 ) {
     DownloadQueueScreen(
@@ -1236,6 +1242,7 @@ private fun CancelledTabContent(
     topContentPadding: androidx.compose.ui.unit.Dp,
     listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
+    onAdjustDownload: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1267,6 +1274,7 @@ private fun CancelledTabContent(
                 downloadViewModel.queueDownloads(listOf(itm))
             }
         },
+        onAdjustClick = { item -> onAdjustDownload(item.id) },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
@@ -1300,7 +1308,9 @@ private fun ErroredTabContent(
     onSelectedIdsChange: (Set<Long>) -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp,
     listState: LazyListState,
+    onNavigateToLog: (Long) -> Unit,
     onShowDetailsCard: (Long) -> Unit,
+    onAdjustDownload: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1326,13 +1336,19 @@ private fun ErroredTabContent(
         topContentPadding = topContentPadding,
         listState = listState,
         onActionClick = { item ->
-            coroutineScope.launch {
-                val itm = withContext(Dispatchers.IO) {
-                    downloadViewModel.getItemByID(item.id)
+            val logId = item.logID
+            if (logId != null && logId != 0L) {
+                onNavigateToLog(logId)
+            } else {
+                coroutineScope.launch {
+                    val itm = withContext(Dispatchers.IO) {
+                        downloadViewModel.getItemByID(item.id)
+                    }
+                    downloadViewModel.queueDownloads(listOf(itm))
                 }
-                downloadViewModel.queueDownloads(listOf(itm))
             }
         },
+        onAdjustClick = { item -> onAdjustDownload(item.id) },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {
@@ -1367,6 +1383,7 @@ private fun SavedTabContent(
     topContentPadding: androidx.compose.ui.unit.Dp,
     listState: LazyListState,
     onShowDetailsCard: (Long) -> Unit,
+    onAdjustDownload: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1398,6 +1415,7 @@ private fun SavedTabContent(
                 downloadViewModel.queueDownloads(listOf(itm))
             }
         },
+        onAdjustClick = { item -> onAdjustDownload(item.id) },
         onDeleteItem = { item ->
             coroutineScope.launch {
                 val itm = withContext(Dispatchers.IO) {

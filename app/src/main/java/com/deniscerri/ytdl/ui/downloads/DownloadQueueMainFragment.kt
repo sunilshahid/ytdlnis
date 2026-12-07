@@ -158,8 +158,25 @@ class DownloadQueueMainFragment : ComposeFragment() {
             },
             onShowDetailsCard = { itemId ->
                 showDetailsCard(itemId)
+            },
+            onAdjustDownload = { itemId ->
+                openAdjustDownload(itemId)
             }
         )
+    }
+
+    private fun openAdjustDownload(itemId: Long) {
+        lifecycleScope.launch {
+            val itm = withContext(Dispatchers.IO) {
+                downloadViewModel.getItemByID(itemId)
+            }
+            downloadCardViewModel.setResultItem(downloadViewModel.createResultItemFromDownload(itm))
+            downloadCardViewModel.setDownloadItem(itm)
+            findNavController().navigate(
+                R.id.downloadBottomSheetDialog,
+                bundleOf(Pair("type", itm.type))
+            )
+        }
     }
 
     private fun showDetailsCard(itemId: Long) {

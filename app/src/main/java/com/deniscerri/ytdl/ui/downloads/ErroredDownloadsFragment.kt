@@ -116,6 +116,19 @@ class ErroredDownloadsFragment : ComposeFragment() {
                     }
                 }
             },
+            onAdjustClick = { item ->
+                coroutineScope.launch {
+                    val itm = withContext(Dispatchers.IO) {
+                        downloadViewModel.getItemByID(item.id)
+                    }
+                    downloadCardViewModel.setResultItem(downloadViewModel.createResultItemFromDownload(itm))
+                    downloadCardViewModel.setDownloadItem(itm)
+                    findNavController().navigate(
+                        R.id.downloadBottomSheetDialog,
+                        bundleOf(Pair("type", itm.type))
+                    )
+                }
+            },
             onDeleteItem = { item ->
                 coroutineScope.launch {
                     val itm = withContext(Dispatchers.IO) {

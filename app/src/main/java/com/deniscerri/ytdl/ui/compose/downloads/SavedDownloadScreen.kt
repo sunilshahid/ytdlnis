@@ -62,6 +62,7 @@ fun SavedDownloadScreen(
     onDeleteAll: () -> Unit = {},
     onCopyAllUrls: () -> Unit = {},
     onActionClick: (DownloadItemSimple) -> Unit = {},
+    onAdjustClick: ((DownloadItemSimple) -> Unit)? = null,
     onDeleteItem: (DownloadItemSimple) -> Unit = {},
     onCardClick: (DownloadItemSimple) -> Unit = {},
     onCardLongClick: (DownloadItemSimple) -> Unit = {},
@@ -246,12 +247,24 @@ fun SavedDownloadScreen(
                                 onLongClick = { onCardLongClick(item) },
                                 onSelectToggle = { onSelectToggle(item.id) },
                                 trailingAction = {
-                                    IconButton(onClick = { onActionClick(item) }) {
-                                        Icon(
-                                            painter = painterResource(actionIcon),
-                                            contentDescription = stringResource(R.string.download),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (onAdjustClick != null) {
+                                            IconButton(onClick = { onAdjustClick(item) }) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_edit),
+                                                    contentDescription = stringResource(R.string.configure_download),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { onActionClick(item) }) {
+                                            Icon(
+                                                painter = painterResource(actionIcon),
+                                                contentDescription = stringResource(R.string.download),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 },
                             )
