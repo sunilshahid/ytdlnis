@@ -5,9 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
@@ -27,12 +26,16 @@ import com.deniscerri.ytdl.ui.compose.vault.VaultImportUiState
 import com.deniscerri.ytdl.vault.VaultBiometrics
 import com.deniscerri.ytdl.vault.VaultEnvelopeEngine
 import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultSessionManager
+import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.ingest.VaultImporter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Isolated secure modal flow for Flow B ("Move to Vault") triggered from Play tab, Device Files
@@ -65,6 +68,36 @@ class VaultImportActivity : AppCompatActivity() {
     private var completedOrAborted = false
     private var lockoutJob: Job? = null
     private var cachedRequests: List<VaultImporter.MoveSourceRequest> = emptyList()
+    private var selectedKeyfileBytes: ByteArray? = null
+
+    private val pickKeyfileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        externalPromptInFlight = false
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    if (raw.isEmpty()) return@runCatching null
+                    val norm = try {
+                        VaultKeyfile.normalizeKeyfileBytes(raw)
+                    } finally {
+                        raw.fill(0)
+                    }
+                    val label = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: uri.lastPathSegment ?: "vault_keyfile.ytdlkey"
+                    norm to label
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                selectedKeyfileBytes?.fill(0)
+                selectedKeyfileBytes = loaded.first
+                uiState = uiState.copy(selectedKeyfileLabel = loaded.second, unlockError = null)
+            }
+        }
+    }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -96,16 +129,14 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        }
+        VaultRuntimeGuard.applyWindowSecurity(this, VaultRepository.isScreenshotProtectionEnabled(this))
         super.onCreate(savedInstanceState)
 
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
 
         val composeView = ComposeView(this).apply {
+            VaultRuntimeGuard.hardenView(this)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
@@ -118,7 +149,12 @@ class VaultImportActivity : AppCompatActivity() {
                             }
                         },
                         onCreateVault = { pw, conf -> submitSetup(pw, conf, cachedRequests) },
-                        onUnlockPassword = { pw -> submitPasswordUnlock(pw, cachedRequests) },
+                        onUnlockPassword = { pw, recoveryPhrase -> submitPasswordUnlock(pw, recoveryPhrase, cachedRequests) },
+                        onPickUnlockKeyfile = {
+                            externalPromptInFlight = true
+                            runCatching { pickKeyfileLauncher.launch(arrayOf("*/*")) }
+                                .onFailure { externalPromptInFlight = false }
+                        },
                         onUnlockBiometric = { triggerBiometricUnlock(cachedRequests) }
                     )
                 }
@@ -262,7 +298,8 @@ class VaultImportActivity : AppCompatActivity() {
         uiState = uiState.copy(
             stage = VaultImportStage.UNLOCK,
             unlockError = if (invalidatedNow) getString(R.string.vault_biometric_invalidated) else null,
-            canBiometricUnlock = canBio
+            canBiometricUnlock = canBio,
+            keyfileRequired = env.keyfileEnabled
         )
 
         if (canBio && !invalidatedNow && env.lockoutUntilMs <= now) {
@@ -270,19 +307,48 @@ class VaultImportActivity : AppCompatActivity() {
         }
     }
 
-    private fun submitPasswordUnlock(password: String, requests: List<VaultImporter.MoveSourceRequest>) {
+    private fun submitPasswordUnlock(
+        password: String,
+        recoveryPhrase: String?,
+        requests: List<VaultImporter.MoveSourceRequest>,
+    ) {
         if (unlockingInFlight) return
         val chars = password.toCharArray()
         if (chars.isEmpty()) return
+        val env = VaultRepository.loadEnvelopeOrNull(this)
+        val kfBytes: ByteArray? = if (env?.keyfileEnabled == true) {
+            when {
+                !recoveryPhrase.isNullOrBlank() -> {
+                    val rec = VaultKeyfile.recoverFromPhrase(recoveryPhrase)
+                    if (rec == null) {
+                        chars.fill('\u0000')
+                        uiState = uiState.copy(unlockError = getString(R.string.vault_recovery_phrase_invalid))
+                        return
+                    }
+                    rec
+                }
+                selectedKeyfileBytes != null -> selectedKeyfileBytes!!.copyOf()
+                else -> {
+                    chars.fill('\u0000')
+                    uiState = uiState.copy(unlockError = getString(R.string.vault_keyfile_needed_error))
+                    return
+                }
+            }
+        } else null
         uiState = uiState.copy(unlockError = null)
         unlockingInFlight = true
         lifecycleScope.launch {
             val outcome = runCatching {
-                VaultRepository.unlockWithPassword(this@VaultImportActivity, chars)
+                VaultRepository.unlockWithPassword(this@VaultImportActivity, chars, keyfileBytes = kfBytes)
             }
             outcome.onSuccess { res ->
                 when (res) {
                     is VaultEnvelopeEngine.UnlockOutcome.Success -> {
+                        selectedKeyfileBytes?.fill(0)
+                        selectedKeyfileBytes = null
+                        if (!isPasswordManagerEnabled()) {
+                            VaultRuntimeGuard.scrubClipboard(this@VaultImportActivity)
+                        }
                         unlockingInFlight = false
                         stopLockoutTicker()
                         startImport(requests)
@@ -550,6 +616,8 @@ class VaultImportActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopLockoutTicker()
+        selectedKeyfileBytes?.fill(0)
+        selectedKeyfileBytes = null
         runCatching { unregisterReceiver(screenOffReceiver) }
         if (!completedOrAborted) {
             VaultSessionManager.lockAndZeroize()

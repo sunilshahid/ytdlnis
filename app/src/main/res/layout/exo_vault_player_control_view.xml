@@ -57,6 +57,18 @@
             android:textColor="@android:color/white"
             android:textSize="12sp"
             android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/vault_player_settings"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_glass_circle_btn"
+            android:contentDescription="@string/settings"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_settings"
+            app:tint="@android:color/white" />
     </LinearLayout>
 
     <!-- Bottom Controls: Glass Time Pills + Palette SeekBar + Frosted Circle Controls -->

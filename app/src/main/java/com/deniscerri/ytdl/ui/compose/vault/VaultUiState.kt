@@ -6,6 +6,7 @@ import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultPickerField
 import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
 
 enum class VaultStage {
@@ -27,6 +28,13 @@ data class VaultSettingsData(
     val autoWipeThreshold: Int = 10,
     val keepOpenInSession: Boolean = false,
     val resetCooldownEnabled: Boolean = true,
+    val screenshotProtectionEnabled: Boolean = true,
+    val inactivityLockSeconds: Int = VaultSettings.DEFAULT_INACTIVITY_LOCK_SEC,
+    val theftLockSensitivity: VaultTheftSensitivity = VaultTheftSensitivity.BALANCED,
+    val deviceBoundEnabled: Boolean = false,
+    val deviceBoundSupported: Boolean = false,
+    val keyfileEnabled: Boolean = false,
+    val kdfLabel: String = "Argon2id",
 )
 
 data class VaultPickerState(
@@ -63,6 +71,8 @@ data class VaultUiState(
     val lockoutRemainingSeconds: Int? = null,
     val canBiometricUnlock: Boolean = false,
     val pendingResetAtMs: Long = 0L,
+    val keyfileRequired: Boolean = false,
+    val selectedKeyfileLabel: String? = null,
     // Busy overlay
     val isBusy: Boolean = false,
     val busyLabel: String = "",

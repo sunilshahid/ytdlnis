@@ -55,11 +55,15 @@ import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultPlayerScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultPlayerUiState
+import com.deniscerri.ytdl.ui.play.VideoPlayerOverlays
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.VideoPlayerUtil
 import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import com.deniscerri.ytdl.vault.VaultStorage
+import com.deniscerri.ytdl.vault.VaultTheftDetector
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.playback.VaultDataSourceFactory
 import java.util.Locale
 import kotlin.math.abs
@@ -90,9 +94,15 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var renderedFirstFrame = false
 
     private var keepOpenOnBack = false
+    private var inactivityLockSeconds = 120
+    private var theftSensitivity = VaultTheftSensitivity.BALANCED
+    private var internalOverlayCount = 0
     private var panicLocked = false
     private var exitingToGallery = false
     private var smoothExitInFlight = false
+
+    private lateinit var theftDetector: VaultTheftDetector
+    private lateinit var inactivityWatchdog: VaultRuntimeGuard.InactivityWatchdog
 
     // Gesture & speed boost state
     private var gestureMode = GestureMode.NONE
@@ -183,10 +193,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        }
+        VaultRuntimeGuard.applyWindowSecurity(this, VaultRepository.isScreenshotProtectionEnabled(this))
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.BLACK
@@ -196,6 +203,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         val uuid = intent.getStringExtra(EXTRA_VAULT_UUID)?.takeIf { it.isNotBlank() }
         val title = intent.getStringExtra(EXTRA_VAULT_TITLE).orEmpty().ifBlank { "Private Video" }
+        // Immediately scrub sensitive extras from ActivityRecord so dumpsys activity retains nothing.
+        intent.removeExtra(EXTRA_VAULT_UUID)
+        intent.removeExtra(EXTRA_VAULT_TITLE)
 
         if (uuid == null || !VaultSessionManager.isUnlocked.value) {
             triggerPanicLockAndExit()
@@ -205,11 +215,20 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         // Pause normal app audio silently without registering auto-resume on exit.
         PlaybackController.pause()
 
-        keepOpenOnBack = runCatching {
-            VaultRepository.loadSettings(this).keepOpenOnPlayerBack
-        }.getOrDefault(false)
+        val vaultSettings = runCatching { VaultRepository.loadSettings(this) }.getOrNull()
+        keepOpenOnBack = vaultSettings?.keepOpenOnPlayerBack ?: false
+        inactivityLockSeconds = vaultSettings?.inactivityLockSeconds ?: 120
+        theftSensitivity = vaultSettings?.theftLockSensitivity ?: VaultTheftSensitivity.BALANCED
+
+        theftDetector = VaultTheftDetector(this) {
+            triggerPanicLockAndExit()
+        }
+        inactivityWatchdog = VaultRuntimeGuard.InactivityWatchdog {
+            triggerPanicLockAndExit()
+        }
 
         val composeView = ComposeView(this).apply {
+            VaultRuntimeGuard.hardenView(this)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
@@ -299,6 +318,41 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             showUnifiedFeedback(R.drawable.ic_speed_play, "${formatSpeedLabel(spd)} ${getString(R.string.speed)}")
         }
 
+        playerView.findViewById<ImageButton>(R.id.vault_player_settings)?.setOnClickListener {
+            val p = player ?: return@setOnClickListener
+            val secure = VaultRepository.isScreenshotProtectionEnabled(this)
+            VideoPlayerOverlays.showPlayerSettingsSheet(
+                context = this,
+                player = p,
+                playerView = playerView,
+                currentResizeMode = resizeMode,
+                backgroundPlayEnabled = false,
+                onSpeedSelected = { spd ->
+                    originalPlaybackSpeed = spd
+                    p.playbackParameters = PlaybackParameters(spd, 1.0f)
+                    speedBtn?.text = formatPillSpeed(spd)
+                    val matchedIdx = speeds.indexOfFirst { abs(it - spd) < 0.04f }
+                    if (matchedIdx >= 0) speedIndex = matchedIdx
+                },
+                onResizeModeSelected = { mode ->
+                    setVideoResizeMode(mode)
+                },
+                onBackgroundPlayToggled = {},
+                onOpenSponsorBlock = {},
+                onImportSubtitle = null,
+                onSubtitlesOrAudioChanged = {
+                    syncVaultSubtitleVisibility()
+                },
+                showBackgroundPlay = false,
+                showSponsorBlock = false,
+                useGlobalPlaybackState = false,
+                secureWindow = secure,
+                onDialogVisibilityChange = { visible ->
+                    onInternalOverlayChanged(visible)
+                },
+            )
+        }
+
         playerView.findViewById<ImageButton>(R.id.vault_player_screen_lock)?.setOnClickListener {
             setLocked(!screenControlsLocked)
         }
@@ -339,9 +393,33 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             cycleResizeMode()
         }
 
-        playerView.subtitleView?.visibility = View.GONE
+        VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+        syncVaultSubtitleVisibility()
         updateMuteIcon()
         updatePlayPauseIcon()
+    }
+
+    private fun onInternalOverlayChanged(visible: Boolean) {
+        internalOverlayCount = (internalOverlayCount + if (visible) 1 else -1).coerceAtLeast(0)
+        if (visible && uiState.isBlackout) {
+            uiState = uiState.copy(isBlackout = false)
+        }
+    }
+
+    private fun syncVaultSubtitleVisibility() {
+        if (!::playerView.isInitialized) return
+        val active = VideoPlayerOverlays.isSubtitleActive(player)
+        playerView.subtitleView?.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) {
+            VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (::inactivityWatchdog.isInitialized) {
+            inactivityWatchdog.poke()
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun initPlayer(uuid: String) {
@@ -374,6 +452,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 if (::playerView.isInitialized) {
                     playerView.keepScreenOn = isPlaying
                     updatePlayPauseIcon()
+                }
+                if (::inactivityWatchdog.isInitialized) {
+                    if (isPlaying) inactivityWatchdog.disarm() else inactivityWatchdog.arm(inactivityLockSeconds)
                 }
                 if (isPlaying) {
                     renderedFirstFrame = true
@@ -828,7 +909,19 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun cancelAnimationsImmediate() {
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!panicLocked && VaultSessionManager.isUnlocked.value) {
+            if (::theftDetector.isInitialized) theftDetector.start(theftSensitivity)
+            if (::inactivityWatchdog.isInitialized && player?.isPlaying != true) {
+                inactivityWatchdog.arm(inactivityLockSeconds)
+            }
+        }
+    }
+
     override fun onPause() {
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         cancelAnimationsImmediate()
         if (!smoothExitInFlight && !exitingToGallery) {
             uiState = uiState.copy(isBlackout = true)
@@ -844,6 +937,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(securityReceiver) }
         releasePlayerOnly()
@@ -870,6 +965,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun triggerPanicLockAndExit() {
         if (panicLocked) return
         panicLocked = true
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         cancelAnimationsImmediate()
         uiState = uiState.copy(isBlackout = true)
         handler.removeCallbacksAndMessages(null)
@@ -895,8 +992,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 uiState = uiState.copy(isBlackout = false)
             }
             setupImmersiveMode()
-        } else if (!exitingToGallery && !smoothExitInFlight && !panicLocked) {
-            // Notification shade / overlay popup appeared: immediately pause & veil private video
+        } else if (!exitingToGallery && !smoothExitInFlight && !panicLocked && internalOverlayCount == 0) {
+            // Notification shade / external overlay popup appeared: immediately pause & veil private video
             player?.pause()
             uiState = uiState.copy(isBlackout = true)
         }

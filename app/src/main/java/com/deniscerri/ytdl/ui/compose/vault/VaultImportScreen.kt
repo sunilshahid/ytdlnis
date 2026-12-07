@@ -49,6 +49,8 @@ data class VaultImportUiState(
     val setupError: String? = null,
     val unlockError: String? = null,
     val canBiometricUnlock: Boolean = false,
+    val keyfileRequired: Boolean = false,
+    val selectedKeyfileLabel: String? = null,
     val progressMessage: String = "",
     val isBlackout: Boolean = false,
 )
@@ -59,7 +61,8 @@ fun VaultImportScreen(
     onContinueDisclosure: () -> Unit,
     onCancel: () -> Unit,
     onCreateVault: (password: String, confirm: String) -> Unit,
-    onUnlockPassword: (password: String) -> Unit,
+    onUnlockPassword: (password: String, recoveryPhrase: String?) -> Unit,
+    onPickUnlockKeyfile: () -> Unit = {},
     onUnlockBiometric: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -140,6 +143,9 @@ fun VaultImportScreen(
                         canBiometricUnlock = state.canBiometricUnlock,
                         onUnlockPassword = onUnlockPassword,
                         onUnlockBiometric = onUnlockBiometric,
+                        keyfileRequired = state.keyfileRequired,
+                        selectedKeyfileLabel = state.selectedKeyfileLabel,
+                        onPickKeyfile = onPickUnlockKeyfile,
                         onBackClick = onCancel
                     )
                 }

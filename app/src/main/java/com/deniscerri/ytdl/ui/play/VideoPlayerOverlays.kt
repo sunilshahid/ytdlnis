@@ -11,6 +11,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -294,13 +295,15 @@ object VideoPlayerOverlays {
         }
     }
 
-    fun getActiveAudioTrackLabel(player: Player?): String {
-        val pbState = com.deniscerri.ytdl.playback.PlaybackController.state.value
-        if (pbState.audioTracks.size > 1) {
-            val active = pbState.audioTracks.firstOrNull { it.formatId == pbState.activeAudioTrackId }
-                ?: pbState.audioTracks.firstOrNull { it.isDefault }
-                ?: pbState.audioTracks.first()
-            return active.label
+    fun getActiveAudioTrackLabel(player: Player?, useGlobalPlaybackState: Boolean = true): String {
+        if (useGlobalPlaybackState) {
+            val pbState = com.deniscerri.ytdl.playback.PlaybackController.state.value
+            if (pbState.audioTracks.size > 1) {
+                val active = pbState.audioTracks.firstOrNull { it.formatId == pbState.activeAudioTrackId }
+                    ?: pbState.audioTracks.firstOrNull { it.isDefault }
+                    ?: pbState.audioTracks.first()
+                return active.label
+            }
         }
         val tracks = getAudioTracks(player)
         if (tracks.isEmpty()) return "Unavailable"
@@ -527,11 +530,16 @@ object VideoPlayerOverlays {
         playerView: PlayerView,
         subtitleViewOverride: SubtitleView? = null,
         onImportSubtitle: (() -> Unit)? = null,
+        secureWindow: Boolean = false,
+        onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
         onSelectionChanged: () -> Unit
     ) {
         val controller = player ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val dialog = BottomSheetDialog(context)
+        if (secureWindow) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val rootScroll = androidx.core.widget.NestedScrollView(context).apply {
@@ -703,6 +711,8 @@ object VideoPlayerOverlays {
         container.addView(captionStyleCompose)
 
         dialog.setContentView(rootScroll)
+        onDialogVisibilityChange?.invoke(true)
+        dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
     }
 
@@ -1074,15 +1084,21 @@ object VideoPlayerOverlays {
     fun showAudioTrackSheet(
         context: Context,
         player: Player?,
+        useGlobalPlaybackState: Boolean = true,
+        secureWindow: Boolean = false,
+        onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
         onSelectionChanged: () -> Unit = {},
     ) {
         val controller = player ?: return
         val dialog = BottomSheetDialog(context)
+        if (secureWindow) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val pbState = com.deniscerri.ytdl.playback.PlaybackController.state.value
-        val ytAudioTracks = pbState.audioTracks
+        val ytAudioTracks = if (useGlobalPlaybackState) pbState.audioTracks else emptyList()
         val useYouTubeDubs = ytAudioTracks.size > 1
         val tracks = if (useYouTubeDubs) emptyList() else getAudioTracks(controller)
         val totalCount = if (useYouTubeDubs) ytAudioTracks.size else tracks.size
@@ -1320,6 +1336,8 @@ object VideoPlayerOverlays {
             }
         }
         dialog.setContentView(composeView)
+        onDialogVisibilityChange?.invoke(true)
+        dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
     }
 
@@ -1722,8 +1740,16 @@ object VideoPlayerOverlays {
         onOpenSponsorBlock: () -> Unit,
         onImportSubtitle: (() -> Unit)? = null,
         onSubtitlesOrAudioChanged: () -> Unit = {},
+        showBackgroundPlay: Boolean = true,
+        showSponsorBlock: Boolean = true,
+        useGlobalPlaybackState: Boolean = true,
+        secureWindow: Boolean = false,
+        onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
     ) {
         val dialog = BottomSheetDialog(context)
+        if (secureWindow) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
@@ -1739,7 +1765,9 @@ object VideoPlayerOverlays {
                     var selectedResize by remember { mutableIntStateOf(currentResizeMode) }
                     var bgEnabled by remember { mutableStateOf(backgroundPlayEnabled) }
 
-                    val audioSummary = remember(player) { getActiveAudioTrackLabel(player) }
+                    val audioSummary = remember(player, useGlobalPlaybackState) {
+                        getActiveAudioTrackLabel(player, useGlobalPlaybackState)
+                    }
                     val subtitleSummary = remember(player) { getActiveSubtitleLabel(player, context) }
                     val sponsorEnabled = remember(context) { SponsorBlockPrefs.isPlayerEnabled(context) }
 
@@ -1950,6 +1978,9 @@ object VideoPlayerOverlays {
                             showAudioTrackSheet(
                                 context = context,
                                 player = player,
+                                useGlobalPlaybackState = useGlobalPlaybackState,
+                                secureWindow = secureWindow,
+                                onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
                         }
@@ -1966,56 +1997,62 @@ object VideoPlayerOverlays {
                                 playerView = playerView,
                                 subtitleViewOverride = subtitleViewOverride,
                                 onImportSubtitle = onImportSubtitle,
+                                secureWindow = secureWindow,
+                                onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
                         }
 
-                        SettingsNavRow(
-                            iconRes = R.drawable.ic_sponsorblock,
-                            title = context.getString(R.string.sponsorblock),
-                            valueText = if (sponsorEnabled) "On" else "Off",
-                        ) {
-                            dialog.dismiss()
-                            onOpenSponsorBlock()
+                        if (showSponsorBlock) {
+                            SettingsNavRow(
+                                iconRes = R.drawable.ic_sponsorblock,
+                                title = context.getString(R.string.sponsorblock),
+                                valueText = if (sponsorEnabled) "On" else "Off",
+                            ) {
+                                dialog.dismiss()
+                                onOpenSponsorBlock()
+                            }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cs.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        if (showBackgroundPlay) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_headphones),
-                                    contentDescription = null,
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = context.getString(R.string.background_play),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_headphones),
+                                        contentDescription = null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(20.dp),
                                     )
-                                    Text(
-                                        text = "Keep playing audio when exiting video",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = context.getString(R.string.background_play),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Keep playing audio when exiting video",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    YtdlSwitch(
+                                        checked = bgEnabled,
+                                        onCheckedChange = { checked ->
+                                            bgEnabled = checked
+                                            onBackgroundPlayToggled(checked)
+                                        },
                                     )
                                 }
-                                YtdlSwitch(
-                                    checked = bgEnabled,
-                                    onCheckedChange = { checked ->
-                                        bgEnabled = checked
-                                        onBackgroundPlayToggled(checked)
-                                    },
-                                )
                             }
                         }
 
@@ -2032,6 +2069,8 @@ object VideoPlayerOverlays {
             }
         }
         dialog.setContentView(composeView)
+        onDialogVisibilityChange?.invoke(true)
+        dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
     }
 

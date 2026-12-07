@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,9 +102,17 @@ fun VaultGalleryContent(
     onOpenSettings: () -> Unit,
     onLockVault: () -> Unit,
     onOpenPicker: () -> Unit,
+    onMenuVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var topMoreMenuExpanded by remember { mutableStateOf(false) }
+    if (topMoreMenuExpanded) {
+        DisposableEffect(Unit) {
+            onMenuVisibilityChange(true)
+            onDispose { onMenuVisibilityChange(false) }
+        }
+    }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -179,27 +188,13 @@ fun VaultGalleryContent(
             } else {
                 TopAppBar(
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = stringResource(R.string.private_vault),
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (isDecoy) {
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.vault_setting_decoy_active),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                                    )
-                                }
-                            }
-                        }
+                        // Never render a "Decoy" indicator — preserves plausible deniability
+                        @Suppress("UNUSED_EXPRESSION")
+                        isDecoy
+                        Text(
+                            text = stringResource(R.string.private_vault),
+                            fontWeight = FontWeight.Bold
+                        )
                     },
                     navigationIcon = {
                         Box(modifier = Modifier.padding(start = 8.dp)) {
@@ -232,38 +227,65 @@ fun VaultGalleryContent(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                            LiquidGlassIconButton(
-                                onClick = onOpenOptionsSheet,
-                                glowColor = MaterialTheme.colorScheme.primary,
-                                size = 38.dp,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.baseline_more_vert_24),
-                                    contentDescription = stringResource(R.string.more),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            LiquidGlassIconButton(
-                                onClick = onOpenSettings,
-                                glowColor = MaterialTheme.colorScheme.primary,
-                                size = 38.dp,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_settings),
-                                    contentDescription = stringResource(R.string.settings),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            LiquidGlassIconButton(
-                                onClick = onLockVault,
-                                glowColor = MaterialTheme.colorScheme.primary,
-                                size = 38.dp,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_lock),
-                                    contentDescription = stringResource(R.string.vault_lock_now),
-                                    modifier = Modifier.size(19.dp)
-                                )
+                            Box {
+                                LiquidGlassIconButton(
+                                    onClick = { topMoreMenuExpanded = true },
+                                    glowColor = MaterialTheme.colorScheme.primary,
+                                    size = 38.dp,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_more_vert_24),
+                                        contentDescription = stringResource(R.string.more),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = topMoreMenuExpanded,
+                                    onDismissRequest = { topMoreMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("View options") },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_sort),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            topMoreMenuExpanded = false
+                                            onOpenOptionsSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.settings)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_settings),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            topMoreMenuExpanded = false
+                                            onOpenSettings()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.vault_lock_now)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_lock),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            topMoreMenuExpanded = false
+                                            onLockVault()
+                                        }
+                                    )
+                                }
                             }
                         }
                     },
@@ -393,7 +415,8 @@ fun VaultGalleryContent(
                                 onLongClick = { onItemLongClick(item) },
                                 onRename = { onItemRename(item) },
                                 onExport = { onItemExport(item) },
-                                onDelete = { onItemDelete(item) }
+                                onDelete = { onItemDelete(item) },
+                                onMenuVisibilityChange = onMenuVisibilityChange,
                             )
                         }
                     }
@@ -414,7 +437,8 @@ fun VaultGalleryContent(
                                 onLongClick = { onItemLongClick(item) },
                                 onRename = { onItemRename(item) },
                                 onExport = { onItemExport(item) },
-                                onDelete = { onItemDelete(item) }
+                                onDelete = { onItemDelete(item) },
+                                onMenuVisibilityChange = onMenuVisibilityChange,
                             )
                         }
                     }
@@ -435,9 +459,16 @@ fun VaultItemGridCard(
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onMenuVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    if (menuExpanded) {
+        DisposableEffect(Unit) {
+            onMenuVisibilityChange(true)
+            onDispose { onMenuVisibilityChange(false) }
+        }
+    }
     var isPressed by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
@@ -645,9 +676,16 @@ fun VaultItemListCard(
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onMenuVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    if (menuExpanded) {
+        DisposableEffect(Unit) {
+            onMenuVisibilityChange(true)
+            onDispose { onMenuVisibilityChange(false) }
+        }
+    }
     var isPressed by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(

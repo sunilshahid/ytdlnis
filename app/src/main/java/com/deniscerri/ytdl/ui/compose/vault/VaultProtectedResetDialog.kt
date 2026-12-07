@@ -307,7 +307,11 @@ fun VaultProtectedResetDialog(
                             },
                             shape = RoundedCornerShape(50)
                         ) {
-                            Text(stringResource(R.string.vault_reset_cancel_button))
+                            Text(
+                                text = stringResource(R.string.vault_reset_cancel_button),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
 
@@ -332,7 +336,9 @@ fun VaultProtectedResetDialog(
                                     stringResource(R.string.vault_reset_wait_countdown, countdownSec)
                                 } else {
                                     stringResource(R.string.vault_reset_wipe_now_button)
-                                }
+                                },
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -354,7 +360,11 @@ fun VaultProtectedResetDialog(
                             ),
                             shape = RoundedCornerShape(50)
                         ) {
-                            Text(stringResource(R.string.vault_reset_schedule_button))
+                            Text(
+                                text = stringResource(R.string.vault_reset_schedule_button),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }

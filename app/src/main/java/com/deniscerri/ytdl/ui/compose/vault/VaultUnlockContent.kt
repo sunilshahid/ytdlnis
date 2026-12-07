@@ -69,17 +69,22 @@ fun VaultUnlockContent(
     errorMessage: String?,
     lockoutSeconds: Int?,
     canBiometricUnlock: Boolean,
-    onUnlockPassword: (password: String) -> Unit,
+    onUnlockPassword: (password: String, recoveryPhrase: String?) -> Unit,
     onUnlockBiometric: () -> Unit,
     modifier: Modifier = Modifier,
     isBusy: Boolean = false,
     busyLabel: String = "",
     pendingResetAtMs: Long = 0L,
+    keyfileRequired: Boolean = false,
+    selectedKeyfileLabel: String? = null,
+    onPickKeyfile: (() -> Unit)? = null,
     onForgotPassword: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
 ) {
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var useRecoveryPhrase by remember { mutableStateOf(false) }
+    var recoveryPhrase by remember { mutableStateOf("") }
 
     val cs = MaterialTheme.colorScheme
     val isLockedOut = (lockoutSeconds ?: 0) > 0
@@ -221,8 +226,9 @@ fun VaultUnlockContent(
                             onDone = {
                                 if (!isLockedOut && !isBusy && password.isNotBlank()) {
                                     val submitted = password
+                                    val phrase = if (useRecoveryPhrase) recoveryPhrase.trim().takeIf { it.isNotBlank() } else null
                                     password = ""
-                                    onUnlockPassword(submitted)
+                                    onUnlockPassword(submitted, phrase)
                                 }
                             }
                         ),
@@ -249,6 +255,83 @@ fun VaultUnlockContent(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp)
                     )
+
+                    if (keyfileRequired) {
+                        Spacer(Modifier.height(12.dp))
+                        if (!useRecoveryPhrase) {
+                            FilledTonalButton(
+                                onClick = { if (!isBusy) onPickKeyfile?.invoke() },
+                                enabled = !isLockedOut && !isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_key),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = selectedKeyfileLabel ?: "Select 2FA keyfile",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                TextButton(
+                                    onClick = { useRecoveryPhrase = true },
+                                    enabled = !isBusy,
+                                ) {
+                                    Text(
+                                        text = "Lost keyfile? Use recovery phrase",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary,
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = recoveryPhrase,
+                                onValueChange = { recoveryPhrase = it },
+                                label = { Text("12-word recovery phrase") },
+                                minLines = 2,
+                                maxLines = 3,
+                                enabled = !isLockedOut && !isBusy,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Text,
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = cs.primary,
+                                    unfocusedBorderColor = cs.outlineVariant,
+                                    focusedLabelColor = cs.primary,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        useRecoveryPhrase = false
+                                        recoveryPhrase = ""
+                                    },
+                                    enabled = !isBusy,
+                                ) {
+                                    Text(
+                                        text = "Use keyfile instead",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (isLockedOut) {
                         Spacer(Modifier.height(12.dp))
@@ -280,8 +363,9 @@ fun VaultUnlockContent(
                             onClick = {
                                 if (!isLockedOut && !isBusy && password.isNotBlank()) {
                                     val submitted = password
+                                    val phrase = if (useRecoveryPhrase) recoveryPhrase.trim().takeIf { it.isNotBlank() } else null
                                     password = ""
-                                    onUnlockPassword(submitted)
+                                    onUnlockPassword(submitted, phrase)
                                 }
                             },
                             enabled = !isLockedOut && !isBusy && password.isNotBlank(),

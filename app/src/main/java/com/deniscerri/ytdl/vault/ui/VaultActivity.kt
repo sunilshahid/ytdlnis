@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.vault.ui
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,7 +11,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.InputType
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
@@ -17,17 +21,20 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.common.MediaViewOptionsSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
-import com.deniscerri.ytdl.ui.compose.vault.VaultPickerState
 import com.deniscerri.ytdl.ui.compose.vault.VaultProtectedResetDialog
 import com.deniscerri.ytdl.ui.compose.vault.VaultScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultSettingsData
@@ -45,11 +52,17 @@ import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultPickerField
 import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
 import com.deniscerri.ytdl.vault.VaultStorage
+import com.deniscerri.ytdl.vault.VaultTheftDetector
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
+import com.deniscerri.ytdl.vault.crypto.VaultArgon2
+import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
+import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.ingest.VaultImporter
 import com.deniscerri.ytdl.vault.sortVaultItems
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -85,8 +98,16 @@ class VaultActivity : AppCompatActivity() {
     private var wasUnlockedInSession = false
     private var internalChildInFlight = false
     private var externalOverlayInFlight = false
+    private var internalOverlayCount = 0
     private var smoothExitInFlight = false
     private var panicExited = false
+
+    private lateinit var theftDetector: VaultTheftDetector
+    private lateinit var inactivityWatchdog: VaultRuntimeGuard.InactivityWatchdog
+    private var selectedUnlockKeyfileBytes: ByteArray? = null
+    private var pendingGeneratedKeyfile: VaultKeyfile.GeneratedKeyfile? = null
+    private var pendingKeyfilePasswordChars: CharArray? = null
+    private var pendingKeyfileDeviceBound: Boolean = false
 
     private data class PendingOsDelete(
         val title: String,
@@ -108,6 +129,81 @@ class VaultActivity : AppCompatActivity() {
     private var lockoutRunnable: Runnable? = null
 
     private val autoWipeOptions = intArrayOf(0, 5, 10, 20)
+    private val inactivityOptions = intArrayOf(30, 60, 120, 300, 0)
+
+    private val dialogFragmentOverlayCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+            if (f is DialogFragment) onInternalOverlayChanged(true)
+        }
+
+        override fun onFragmentStopped(fm: FragmentManager, f: Fragment) {
+            if (f is DialogFragment) onInternalOverlayChanged(false)
+        }
+    }
+
+    private val pickUnlockKeyfileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        externalOverlayInFlight = false
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) { readKeyfileFromUri(uri) }
+            if (loaded == null) {
+                uiState = uiState.copy(unlockError = getString(R.string.vault_keyfile_needed_error))
+            } else {
+                selectedUnlockKeyfileBytes?.fill(0)
+                selectedUnlockKeyfileBytes = loaded.first
+                uiState = uiState.copy(
+                    selectedKeyfileLabel = loaded.second,
+                    unlockError = null
+                )
+            }
+        }
+    }
+
+    private val saveKeyfileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        externalOverlayInFlight = false
+        val generated = pendingGeneratedKeyfile
+        val pwChars = pendingKeyfilePasswordChars
+        val deviceBound = pendingKeyfileDeviceBound
+        pendingGeneratedKeyfile = null
+        pendingKeyfilePasswordChars = null
+        if (uri == null || generated == null || pwChars == null) {
+            generated?.wipe()
+            pwChars?.fill('\u0000')
+            refreshSettingsState()
+            return@registerForActivityResult
+        }
+        showBusy(getString(R.string.vault_setting_change_password))
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(generated.keyfileBytes)
+                        out.flush()
+                    } ?: error("Cannot write keyfile")
+                    VaultRepository.updateKeyProtection(
+                        context = this@VaultActivity,
+                        currentPasswordChars = pwChars,
+                        currentKeyfileBytes = null,
+                        enableDeviceBound = deviceBound,
+                        newKeyfileBytes = generated.keyfileBytes.copyOf(),
+                    )
+                }.getOrDefault(false)
+            }
+            generated.wipe()
+            pwChars.fill('\u0000')
+            hideBusy()
+            refreshSettingsState()
+            if (ok) {
+                Toast.makeText(this@VaultActivity, R.string.vault_keyfile_enabled_toast, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@VaultActivity, R.string.vault_wrong_password, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -166,10 +262,7 @@ class VaultActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        }
+        VaultRuntimeGuard.applyWindowSecurity(this, VaultRepository.isScreenshotProtectionEnabled(this))
         super.onCreate(savedInstanceState)
         externalOverlayInFlight = savedInstanceState?.getBoolean(KEY_EXTERNAL_OVERLAY_IN_FLIGHT) == true
 
@@ -178,10 +271,20 @@ class VaultActivity : AppCompatActivity() {
 
         setupOnlyMode = intent.getBooleanExtra(EXTRA_SETUP_ONLY, false)
 
+        theftDetector = VaultTheftDetector(this) {
+            onAutoLockTriggered(showToast = true)
+        }
+        inactivityWatchdog = VaultRuntimeGuard.InactivityWatchdog {
+            onAutoLockTriggered(showToast = false)
+        }
+
         pickerRepo = DeviceMediaRepository(this)
         pickerThumbnails = DeviceThumbnailLoader(this)
 
+        supportFragmentManager.registerFragmentLifecycleCallbacks(dialogFragmentOverlayCallbacks, false)
+
         val composeView = ComposeView(this).apply {
+            VaultRuntimeGuard.hardenView(this)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 YtdlnisTheme {
@@ -190,8 +293,9 @@ class VaultActivity : AppCompatActivity() {
                         pickerThumbnailLoader = pickerThumbnails,
                         onBackClick = { handleBackAction() },
                         onCreateVault = { pw, confirm -> handleCreateVault(pw, confirm) },
-                        onUnlockPassword = { pw -> handlePasswordUnlock(pw) },
+                        onUnlockPassword = { pw, recoveryPhrase -> handlePasswordUnlock(pw, recoveryPhrase) },
                         onUnlockBiometric = { triggerBiometricUnlock() },
+                        onPickUnlockKeyfile = { launchUnlockKeyfilePicker() },
                         onForgotPassword = { showProtectedResetDialog = true },
                         onItemClick = { item ->
                             if (uiState.isSelectionMode) {
@@ -235,7 +339,13 @@ class VaultActivity : AppCompatActivity() {
                         onSelectAutoWipe = { promptSelectAutoWipe() },
                         onToggleResetCooldown = { enable -> handleToggleResetCooldown(enable) },
                         onToggleKeepOpen = { enable -> handleToggleKeepOpen(enable) },
+                        onToggleScreenshotProtection = { enable -> handleToggleScreenshotProtection(enable) },
+                        onSelectInactivityLock = { promptSelectInactivityLock() },
+                        onSelectTheftSensitivity = { mode -> handleSelectTheftSensitivity(mode) },
+                        onToggleDeviceBound = { enable -> handleToggleDeviceBound(enable) },
+                        onToggleKeyfile = { enable -> handleToggleKeyfile(enable) },
                         onWipeVault = { confirmWipeVault() },
+                        onInternalOverlayVisibilityChange = { visible -> onInternalOverlayChanged(visible) },
                         onClosePicker = { closeInAppVideoPicker() },
                         onPickerToggleItem = { media -> togglePickerSelection(media) },
                         onPickerToggleSelectAll = { togglePickerSelectAll() },
@@ -307,6 +417,101 @@ class VaultActivity : AppCompatActivity() {
         renderCurrentState(autoTriggerBiometrics = true)
     }
 
+    private fun onInternalOverlayChanged(visible: Boolean) {
+        internalOverlayCount = (internalOverlayCount + if (visible) 1 else -1).coerceAtLeast(0)
+        if (visible && uiState.isBlackout) {
+            uiState = uiState.copy(isBlackout = false)
+        }
+    }
+
+    private fun showVaultDialog(dialog: AlertDialog) {
+        if (VaultRepository.isScreenshotProtectionEnabled(this)) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onInternalOverlayChanged(true)
+        dialog.setOnDismissListener { onInternalOverlayChanged(false) }
+        dialog.show()
+    }
+
+    private fun readKeyfileFromUri(uri: Uri): Pair<ByteArray, String>? = runCatching {
+        val raw = contentResolver.openInputStream(uri)?.use { input ->
+            val buf = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(4096)
+            var total = 0
+            while (total < 64 * 1024) {
+                val n = input.read(chunk)
+                if (n <= 0) break
+                buf.write(chunk, 0, n)
+                total += n
+            }
+            buf.toByteArray()
+        } ?: return null
+        if (raw.isEmpty()) return null
+        val normalized = try {
+            VaultKeyfile.normalizeKeyfileBytes(raw)
+        } finally {
+            raw.fill(0)
+        }
+        val label = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment ?: "vault_keyfile.ytdlkey"
+        normalized to label
+    }.getOrNull()
+
+    private fun launchUnlockKeyfilePicker() {
+        externalOverlayInFlight = true
+        runCatching {
+            pickUnlockKeyfileLauncher.launch(arrayOf("*/*"))
+        }.onFailure {
+            externalOverlayInFlight = false
+        }
+    }
+
+    private fun syncRuntimeProtections() {
+        if (VaultSessionManager.isUnlocked.value && !panicExited) {
+            val s = vaultViewSettings
+            theftDetector.start(s.theftLockSensitivity)
+            inactivityWatchdog.arm(s.inactivityLockSeconds)
+            VaultRuntimeGuard.applyWindowSecurity(this, VaultRepository.isScreenshotProtectionEnabled(this))
+        } else {
+            theftDetector.stop()
+            inactivityWatchdog.disarm()
+        }
+    }
+
+    private fun onAutoLockTriggered(showToast: Boolean) {
+        if (panicExited || isFinishing || isDestroyed) return
+        theftDetector.stop()
+        inactivityWatchdog.disarm()
+        VaultSessionManager.lockAndZeroize()
+        allItems = emptyList()
+        visibleItems = emptyList()
+        selectedIds.clear()
+        isSelectionMode = false
+        selectedUnlockKeyfileBytes?.fill(0)
+        selectedUnlockKeyfileBytes = null
+        uiState = uiState.copy(
+            isUnlocked = false,
+            isSelectionMode = false,
+            selectedIds = emptySet(),
+            allItems = emptyList(),
+            visibleItems = emptyList(),
+            selectedKeyfileLabel = null,
+            isBlackout = false
+        )
+        if (showToast) {
+            Toast.makeText(this, R.string.vault_locked_toast, Toast.LENGTH_SHORT).show()
+        }
+        configureUnlockScreen(autoTriggerBiometrics = false)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (VaultSessionManager.isUnlocked.value) {
+            inactivityWatchdog.poke()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun isPasswordManagerEnabled(): Boolean =
         VaultRepository.loadEnvelopeOrNull(this)?.passwordManagerEnabled == true
 
@@ -314,6 +519,8 @@ class VaultActivity : AppCompatActivity() {
         stopLockoutTicker()
         when {
             !VaultRepository.isInitialized(this) -> {
+                theftDetector.stop()
+                inactivityWatchdog.disarm()
                 uiState = uiState.copy(
                     stage = VaultStage.SETUP,
                     isInitialized = false,
@@ -322,10 +529,15 @@ class VaultActivity : AppCompatActivity() {
                 )
             }
             !VaultSessionManager.isUnlocked.value -> {
+                theftDetector.stop()
+                inactivityWatchdog.disarm()
                 configureUnlockScreen(autoTriggerBiometrics)
             }
             else -> {
                 wasUnlockedInSession = true
+                if (!isPasswordManagerEnabled()) {
+                    VaultRuntimeGuard.scrubClipboard(this)
+                }
                 if (setupOnlyMode) {
                     setResult(RESULT_OK)
                     VaultSessionManager.lockAndZeroize()
@@ -414,7 +626,8 @@ class VaultActivity : AppCompatActivity() {
             isUnlocked = false,
             unlockError = if (invalidatedNow) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
-            pendingResetAtMs = env.pendingResetAtMs
+            pendingResetAtMs = env.pendingResetAtMs,
+            keyfileRequired = env.keyfileEnabled
         )
 
         if (canBio && autoTriggerBiometrics && !isLockedOut) {
@@ -466,19 +679,46 @@ class VaultActivity : AppCompatActivity() {
         )
     }
 
-    private fun handlePasswordUnlock(password: String) {
+    private fun handlePasswordUnlock(password: String, recoveryPhrase: String?) {
         val chars = password.toCharArray()
         if (chars.isEmpty()) return
+        val env = VaultRepository.loadEnvelopeOrNull(this)
+        val keyfileBytes: ByteArray? = if (env?.keyfileEnabled == true) {
+            when {
+                !recoveryPhrase.isNullOrBlank() -> {
+                    val recovered = VaultKeyfile.recoverFromPhrase(recoveryPhrase)
+                    if (recovered == null) {
+                        chars.fill('\u0000')
+                        uiState = uiState.copy(unlockError = getString(R.string.vault_recovery_phrase_invalid))
+                        return
+                    }
+                    recovered
+                }
+                selectedUnlockKeyfileBytes != null -> selectedUnlockKeyfileBytes!!.copyOf()
+                else -> {
+                    chars.fill('\u0000')
+                    uiState = uiState.copy(unlockError = getString(R.string.vault_keyfile_needed_error))
+                    return
+                }
+            }
+        } else {
+            null
+        }
         uiState = uiState.copy(unlockError = null)
         showBusy(getString(R.string.vault_unlock_button))
         lifecycleScope.launch {
             val outcome = runCatching {
-                VaultRepository.unlockWithPassword(this@VaultActivity, chars)
+                VaultRepository.unlockWithPassword(this@VaultActivity, chars, keyfileBytes = keyfileBytes)
             }
             hideBusy()
             outcome.onSuccess { res ->
                 when (res) {
-                    is VaultEnvelopeEngine.UnlockOutcome.Success -> renderCurrentState()
+                    is VaultEnvelopeEngine.UnlockOutcome.Success -> {
+                        selectedUnlockKeyfileBytes?.fill(0)
+                        selectedUnlockKeyfileBytes = null
+                        uiState = uiState.copy(selectedKeyfileLabel = null)
+                        renderCurrentState()
+                    }
                     is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> {
                         startLockoutTicker(System.currentTimeMillis() + res.remainingMs)
                     }
@@ -735,14 +975,11 @@ class VaultActivity : AppCompatActivity() {
     private fun loadGallery() {
         if (!VaultSessionManager.isUnlocked.value) return
         lifecycleScope.launch {
-            val loadedSettings = if (VaultSessionManager.isDecoySession) {
-                vaultViewSettings
-            } else {
-                withContext(Dispatchers.IO) { VaultRepository.loadSettings(this@VaultActivity) }
-            }
+            val loadedSettings = withContext(Dispatchers.IO) { VaultRepository.loadSettings(this@VaultActivity) }
             val loaded = VaultRepository.listItems(this@VaultActivity)
             if (!VaultSessionManager.isUnlocked.value) return@launch
             vaultViewSettings = loadedSettings
+            syncRuntimeProtections()
             allItems = loaded
             val validIds = loaded.mapTo(hashSetOf()) { it.meta.id }
             selectedIds.retainAll(validIds)
@@ -836,7 +1073,7 @@ class VaultActivity : AppCompatActivity() {
         )
         filterGallery(uiState.searchQuery)
 
-        if (!VaultSessionManager.isDecoySession) {
+        if (VaultSessionManager.isUnlocked.value) {
             lifecycleScope.launch(Dispatchers.IO) {
                 VaultRepository.updateViewSettings(this@VaultActivity, updated)
             }
@@ -858,11 +1095,7 @@ class VaultActivity : AppCompatActivity() {
             ?.toSet()
             ?: VaultSettings.DEFAULT_PICKER_VISIBLE_FIELDS
 
-        val base = if (VaultSessionManager.isDecoySession) {
-            vaultViewSettings
-        } else {
-            VaultRepository.loadSettings(this)
-        }
+        val base = VaultRepository.loadSettings(this)
         val updated = base.copy(
             pickerLayoutMode = layout,
             pickerSortBy = sort,
@@ -878,7 +1111,7 @@ class VaultActivity : AppCompatActivity() {
         )
         filterPickerVideos(uiState.pickerState.searchQuery)
 
-        if (!VaultSessionManager.isDecoySession) {
+        if (VaultSessionManager.isUnlocked.value) {
             lifecycleScope.launch(Dispatchers.IO) {
                 VaultRepository.updateViewSettings(this@VaultActivity, updated)
             }
@@ -925,8 +1158,7 @@ class VaultActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
+        showVaultDialog(dialog)
     }
 
     private fun runRestore(uuids: List<String>, deleteFromVaultAfter: Boolean) {
@@ -996,8 +1228,7 @@ class VaultActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
+        showVaultDialog(dialog)
     }
 
     private fun showBatchImportDisclosureAndMove(
@@ -1020,8 +1251,7 @@ class VaultActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
+        showVaultDialog(dialog)
     }
 
     private fun executeBatchMoveInVault(
@@ -1157,20 +1387,28 @@ class VaultActivity : AppCompatActivity() {
         keepOpenOnPlayerBack: Boolean? = null,
         biometricsEnabled: Boolean? = null,
         passwordManagerEnabled: Boolean? = null,
-        resetCooldownEnabled: Boolean? = null
+        resetCooldownEnabled: Boolean? = null,
+        screenshotProtectionEnabled: Boolean? = null,
+        inactivityLockSeconds: Int? = null,
+        theftLockSensitivity: VaultTheftSensitivity? = null,
     ) {
-        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
+        if (!VaultSessionManager.isUnlocked.value) return
+        val decoy = VaultSessionManager.isDecoySession
         val cur = VaultRepository.loadSettings(this)
-        val env = VaultRepository.loadEnvelopeOrNull(this)
+        val env = if (decoy) null else VaultRepository.loadEnvelopeOrNull(this)
         val updated = cur.copy(
             autoWipeThreshold = autoWipeThreshold ?: cur.autoWipeThreshold,
             stealthMode = stealthMode ?: (env?.stealthEnabled ?: cur.stealthMode),
             keepOpenOnPlayerBack = keepOpenOnPlayerBack ?: cur.keepOpenOnPlayerBack,
             biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
             passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
-            resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled
+            resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled,
+            screenshotProtectionEnabled = screenshotProtectionEnabled ?: (env?.screenshotProtectionEnabled ?: cur.screenshotProtectionEnabled),
+            inactivityLockSeconds = inactivityLockSeconds ?: cur.inactivityLockSeconds,
+            theftLockSensitivity = theftLockSensitivity ?: cur.theftLockSensitivity,
         )
-        if (stealthMode == true && env?.hasStealthPin() == true && !env.stealthEnabled) {
+        vaultViewSettings = updated
+        if (!decoy && stealthMode == true && env?.hasStealthPin() == true && !env.stealthEnabled) {
             VaultRepository.updateSettings(this, updated.copy(stealthMode = true))
         } else {
             VaultRepository.updateSettings(this, updated)
@@ -1179,10 +1417,6 @@ class VaultActivity : AppCompatActivity() {
 
     private fun openVaultSettings() {
         if (!VaultSessionManager.isUnlocked.value) return
-        if (VaultSessionManager.isDecoySession) {
-            Toast.makeText(this, R.string.vault_decoy_restricted, Toast.LENGTH_SHORT).show()
-            return
-        }
         refreshSettingsState()
         uiState = uiState.copy(stage = VaultStage.SETTINGS)
     }
@@ -1193,25 +1427,44 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun refreshSettingsState() {
+        val decoy = VaultSessionManager.isDecoySession
         val currentSettings = VaultRepository.loadSettings(this)
-        val env = VaultRepository.loadEnvelopeOrNull(this)
+        val env = if (decoy) null else VaultRepository.loadEnvelopeOrNull(this)
+        val kdfText = when {
+            env?.kdfAlgorithm == VaultEnvelopeEngine.KDF_ARGON2ID -> "Argon2id · 64 MiB"
+            env != null -> "PBKDF2 · 600k"
+            VaultArgon2.isAvailable -> "Argon2id · 64 MiB"
+            else -> "PBKDF2 · 600k"
+        }
         uiState = uiState.copy(
             settingsData = VaultSettingsData(
-                biometricEnabled = env?.biometricEnabled == true,
+                biometricEnabled = if (decoy) currentSettings.biometricsEnabled else env?.biometricEnabled == true,
                 biometricAvailable = VaultBiometrics.isSupported(this),
-                biometricInvalidated = env?.biometricInvalidated == true,
+                biometricInvalidated = if (decoy) false else env?.biometricInvalidated == true,
                 passwordManagerEnabled = currentSettings.passwordManagerEnabled || env?.passwordManagerEnabled == true,
-                stealthEnabled = env?.stealthEnabled == true,
-                stealthPin = if (env?.hasStealthPin() == true) "••••" else "",
-                decoyConfigured = env?.hasDecoy() == true,
+                stealthEnabled = if (decoy) currentSettings.stealthMode else env?.stealthEnabled == true,
+                stealthPin = if (!decoy && env?.hasStealthPin() == true) "••••" else "",
+                decoyConfigured = if (decoy) false else env?.hasDecoy() == true,
                 autoWipeThreshold = currentSettings.autoWipeThreshold,
                 keepOpenInSession = currentSettings.keepOpenOnPlayerBack,
-                resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled
+                resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled,
+                screenshotProtectionEnabled = env?.screenshotProtectionEnabled ?: currentSettings.screenshotProtectionEnabled,
+                inactivityLockSeconds = currentSettings.inactivityLockSeconds,
+                theftLockSensitivity = currentSettings.theftLockSensitivity,
+                deviceBoundEnabled = if (decoy) false else env?.deviceBoundEnabled == true,
+                deviceBoundSupported = VaultDevicePepper.isAvailable(),
+                keyfileEnabled = if (decoy) false else env?.keyfileEnabled == true,
+                kdfLabel = kdfText,
             )
         )
     }
 
     private fun handleToggleBiometric(enable: Boolean) {
+        if (VaultSessionManager.isDecoySession) {
+            persistQuickSettings(biometricsEnabled = enable)
+            refreshSettingsState()
+            return
+        }
         if (!enable) {
             VaultRepository.clearBiometricEnrollment(this)
             refreshSettingsState()
@@ -1253,6 +1506,231 @@ class VaultActivity : AppCompatActivity() {
     private fun handleToggleResetCooldown(enable: Boolean) {
         persistQuickSettings(resetCooldownEnabled = enable)
         refreshSettingsState()
+    }
+
+    private fun handleToggleScreenshotProtection(enable: Boolean) {
+        persistQuickSettings(screenshotProtectionEnabled = enable)
+        if (!VaultSessionManager.isDecoySession) {
+            VaultRuntimeGuard.applyWindowSecurity(this, enable)
+        }
+        refreshSettingsState()
+    }
+
+    private fun promptSelectInactivityLock() {
+        val cur = VaultRepository.loadSettings(this)
+        val idx = inactivityOptions.indexOf(cur.inactivityLockSeconds).let { if (it < 0) 2 else it }
+        val next = inactivityOptions[(idx + 1) % inactivityOptions.size]
+        persistQuickSettings(inactivityLockSeconds = next)
+        inactivityWatchdog.configure(next)
+        refreshSettingsState()
+    }
+
+    private fun handleSelectTheftSensitivity(mode: VaultTheftSensitivity) {
+        persistQuickSettings(theftLockSensitivity = mode)
+        if (VaultSessionManager.isUnlocked.value) {
+            theftDetector.start(mode)
+        }
+        refreshSettingsState()
+    }
+
+    private fun handleToggleDeviceBound(enable: Boolean) {
+        if (VaultSessionManager.isDecoySession) {
+            refreshSettingsState()
+            return
+        }
+        val env = VaultRepository.loadEnvelopeOrNull(this) ?: return
+        promptPasswordForKeyProtection(
+            title = if (enable) getString(R.string.vault_device_bound_enabled_toast) else getString(R.string.vault_device_bound_disabled_toast),
+            requireCurrentKeyfile = env.keyfileEnabled
+        ) { pwChars, currentKeyfileBytes ->
+            showBusy(getString(R.string.vault_setting_change_password))
+            lifecycleScope.launch {
+                val ok = VaultRepository.updateKeyProtection(
+                    context = this@VaultActivity,
+                    currentPasswordChars = pwChars,
+                    currentKeyfileBytes = currentKeyfileBytes,
+                    enableDeviceBound = enable,
+                    newKeyfileBytes = if (env.keyfileEnabled) currentKeyfileBytes?.copyOf() else null,
+                )
+                hideBusy()
+                refreshSettingsState()
+                Toast.makeText(
+                    this@VaultActivity,
+                    when {
+                        !ok -> R.string.vault_wrong_password
+                        enable -> R.string.vault_device_bound_enabled_toast
+                        else -> R.string.vault_device_bound_disabled_toast
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun handleToggleKeyfile(enable: Boolean) {
+        if (VaultSessionManager.isDecoySession) {
+            refreshSettingsState()
+            return
+        }
+        val env = VaultRepository.loadEnvelopeOrNull(this) ?: return
+        if (enable) {
+            promptPasswordForKeyProtection(
+                title = getString(R.string.vault_keyfile_recovery_title),
+                requireCurrentKeyfile = false
+            ) { pwChars, _ ->
+                val generated = VaultKeyfile.generate()
+                showKeyfileRecoveryDialog(generated, pwChars, env.deviceBoundEnabled)
+            }
+        } else {
+            promptPasswordForKeyProtection(
+                title = getString(R.string.vault_keyfile_disabled_toast),
+                requireCurrentKeyfile = env.keyfileEnabled
+            ) { pwChars, currentKeyfileBytes ->
+                showBusy(getString(R.string.vault_setting_change_password))
+                lifecycleScope.launch {
+                    val ok = VaultRepository.updateKeyProtection(
+                        context = this@VaultActivity,
+                        currentPasswordChars = pwChars,
+                        currentKeyfileBytes = currentKeyfileBytes,
+                        enableDeviceBound = env.deviceBoundEnabled,
+                        newKeyfileBytes = null,
+                    )
+                    hideBusy()
+                    refreshSettingsState()
+                    Toast.makeText(
+                        this@VaultActivity,
+                        if (ok) R.string.vault_keyfile_disabled_toast else R.string.vault_wrong_password,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun promptPasswordForKeyProtection(
+        title: String,
+        requireCurrentKeyfile: Boolean,
+        onConfirmed: (passwordChars: CharArray, currentKeyfileBytes: ByteArray?) -> Unit,
+    ) {
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val pwLayout = TextInputLayout(this).apply {
+            hint = getString(R.string.vault_current_password_hint)
+            endIconMode = TextInputLayout.END_ICON_PASSWORD_TOGGLE
+        }
+        val pwInput = TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        pwLayout.addView(pwInput)
+        container.addView(pwLayout)
+
+        var phraseLayout: TextInputLayout? = null
+        var phraseInput: TextInputEditText? = null
+        if (requireCurrentKeyfile) {
+            val pl = TextInputLayout(this).apply {
+                hint = getString(R.string.vault_current_keyfile_hint)
+            }
+            val pi = TextInputEditText(this).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            }
+            pl.addView(pi)
+            container.addView(pl)
+            phraseLayout = pl
+            phraseInput = pi
+        }
+
+        val d = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(R.string.vault_device_bound_confirm_msg)
+            .setView(container)
+            .setPositiveButton(R.string.ok, null)
+            .setNegativeButton(R.string.cancel) { _, _ -> refreshSettingsState() }
+            .create()
+        showVaultDialog(d)
+
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val pwChars = pwInput.text?.toString()?.toCharArray() ?: CharArray(0)
+            pwInput.text?.clear()
+            if (pwChars.size < 4) {
+                pwChars.fill('\u0000')
+                pwLayout.error = getString(R.string.vault_password_too_short)
+                return@setOnClickListener
+            }
+            var kfBytes: ByteArray? = null
+            if (requireCurrentKeyfile) {
+                val phrase = phraseInput?.text?.toString().orEmpty()
+                phraseInput?.text?.clear()
+                kfBytes = VaultKeyfile.recoverFromPhrase(phrase)
+                if (kfBytes == null) {
+                    pwChars.fill('\u0000')
+                    phraseLayout?.error = getString(R.string.vault_recovery_phrase_invalid)
+                    return@setOnClickListener
+                }
+            }
+            d.dismiss()
+            onConfirmed(pwChars, kfBytes)
+        }
+    }
+
+    private fun showKeyfileRecoveryDialog(
+        generated: VaultKeyfile.GeneratedKeyfile,
+        pwChars: CharArray,
+        deviceBound: Boolean,
+    ) {
+        val numbered = generated.recoveryWords
+            .mapIndexed { idx, w -> "${idx + 1}. $w" }
+            .chunked(3)
+            .joinToString("\n") { row -> row.joinToString("   ") }
+
+        var proceeded = false
+        val d = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.vault_keyfile_recovery_title)
+            .setMessage("${getString(R.string.vault_keyfile_recovery_desc)}\n\n$numbered")
+            .setNeutralButton(R.string.vault_keyfile_copy_phrase, null)
+            .setPositiveButton(R.string.vault_keyfile_save_and_enable) { _, _ ->
+                proceeded = true
+                pendingGeneratedKeyfile?.wipe()
+                pendingKeyfilePasswordChars?.fill('\u0000')
+                pendingGeneratedKeyfile = generated
+                pendingKeyfilePasswordChars = pwChars
+                pendingKeyfileDeviceBound = deviceBound
+                externalOverlayInFlight = true
+                runCatching {
+                    saveKeyfileLauncher.launch("vault_keyfile.ytdlkey")
+                }.onFailure {
+                    externalOverlayInFlight = false
+                    pendingGeneratedKeyfile?.wipe()
+                    pendingKeyfilePasswordChars?.fill('\u0000')
+                    pendingGeneratedKeyfile = null
+                    pendingKeyfilePasswordChars = null
+                    refreshSettingsState()
+                }
+            }
+            .setNegativeButton(R.string.cancel) { _, _ ->
+                generated.wipe()
+                pwChars.fill('\u0000')
+                refreshSettingsState()
+            }
+            .create()
+        d.setOnCancelListener {
+            if (!proceeded) {
+                generated.wipe()
+                pwChars.fill('\u0000')
+                refreshSettingsState()
+            }
+        }
+        showVaultDialog(d)
+        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Vault Recovery Phrase", generated.recoveryPhrase))
+            Toast.makeText(this, R.string.vault_keyfile_phrase_copied, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun promptSelectAutoWipe() {
@@ -1354,8 +1832,7 @@ class VaultActivity : AppCompatActivity() {
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .create()
-        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        d.show()
+        showVaultDialog(d)
 
         d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val cur = curInput.text?.toString()?.toCharArray() ?: CharArray(0)
@@ -1414,8 +1891,7 @@ class VaultActivity : AppCompatActivity() {
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .create()
-        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        d.show()
+        showVaultDialog(d)
 
         d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val chars = input.text?.toString()?.toCharArray() ?: CharArray(0)
@@ -1452,8 +1928,7 @@ class VaultActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .create()
-        d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        d.show()
+        showVaultDialog(d)
     }
 
     private fun showBusy(text: String) {
@@ -1502,6 +1977,10 @@ class VaultActivity : AppCompatActivity() {
         smoothExitInFlight = true
         panicExited = true
         stopLockoutTicker()
+        theftDetector.stop()
+        inactivityWatchdog.disarm()
+        selectedUnlockKeyfileBytes?.fill(0)
+        selectedUnlockKeyfileBytes = null
         allItems = emptyList()
         VaultSessionManager.lockAndZeroize()
         if (setupOnlyMode) {
@@ -1516,6 +1995,10 @@ class VaultActivity : AppCompatActivity() {
         if (panicExited) return
         panicExited = true
         stopLockoutTicker()
+        theftDetector.stop()
+        inactivityWatchdog.disarm()
+        selectedUnlockKeyfileBytes?.fill(0)
+        selectedUnlockKeyfileBytes = null
         uiState = uiState.copy(isBlackout = true)
         allItems = emptyList()
         VaultSessionManager.lockAndZeroize()
@@ -1538,6 +2021,8 @@ class VaultActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        theftDetector.stop()
+        inactivityWatchdog.disarm()
         val allowPmPause = shouldAllowPasswordManagerPause()
         if (!smoothExitInFlight && !allowPmPause) {
             uiState = uiState.copy(isBlackout = true)
@@ -1580,12 +2065,21 @@ class VaultActivity : AppCompatActivity() {
             !externalOverlayInFlight &&
             VaultSessionManager.isUnlocked.value
         ) {
-            uiState = uiState.copy(isBlackout = !hasFocus)
+            uiState = uiState.copy(isBlackout = !hasFocus && internalOverlayCount == 0)
         }
     }
 
     override fun onDestroy() {
         stopLockoutTicker()
+        theftDetector.stop()
+        inactivityWatchdog.disarm()
+        selectedUnlockKeyfileBytes?.fill(0)
+        selectedUnlockKeyfileBytes = null
+        pendingGeneratedKeyfile?.wipe()
+        pendingGeneratedKeyfile = null
+        pendingKeyfilePasswordChars?.fill('\u0000')
+        pendingKeyfilePasswordChars = null
+        supportFragmentManager.unregisterFragmentLifecycleCallbacks(dialogFragmentOverlayCallbacks)
         runCatching { unregisterReceiver(screenOffReceiver) }
         allItems = emptyList()
         if (!internalChildInFlight) {

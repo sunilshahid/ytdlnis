@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
 
 @Composable
@@ -45,8 +46,9 @@ fun VaultScreen(
     // Setup
     onCreateVault: (password: String, confirm: String) -> Unit,
     // Unlock
-    onUnlockPassword: (password: String) -> Unit,
+    onUnlockPassword: (password: String, recoveryPhrase: String?) -> Unit,
     onUnlockBiometric: () -> Unit,
+    onPickUnlockKeyfile: () -> Unit,
     onForgotPassword: () -> Unit,
     // Gallery
     onItemClick: (VaultUiItem) -> Unit,
@@ -76,7 +78,13 @@ fun VaultScreen(
     onSelectAutoWipe: () -> Unit,
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
+    onToggleScreenshotProtection: (Boolean) -> Unit,
+    onSelectInactivityLock: () -> Unit,
+    onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
+    onToggleDeviceBound: (Boolean) -> Unit,
+    onToggleKeyfile: (Boolean) -> Unit,
     onWipeVault: () -> Unit,
+    onInternalOverlayVisibilityChange: (Boolean) -> Unit = {},
     // Picker
     onClosePicker: () -> Unit,
     onPickerToggleItem: (DeviceMedia) -> Unit,
@@ -130,6 +138,9 @@ fun VaultScreen(
                         isBusy = state.isBusy,
                         busyLabel = state.busyLabel,
                         pendingResetAtMs = state.pendingResetAtMs,
+                        keyfileRequired = state.keyfileRequired,
+                        selectedKeyfileLabel = state.selectedKeyfileLabel,
+                        onPickKeyfile = onPickUnlockKeyfile,
                         onForgotPassword = onForgotPassword,
                         onBackClick = onBackClick
                     )
@@ -160,6 +171,7 @@ fun VaultScreen(
                         onOpenSettings = onOpenSettings,
                         onLockVault = onLockVault,
                         onOpenPicker = onOpenPicker,
+                        onMenuVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onBackClick
                     )
                 }
@@ -177,7 +189,13 @@ fun VaultScreen(
                         onSelectAutoWipe = onSelectAutoWipe,
                         onToggleResetCooldown = onToggleResetCooldown,
                         onToggleKeepOpen = onToggleKeepOpen,
+                        onToggleScreenshotProtection = onToggleScreenshotProtection,
+                        onSelectInactivityLock = onSelectInactivityLock,
+                        onSelectTheftSensitivity = onSelectTheftSensitivity,
+                        onToggleDeviceBound = onToggleDeviceBound,
+                        onToggleKeyfile = onToggleKeyfile,
                         onWipeVault = onWipeVault,
+                        onOverlayVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onCloseSettings
                     )
                 }

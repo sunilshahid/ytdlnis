@@ -9,13 +9,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,11 +27,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,12 +40,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
-import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,15 +56,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 
-@OptIn(ExperimentalMaterial3Api::class)
+private const val SCREENSHOT_CONFIRM_PHRASE = "ALLOW SCREENSHOTS"
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun VaultSettingsContent(
     settings: VaultSettingsData,
@@ -71,11 +87,95 @@ fun VaultSettingsContent(
     onSelectAutoWipe: () -> Unit,
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
+    onToggleScreenshotProtection: (Boolean) -> Unit,
+    onSelectInactivityLock: () -> Unit,
+    onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
+    onToggleDeviceBound: (Boolean) -> Unit,
+    onToggleKeyfile: (Boolean) -> Unit,
     onWipeVault: () -> Unit,
+    onOverlayVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var stealthPinInput by remember(settings.stealthPin) { mutableStateOf(settings.stealthPin) }
+    var showDisableScreenshotDialog by remember { mutableStateOf(false) }
+
+    val cs = MaterialTheme.colorScheme
+
+    if (showDisableScreenshotDialog) {
+        DisposableEffect(Unit) {
+            onOverlayVisibilityChange(true)
+            onDispose { onOverlayVisibilityChange(false) }
+        }
+        var confirmInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showDisableScreenshotDialog = false },
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_security_24),
+                    contentDescription = null,
+                    tint = cs.error,
+                    modifier = Modifier.size(26.dp),
+                )
+            },
+            title = {
+                Text(
+                    text = "Allow screenshots?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Disabling protection exposes Vault screens to screenshots, screen recorders, and Recents thumbnails.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Type $SCREENSHOT_CONFIRM_PHRASE to continue:",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.error,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirmInput,
+                        onValueChange = { confirmInput = it },
+                        label = { Text(SCREENSHOT_CONFIRM_PHRASE) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrectEnabled = false,
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisableScreenshotDialog = false
+                        onToggleScreenshotProtection(false)
+                    },
+                    enabled = confirmInput.trim() == SCREENSHOT_CONFIRM_PHRASE,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError,
+                    ),
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text("Turn off", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisableScreenshotDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -92,19 +192,19 @@ fun VaultSettingsContent(
                     Box(modifier = Modifier.padding(start = 8.dp)) {
                         LiquidGlassIconButton(
                             onClick = onBackClick,
-                            glowColor = MaterialTheme.colorScheme.primary,
+                            glowColor = cs.primary,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_back),
                                 contentDescription = stringResource(R.string.back),
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                tint = cs.onSurface,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = cs.surface
                 )
             )
         }
@@ -114,418 +214,619 @@ fun VaultSettingsContent(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(paddingValues)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            // Security Section
-            SettingsSectionHeader(text = stringResource(R.string.vault_setting_section_security))
-
-            if (settings.biometricAvailable) {
-                SettingsSwitchCard(
-                    title = stringResource(R.string.vault_setting_biometrics),
-                    subtitle = stringResource(R.string.vault_setting_biometrics_summary),
-                    checked = settings.biometricEnabled,
-                    iconRes = R.drawable.baseline_security_24,
-                    onCheckedChange = onToggleBiometric
-                )
-                Spacer(Modifier.height(10.dp))
+            // ── 1. Security & Unlock (M3E Segmented Group) ──────────────────
+            VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_security))
+            val secRows = buildList<@Composable (Shape) -> Unit> {
+                if (settings.biometricAvailable) {
+                    add { shape ->
+                        VaultSegmentedSwitchRow(
+                            title = stringResource(R.string.vault_setting_biometrics),
+                            subtitle = stringResource(R.string.vault_setting_biometrics_summary),
+                            checked = settings.biometricEnabled,
+                            iconRes = R.drawable.baseline_security_24,
+                            shape = shape,
+                            onCheckedChange = onToggleBiometric,
+                        )
+                    }
+                }
+                add { shape ->
+                    VaultSegmentedActionRow(
+                        title = stringResource(R.string.vault_setting_change_password),
+                        subtitle = "${settings.kdfLabel} · 64 MiB",
+                        iconRes = R.drawable.ic_lock,
+                        shape = shape,
+                        onClick = onChangePassword,
+                    )
+                }
+                if (settings.deviceBoundSupported) {
+                    add { shape ->
+                        VaultSegmentedSwitchRow(
+                            title = "Device-bound key",
+                            subtitle = if (settings.deviceBoundEnabled) "Hardware Keystore bound" else "Bind decryption to this phone",
+                            checked = settings.deviceBoundEnabled,
+                            iconRes = R.drawable.baseline_security_24,
+                            shape = shape,
+                            onCheckedChange = onToggleDeviceBound,
+                        )
+                    }
+                }
+                add { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = "2FA Keyfile (optional)",
+                        subtitle = if (settings.keyfileEnabled) "Required + 12-word backup" else "Password + offline keyfile",
+                        checked = settings.keyfileEnabled,
+                        iconRes = R.drawable.ic_key,
+                        shape = shape,
+                        onCheckedChange = onToggleKeyfile,
+                    )
+                }
+                add { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = stringResource(R.string.vault_setting_password_manager),
+                        subtitle = stringResource(R.string.vault_setting_password_manager_summary),
+                        checked = settings.passwordManagerEnabled,
+                        iconRes = R.drawable.ic_key,
+                        shape = shape,
+                        onCheckedChange = onTogglePasswordManager,
+                    )
+                }
+                add { shape ->
+                    VaultSegmentedActionRow(
+                        title = stringResource(R.string.vault_setting_auto_wipe),
+                        subtitle = if (settings.autoWipeThreshold <= 0) {
+                            stringResource(R.string.vault_auto_wipe_off)
+                        } else {
+                            stringResource(R.string.vault_auto_wipe_attempts, settings.autoWipeThreshold)
+                        },
+                        iconRes = R.drawable.baseline_error_24,
+                        shape = shape,
+                        onClick = onSelectAutoWipe,
+                    )
+                }
+                add { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = stringResource(R.string.vault_setting_reset_cooldown),
+                        subtitle = stringResource(R.string.vault_setting_reset_cooldown_summary),
+                        checked = settings.resetCooldownEnabled,
+                        iconRes = R.drawable.ic_clock,
+                        shape = shape,
+                        onCheckedChange = onToggleResetCooldown,
+                    )
+                }
             }
+            VaultSegmentedGroup(rows = secRows)
 
-            SettingsSwitchCard(
-                title = stringResource(R.string.vault_setting_password_manager),
-                subtitle = stringResource(R.string.vault_setting_password_manager_summary),
-                checked = settings.passwordManagerEnabled,
-                iconRes = R.drawable.ic_key,
-                onCheckedChange = onTogglePasswordManager
-            )
+            Spacer(Modifier.height(18.dp))
 
-            Spacer(Modifier.height(10.dp))
-
-            SettingsActionCard(
-                title = stringResource(R.string.vault_setting_change_password),
-                subtitle = "",
-                iconRes = R.drawable.ic_lock,
-                onClick = onChangePassword
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            SettingsActionCard(
-                title = stringResource(R.string.vault_setting_auto_wipe),
-                subtitle = if (settings.autoWipeThreshold <= 0) {
-                    stringResource(R.string.vault_auto_wipe_off)
-                } else {
-                    stringResource(R.string.vault_auto_wipe_attempts, settings.autoWipeThreshold)
+            // ── 2. Active Protection (M3E Segmented Group) ──────────────────
+            VaultSettingsGroupHeader(text = "Active Protection")
+            val protectionRows = listOf<@Composable (Shape) -> Unit>(
+                { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = "Block screenshots",
+                        subtitle = if (settings.screenshotProtectionEnabled) "Protected (FLAG_SECURE)" else "Allowed (less secure)",
+                        checked = settings.screenshotProtectionEnabled,
+                        iconRes = R.drawable.baseline_disabled_visible_24,
+                        shape = shape,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                onToggleScreenshotProtection(true)
+                            } else {
+                                showDisableScreenshotDialog = true
+                            }
+                        },
+                    )
                 },
-                iconRes = R.drawable.baseline_error_24,
-                onClick = onSelectAutoWipe
+                { shape ->
+                    VaultTheftSensitivityRow(
+                        selected = settings.theftLockSensitivity,
+                        shape = shape,
+                        onSelect = onSelectTheftSensitivity,
+                    )
+                },
+                { shape ->
+                    VaultSegmentedActionRow(
+                        title = "Inactivity auto-lock",
+                        subtitle = formatInactivityLabel(settings.inactivityLockSeconds),
+                        iconRes = R.drawable.ic_clock,
+                        shape = shape,
+                        onClick = onSelectInactivityLock,
+                    )
+                },
             )
+            VaultSegmentedGroup(rows = protectionRows)
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(18.dp))
 
-            SettingsSwitchCard(
-                title = stringResource(R.string.vault_setting_reset_cooldown),
-                subtitle = stringResource(R.string.vault_setting_reset_cooldown_summary),
-                checked = settings.resetCooldownEnabled,
-                iconRes = R.drawable.ic_clock,
-                onCheckedChange = onToggleResetCooldown
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-            // Stealth & Decoy Section
-            SettingsSectionHeader(text = stringResource(R.string.vault_setting_section_stealth))
-
-            SettingsSwitchCard(
-                title = stringResource(R.string.vault_setting_stealth_mode),
-                subtitle = stringResource(R.string.vault_setting_stealth_summary),
-                checked = settings.stealthEnabled,
-                iconRes = R.drawable.baseline_disabled_visible_24,
-                onCheckedChange = onToggleStealth
-            )
-
-            AnimatedVisibility(visible = settings.stealthEnabled) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = stringResource(R.string.vault_setting_stealth_pin_label),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = stealthPinInput,
-                                    onValueChange = { stealthPinInput = it },
-                                    label = { Text("PIN") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        autoCorrectEnabled = false,
-                                        keyboardType = KeyboardType.NumberPassword
-                                    ),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        focusedLabelColor = MaterialTheme.colorScheme.primary,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp)
+            // ── 3. Stealth & Decoy (M3E Segmented Group) ────────────────────
+            VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_stealth))
+            val stealthRows = buildList<@Composable (Shape) -> Unit> {
+                add { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = stringResource(R.string.vault_setting_stealth_mode),
+                        subtitle = stringResource(R.string.vault_setting_stealth_summary),
+                        checked = settings.stealthEnabled,
+                        iconRes = R.drawable.baseline_disabled_visible_24,
+                        shape = shape,
+                        onCheckedChange = onToggleStealth,
+                    )
+                }
+                if (settings.stealthEnabled) {
+                    add { shape ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = shape,
+                            color = cs.surfaceContainer,
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.vault_setting_stealth_pin_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
                                 )
-                                Spacer(Modifier.width(12.dp))
-                                Button(
-                                    onClick = { onSaveStealthPin(stealthPinInput) },
-                                    enabled = stealthPinInput.length >= 4,
-                                    shape = RoundedCornerShape(50)
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = stealthPinInput,
+                                        onValueChange = { stealthPinInput = it },
+                                        label = { Text("PIN") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            autoCorrectEnabled = false,
+                                            keyboardType = KeyboardType.NumberPassword
+                                        ),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = cs.primary,
+                                            focusedLabelColor = cs.primary,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Button(
+                                        onClick = { onSaveStealthPin(stealthPinInput) },
+                                        enabled = stealthPinInput.length >= 4,
+                                        shape = RoundedCornerShape(50),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.vault_setting_stealth_save_pin),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                add { shape ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = shape,
+                        color = cs.surfaceContainer,
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.secondaryContainer),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(stringResource(R.string.vault_setting_stealth_save_pin))
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_security_24),
+                                        contentDescription = null,
+                                        tint = cs.onSecondaryContainer,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.vault_setting_decoy_password),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (settings.decoyConfigured) {
+                                            stringResource(R.string.vault_setting_decoy_active)
+                                        } else {
+                                            stringResource(R.string.vault_setting_decoy_not_set)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    onClick = onSetupDecoy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(50),
+                                ) {
+                                    Text(
+                                        text = if (settings.decoyConfigured) {
+                                            stringResource(R.string.vault_setting_decoy_change)
+                                        } else {
+                                            "Set decoy"
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (settings.decoyConfigured) {
+                                    Spacer(Modifier.width(10.dp))
+                                    OutlinedButton(
+                                        onClick = onClearDecoy,
+                                        shape = RoundedCornerShape(50),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.vault_setting_clear_decoy),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            VaultSegmentedGroup(rows = stealthRows)
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(18.dp))
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.baseline_security_24),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.vault_setting_decoy_password),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = if (settings.decoyConfigured) stringResource(R.string.vault_setting_decoy_active) else stringResource(R.string.vault_setting_decoy_not_set),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(
-                            onClick = onSetupDecoy,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(if (settings.decoyConfigured) stringResource(R.string.vault_setting_decoy_change) else stringResource(R.string.vault_setting_decoy_password))
-                        }
-                        if (settings.decoyConfigured) {
-                            Spacer(Modifier.width(10.dp))
-                            OutlinedButton(
-                                onClick = onClearDecoy,
-                                shape = RoundedCornerShape(50)
-                            ) {
-                                Text(stringResource(R.string.vault_setting_clear_decoy))
-                            }
-                        }
-                    }
+            // ── 4. Session ──────────────────────────────────────────────────
+            VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_player))
+            VaultSegmentedGroup(
+                rows = listOf { shape ->
+                    VaultSegmentedSwitchRow(
+                        title = stringResource(R.string.vault_setting_keep_open_on_back),
+                        subtitle = stringResource(R.string.vault_setting_keep_open_summary),
+                        checked = settings.keepOpenInSession,
+                        iconRes = R.drawable.ic_clock,
+                        shape = shape,
+                        onCheckedChange = onToggleKeepOpen,
+                    )
                 }
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            // Session Section
-            SettingsSectionHeader(text = stringResource(R.string.vault_setting_section_player))
-
-            SettingsSwitchCard(
-                title = stringResource(R.string.vault_setting_keep_open_on_back),
-                subtitle = stringResource(R.string.vault_setting_keep_open_summary),
-                checked = settings.keepOpenInSession,
-                iconRes = R.drawable.ic_clock,
-                onCheckedChange = onToggleKeepOpen
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
-            // Danger Zone
-            Card(
+            // ── 5. Danger Zone ──────────────────────────────────────────────
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                shape = RoundedCornerShape(24.dp),
+                color = cs.errorContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, cs.error.copy(alpha = 0.35f)),
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.vault_setting_section_danger),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.vault_wipe_confirm),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.vault_setting_section_danger),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.error,
+                        )
+                        Text(
+                            text = "Erase all vault videos and keys",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Button(
                         onClick = onWipeVault,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
+                            containerColor = cs.error,
+                            contentColor = cs.onError,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(50)
+                        shape = RoundedCornerShape(50),
                     ) {
-                        Text(stringResource(R.string.vault_setting_wipe_all), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = stringResource(R.string.vault_setting_wipe_all),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+private fun formatInactivityLabel(seconds: Int): String = when {
+    seconds <= 0 -> "Off"
+    seconds < 60 -> "${seconds}s idle"
+    else -> "${seconds / 60} min idle"
+}
+
+@Composable
+private fun VaultSettingsGroupHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 10.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun VaultSegmentedGroup(
+    rows: List<@Composable (Shape) -> Unit>,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        rows.forEachIndexed { index, row ->
+            row(segmentedItemShape(index, rows.size))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun VaultTheftSensitivityRow(
+    selected: VaultTheftSensitivity,
+    shape: Shape,
+    onSelect: (VaultTheftSensitivity) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val options = listOf(
+        VaultTheftSensitivity.BALANCED to "Balanced",
+        VaultTheftSensitivity.STRICT to "Strict",
+        VaultTheftSensitivity.OFF to "Off",
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = cs.surfaceContainer,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.baseline_security_24),
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Snatch lock",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Motion-sensor theft lock",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+            ) {
+                options.forEachIndexed { idx, (mode, label) ->
+                    val shapes = when (idx) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = selected == mode,
+                        onCheckedChange = { onSelect(mode) },
+                        modifier = Modifier.weight(1f),
+                        shapes = shapes,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected == mode) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SettingsSectionHeader(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-    )
-}
-
-@Composable
-private fun SettingsSwitchCard(
+private fun VaultSegmentedSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     iconRes: Int,
+    shape: Shape,
     onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.55f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "switch_card_scale"
+        targetValue = if (isPressed) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "vault_switch_row_scale",
     )
 
-    Card(
-        modifier = modifier
+    Surface(
+        modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(22.dp))
+            .clip(shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = { onCheckedChange(!checked) }
+                onClick = { onCheckedChange(!checked) },
             ),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        shape = shape,
+        color = cs.surfaceContainer,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+                    .background(if (checked) cs.primaryContainer else cs.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (checked) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp),
                 )
             }
-
-            Spacer(Modifier.width(14.dp))
-
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-
-            Spacer(Modifier.width(8.dp))
-
+            Spacer(Modifier.width(10.dp))
             YtdlSwitch(
                 checked = checked,
-                onCheckedChange = onCheckedChange
+                onCheckedChange = onCheckedChange,
             )
         }
     }
 }
 
 @Composable
-private fun SettingsActionCard(
+private fun VaultSegmentedActionRow(
     title: String,
     subtitle: String,
     iconRes: Int,
+    shape: Shape,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.55f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "action_card_scale"
+        targetValue = if (isPressed) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "vault_action_row_scale",
     )
 
-    Card(
-        modifier = modifier
+    Surface(
+        modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(22.dp))
+            .clip(shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
             ),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        shape = shape,
+        color = cs.surfaceContainer,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = Alignment.Center
+                    .background(cs.secondaryContainer),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(20.dp)
+                    tint = cs.onSecondaryContainer,
+                    modifier = Modifier.size(19.dp),
                 )
             }
-
-            Spacer(Modifier.width(14.dp))
-
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-
             Icon(
                 painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
