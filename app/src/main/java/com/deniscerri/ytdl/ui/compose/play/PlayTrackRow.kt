@@ -59,6 +59,7 @@ fun PlayTrackRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    lyricSnippet: String? = null,
     artworkUri: String? = null,
     fallbackArtworkUri: String? = null,
     durationText: String? = null,
@@ -241,6 +242,20 @@ fun PlayTrackRow(
                             }
                         }
                     }
+                }
+
+                if (!lyricSnippet.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = lyricSnippet,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 

@@ -16,6 +16,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.deniscerri.ytdl.database.models.SearchSettingsItem
 import com.deniscerri.ytdl.database.viewmodel.SettingsViewModel
+import com.deniscerri.ytdl.search.HybridSearchCoordinator
+import com.deniscerri.ytdl.search.SemanticSearchEngine
 import com.deniscerri.ytdl.ui.BaseActivity
 import com.deniscerri.ytdl.ui.compose.settings.SettingsHostScreen
 import com.deniscerri.ytdl.ui.compose.settings.SettingsRoute
@@ -23,6 +25,7 @@ import com.deniscerri.ytdl.ui.compose.settings.SettingsRouteContent
 import com.deniscerri.ytdl.ui.compose.theme.ThemeRevealHost
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.ApkInstallUtil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -64,17 +67,21 @@ class SettingsActivity : BaseActivity() {
             }
         }
 
+        lifecycleScope.launch(Dispatchers.IO) {
+            SemanticSearchEngine.ensureLoaded(applicationContext)
+        }
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 settingViewModel.settingsFlow.collectLatest { res ->
                     val items = res.first
                     val query = res.second
-
-                    searchResults = items.filter { item ->
-                        item.title.contains(query, ignoreCase = true) ||
-                            item.summary?.contains(query, ignoreCase = true) == true ||
-                            item.groupTitle?.contains(query, ignoreCase = true) == true
-                    }
+                    // Strictly scoped to SettingsIndex items only
+                    searchResults = HybridSearchCoordinator.searchSettings(
+                        context = this@SettingsActivity,
+                        allItems = items,
+                        rawQuery = query,
+                    )
                 }
             }
         }

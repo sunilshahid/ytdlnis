@@ -25,6 +25,8 @@ import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.PlaybackLauncher
 import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.playback.model.PlaybackType
+import com.deniscerri.ytdl.search.HybridSearchCoordinator
+import com.deniscerri.ytdl.search.MediaSearchIndexer
 import com.deniscerri.ytdl.ui.common.MediaViewOptionsSheet
 import com.deniscerri.ytdl.ui.compose.host.ComposeFragment
 import com.deniscerri.ytdl.ui.compose.play.PlayDestination
@@ -49,6 +51,7 @@ import com.deniscerri.ytdl.vault.ingest.VaultImporter
 import com.deniscerri.ytdl.vault.ui.VaultImportActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -207,6 +210,7 @@ class PlayFragment : ComposeFragment() {
             }
             if (!isAdded || generation != deviceLoadGeneration) return@launch
             deviceItems = loaded
+            MediaSearchIndexer.indexDeviceMediaAsync(context, loaded)
 
             val needsMeta = loaded.any { media ->
                 media.filePath != null &&
@@ -224,6 +228,7 @@ class PlayFragment : ComposeFragment() {
             }
             if (!isAdded || generation != deviceLoadGeneration) return@launch
             deviceItems = enriched
+            MediaSearchIndexer.indexDeviceMediaAsync(context, enriched)
         }
     }
 
@@ -522,6 +527,9 @@ class PlayFragment : ComposeFragment() {
     override fun Content() {
         val context = requireContext()
         val db = remember { DBManager.getInstance(context) }
+        LaunchedEffect(Unit) {
+            MediaSearchIndexer.ensureHistoryBackfilledAsync(context)
+        }
         val playbackSummaryFlow = remember {
             PlaybackController.state
                 .map { s ->
@@ -627,26 +635,47 @@ class PlayFragment : ComposeFragment() {
             recentHistory.associate { it.mediaId to it.lastPlayedAt }
         }
 
-        val currentList = remember(
-            destination, downloadQueue, likedItems, recentQueue, searchQuery,
-            playSort, playDescending, dateMsById, playedAtById
-        ) {
-            val base = when (destination) {
+        val basePlayList = remember(destination, downloadQueue, likedItems, recentQueue) {
+            when (destination) {
                 PlayDestination.HOME -> downloadQueue
                 PlayDestination.LIKED -> likedItems
                 PlayDestination.RECENT -> recentQueue
                 PlayDestination.DEVICE -> emptyList()
             }
-            val filtered = if (searchQuery.isBlank()) {
-                base
-            } else {
+        }
+        val sortedBasePlayList = remember(basePlayList, playSort, playDescending, dateMsById, playedAtById) {
+            sortPlayItems(basePlayList, playSort, playDescending, dateMsById, playedAtById)
+        }
+
+        var hybridPlayItems by remember { mutableStateOf<List<PlaybackItem>?>(null) }
+        var hybridPlaySnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+        LaunchedEffect(destination, searchQuery, basePlayList) {
+            if (destination == PlayDestination.DEVICE || searchQuery.isBlank()) {
+                hybridPlayItems = null
+                hybridPlaySnippets = emptyMap()
+                return@LaunchedEffect
+            }
+            delay(120L)
+            val res = HybridSearchCoordinator.searchScopedPlayItems(
+                context = context,
+                scopedItems = basePlayList,
+                rawQuery = searchQuery,
+            )
+            hybridPlayItems = res.items
+            hybridPlaySnippets = res.lyricSnippets
+        }
+
+        val currentList = if (searchQuery.isBlank()) {
+            sortedBasePlayList
+        } else {
+            hybridPlayItems ?: remember(basePlayList, searchQuery) {
                 val q = searchQuery.trim().lowercase()
-                base.filter {
+                basePlayList.filter {
                     it.title.lowercase().contains(q) ||
                         (it.artist?.lowercase()?.contains(q) == true)
                 }
             }
-            sortPlayItems(filtered, playSort, playDescending, dateMsById, playedAtById)
         }
 
         val itemSubtitles = remember(currentList, playFields, dateMsById) {
@@ -681,19 +710,42 @@ class PlayFragment : ComposeFragment() {
             }
         }
 
-        val sortedDeviceMedia = remember(
-            deviceItems, selectedFolder, searchQuery, deviceSort, deviceNewestFirst, playedAtById, statusFor
-        ) {
-            val scoped = if (selectedFolder != null) {
+        val scopedDeviceBase = remember(deviceItems, selectedFolder) {
+            if (selectedFolder != null) {
                 deviceItems.filter { it.folderPath == selectedFolder }
             } else {
                 deviceItems
             }
-            val filtered = if (searchQuery.isBlank()) {
-                scoped
-            } else {
+        }
+        val sortedScopedDeviceBase = remember(scopedDeviceBase, deviceSort, deviceNewestFirst, playedAtById, statusFor) {
+            sortDeviceMedia(scopedDeviceBase, deviceSort, deviceNewestFirst, playedAtById, statusFor)
+        }
+
+        var hybridDeviceItems by remember { mutableStateOf<List<DeviceMedia>?>(null) }
+        var hybridDeviceSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+        LaunchedEffect(destination, selectedFolder, searchQuery, scopedDeviceBase) {
+            if (destination != PlayDestination.DEVICE || searchQuery.isBlank()) {
+                hybridDeviceItems = null
+                hybridDeviceSnippets = emptyMap()
+                return@LaunchedEffect
+            }
+            delay(120L)
+            val res = HybridSearchCoordinator.searchScopedDeviceMedia(
+                context = context,
+                scopedMedia = scopedDeviceBase,
+                rawQuery = searchQuery,
+            )
+            hybridDeviceItems = res.items
+            hybridDeviceSnippets = res.lyricSnippets
+        }
+
+        val sortedDeviceMedia = if (searchQuery.isBlank()) {
+            sortedScopedDeviceBase
+        } else {
+            hybridDeviceItems ?: remember(scopedDeviceBase, searchQuery) {
                 val q = searchQuery.trim().lowercase()
-                scoped.filter {
+                scopedDeviceBase.filter {
                     it.title.lowercase().contains(q) ||
                         (it.artist?.lowercase()?.contains(q) == true) ||
                         (it.album?.lowercase()?.contains(q) == true) ||
@@ -701,7 +753,6 @@ class PlayFragment : ComposeFragment() {
                         it.displayName.lowercase().contains(q)
                 }
             }
-            sortDeviceMedia(filtered, deviceSort, deviceNewestFirst, playedAtById, statusFor)
         }
 
         val deviceSubtitles = remember(deviceItems, deviceFields, playedAtById, statusFor) {
@@ -732,9 +783,11 @@ class PlayFragment : ComposeFragment() {
             deviceShowCarousel = deviceShowCarousel,
             items = currentList,
             itemSubtitles = itemSubtitles,
+            itemLyricSnippets = hybridPlaySnippets,
             deviceFolders = sortedDeviceFolders,
             deviceMedia = sortedDeviceMedia,
             deviceSubtitles = deviceSubtitles,
+            deviceLyricSnippets = hybridDeviceSnippets,
             selectedFolder = selectedFolder,
             hasDevicePermission = hasDevicePermission,
             nowPlayingItem = playbackSummary.currentItem,
