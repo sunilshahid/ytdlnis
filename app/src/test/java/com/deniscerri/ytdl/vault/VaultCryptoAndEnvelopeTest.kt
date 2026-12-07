@@ -9,7 +9,9 @@ import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.deniscerri.ytdl.vault.crypto.VaultFileCipher
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
+import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
+import com.deniscerri.ytdl.vault.crypto.VaultWordlist
 import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -133,11 +135,30 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
-    fun vaultFileCipher_ctr_multiChunkRoundTrip() {
+    fun vaultFileCipher_ctr_isRejected() {
         val rootKey = VaultCryptoPrimitives.randomBytes(32)
         val uuid = "99999999-8888-4777-8666-555555555555"
-        val plaintext = ByteArray(140_500) { idx -> ((idx * 17) and 0xFF).toByte() }
+        val plaintext = ByteArray(1024) { idx -> (idx and 0xFF).toByte() }
         val container = File(tempFolder.root, "$uuid.vault.bin")
+
+        assertThrows(IllegalArgumentException::class.java) {
+            VaultFileCipher.encryptStream(
+                input = ByteArrayInputStream(plaintext),
+                plaintextLength = plaintext.size.toLong(),
+                outputFile = container,
+                rootKey = rootKey,
+                uuid = uuid,
+                cipherVersion = VaultHeader.VERSION_CTR
+            )
+        }
+    }
+
+    @Test
+    fun vaultFileCipher_opaqueV5_zeroMagicPaddedMultiChunkRoundTripAndTamperDetection() {
+        val rootKey = VaultCryptoPrimitives.randomBytes(32)
+        val uuid = "55555555-6666-4777-8888-999999999999"
+        val plaintext = ByteArray(200_000) { idx -> ((idx * 19 + 5) and 0xFF).toByte() }
+        val container = File(tempFolder.root, "$uuid.video.enc")
 
         val header = VaultFileCipher.encryptStream(
             input = ByteArrayInputStream(plaintext),
@@ -145,15 +166,56 @@ class VaultCryptoAndEnvelopeTest {
             outputFile = container,
             rootKey = rootKey,
             uuid = uuid,
-            cipherVersion = VaultHeader.VERSION_CTR
+            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5
         )
-        assertEquals(VaultHeader.VERSION_CTR, header.version)
+        assertEquals(VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5, header.version)
         assertEquals(header.expectedFileLength(), container.length())
-        VaultFileCipher.verifyFirstChunkAndHeader(container, rootKey, uuid)
+        // V-05: Padded to 1 MiB boundary and zero plaintext "YTVLT2" ASCII magic in header
+        assertEquals(0L, container.length() % VaultHeader.PADDING_BOUNDARY_BYTES)
+        val rawHeader = ByteArray(VaultHeader.HEADER_SIZE)
+        RandomAccessFile(container, "r").use { it.readFully(rawHeader) }
+        assertFalse(String(rawHeader.copyOfRange(0, 6), Charsets.US_ASCII) == "YTVLT2")
 
+        VaultFileCipher.verifyFirstChunkAndHeader(container, rootKey, uuid)
         val out = ByteArrayOutputStream()
         VaultFileCipher.decryptToStream(container, rootKey, uuid, out)
         assertArrayEquals(plaintext, out.toByteArray())
+
+        // Cross-UUID key/AAD mismatch must fail
+        assertThrows(AEADBadTagException::class.java) {
+            VaultFileCipher.decryptToStream(
+                container,
+                rootKey,
+                "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                ByteArrayOutputStream()
+            )
+        }
+
+        // Bit-flip inside encrypted header must fail GCM authentication
+        val badHeaderFile = File(tempFolder.root, "$uuid.badhdr.enc")
+        container.copyTo(badHeaderFile, overwrite = true)
+        RandomAccessFile(badHeaderFile, "rw").use { raf ->
+            raf.seek(35L)
+            val b = raf.read()
+            raf.seek(35L)
+            raf.write(b xor 0xFF)
+        }
+        assertThrows(SecurityException::class.java) {
+            VaultHeader.readAndVerify(badHeaderFile, rootKey)
+        }
+
+        // Bit-flip inside chunk 1 must fail GCM chunk tag check
+        RandomAccessFile(container, "rw").use { raf ->
+            val targetOffset = VaultHeader.HEADER_SIZE.toLong() +
+                (VaultHeader.DEFAULT_CHUNK_SIZE + VaultCryptoPrimitives.GCM_TAG_BYTES) + 64L
+            raf.seek(targetOffset)
+            val b = raf.read()
+            raf.seek(targetOffset)
+            raf.write(b xor 0x33)
+        }
+        assertThrows(AEADBadTagException::class.java) {
+            VaultFileCipher.decryptToStream(container, rootKey, uuid, ByteArrayOutputStream())
+        }
     }
 
     @Test
@@ -167,6 +229,15 @@ class VaultCryptoAndEnvelopeTest {
             purpose = VaultSidecarCrypto.PURPOSE_META,
             plaintext = secret
         )
+        val blobLonger = VaultSidecarCrypto.encryptToBytes(
+            rootKey = rootKey,
+            itemId = "item-a",
+            purpose = VaultSidecarCrypto.PURPOSE_META,
+            plaintext = ("Secret Video Title " + "x".repeat(500)).toByteArray(Charsets.UTF_8)
+        )
+        // V-07: Fixed-size padded sidecars hide exact metadata size
+        assertEquals(VaultSidecarCrypto.TARGET_META_BYTES, blob.size)
+        assertEquals(blob.size, blobLonger.size)
         val plain = VaultSidecarCrypto.decryptFromBytes(
             rootKey = rootKey,
             itemId = "item-a",
@@ -211,9 +282,17 @@ class VaultCryptoAndEnvelopeTest {
         val iterations = 2_000
         val created = VaultEnvelopeEngine.createNew(
             passwordChars = "Master#1234".toCharArray(),
-            iterations = iterations
+            iterations = iterations,
+            useArgon2id = false
         )
         assertEquals(iterations, created.envelope.kdfIterations)
+        // V-07: v3 envelope has 2 symmetric unlabeled slots and zero password hashes or decoyConfigured flag
+        assertEquals(VaultEnvelope.ENVELOPE_VERSION_V3, created.envelope.envelopeVersion)
+        assertEquals(2, created.envelope.slots.size)
+        val envJson = created.envelope.toJsonString()
+        assertFalse(envJson.contains("decoyConfigured"))
+        assertFalse(envJson.contains("primaryPasswordHashB64"))
+        assertFalse(envJson.contains("decoyPasswordHashB64"))
 
         // Unlock with correct password recovers exact DEK
         val unlock1 = VaultEnvelopeEngine.unlockWithPassword(
@@ -224,6 +303,7 @@ class VaultCryptoAndEnvelopeTest {
         assertTrue(unlock1 is VaultEnvelopeEngine.UnlockOutcome.Success)
         val s1 = unlock1 as VaultEnvelopeEngine.UnlockOutcome.Success
         assertFalse(s1.isDecoy)
+        assertEquals(created.primarySlotIndex, s1.matchedSlotIndex)
         assertArrayEquals(created.dek, s1.dek)
 
         // Private ingest RSA key decrypts cleanly with primary DEK, fails with random/decoy DEK
@@ -239,7 +319,9 @@ class VaultCryptoAndEnvelopeTest {
         val rewrapped = VaultEnvelopeEngine.rewrapPrimaryPassword(
             envelope = s1.updatedEnvelope,
             currentDek = s1.dek,
-            newPasswordChars = "Rotated#9999".toCharArray()
+            newPasswordChars = "Rotated#9999".toCharArray(),
+            primarySlotIndex = s1.matchedSlotIndex,
+            upgradeToArgon2 = false
         )
         assertTrue(
             VaultEnvelopeEngine.unlockWithPassword(rewrapped, "Master#1234".toCharArray(), 2_000L)
@@ -254,8 +336,9 @@ class VaultCryptoAndEnvelopeTest {
 
         // Set decoy password and confirm separate decoy DEK
         val withDecoy = VaultEnvelopeEngine.setDecoyPassword(
-            rewrapped,
-            "Decoy@0000".toCharArray()
+            envelope = rewrapped,
+            decoyPasswordChars = "Decoy@0000".toCharArray(),
+            primarySlotIndex = unlock2.matchedSlotIndex
         )
         val decoyUnlock = VaultEnvelopeEngine.unlockWithPassword(
             withDecoy,
@@ -265,46 +348,81 @@ class VaultCryptoAndEnvelopeTest {
         assertTrue(decoyUnlock.isDecoy)
         assertFalse(decoyUnlock.dek.contentEquals(created.dek))
 
-        // Stealth PIN HMAC check (never stored plaintext)
+        // Slow Stealth PIN check (V-14) + indistinguishable chaff when disabled
         val withStealth = VaultEnvelopeEngine.withStealthTrigger(withDecoy, true, "*#9090#".toCharArray())
         assertTrue(VaultEnvelopeEngine.matchesStealthPin(withStealth, "*#9090#"))
         assertTrue(VaultEnvelopeEngine.matchesStealthPin(withStealth, "  *#9090#  "))
         assertFalse(VaultEnvelopeEngine.matchesStealthPin(withStealth, "*#0000#"))
         val stealthOff = VaultEnvelopeEngine.withStealthTrigger(withStealth, false, null)
         assertFalse(VaultEnvelopeEngine.matchesStealthPin(stealthOff, "*#9090#"))
+        assertFalse(stealthOff.hasStealthPin())
+        assertTrue(!stealthOff.stealthPinSaltB64.isNullOrBlank() && !stealthOff.stealthPinHmacB64.isNullOrBlank())
 
-        // Exponential backoff starting at attempt 3 + auto-wipe at threshold
+        // Exponential backoff starting at attempt 3 + monotonic clock immunity (V-11) + auto-wipe at threshold
         var env = withStealth.copy(autoWipeThreshold = 5)
-        val r1 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 10_000L)
+        val r1 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 10_000L, nowElapsedMs = 10_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
         assertEquals(0L, r1.backoffMs)
         assertFalse(r1.autoWiped)
         env = r1.updatedEnvelope
 
-        val r2 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 11_000L)
+        val r2 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 11_000L, nowElapsedMs = 11_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
         assertEquals(0L, r2.backoffMs)
         env = r2.updatedEnvelope
 
-        val r3 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 12_000L)
+        val r3 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 12_000L, nowElapsedMs = 12_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
         assertEquals(1_000L, r3.backoffMs)
         assertFalse(r3.autoWiped)
         env = r3.updatedEnvelope
 
-        // Locked out during backoff window
-        val locked = VaultEnvelopeEngine.unlockWithPassword(env, "Rotated#9999".toCharArray(), 12_500L)
-        assertTrue(locked is VaultEnvelopeEngine.UnlockOutcome.LockedOut)
+        // Locked out during backoff window — even if OS wall clock jumps far forward (+1 hour),
+        // monotonic elapsedRealtime still enforces the remaining lockout!
+        val lockedWallJump = VaultEnvelopeEngine.unlockWithPassword(
+            env,
+            "Rotated#9999".toCharArray(),
+            nowMs = 12_000L + 3_600_000L,
+            nowElapsedMs = 12_500L,
+            bootCount = 1
+        )
+        assertTrue(lockedWallJump is VaultEnvelopeEngine.UnlockOutcome.LockedOut)
 
-        val r4 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 14_000L)
+        val r4 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 14_000L, nowElapsedMs = 14_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
         assertEquals(2_000L, r4.backoffMs)
         assertEquals(1, r4.remainingBeforeWipe)
         env = r4.updatedEnvelope
 
-        val r5 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 20_000L)
+        val r5 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 20_000L, nowElapsedMs = 20_000L, bootCount = 1)
         assertTrue(r5 is VaultEnvelopeEngine.UnlockOutcome.WrongPassword)
         assertTrue((r5 as VaultEnvelopeEngine.UnlockOutcome.WrongPassword).autoWiped)
+    }
+
+    @Test
+    fun vaultKeyfile_bip39_128bit_generateRecoverAndChecksumValidation() {
+        assertEquals(2048, VaultWordlist.WORDS.size)
+        assertEquals(2048, VaultWordlist.WORDS.toSet().size)
+
+        val generated = VaultKeyfile.generate()
+        assertEquals(VaultKeyfile.KEYFILE_BYTES, generated.keyfileBytes.size)
+        assertEquals(VaultKeyfile.RECOVERY_WORD_COUNT, generated.recoveryWords.size)
+
+        val recoveredFromString = VaultKeyfile.recoverFromPhrase(generated.recoveryPhrase)
+        assertArrayEquals(generated.keyfileBytes, recoveredFromString)
+
+        val phraseChars = generated.recoveryPhrase.toCharArray()
+        val recoveredFromChars = VaultKeyfile.recoverFromPhraseChars(phraseChars)
+        assertArrayEquals(generated.keyfileBytes, recoveredFromChars)
+
+        // Mutating a word invalidates the 4-bit SHA-256 checksum or entropy
+        val badWords = generated.recoveryWords.toMutableList()
+        badWords[0] = if (badWords[0] == "abandon") "ability" else "abandon"
+        val badRecovered = VaultKeyfile.recoverFromPhrase(badWords.joinToString(" "))
+        if (badRecovered != null) {
+            assertFalse(badRecovered.contentEquals(generated.keyfileBytes))
+        }
+        generated.wipe()
     }
 
     @Test
@@ -312,7 +430,8 @@ class VaultCryptoAndEnvelopeTest {
         val iterations = 2_000
         val created = VaultEnvelopeEngine.createNew(
             passwordChars = "TestPass#123".toCharArray(),
-            iterations = iterations
+            iterations = iterations,
+            useArgon2id = false
         )
         assertFalse(created.envelope.biometricInvalidated)
         assertFalse(created.envelope.passwordManagerEnabled)
@@ -333,15 +452,28 @@ class VaultCryptoAndEnvelopeTest {
         val rewrapped = VaultEnvelopeEngine.rewrapPrimaryPassword(
             envelope = unlocked.updatedEnvelope,
             currentDek = unlocked.dek,
-            newPasswordChars = "NewPass#456".toCharArray()
+            newPasswordChars = "NewPass#456".toCharArray(),
+            primarySlotIndex = unlocked.matchedSlotIndex,
+            upgradeToArgon2 = false
         )
         assertTrue(rewrapped.passwordManagerEnabled)
         assertTrue(rewrapped.biometricInvalidated)
 
         val defaultSettings = VaultSettings()
         assertFalse(defaultSettings.passwordManagerEnabled)
-        val pmEnabled = defaultSettings.copy(passwordManagerEnabled = true)
-        assertTrue(pmEnabled.passwordManagerEnabled)
+        assertEquals(VaultSettings.DEFAULT_CONCURRENT_DOWNLOADS, defaultSettings.concurrentDownloads)
+        assertEquals(VaultSettings.DEFAULT_CONCURRENT_FRAGMENTS, defaultSettings.concurrentFragments)
+        val tuned = defaultSettings.copy(
+            passwordManagerEnabled = true,
+            concurrentDownloads = 3,
+            concurrentFragments = 8,
+            decoyConfigured = true,
+        )
+        val rt = VaultSettings.fromJsonString(tuned.toJsonString())
+        assertTrue(rt.passwordManagerEnabled)
+        assertEquals(3, rt.concurrentDownloads)
+        assertEquals(8, rt.concurrentFragments)
+        assertTrue(rt.decoyConfigured)
     }
 
     @Test
