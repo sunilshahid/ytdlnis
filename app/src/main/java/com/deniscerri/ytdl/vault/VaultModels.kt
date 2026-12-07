@@ -6,6 +6,7 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.play.device.DeviceSort
 import com.deniscerri.ytdl.util.SortCategory
 import com.deniscerri.ytdl.util.SortOrderLabels
+import com.deniscerri.ytdl.vault.crypto.VaultArgon2
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.google.gson.JsonArray
@@ -196,7 +197,13 @@ enum class VaultPickerField(@param:StringRes val labelRes: Int) {
     RESOLUTION(R.string.device_sort_resolution)
 }
 
-/** Encrypted user settings stored in `vault_settings.enc`. */
+enum class VaultTheftSensitivity {
+    BALANCED,
+    STRICT,
+    OFF,
+}
+
+/** Encrypted user settings stored in `vault_settings.enc` (or `decoy_settings.enc` in decoy mode). */
 data class VaultSettings(
     val autoWipeThreshold: Int = DEFAULT_AUTO_WIPE_THRESHOLD,
     val stealthMode: Boolean = false,
@@ -204,6 +211,11 @@ data class VaultSettings(
     val biometricsEnabled: Boolean = false,
     val passwordManagerEnabled: Boolean = false,
     val resetCooldownEnabled: Boolean = true,
+    val screenshotProtectionEnabled: Boolean = true,
+    val inactivityLockSeconds: Int = DEFAULT_INACTIVITY_LOCK_SEC,
+    val theftLockSensitivity: VaultTheftSensitivity = VaultTheftSensitivity.BALANCED,
+    val deviceBoundEnabled: Boolean = false,
+    val keyfileEnabled: Boolean = false,
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -227,6 +239,11 @@ data class VaultSettings(
         addProperty("biometricsEnabled", biometricsEnabled)
         addProperty("passwordManagerEnabled", passwordManagerEnabled)
         addProperty("resetCooldownEnabled", resetCooldownEnabled)
+        addProperty("screenshotProtectionEnabled", screenshotProtectionEnabled)
+        addProperty("inactivityLockSeconds", inactivityLockSeconds)
+        addProperty("theftLockSensitivity", theftLockSensitivity.name)
+        addProperty("deviceBoundEnabled", deviceBoundEnabled)
+        addProperty("keyfileEnabled", keyfileEnabled)
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -243,6 +260,7 @@ data class VaultSettings(
 
     companion object {
         const val DEFAULT_AUTO_WIPE_THRESHOLD = 10
+        const val DEFAULT_INACTIVITY_LOCK_SEC = 120
         val DEFAULT_VISIBLE_FIELDS: Set<VaultField> = setOf(
             VaultField.RESOLUTION,
             VaultField.SIZE
@@ -292,6 +310,13 @@ data class VaultSettings(
                 biometricsEnabled = optBool("biometricsEnabled", false),
                 passwordManagerEnabled = optBool("passwordManagerEnabled", false),
                 resetCooldownEnabled = optBool("resetCooldownEnabled", true),
+                screenshotProtectionEnabled = optBool("screenshotProtectionEnabled", true),
+                inactivityLockSeconds = optInt("inactivityLockSeconds", DEFAULT_INACTIVITY_LOCK_SEC),
+                theftLockSensitivity = runCatching {
+                    VaultTheftSensitivity.valueOf(optStr("theftLockSensitivity", VaultTheftSensitivity.BALANCED.name))
+                }.getOrDefault(VaultTheftSensitivity.BALANCED),
+                deviceBoundEnabled = optBool("deviceBoundEnabled", false),
+                keyfileEnabled = optBool("keyfileEnabled", false),
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),
@@ -314,12 +339,16 @@ data class VaultSettings(
 }
 
 /**
- * Unencrypted envelope header (`vault_envelope.json`) containing only salted password auth hashes,
- * wrapped DEKs, public ingest key, failure counter, and salted stealth-PIN HMAC verifier.
+ * Envelope payload persisted inside fixed-size 4096-byte opaque `vault_envelope.bin`.
+ * Unused decoy fields are always filled with indistinguishable random chaff bytes.
  */
 data class VaultEnvelope(
-    val version: Int = 1,
+    val version: Int = 2,
+    val kdfAlgorithm: String = KDF_PBKDF2,
     val kdfIterations: Int = VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS,
+    val argon2MemoryKiB: Int = VaultArgon2.DEFAULT_MEMORY_KIB,
+    val argon2Iterations: Int = VaultArgon2.DEFAULT_ITERATIONS,
+    val argon2Parallelism: Int = VaultArgon2.DEFAULT_PARALLELISM,
     val vaultSaltB64: String,
     val masterPasswordHashB64: String,
     val wrappedDekIvB64: String,
@@ -336,6 +365,7 @@ data class VaultEnvelope(
     val stealthPinSaltB64: String? = null,
     val stealthPinHmacB64: String? = null,
     val passwordManagerEnabled: Boolean = false,
+    val decoyConfigured: Boolean = false,
     val decoySaltB64: String? = null,
     val decoyPasswordHashB64: String? = null,
     val decoyWrappedDekIvB64: String? = null,
@@ -344,10 +374,14 @@ data class VaultEnvelope(
     val lockoutUntilMs: Long = 0L,
     val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     val resetCooldownEnabled: Boolean = true,
-    val pendingResetAtMs: Long = 0L
+    val pendingResetAtMs: Long = 0L,
+    val deviceBoundEnabled: Boolean = false,
+    val keyfileEnabled: Boolean = false,
+    val screenshotProtectionEnabled: Boolean = true,
 ) {
     fun hasDecoy(): Boolean =
-        !decoySaltB64.isNullOrBlank() &&
+        decoyConfigured &&
+            !decoySaltB64.isNullOrBlank() &&
             !decoyPasswordHashB64.isNullOrBlank() &&
             !decoyWrappedDekIvB64.isNullOrBlank() &&
             !decoyWrappedDekCtB64.isNullOrBlank()
@@ -357,7 +391,11 @@ data class VaultEnvelope(
 
     fun toJsonString(): String = JSONObject().apply {
         put("version", version)
+        put("kdfAlgorithm", kdfAlgorithm)
         put("kdfIterations", kdfIterations)
+        put("argon2MemoryKiB", argon2MemoryKiB)
+        put("argon2Iterations", argon2Iterations)
+        put("argon2Parallelism", argon2Parallelism)
         put("vaultSaltB64", vaultSaltB64)
         put("masterPasswordHashB64", masterPasswordHashB64)
         put("wrappedDekIvB64", wrappedDekIvB64)
@@ -374,6 +412,7 @@ data class VaultEnvelope(
         put("stealthPinSaltB64", stealthPinSaltB64 ?: JSONObject.NULL)
         put("stealthPinHmacB64", stealthPinHmacB64 ?: JSONObject.NULL)
         put("passwordManagerEnabled", passwordManagerEnabled)
+        put("decoyConfigured", decoyConfigured)
         put("decoySaltB64", decoySaltB64 ?: JSONObject.NULL)
         put("decoyPasswordHashB64", decoyPasswordHashB64 ?: JSONObject.NULL)
         put("decoyWrappedDekIvB64", decoyWrappedDekIvB64 ?: JSONObject.NULL)
@@ -383,17 +422,32 @@ data class VaultEnvelope(
         put("autoWipeThreshold", autoWipeThreshold)
         put("resetCooldownEnabled", resetCooldownEnabled)
         put("pendingResetAtMs", pendingResetAtMs)
+        put("deviceBoundEnabled", deviceBoundEnabled)
+        put("keyfileEnabled", keyfileEnabled)
+        put("screenshotProtectionEnabled", screenshotProtectionEnabled)
     }.toString()
 
     companion object {
+        const val KDF_PBKDF2 = "PBKDF2"
+        const val KDF_ARGON2ID = "ARGON2ID"
+
         private fun JSONObject.optStringOrNull(key: String): String? =
             if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() && it != "null" }
 
         fun fromJsonString(raw: String): VaultEnvelope {
             val o = JSONObject(raw)
+            val dSalt = o.optStringOrNull("decoySaltB64")
+            val dHash = o.optStringOrNull("decoyPasswordHashB64")
+            val dIv = o.optStringOrNull("decoyWrappedDekIvB64")
+            val dCt = o.optStringOrNull("decoyWrappedDekCtB64")
+            val legacyHasDecoy = !dSalt.isNullOrBlank() && !dHash.isNullOrBlank() && !dIv.isNullOrBlank() && !dCt.isNullOrBlank()
             return VaultEnvelope(
                 version = o.optInt("version", 1),
+                kdfAlgorithm = o.optString("kdfAlgorithm", KDF_PBKDF2),
                 kdfIterations = o.optInt("kdfIterations", VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS),
+                argon2MemoryKiB = o.optInt("argon2MemoryKiB", VaultArgon2.DEFAULT_MEMORY_KIB),
+                argon2Iterations = o.optInt("argon2Iterations", VaultArgon2.DEFAULT_ITERATIONS),
+                argon2Parallelism = o.optInt("argon2Parallelism", VaultArgon2.DEFAULT_PARALLELISM),
                 vaultSaltB64 = o.getString("vaultSaltB64"),
                 masterPasswordHashB64 = o.getString("masterPasswordHashB64"),
                 wrappedDekIvB64 = o.getString("wrappedDekIvB64"),
@@ -410,15 +464,19 @@ data class VaultEnvelope(
                 stealthPinSaltB64 = o.optStringOrNull("stealthPinSaltB64"),
                 stealthPinHmacB64 = o.optStringOrNull("stealthPinHmacB64"),
                 passwordManagerEnabled = o.optBoolean("passwordManagerEnabled", false),
-                decoySaltB64 = o.optStringOrNull("decoySaltB64"),
-                decoyPasswordHashB64 = o.optStringOrNull("decoyPasswordHashB64"),
-                decoyWrappedDekIvB64 = o.optStringOrNull("decoyWrappedDekIvB64"),
-                decoyWrappedDekCtB64 = o.optStringOrNull("decoyWrappedDekCtB64"),
+                decoyConfigured = if (o.has("decoyConfigured")) o.optBoolean("decoyConfigured", false) else legacyHasDecoy,
+                decoySaltB64 = dSalt,
+                decoyPasswordHashB64 = dHash,
+                decoyWrappedDekIvB64 = dIv,
+                decoyWrappedDekCtB64 = dCt,
                 failedAttempts = o.optInt("failedAttempts", 0),
                 lockoutUntilMs = o.optLong("lockoutUntilMs", 0L),
                 autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD),
                 resetCooldownEnabled = o.optBoolean("resetCooldownEnabled", true),
-                pendingResetAtMs = o.optLong("pendingResetAtMs", 0L)
+                pendingResetAtMs = o.optLong("pendingResetAtMs", 0L),
+                deviceBoundEnabled = o.optBoolean("deviceBoundEnabled", false),
+                keyfileEnabled = o.optBoolean("keyfileEnabled", false),
+                screenshotProtectionEnabled = o.optBoolean("screenshotProtectionEnabled", true),
             )
         }
     }

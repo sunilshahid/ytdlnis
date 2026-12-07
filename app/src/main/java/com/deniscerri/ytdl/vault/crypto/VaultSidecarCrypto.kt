@@ -94,6 +94,8 @@ object VaultSidecarCrypto {
             temp.delete()
             throw IOException("Failed to finalize vault sidecar: ${targetFile.name}")
         }
+        runCatching { targetFile.setLastModified(0L) }
+        targetFile.parentFile?.let { runCatching { it.setLastModified(0L) } }
     }
 
     fun readEncryptedFile(

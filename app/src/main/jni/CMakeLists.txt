@@ -70,3 +70,12 @@ target_link_libraries(dav1dJNI
 # Enable 16 KB ELF alignment.
 target_link_options(dav1dJNI
                     PRIVATE "-Wl,-z,max-page-size=16384")
+
+# Build libvault_argon2 (RFC 9106 Argon2id memory-hard KDF for Private Vault)
+add_library(vault_argon2
+            SHARED
+            vault_argon2/vault_argon2_jni.c)
+
+target_compile_options(vault_argon2 PRIVATE -O3)
+target_link_libraries(vault_argon2 PRIVATE ${android_log_lib})
+target_link_options(vault_argon2 PRIVATE "-Wl,-z,max-page-size=16384")

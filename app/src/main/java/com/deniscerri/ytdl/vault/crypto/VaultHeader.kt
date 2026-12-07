@@ -61,6 +61,9 @@ data class VaultHeader(
         const val HEADER_SIZE = 84
         const val MAC_INPUT_LENGTH = 52
         const val VERSION_GCM_CHUNKS = 0x0002
+        /** Authenticated 64 KiB AES-256-GCM chunks + cryptographic random tail padding to a 1 MiB boundary. */
+        const val VERSION_GCM_CHUNKS_PADDED = 0x0004
+        const val PADDING_BOUNDARY_BYTES = 1_048_576L // 1 MiB
 
         /**
          * Legacy AES-256-CTR marker. Kept only for reference by older documentation; no code path
@@ -71,9 +74,12 @@ data class VaultHeader(
         const val VERSION_CTR = 0x0003
         const val DEFAULT_CHUNK_SIZE = 65_536
 
+        fun isAuthenticatedGcmVersion(version: Int): Boolean =
+            version == VERSION_GCM_CHUNKS || version == VERSION_GCM_CHUNKS_PADDED
+
         fun expectedFileLength(version: Int, chunkSize: Int, payloadLength: Long): Long {
             require(payloadLength >= 0L)
-            require(version == VERSION_GCM_CHUNKS) {
+            require(isAuthenticatedGcmVersion(version)) {
                 "Unsupported vault container version: $version"
             }
             val chunks = if (payloadLength == 0L) {
@@ -81,7 +87,13 @@ data class VaultHeader(
             } else {
                 (payloadLength + chunkSize - 1L) / chunkSize.toLong()
             }
-            return HEADER_SIZE + payloadLength + (chunks * VaultCryptoPrimitives.GCM_TAG_BYTES)
+            val rawLength = HEADER_SIZE + payloadLength + (chunks * VaultCryptoPrimitives.GCM_TAG_BYTES)
+            return if (version == VERSION_GCM_CHUNKS_PADDED) {
+                val rem = rawLength % PADDING_BOUNDARY_BYTES
+                if (rem == 0L) rawLength else rawLength + (PADDING_BOUNDARY_BYTES - rem)
+            } else {
+                rawLength
+            }
         }
 
         fun serializeWithMac(
@@ -98,7 +110,7 @@ data class VaultHeader(
             require(payloadLength >= 0L)
             // Ingestion (Flow A + Flow B) only ever writes AES-256-GCM containers; refuse to
             // serialize anything else (the legacy CTR layout has no payload authentication).
-            require(version == VERSION_GCM_CHUNKS) {
+            require(isAuthenticatedGcmVersion(version)) {
                 "Unsupported vault container version: $version"
             }
 
@@ -153,10 +165,8 @@ data class VaultHeader(
             val buf = ByteBuffer.wrap(headerBytes)
             buf.position(MAGIC.size)
             val version = buf.short.toInt() and 0xFFFF
-            // Only the authenticated AES-256-GCM layout is accepted. The legacy CTR version
-            // (0x0003) was never written by this app and has no payload authentication, so any
-            // such container is refused with a clear error instead of being trusted.
-            if (version != VERSION_GCM_CHUNKS) {
+            // Only authenticated AES-256-GCM layouts (0x0002 & 0x0004 padded) are accepted.
+            if (!isAuthenticatedGcmVersion(version)) {
                 throw SecurityException("Unsupported vault container version: $version")
             }
             val fileSalt = ByteArray(16).also { buf.get(it) }

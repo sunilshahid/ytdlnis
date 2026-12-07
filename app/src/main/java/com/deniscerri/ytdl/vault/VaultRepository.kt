@@ -15,7 +15,10 @@ import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.vault.crypto.VaultArgon2
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
+import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
+import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultFileCipher
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
@@ -40,7 +43,10 @@ object VaultRepository {
     const val RESET_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
     fun isInitialized(context: Context): Boolean =
-        VaultStorage.envelopeFile(context).exists()
+        VaultStorage.envelopeFile(context).exists() || VaultStorage.legacyEnvelopeFile(context).exists()
+
+    fun isScreenshotProtectionEnabled(context: Context): Boolean =
+        loadEnvelopeOrNull(context)?.screenshotProtectionEnabled ?: true
 
     fun scheduleResetCooldown(context: Context, nowMs: Long = System.currentTimeMillis()): Long? {
         val env = loadEnvelopeOrNull(context) ?: return null
@@ -61,9 +67,29 @@ object VaultRepository {
     }
 
     fun loadEnvelopeOrNull(context: Context): VaultEnvelope? {
-        val file = VaultStorage.envelopeFile(context)
-        if (!file.exists()) return null
-        return runCatching { VaultEnvelope.fromJsonString(file.readText(StandardCharsets.UTF_8)) }.getOrNull()
+        val opaqueFile = VaultStorage.envelopeFile(context)
+        if (opaqueFile.exists()) {
+            val decoded = runCatching {
+                VaultEnvelopeCodec.decodeOpaque(context, opaqueFile.readBytes())
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        // Seamless one-time migration from legacy plaintext vault_envelope.json -> opaque vault_envelope.bin
+        val legacyFile = VaultStorage.legacyEnvelopeFile(context)
+        if (!legacyFile.exists()) return null
+        val legacy = runCatching {
+            VaultEnvelope.fromJsonString(legacyFile.readText(StandardCharsets.UTF_8))
+        }.getOrNull() ?: return null
+        val hardened = if (!legacy.decoyConfigured && legacy.decoySaltB64.isNullOrBlank()) {
+            VaultEnvelopeEngine.clearDecoyWithChaff(legacy)
+        } else {
+            legacy
+        }
+        runCatching {
+            saveEnvelope(context, hardened)
+            VaultStorage.overwriteAndDelete(legacyFile)
+        }
+        return hardened
     }
 
     fun isStealthEnabled(context: Context): Boolean =
@@ -77,39 +103,96 @@ object VaultRepository {
     private fun saveEnvelope(context: Context, envelope: VaultEnvelope) {
         val file = VaultStorage.envelopeFile(context)
         file.parentFile?.let { VaultStorage.ensureNoMedia(it) }
+        val opaqueBytes = VaultEnvelopeCodec.encodeOpaque(context, envelope)
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(envelope.toJsonString(), StandardCharsets.UTF_8)
+        tmp.writeBytes(opaqueBytes)
+        opaqueBytes.fill(0)
         if (file.exists()) file.delete()
         tmp.renameTo(file)
+        VaultStorage.normalizeTimestamp(file)
+        file.parentFile?.let { VaultStorage.normalizeTimestamp(it) }
     }
 
     suspend fun createVault(
         context: Context,
-        passwordChars: CharArray
+        passwordChars: CharArray,
+        enableDeviceBound: Boolean = false,
+        keyfileBytes: ByteArray? = null,
     ): VaultEnvelope = withContext(Dispatchers.IO) {
-        val created = VaultEnvelopeEngine.createNew(passwordChars)
+        val preSalt = VaultCryptoPrimitives.randomBytes(16)
+        val devicePepper = if (enableDeviceBound && VaultDevicePepper.isAvailable()) {
+            VaultDevicePepper.computePepper(context, preSalt, createIfMissing = true)
+        } else null
+
+        val created = if (devicePepper != null) {
+            // Ensure pepper salt matches vault salt cleanly via rewrap with preSalt
+            val base = VaultEnvelopeEngine.createNew(
+                passwordChars = passwordChars,
+                useArgon2id = VaultArgon2.isAvailable,
+                devicePepper = null,
+                keyfileBytes = null,
+            )
+            val rewrapped = VaultEnvelopeEngine.rewrapPrimaryPassword(
+                envelope = base.envelope,
+                currentDek = base.dek,
+                newPasswordChars = passwordChars,
+                newSaltOverride = preSalt,
+                devicePepper = devicePepper,
+                keyfileBytes = keyfileBytes,
+                upgradeToArgon2 = VaultArgon2.isAvailable,
+            )
+            VaultEnvelopeEngine.CreatedVault(rewrapped, base.dek)
+        } else {
+            VaultEnvelopeEngine.createNew(
+                passwordChars = passwordChars,
+                useArgon2id = VaultArgon2.isAvailable,
+                devicePepper = null,
+                keyfileBytes = keyfileBytes,
+            )
+        }
         val dek = created.dek
         try {
             saveEnvelope(context, created.envelope)
             VaultStorage.itemsDir(context, decoy = false)
             VaultStorage.itemsDir(context, decoy = true)
-            saveSettings(context, VaultSettings(), dek)
+            saveSettings(
+                context,
+                VaultSettings(
+                    deviceBoundEnabled = created.envelope.deviceBoundEnabled,
+                    keyfileEnabled = created.envelope.keyfileEnabled,
+                    screenshotProtectionEnabled = true,
+                ),
+                dek,
+                decoy = false,
+            )
             VaultSessionManager.unlockWithKey(dek, decoy = false)
             created.envelope
         } finally {
             dek.fill(0)
+            devicePepper?.fill(0)
+            keyfileBytes?.fill(0)
             passwordChars.fill('\u0000')
         }
     }
 
     suspend fun unlockWithPassword(
         context: Context,
-        passwordChars: CharArray
+        passwordChars: CharArray,
+        keyfileBytes: ByteArray? = null,
     ): VaultEnvelopeEngine.UnlockOutcome = withContext(Dispatchers.IO) {
         val envelope = loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
+        val primarySalt = VaultCryptoPrimitives.decodeBase64(envelope.vaultSaltB64)
+        val devicePepper = if (envelope.deviceBoundEnabled) {
+            VaultDevicePepper.computePepper(context, primarySalt, createIfMissing = false)
+        } else null
         try {
-            val outcome = VaultEnvelopeEngine.unlockWithPassword(envelope, passwordChars)
+            val outcome = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = envelope,
+                passwordChars = passwordChars,
+                devicePepper = devicePepper,
+                keyfileBytes = keyfileBytes,
+            )
             when (outcome) {
                 is VaultEnvelopeEngine.UnlockOutcome.Success -> {
                     val baseEnv = if (!outcome.isDecoy && outcome.updatedEnvelope.biometricInvalidated) {
@@ -117,7 +200,6 @@ object VaultRepository {
                     } else {
                         outcome.updatedEnvelope
                     }
-                    // Primary unlock automatically cancels any pending outside reset request
                     val cleanEnvelope = if (!outcome.isDecoy && baseEnv.pendingResetAtMs != 0L) {
                         baseEnv.copy(pendingResetAtMs = 0L)
                     } else {
@@ -141,6 +223,8 @@ object VaultRepository {
                 is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> outcome
             }
         } finally {
+            devicePepper?.fill(0)
+            keyfileBytes?.fill(0)
             passwordChars.fill('\u0000')
         }
     }
@@ -214,26 +298,117 @@ object VaultRepository {
     suspend fun changeMasterPassword(
         context: Context,
         currentPasswordChars: CharArray,
-        newPasswordChars: CharArray
+        newPasswordChars: CharArray,
+        currentKeyfileBytes: ByteArray? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val env = loadEnvelopeOrNull(context) ?: return@withContext false
+        val primarySalt = VaultCryptoPrimitives.decodeBase64(env.vaultSaltB64)
+        val currentPepper = if (env.deviceBoundEnabled) {
+            VaultDevicePepper.computePepper(context, primarySalt, createIfMissing = false)
+        } else null
         try {
             if (VaultSessionManager.isDecoySession) return@withContext false
-            val verify = VaultEnvelopeEngine.unlockWithPassword(env, currentPasswordChars)
+            val verify = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = currentPasswordChars,
+                devicePepper = currentPepper,
+                keyfileBytes = currentKeyfileBytes,
+            )
             if (verify !is VaultEnvelopeEngine.UnlockOutcome.Success || verify.isDecoy) {
                 return@withContext false
             }
             val dek = verify.dek
+            val newSalt = VaultCryptoPrimitives.randomBytes(16)
+            val newPepper = if (env.deviceBoundEnabled) {
+                VaultDevicePepper.computePepper(context, newSalt, createIfMissing = true)
+            } else null
             try {
-                val updated = VaultEnvelopeEngine.rewrapPrimaryPassword(env, dek, newPasswordChars)
+                val updated = VaultEnvelopeEngine.rewrapPrimaryPassword(
+                    envelope = env,
+                    currentDek = dek,
+                    newPasswordChars = newPasswordChars,
+                    newSaltOverride = newSalt,
+                    devicePepper = newPepper,
+                    keyfileBytes = currentKeyfileBytes,
+                    upgradeToArgon2 = VaultArgon2.isAvailable,
+                )
                 saveEnvelope(context, updated)
                 true
             } finally {
                 dek.fill(0)
+                newPepper?.fill(0)
             }
         } finally {
+            currentPepper?.fill(0)
+            currentKeyfileBytes?.fill(0)
             currentPasswordChars.fill('\u0000')
             newPasswordChars.fill('\u0000')
+        }
+    }
+
+    /**
+     * Rewraps the Vault DEK with updated Device-Bound Keystore pepper and/or optional 2FA Keyfile.
+     * Requires the current Master Password (and current keyfile if currently enabled) to verify ownership.
+     */
+    suspend fun updateKeyProtection(
+        context: Context,
+        currentPasswordChars: CharArray,
+        currentKeyfileBytes: ByteArray? = null,
+        enableDeviceBound: Boolean,
+        newKeyfileBytes: ByteArray? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val env = loadEnvelopeOrNull(context) ?: return@withContext false
+        if (VaultSessionManager.isDecoySession) return@withContext false
+        val oldSalt = VaultCryptoPrimitives.decodeBase64(env.vaultSaltB64)
+        val oldPepper = if (env.deviceBoundEnabled) {
+            VaultDevicePepper.computePepper(context, oldSalt, createIfMissing = false)
+        } else null
+        try {
+            val verify = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = currentPasswordChars,
+                devicePepper = oldPepper,
+                keyfileBytes = currentKeyfileBytes,
+            )
+            if (verify !is VaultEnvelopeEngine.UnlockOutcome.Success || verify.isDecoy) {
+                return@withContext false
+            }
+            val dek = verify.dek
+            val newSalt = VaultCryptoPrimitives.randomBytes(16)
+            val newPepper = if (enableDeviceBound && VaultDevicePepper.isAvailable()) {
+                VaultDevicePepper.computePepper(context, newSalt, createIfMissing = true)
+            } else null
+            try {
+                val updated = VaultEnvelopeEngine.rewrapPrimaryPassword(
+                    envelope = env,
+                    currentDek = dek,
+                    newPasswordChars = currentPasswordChars,
+                    newSaltOverride = newSalt,
+                    devicePepper = newPepper,
+                    keyfileBytes = newKeyfileBytes,
+                    upgradeToArgon2 = VaultArgon2.isAvailable,
+                )
+                saveEnvelope(context, updated)
+                val curSettings = loadSettingsSync(context, dek, decoy = false)
+                saveSettings(
+                    context,
+                    curSettings.copy(
+                        deviceBoundEnabled = updated.deviceBoundEnabled,
+                        keyfileEnabled = updated.keyfileEnabled,
+                    ),
+                    dek,
+                    decoy = false,
+                )
+                true
+            } finally {
+                dek.fill(0)
+                newPepper?.fill(0)
+            }
+        } finally {
+            oldPepper?.fill(0)
+            currentKeyfileBytes?.fill(0)
+            newKeyfileBytes?.fill(0)
+            currentPasswordChars.fill('\u0000')
         }
     }
 
@@ -250,30 +425,23 @@ object VaultRepository {
 
     fun clearDecoyPassword(context: Context) {
         val env = loadEnvelopeOrNull(context) ?: return
-        saveEnvelope(
-            context,
-            env.copy(
-                decoySaltB64 = null,
-                decoyPasswordHashB64 = null,
-                decoyWrappedDekIvB64 = null,
-                decoyWrappedDekCtB64 = null
-            )
-        )
+        saveEnvelope(context, VaultEnvelopeEngine.clearDecoyWithChaff(env))
         runCatching { VaultStorage.itemsDir(context, decoy = true).deleteRecursively() }
+        runCatching { VaultStorage.settingsFile(context, decoy = true).delete() }
     }
 
     fun loadSettings(context: Context): VaultSettings {
-        if (VaultSessionManager.isDecoySession) return VaultSettings()
+        val decoy = VaultSessionManager.isDecoySession
         val dek = VaultSessionManager.getKeyCopyOrNull() ?: return VaultSettings()
         return try {
-            loadSettingsSync(context, dek)
+            loadSettingsSync(context, dek, decoy = decoy)
         } finally {
             dek.fill(0)
         }
     }
 
-    private fun loadSettingsSync(context: Context, dek: ByteArray): VaultSettings {
-        val file = VaultStorage.settingsFile(context)
+    private fun loadSettingsSync(context: Context, dek: ByteArray, decoy: Boolean = false): VaultSettings {
+        val file = VaultStorage.settingsFile(context, decoy = decoy)
         if (!file.exists()) return VaultSettings()
         return runCatching {
             val plain = VaultSidecarCrypto.readEncryptedFile(
@@ -295,15 +463,18 @@ object VaultRepository {
         newSettings: VaultSettings,
         newStealthPinChars: CharArray? = null
     ) {
-        if (VaultSessionManager.isDecoySession) return
+        val decoy = VaultSessionManager.isDecoySession
         val dek = VaultSessionManager.requireKeyCopy()
         try {
-            saveSettings(context, newSettings, dek)
+            saveSettings(context, newSettings, dek, decoy = decoy)
+            // In decoy mode, save realistic decoy settings locally without touching the real envelope!
+            if (decoy) return
             val env = loadEnvelopeOrNull(context) ?: return
             var updated = env.copy(
                 autoWipeThreshold = newSettings.autoWipeThreshold,
                 passwordManagerEnabled = newSettings.passwordManagerEnabled,
-                resetCooldownEnabled = newSettings.resetCooldownEnabled
+                resetCooldownEnabled = newSettings.resetCooldownEnabled,
+                screenshotProtectionEnabled = newSettings.screenshotProtectionEnabled,
             )
             if (!newSettings.stealthMode) {
                 updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = false, pinChars = null)
@@ -318,20 +489,25 @@ object VaultRepository {
     }
 
     fun updateViewSettings(context: Context, newSettings: VaultSettings) {
-        if (VaultSessionManager.isDecoySession) return
+        val decoy = VaultSessionManager.isDecoySession
         val dek = VaultSessionManager.getKeyCopyOrNull() ?: return
         try {
-            saveSettings(context, newSettings, dek)
+            saveSettings(context, newSettings, dek, decoy = decoy)
         } finally {
             dek.fill(0)
         }
     }
 
-    private fun saveSettings(context: Context, settings: VaultSettings, dek: ByteArray) {
+    private fun saveSettings(
+        context: Context,
+        settings: VaultSettings,
+        dek: ByteArray,
+        decoy: Boolean = false,
+    ) {
         val bytes = settings.toJsonString().toByteArray(StandardCharsets.UTF_8)
         try {
             VaultSidecarCrypto.writeEncryptedFile(
-                targetFile = VaultStorage.settingsFile(context),
+                targetFile = VaultStorage.settingsFile(context, decoy = decoy),
                 rootKey = dek,
                 itemId = SETTINGS_ITEM_ID,
                 purpose = VaultSidecarCrypto.PURPOSE_SETTINGS,

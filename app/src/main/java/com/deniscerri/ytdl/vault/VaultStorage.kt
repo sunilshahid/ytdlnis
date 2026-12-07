@@ -2,6 +2,8 @@ package com.deniscerri.ytdl.vault
 
 import android.content.Context
 import com.deniscerri.ytdl.database.DBManager
+import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
+import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,8 +27,10 @@ object VaultStorage {
     private const val ITEMS_DIR_NAME = "items"
     private const val DECOY_ITEMS_DIR_NAME = "decoy_items"
     private const val TMP_DIR_NAME = "vault_tmp"
-    private const val ENVELOPE_FILE_NAME = "vault_envelope.json"
+    private const val ENVELOPE_OPAQUE_FILE_NAME = "vault_envelope.bin"
+    private const val ENVELOPE_LEGACY_FILE_NAME = "vault_envelope.json"
     private const val SETTINGS_FILE_NAME = "vault_settings.enc"
+    private const val DECOY_SETTINGS_FILE_NAME = "decoy_settings.enc"
 
     private val activeJobTempUuids = ConcurrentHashMap.newKeySet<String>()
 
@@ -74,11 +78,20 @@ object VaultStorage {
         }
     }
 
+    /** Opaque fixed-size 4096-byte binary envelope (`vault_envelope.bin`). */
     fun envelopeFile(context: Context): File =
-        File(vaultDir(context), ENVELOPE_FILE_NAME)
+        File(vaultDir(context), ENVELOPE_OPAQUE_FILE_NAME)
 
-    fun settingsFile(context: Context): File =
-        File(vaultDir(context), SETTINGS_FILE_NAME)
+    /** Legacy plaintext JSON envelope kept solely for transparent one-time migration & shredding. */
+    fun legacyEnvelopeFile(context: Context): File =
+        File(vaultDir(context), ENVELOPE_LEGACY_FILE_NAME)
+
+    fun settingsFile(context: Context, decoy: Boolean = false): File =
+        File(vaultDir(context), if (decoy) DECOY_SETTINGS_FILE_NAME else SETTINGS_FILE_NAME)
+
+    fun normalizeTimestamp(file: File) {
+        runCatching { file.setLastModified(0L) }
+    }
 
     fun videoFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.video.enc")
     fun metaFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.meta.enc")
@@ -111,6 +124,8 @@ object VaultStorage {
     fun wipeEntireVault(context: Context) {
         VaultSessionManager.lockAndZeroize()
         runCatching { VaultBiometrics.deleteKey(context) }
+        runCatching { VaultDevicePepper.deleteKey() }
+        runCatching { VaultEnvelopeCodec.deleteKey() }
         runCatching { VaultPendingDownloadStore.clearAll() }
         runCatching {
             val appCtx = context.applicationContext
@@ -132,6 +147,8 @@ object VaultStorage {
             if (!dir.exists()) dir.mkdirs()
             val nomedia = File(dir, ".nomedia")
             if (!nomedia.exists()) nomedia.createNewFile()
+            normalizeTimestamp(nomedia)
+            normalizeTimestamp(dir)
         }
     }
 
