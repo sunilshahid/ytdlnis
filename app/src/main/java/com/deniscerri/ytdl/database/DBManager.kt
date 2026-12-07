@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.deniscerri.ytdl.database.dao.CommandTemplateDao
 import com.deniscerri.ytdl.database.dao.CookieDao
 import com.deniscerri.ytdl.database.dao.DownloadDao
@@ -125,6 +126,12 @@ abstract class DBManager : RoomDatabase(){
                 )
                     .addTypeConverter(Converters())
                     .addMigrations(*Migrations.migrationList)
+                    .addCallback(object : Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            runCatching { db.query("PRAGMA secure_delete = FAST").close() }
+                        }
+                    })
                     .enableMultiInstanceInvalidation()
                     .build()
                 instance = dbInstance

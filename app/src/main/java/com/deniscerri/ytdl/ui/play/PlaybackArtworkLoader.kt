@@ -290,6 +290,20 @@ object PlaybackArtworkLoader {
         cache.put(cacheKey, bitmap)
     }
 
+    /** Evicts in-memory LRU bitmaps and securely deletes the cached disk thumbnail for [uriString]. */
+    fun evict(context: Context, uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        runCatching {
+            cache.remove(uriString)
+            cache.remove("$uriString|full")
+            knownNoArtwork.remove(uriString)
+            val disk = diskThumbFile(context, uriString)
+            if (disk.exists()) {
+                com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(disk)
+            }
+        }
+    }
+
     /**
      * Resolves and loads artwork for any URI (content://, file://, or absolute path),
      * with low-quality persistent disk caching (256px WebP) for fast list rendering,

@@ -168,6 +168,7 @@ class ConfigureDownloadBottomSheetDialog(
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
+                            activeVaultMode = state.vaultMode
                         },
                         onToggleIncognito = {
                             if (activeVaultMode) {
@@ -178,7 +179,9 @@ class ConfigureDownloadBottomSheetDialog(
                             }
                         },
                         onToggleVault = {
-                            if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
+                            if (state.downloadType != DownloadType.video) {
+                                Toast.makeText(requireContext(), R.string.vault_video_only_notice, Toast.LENGTH_SHORT).show()
+                            } else if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
                                 pendingVaultToggleApply = {
                                     activeVaultMode = true
                                     state = state.reduce(DownloadConfigEvent.ToggleVaultMode(true))

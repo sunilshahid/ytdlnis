@@ -1235,4 +1235,27 @@
     <string name="vault_device_bound_confirm_msg">Enter your master password to rewrap the vault key.</string>
     <string name="vault_locked_toast">Vault locked</string>
     <string name="vault_current_keyfile_hint">12-word recovery phrase (or pick keyfile)</string>
+    <string name="vault_video_only_notice">Private Vault only supports video downloads</string>
+    <string name="vault_pick_keyfile_button">Select .ytdlkey file</string>
+    <string name="vault_keyfile_selected_label">Keyfile: %1$s</string>
+    <string name="vault_biometric_disabled_by_keyfile">Disabled while 2FA Keyfile is active</string>
+    <string name="vault_setting_section_downloads">Vault Downloads</string>
+    <string name="vault_setting_concurrent_downloads">Concurrent vault downloads</string>
+    <string name="vault_setting_concurrent_downloads_summary">Separate queue running up to %1$d at once</string>
+    <string name="vault_setting_concurrent_fragments">Concurrent fragments</string>
+    <string name="vault_setting_concurrent_fragments_summary">Parallel fragment streams per vault download (%1$d)</string>
+    <string name="vault_queue_title">Vault Queue</string>
+    <string name="vault_queue_empty">No active or queued vault downloads</string>
+    <string name="vault_queue_active_summary">%1$d active · %2$d queued</string>
+    <string name="vault_queue_paused">Vault queue paused</string>
+    <string name="vault_queue_pause_all">Pause</string>
+    <string name="vault_queue_resume_all">Resume</string>
+    <string name="vault_queue_cancel_all">Cancel all</string>
+    <string name="vault_failed_downloads_title">Failed vault downloads (%1$d)</string>
+    <string name="vault_failed_retry">Retry</string>
+    <string name="vault_failed_dismiss">Dismiss</string>
+    <string name="vault_direct_url_action">Download URL privately</string>
+    <string name="vault_direct_url_hint">Paste video URL</string>
+    <string name="vault_direct_url_queued">Added to Private Vault queue</string>
+    <string name="vault_direct_url_invalid">Enter a valid http(s) video URL</string>
 </resources>

@@ -1362,7 +1362,13 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
     @SuppressLint("RestrictedApi")
-    fun buildYTDLRequest(downloadItem: DownloadItem) : YTDLRequest {
+    fun buildYTDLRequest(
+        downloadItem: DownloadItem,
+        vaultConcurrentFragmentsOverride: Int? = null
+    ) : YTDLRequest {
+        if (downloadItem.vaultMode && downloadItem.type != DownloadType.video) {
+            throw SecurityException("Private Vault downloads only support video items (blocked ${downloadItem.type})")
+        }
         var useItemURL = sharedPreferences.getBoolean("use_itemurl_instead_playlisturl", false)
         // for /releases youtube channel playlists that have playlists inside of them, cant use indexing or match filter id, so download on its own
         if (downloadItem.url.isYoutubeURL() && downloadItem.url.getIDFromYoutubeURL() == null) {
@@ -1400,17 +1406,17 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
         val metadataCommands = StringJoiner(" ")
 
-        if (downloadItem.playlistIndex != null && useItemURL) {
+        if (!downloadItem.vaultMode && downloadItem.playlistIndex != null && useItemURL) {
             metadataCommands.addOption("--parse-metadata", " ${downloadItem.playlistIndex}: %(playlist_index)s")
         }
 
-        if (downloadItem.playlistTitle.isNotBlank() && useItemURL) {
+        if (!downloadItem.vaultMode && downloadItem.playlistTitle.isNotBlank() && useItemURL) {
             metadataCommands.addOption("--parse-metadata", " :%(playlist_title)s")
             metadataCommands.addOption("--parse-metadata", "%(playlist_title)s:%(playlist)s")
             metadataCommands.addOption("--replace-in-metadata", "playlist,playlist_title", "^.*$", downloadItem.playlistTitle)
         }
 
-        if (downloadItem.playlistIndex != null) {
+        if (!downloadItem.vaultMode && downloadItem.playlistIndex != null) {
             metadataCommands.addOption("--parse-metadata", "%(playlist_index)s:playlist_index")
         }
 
@@ -1452,7 +1458,13 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             //request.addOption("--external-downloader-args", "aria2c:\"--check-certificate=false\"")
         }
 
-        val concurrentFragments = sharedPreferences.getInt("concurrent_fragments", 1)
+        val concurrentFragments = if (downloadItem.vaultMode) {
+            (vaultConcurrentFragmentsOverride
+                ?: com.deniscerri.ytdl.vault.VaultRepository.getVaultDownloadTuning(context).concurrentFragments)
+                .coerceIn(1, com.deniscerri.ytdl.vault.VaultSettings.MAX_CONCURRENT_FRAGMENTS)
+        } else {
+            sharedPreferences.getInt("concurrent_fragments", 1)
+        }
         if (concurrentFragments > 1) request.addOption("-N", concurrentFragments)
 
         val retries = sharedPreferences.getString("retries", "")!!
@@ -1484,12 +1496,17 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 // Downloads create a per-job snapshot before the request is built. When it is
                 // present, prefer it over the shared cookies.txt file. The live session export
                 // lives under auth_cookies/, while the fallback copy lives in cacheDir/.
+                val cookieJobId = if (downloadItem.vaultMode && downloadItem.vaultJobUuid.isNotBlank()) {
+                    "vault_${downloadItem.vaultJobUuid}"
+                } else {
+                    downloadItem.id.toString()
+                }
                 val preferredFile =
                     com.deniscerri.ytdl.util.EphemeralCookieExporter.getEphemeralCookieFile(
                         context,
-                        downloadItem.id.toString()
+                        cookieJobId
                     )
-                val fallbackFile = File(context.cacheDir, "cookies_job_${downloadItem.id}.txt")
+                val fallbackFile = File(context.cacheDir, "cookies_job_${cookieJobId}.txt")
                 val ephemeralFile = when {
                     preferredFile.exists() -> preferredFile
                     fallbackFile.exists() -> fallbackFile
@@ -1564,17 +1581,19 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 }
             }
 
-            if(downloadItem.title.isNotBlank()){
-                metadataCommands.addOption("--replace-in-metadata", "title", """^.*$""", downloadItem.title.replace("""\""", """\\"""))
-                metadataCommands.addOption("--parse-metadata", "%(title)s:%(meta_title)s")
-            }
+            if (!downloadItem.vaultMode) {
+                if (downloadItem.title.isNotBlank()) {
+                    metadataCommands.addOption("--replace-in-metadata", "title", """^.*$""", downloadItem.title.replace("""\""", """\\"""))
+                    metadataCommands.addOption("--parse-metadata", "%(title)s:%(meta_title)s")
+                }
 
-            val useArtistTags = if (downloadItem.url.isYoutubeURL()) "artists,artist,creators," else ""
-            metadataCommands.addOption("--parse-metadata", """%(${useArtistTags}uploader,channel,creator|)l:^(?P<uploader>.*?)(?:(?= - Topic)|$)""")
+                val useArtistTags = if (downloadItem.url.isYoutubeURL()) "artists,artist,creators," else ""
+                metadataCommands.addOption("--parse-metadata", """%(${useArtistTags}uploader,channel,creator|)l:^(?P<uploader>.*?)(?:(?= - Topic)|$)""")
 
-            if (downloadItem.author.isNotBlank()){
-                metadataCommands.addOption("--replace-in-metadata", "uploader", """^.*$""", downloadItem.author.replace("""\""", """\\"""))
-                metadataCommands.addOption("--parse-metadata", "%(uploader)s:%(artist)s")
+                if (downloadItem.author.isNotBlank()) {
+                    metadataCommands.addOption("--replace-in-metadata", "uploader", """^.*$""", downloadItem.author.replace("""\""", """\\"""))
+                    metadataCommands.addOption("--parse-metadata", "%(uploader)s:%(artist)s")
+                }
             }
 
             if (downloadItem.downloadSections.isNotBlank()){
@@ -2211,10 +2230,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             }
             DownloadType.command -> {
                 if (downloadItem.vaultMode) {
-                    request.addOption("-P", "home:${downDir.absolutePath}")
-                    request.addOption("-P", "temp:${downDir.absolutePath}")
-                    request.addOption("-o", "${downloadItem.vaultJobUuid}.%(ext)s")
-                } else if (!writtenPath) {
+                    throw SecurityException("Command downloads are not permitted in Private Vault mode")
+                }
+                if (!writtenPath) {
                     request.addOption("-P", downDir.absolutePath)
                 }
 

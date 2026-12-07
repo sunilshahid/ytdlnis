@@ -258,6 +258,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         onEvent = { event -> state = state.reduce(event) },
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
+                            activeVaultMode = state.vaultMode
                         },
                         onToggleIncognito = {
                             if (activeVaultMode) {
@@ -268,7 +269,9 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                             }
                         },
                         onToggleVault = {
-                            if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
+                            if (state.downloadType != DownloadType.video) {
+                                Toast.makeText(requireContext(), R.string.vault_video_only_notice, Toast.LENGTH_SHORT).show()
+                            } else if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
                                 pendingVaultToggleApply = {
                                     activeVaultMode = true
                                     state = state.reduce(DownloadConfigEvent.ToggleVaultMode(true))
@@ -343,7 +346,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         onDownloadClick = {
                             val itemToQueue = state.applyToDownloadItem(baseItem.copy())
                             val items = mutableListOf(itemToQueue)
-                            if (itemToQueue.videoPreferences.alsoDownloadAsAudio) {
+                            if (!itemToQueue.vaultMode && itemToQueue.videoPreferences.alsoDownloadAsAudio) {
                                 val audioItem = itemToQueue.copy(type = DownloadType.audio, id = 0)
                                 items.add(audioItem)
                             }

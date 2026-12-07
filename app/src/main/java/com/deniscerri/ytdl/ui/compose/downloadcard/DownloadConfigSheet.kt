@@ -262,17 +262,19 @@ fun DownloadConfigSheet(
                         modifier = Modifier.weight(1f),
                     )
 
-                    ConfigQuickTile(
-                        iconRes = R.drawable.ic_lock,
-                        contentDesc = stringResource(R.string.private_vault),
-                        selected = vaultMode,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            HapticUtil.performToggle(context, view)
-                            onToggleVault()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (state.downloadType == DownloadType.video) {
+                        ConfigQuickTile(
+                            iconRes = R.drawable.ic_lock,
+                            contentDesc = stringResource(R.string.private_vault),
+                            selected = vaultMode,
+                            reduceMotion = reduceMotion,
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                onToggleVault()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
 
                     ConfigQuickTile(
                         iconRes = R.drawable.ic_schedule_rounded,
@@ -1075,7 +1077,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = "Also Download As Audio",
-                checked = state.alsoDownloadAsAudio,
+                subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
+                checked = state.alsoDownloadAsAudio && !state.vaultMode,
+                enabled = !state.vaultMode,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleAlsoDownloadAsAudio(it)) }
             )

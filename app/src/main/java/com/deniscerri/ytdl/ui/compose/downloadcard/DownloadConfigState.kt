@@ -254,6 +254,7 @@ data class DownloadConfigState(
                     DownloadType.audio -> updatedAudioContainer
                     else -> container
                 }
+                val allowVault = event.type == DownloadType.video
                 copy(
                     downloadType = event.type,
                     selectedFormat = targetFormat,
@@ -263,6 +264,7 @@ data class DownloadConfigState(
                     audioFormat = updatedAudioFormat,
                     audioContainer = updatedAudioContainer,
                     commandFormat = updatedCommandFormat,
+                    vaultMode = if (allowVault) vaultMode else false,
                 )
             }
         }
@@ -430,7 +432,9 @@ data class DownloadConfigState(
                 defaultMultiAudioId = event.formatId,
             )
         }
-        is DownloadConfigEvent.ToggleAlsoDownloadAsAudio -> copy(alsoDownloadAsAudio = event.enabled)
+        is DownloadConfigEvent.ToggleAlsoDownloadAsAudio -> copy(
+            alsoDownloadAsAudio = if (vaultMode) false else event.enabled
+        )
         is DownloadConfigEvent.ToggleEmbedSubtitles -> copy(embedSubtitles = event.enabled)
         is DownloadConfigEvent.ToggleWriteSubtitles -> copy(writeSubtitles = event.enabled)
         is DownloadConfigEvent.ToggleWriteAutoSubtitles -> copy(writeAutoSubtitles = event.enabled)
@@ -491,7 +495,14 @@ data class DownloadConfigState(
         is DownloadConfigEvent.SetExtraCommands -> copy(extraCommands = event.commands)
         is DownloadConfigEvent.SetCustomFileNameTemplate -> copy(customFileNameTemplate = event.template)
         is DownloadConfigEvent.ToggleIncognito -> copy(incognito = event.enabled)
-        is DownloadConfigEvent.ToggleVaultMode -> copy(vaultMode = event.enabled, incognito = if (event.enabled) true else incognito)
+        is DownloadConfigEvent.ToggleVaultMode -> {
+            val enableVault = event.enabled && downloadType == DownloadType.video
+            copy(
+                vaultMode = enableVault,
+                incognito = if (enableVault) true else incognito,
+                alsoDownloadAsAudio = if (enableVault) false else alsoDownloadAsAudio,
+            )
+        }
         is DownloadConfigEvent.SetScheduled -> copy(isScheduled = event.scheduled, scheduledTime = event.time)
     }
 
@@ -529,14 +540,15 @@ data class DownloadConfigState(
         }
         item.mergeCuts = mergeCuts
 
-        item.SaveThumb = saveThumbnail
-        item.incognito = incognito || vaultMode
-        item.vaultMode = vaultMode
+        val effectiveVaultMode = vaultMode && downloadType == DownloadType.video
+        item.SaveThumb = if (effectiveVaultMode) false else saveThumbnail
+        item.incognito = incognito || effectiveVaultMode
+        item.vaultMode = effectiveVaultMode
 
         if (customFileNameTemplate.isNotBlank()) {
             item.customFileNameTemplate = customFileNameTemplate
         }
-        item.extraCommands = extraCommands
+        item.extraCommands = if (effectiveVaultMode) "" else extraCommands
 
         // Video Preferences
         item.videoPreferences.embedSubs = embedSubtitles
@@ -548,7 +560,7 @@ data class DownloadConfigState(
         item.videoPreferences.splitByChapters = splitByChapters
         item.videoPreferences.embedThumbnail = embedThumbnail
         item.videoPreferences.removeAudio = removeAudio
-        item.videoPreferences.alsoDownloadAsAudio = alsoDownloadAsAudio
+        item.videoPreferences.alsoDownloadAsAudio = if (effectiveVaultMode) false else alsoDownloadAsAudio
         item.videoPreferences.recodeVideo = recodeVideo
         item.videoPreferences.compatibilityMode = compatibilityMode
         item.videoPreferences.liveFromStart = liveFromStart

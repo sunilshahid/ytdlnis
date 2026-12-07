@@ -216,17 +216,23 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         )
         if (query.isBlank()) return
 
-        // Stealth Vault Trigger
-        if (com.deniscerri.ytdl.vault.VaultRepository.matchesStealthTrigger(requireContext(), query)) {
-            startActivity(com.deniscerri.ytdl.vault.ui.VaultActivity.createIntent(requireContext()))
-            return
-        }
-
-        if (sharedPreferences?.getBoolean("incognito", false) != true) {
-            resultViewModel.addSearchQueryToHistory(query)
-        }
-
+        // Stealth Vault Trigger (runs slow Argon2id/PBKDF2 PIN check off the main thread)
         lifecycleScope.launch(Dispatchers.IO) {
+            val appCtx = context?.applicationContext ?: return@launch
+            if (com.deniscerri.ytdl.vault.VaultRepository.matchesStealthTrigger(appCtx, query)) {
+                withContext(Dispatchers.Main) {
+                    if (isAdded) {
+                        uiState = uiState.copy(searchQuery = "")
+                        startActivity(com.deniscerri.ytdl.vault.ui.VaultActivity.createIntent(requireContext()))
+                    }
+                }
+                return@launch
+            }
+
+            if (sharedPreferences?.getBoolean("incognito", false) != true) {
+                resultViewModel.addSearchQueryToHistory(query)
+            }
+
             resultViewModel.deleteAll()
 
             val isUrl = Patterns.WEB_URL.matcher(query).matches()
@@ -237,10 +243,12 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
                 if (isUrl) {
                     if (sharedPreferences?.getBoolean("download_card", true) == true) {
                         withContext(Dispatchers.Main) {
-                            showSingleDownloadSheet(
-                                resultItem = downloadViewModel.createEmptyResultItem(query),
-                                type = DownloadType.valueOf(prefType),
-                            )
+                            if (isAdded) {
+                                showSingleDownloadSheet(
+                                    resultItem = downloadViewModel.createEmptyResultItem(query),
+                                    type = DownloadType.valueOf(prefType),
+                                )
+                            }
                         }
                     } else {
                         val downloadItem = downloadViewModel.createDownloadItemFromResult(
