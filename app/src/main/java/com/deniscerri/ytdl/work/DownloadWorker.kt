@@ -246,7 +246,8 @@ class DownloadWorker(
                             }
                         }
 
-                        val request = ytdlpUtil.buildYTDLRequest(downloadItem)
+                        val request = if (isVault) null else ytdlpUtil.buildYTDLRequest(downloadItem)
+                        var lastActiveRequest: com.deniscerri.ytdl.core.models.YTDLRequest? = null
 
                         // DISABLED BECAUSE YT_DLP CONSIDERS DOWNLOAD FAILURE IF -U PART FAILS, ytdlnis #1043
     //                    val updateYTDLP = sharedPreferences.getBoolean("update_ytdlp_while_downloading", false)
@@ -287,7 +288,7 @@ class DownloadWorker(
                         val writeDirectly = !isVault && (writtenPath || (!cacheDownloads && targetDir.canWrite()))
 
 
-                        val commandString = if (isVault) "" else com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenFormatting
+                        val commandString = if (isVault || request == null) "" else com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenFormatting
                             .redactSensitiveArgs(ytdlpUtil.parseYTDLRequestString(request))
                         val initialLogDetails = if (isVault) "" else "Downloading:\n" +
                                 "Title: ${downloadItem.title}\n" +
@@ -327,6 +328,10 @@ class DownloadWorker(
                                         .getOrMintForYtDlp(context, downloadItem.url)
                                 }
                                 val activeRequest = ytdlpUtil.buildYTDLRequest(downloadItem)
+                                lastActiveRequest?.let { prev ->
+                                    FileUtil.scrubConfigFiles(prev, secureOverwrite = isVault)
+                                }
+                                lastActiveRequest = activeRequest
 
                                 // The command logged above is built before the per-job cookie
                                 // snapshot exists, so it shows the shared cookies.txt path. Log
@@ -375,7 +380,8 @@ class DownloadWorker(
                         }.onSuccess {
                             if (isVault) {
                                 try {
-                                    FileUtil.deleteConfigFiles(request)
+                                    FileUtil.scrubConfigFiles(request, secureOverwrite = true)
+                                    FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = true)
                                     val mediaFile = tempFileDir.listFiles()
                                         ?.filter { f ->
                                             f.isFile && f.length() > 0L &&
@@ -546,11 +552,13 @@ class DownloadWorker(
 
                                 FileUtil.scanMedia(finalPaths, context)
 
-                                FileUtil.deleteConfigFiles(request)
+                                FileUtil.scrubConfigFiles(request, secureOverwrite = false)
+                                FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = false)
 
                                 //put download in history
                                 if (!downloadItem.incognito) {
-                                    if (request.hasOption("--download-archive") && finalPaths.isEmpty()) {
+                                    val archiveActive = (lastActiveRequest ?: request)?.hasOption("--download-archive") == true
+                                    if (archiveActive && finalPaths.isEmpty()) {
                                         handler.postDelayed({
                                             Toast.makeText(
                                                 context,
@@ -631,7 +639,8 @@ class DownloadWorker(
                             }
 
                         }.onFailure {
-                            FileUtil.deleteConfigFiles(request)
+                            FileUtil.scrubConfigFiles(request, secureOverwrite = isVault)
+                            FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = isVault)
                             if (isVault) {
                                 // Securely scrubs the plaintext staging dir (overwrite + delete).
                                 com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultUuid)

@@ -35,7 +35,7 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE status='Paused' AND vaultMode = 0")
     fun getPausedDownloadsList() : List<DownloadItem>
 
-    @Query("SELECT id FROM downloads WHERE status='Queued'")
+    @Query("SELECT id FROM downloads WHERE status='Queued' AND vaultMode = 0")
     fun getQueuedDownloadIDs() : List<Long>
 
     @RewriteQueriesToDropUnusedColumns
@@ -99,7 +99,7 @@ interface DownloadDao {
     @Query("UPDATE downloads set container=:cont WHERE id in (:ids)")
     suspend fun updateContainerByIds(ids: List<Long>, cont: String)
 
-    @Query("SELECT * FROM downloads WHERE status='Active'")
+    @Query("SELECT * FROM downloads WHERE status='Active' AND vaultMode = 0")
     fun getActiveDownloadsList() : List<DownloadItem>
 
     @Query("SELECT * FROM downloads WHERE url=:url AND status='Processing'")
@@ -108,13 +108,13 @@ interface DownloadDao {
     @Query("DELETE from downloads where status = 'Processing' AND url=:url")
     suspend fun deleteProcessingByUrl(url: String)
 
-    @Query("SELECT * FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Scheduled')")
+    @Query("SELECT * FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Scheduled') AND vaultMode = 0")
     fun getActiveAndQueuedDownloadsList() : List<DownloadItem>
 
-    @Query("UPDATE downloads SET status='Queued', downloadStartTime = -1 where status in ('Paused', 'QueuedPaused')")
+    @Query("UPDATE downloads SET status='Queued', downloadStartTime = -1 where status in ('Paused', 'QueuedPaused') AND vaultMode = 0")
     suspend fun resetPausedToQueued()
 
-    @Query("SELECT id FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Paused')")
+    @Query("SELECT id FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Paused') AND vaultMode = 0")
     fun getActiveAndQueuedDownloadIDs() : List<Long>
 
     @Query("SELECT * FROM downloads WHERE status in('Active','Queued', 'QueuedPaused') AND vaultMode = 0")
@@ -124,12 +124,12 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE status in ('Queued', 'QueuedPaused') AND vaultMode = 0 ORDER BY queueOrder, id")
     fun getQueuedDownloads() : PagingSource<Int, DownloadItemSimple>
 
-    @Query("SELECT format FROM downloads WHERE status in ('Queued', 'QueuedPaused')")
+    @Query("SELECT format FROM downloads WHERE status in ('Queued', 'QueuedPaused') AND vaultMode = 0")
     fun getSelectedFormatFromQueued() : List<Format>
 
     @Query("""
         SELECT * FROM downloads 
-        WHERE status in ('Queued', 'Scheduled') AND downloadStartTime <= :currentTime 
+        WHERE status in ('Queued', 'Scheduled') AND vaultMode = 0 AND downloadStartTime <= :currentTime 
         ORDER BY downloadStartTime, queueOrder, id
         LIMIT 10
     """)
@@ -137,7 +137,7 @@ interface DownloadDao {
 
     @Query("""
         SELECT * FROM downloads 
-        WHERE status in ('Queued', 'Scheduled') AND downloadStartTime <= :currentTime 
+        WHERE status in ('Queued', 'Scheduled') AND vaultMode = 0 AND downloadStartTime <= :currentTime 
         ORDER BY 
             CASE
                 WHEN id in (:priorityItems) THEN 0
@@ -148,42 +148,42 @@ interface DownloadDao {
     """)
     fun getQueuedScheduledDownloadsUntilWithPriority(currentTime: Long, priorityItems: List<Long>) : Flow<List<DownloadItem>>
 
-    @Query("SELECT * FROM downloads WHERE status in ('Queued', 'QueuedPaused') ORDER BY downloadStartTime, id")
+    @Query("SELECT * FROM downloads WHERE status in ('Queued', 'QueuedPaused') AND vaultMode = 0 ORDER BY downloadStartTime, id")
     fun getQueuedDownloadsList() : List<DownloadItem>
 
-    @Query("SELECT * FROM downloads WHERE status='Scheduled' ORDER BY downloadStartTime, id")
+    @Query("SELECT * FROM downloads WHERE status='Scheduled' AND vaultMode = 0 ORDER BY downloadStartTime, id")
     fun getScheduledDownloadsList() : List<DownloadItem>
 
-    @Query("SELECT id FROM downloads WHERE status in ('Queued', 'QueuedPaused') ORDER BY downloadStartTime, queueOrder, id")
+    @Query("SELECT id FROM downloads WHERE status in ('Queued', 'QueuedPaused') AND vaultMode = 0 ORDER BY downloadStartTime, queueOrder, id")
     fun getQueuedDownloadsListIDs() : List<Long>
 
     @RewriteQueriesToDropUnusedColumns
-    @Query("SELECT * FROM downloads WHERE status='Cancelled' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Cancelled' AND vaultMode = 0 ORDER BY id DESC")
     fun getCancelledDownloads() : PagingSource<Int, DownloadItemSimple>
 
-    @Query("SELECT * FROM downloads WHERE status='Cancelled' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Cancelled' AND vaultMode = 0 ORDER BY id DESC")
     fun getCancelledDownloadsList() : List<DownloadItem>
 
     @RewriteQueriesToDropUnusedColumns
-    @Query("SELECT * FROM downloads WHERE status='Error' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Error' AND vaultMode = 0 ORDER BY id DESC")
     fun getErroredDownloads() : PagingSource<Int, DownloadItemSimple>
 
-    @Query("SELECT * FROM downloads WHERE status='Error' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Error' AND vaultMode = 0 ORDER BY id DESC")
     fun getErroredDownloadsList() : List<DownloadItem>
 
 
-    @Query("SELECT id from downloads WHERE status='Scheduled' ORDER BY downloadStartTime, id DESC")
+    @Query("SELECT id from downloads WHERE status='Scheduled' AND vaultMode = 0 ORDER BY downloadStartTime, id DESC")
     fun getScheduledDownloadIDs(): List<Long>
 
     @RewriteQueriesToDropUnusedColumns
-    @Query("SELECT * FROM downloads WHERE status='Saved' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Saved' AND vaultMode = 0 ORDER BY id DESC")
     fun getSavedDownloads() : PagingSource<Int, DownloadItemSimple>
 
-    @Query("SELECT * FROM downloads WHERE status='Saved' ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Saved' AND vaultMode = 0 ORDER BY id DESC")
     fun getSavedDownloadsList() : List<DownloadItem>
 
     @RewriteQueriesToDropUnusedColumns
-    @Query("SELECT * FROM downloads WHERE status='Scheduled' ORDER BY downloadStartTime, id DESC")
+    @Query("SELECT * FROM downloads WHERE status='Scheduled' AND vaultMode = 0 ORDER BY downloadStartTime, id DESC")
     fun getScheduledDownloads() : PagingSource<Int, DownloadItemSimple>
 
     @Query("SELECT * FROM downloads WHERE id=:id LIMIT 1")
@@ -255,7 +255,7 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE id in (:list)")
     suspend fun deleteAllWithIDs(list: List<Long>)
 
-    @Query("UPDATE downloads SET status='Cancelled' WHERE status in('Queued','QueuedPaused','Active', 'Scheduled', 'Paused')")
+    @Query("UPDATE downloads SET status='Cancelled' WHERE status in('Queued','QueuedPaused','Active', 'Scheduled', 'Paused') AND vaultMode = 0")
     suspend fun cancelActiveQueued()
 
     @Query("DELETE FROM downloads WHERE status='Processing' AND id=:id")

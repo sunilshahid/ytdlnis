@@ -428,20 +428,32 @@ object FileUtil {
     }
 
     fun deleteConfigFiles(request: YTDLRequest) {
+        scrubConfigFiles(request, secureOverwrite = false)
+    }
+
+    fun scrubConfigFiles(request: YTDLRequest?, secureOverwrite: Boolean = false) {
+        if (request == null) return
+        val remove: (File) -> Unit = { f ->
+            if (secureOverwrite) {
+                com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(f)
+            } else {
+                f.delete()
+            }
+        }
         runCatching {
             request.getArguments("--config")?.forEach {
-                if (it != null) File(it).delete()
+                if (it != null) remove(File(it))
             }
             request.getArguments("--cookies")?.forEach { path ->
                 if (path != null && File(path).name.startsWith("cookies_job_")) {
-                    File(path).delete()
+                    remove(File(path))
                 }
             }
             request.getArguments("--config-locations")?.forEach {
-                if (it != null) File(it).delete()
+                if (it != null) remove(File(it))
             }
             request.getArguments("-o")?.firstOrNull { it?.startsWith("infojson:") == true }?.apply {
-                File(this.removePrefix("infojson:")).delete()
+                remove(File(this.removePrefix("infojson:")))
             }
         }
     }

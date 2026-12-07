@@ -55,6 +55,7 @@ class App : Application() {
                 createNotificationChannels()
                 initLibraries()
                 EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
+                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
                 com.deniscerri.ytdl.vault.VaultStorage.wipeOrphanedTempDirs(this@App)
 
                 val appVer = sharedPreferences.getString("version", "")!!

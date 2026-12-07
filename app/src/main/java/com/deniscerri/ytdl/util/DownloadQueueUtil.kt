@@ -35,6 +35,16 @@ class DownloadQueueUtil(private val context: Context) {
     )
 
     suspend fun enqueue(items: List<DownloadItem>, ignoreDuplicates: Boolean = false): Result {
+        // Route Private Vault items straight to the dedicated, completely isolated VaultDownloadQueue
+        // so Vault jobs never touch Room `downloads`, `DownloadWorker`, or public Pause/Cancel controls (V-01, V-02).
+        val (vaultItems, normalItems) = items.partition { it.vaultMode }
+        if (vaultItems.isNotEmpty()) {
+            com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(context, vaultItems)
+        }
+        if (normalItems.isEmpty()) {
+            return Result(queued = emptyList(), duplicates = emptyList(), message = "")
+        }
+
         val alarmScheduler = AlarmScheduler(context)
         val queuedItems = mutableListOf<DownloadItem>()
 
@@ -58,27 +68,21 @@ class DownloadQueueUtil(private val context: Context) {
             dao.getLastQueueOrder()
         }
 
-        items.forEachIndexed { idx, rawItem ->
-            val it = if (rawItem.vaultMode) {
-                com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.registerAndRedact(rawItem).first
-            } else {
-                rawItem
-            }
-
-            if (it.downloadStartTime > 0 && !it.vaultMode) {
+        normalItems.forEachIndexed { idx, it ->
+            if (it.downloadStartTime > 0) {
                 it.status = DownloadRepository.Status.Scheduled.toString()
-            }else {
+            } else {
                 it.status = DownloadRepository.Status.Queued.toString()
             }
-            if (it.rowNumber == 0 && items.size > 1) {
+            if (it.rowNumber == 0 && normalItems.size > 1) {
                 it.rowNumber = idx + 1
             }
             it.queueOrder = lastQueueOrder + 1
             lastQueueOrder++
 
-            //CHECK DUPLICATES (never check or leak vaultMode items)
+            //CHECK DUPLICATES
             var isDuplicate = false
-            if (!it.vaultMode && checkDuplicate.isNotEmpty() && !ignoreDuplicates){
+            if (checkDuplicate.isNotEmpty() && !ignoreDuplicates){
                 when(checkDuplicate){
                     "download_archive" -> {
                         if (downloadArchive.any { d -> it.url.contains(d) }){
@@ -192,10 +196,9 @@ class DownloadQueueUtil(private val context: Context) {
         var queued : List<DownloadItem> = listOf()
         var resultMessage = ""
 
-        //if scheduler is on (never defer volatile in-RAM vault jobs across alarms/process restarts)
+        //if scheduler is on
         val useScheduler = sharedPreferences.getBoolean("use_scheduler", false)
-        val hasVaultItems = queuedItems.any { it.vaultMode }
-        if (useScheduler && !hasVaultItems && !alarmScheduler.isDuringTheScheduledTime()){
+        if (useScheduler && !alarmScheduler.isDuringTheScheduledTime()){
             if (alarmScheduler.canSchedule()){
                 repository.updateAll(queuedItems)
                 alarmScheduler.schedule()
