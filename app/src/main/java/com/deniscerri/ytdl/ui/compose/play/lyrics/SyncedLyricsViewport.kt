@@ -1,8 +1,11 @@
 package com.deniscerri.ytdl.ui.compose.play.lyrics
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -12,6 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +35,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,15 +54,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -84,7 +94,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sin
+import kotlin.math.cos
 
 /**
  * Unified, pixel-centered scrollable Compose lyrics viewport shared between In-App Lyrics
@@ -112,8 +122,8 @@ fun SyncedLyricsViewport(
     interactive: Boolean = true,
     showBackToCurrentPill: Boolean = true,
     horizontalPadding: Dp = 18.dp,
-    edgeFadeHeight: Dp = 28.dp,
-    edgeFadeColor: Color = MaterialTheme.colorScheme.surface,
+    edgeFadeHeight: Dp = 44.dp,
+    useEdgeBlur: Boolean = false,
     onLineClick: ((LyricsLine) -> Unit)? = null,
     onEmptyDoubleTap: (() -> Unit)? = null,
     onScrollDirectionChange: ((isScrollingUp: Boolean) -> Unit)? = null,
@@ -179,6 +189,47 @@ fun SyncedLyricsViewport(
                         }
                     } else Modifier
                 )
+                .then(
+                    if (onScrollDirectionChange != null && interactive) {
+                        val revealThresholdPx = with(density) { 72.dp.toPx() }
+                        val hideThresholdPx = with(density) { 20.dp.toPx() }
+                        Modifier.pointerInput(onScrollDirectionChange, revealThresholdPx, hideThresholdPx) {
+                            var upPull = 0f
+                            var downPull = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    upPull = 0f
+                                    downPull = 0f
+                                },
+                                onDragEnd = {
+                                    upPull = 0f
+                                    downPull = 0f
+                                },
+                                onDragCancel = {
+                                    upPull = 0f
+                                    downPull = 0f
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount > 0f) {
+                                        downPull = 0f
+                                        upPull += dragAmount
+                                        if (upPull >= revealThresholdPx) {
+                                            upPull = 0f
+                                            onScrollDirectionChange(true)
+                                        }
+                                    } else if (dragAmount < 0f) {
+                                        upPull = 0f
+                                        downPull += -dragAmount
+                                        if (downPull >= hideThresholdPx) {
+                                            downPull = 0f
+                                            onScrollDirectionChange(false)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    } else Modifier
+                )
                 .padding(horizontal = horizontalPadding),
             contentAlignment = Alignment.Center
         ) {
@@ -227,7 +278,11 @@ fun SyncedLyricsViewport(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    if (isInstrumentalNow) {
+                    AnimatedVisibility(
+                        visible = isInstrumentalNow,
+                        enter = fadeIn(tween(450)),
+                        exit = fadeOut(tween(300))
+                    ) {
                         InstrumentalBreakDots(accentColor = accentColor, isPlaying = isPlaying, hAlign = hAlign)
                     }
                 }
@@ -241,6 +296,11 @@ fun SyncedLyricsViewport(
     var lastSnapRequestToken by remember { mutableIntStateOf(0) }
     var lastUserDragInteractionMs by remember { mutableLongStateOf(0L) }
 
+    val scrollUpRevealThresholdPx = with(density) { 72.dp.toPx() }
+    val scrollDownHideThresholdPx = with(density) { 20.dp.toPx() }
+    var upwardPullAccumPx by remember { mutableFloatStateOf(0f) }
+    var downwardPullAccumPx by remember { mutableFloatStateOf(0f) }
+
     // Detect real finger drags only (programmatic scroll animations never emit DragInteraction)
     LaunchedEffect(listState, interactive) {
         if (!interactive) return@LaunchedEffect
@@ -248,36 +308,47 @@ fun SyncedLyricsViewport(
             if (interaction is DragInteraction.Start) {
                 isUserBrowsing = true
                 lastUserDragInteractionMs = System.currentTimeMillis()
+                upwardPullAccumPx = 0f
+                downwardPullAccumPx = 0f
             } else if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
                 lastUserDragInteractionMs = System.currentTimeMillis()
+                upwardPullAccumPx = 0f
+                downwardPullAccumPx = 0f
             }
         }
     }
 
-    // Track scroll direction only during active user drags for optional header collapse
-    if (onScrollDirectionChange != null && interactive) {
-        var prevOffsetScore by remember { mutableIntStateOf(0) }
-        LaunchedEffect(listState) {
-            snapshotFlow {
-                Triple(
-                    listState.isScrollInProgress && isUserBrowsing,
-                    listState.firstVisibleItemIndex,
-                    listState.firstVisibleItemScrollOffset
-                )
-            }.collect { (userScrolling, firstIdx, offsetPx) ->
-                val score = firstIdx * 1000 + offsetPx
-                if (userScrolling) {
-                    val delta = score - prevOffsetScore
-                    if (delta > 36) {
-                        onScrollDirectionChange(false)
-                        prevOffsetScore = score
-                    } else if (delta < -36) {
-                        onScrollDirectionChange(true)
-                        prevOffsetScore = score
-                    }
-                } else {
-                    prevOffsetScore = score
+    // Track real user drag direction with a deliberate scroll-up threshold:
+    // - Scrolling down toward the bottom (available.y < 0) hides header immediately and never reveals it.
+    // - Scrolling up toward the top (available.y > 0) reveals header only after dragging past 72dp.
+    val headerScrollConnection = remember(
+        onScrollDirectionChange,
+        interactive,
+        scrollUpRevealThresholdPx,
+        scrollDownHideThresholdPx
+    ) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!interactive || onScrollDirectionChange == null || source != NestedScrollSource.UserInput) {
+                    return Offset.Zero
                 }
+                val dy = available.y
+                if (dy < 0f) {
+                    upwardPullAccumPx = 0f
+                    downwardPullAccumPx += -dy
+                    if (downwardPullAccumPx >= scrollDownHideThresholdPx) {
+                        downwardPullAccumPx = 0f
+                        onScrollDirectionChange(false)
+                    }
+                } else if (dy > 0f) {
+                    downwardPullAccumPx = 0f
+                    upwardPullAccumPx += dy
+                    if (upwardPullAccumPx >= scrollUpRevealThresholdPx) {
+                        upwardPullAccumPx = 0f
+                        onScrollDirectionChange(true)
+                    }
+                }
+                return Offset.Zero
             }
         }
     }
@@ -368,12 +439,7 @@ fun SyncedLyricsViewport(
             }
         }
 
-        val topFadeBrush = remember(edgeFadeColor) {
-            Brush.verticalGradient(listOf(edgeFadeColor, edgeFadeColor.copy(alpha = 0f)))
-        }
-        val bottomFadeBrush = remember(edgeFadeColor) {
-            Brush.verticalGradient(listOf(edgeFadeColor.copy(alpha = 0f), edgeFadeColor))
-        }
+        val edgeFadePx = with(density) { edgeFadeHeight.toPx() }
 
         LazyColumn(
             state = listState,
@@ -388,6 +454,34 @@ fun SyncedLyricsViewport(
             horizontalAlignment = hAlign,
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(headerScrollConnection)
+                .then(
+                    if (edgeFadePx > 0f) {
+                        // True alpha-feathered DstIn mask dissolves lyrics cleanly into ANY
+                        // background (blurred album art, OLED black, or surface) with zero hard edge cuts.
+                        Modifier
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                if (size.height > 0f) {
+                                    val frac = (edgeFadePx / size.height).coerceIn(0.06f, 0.34f)
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0.00f to Color.Transparent,
+                                            (frac * 0.32f) to Color.Black.copy(alpha = 0.14f),
+                                            (frac * 0.68f) to Color.Black.copy(alpha = 0.62f),
+                                            frac to Color.Black,
+                                            (1f - frac) to Color.Black,
+                                            (1f - frac * 0.68f) to Color.Black.copy(alpha = 0.62f),
+                                            (1f - frac * 0.32f) to Color.Black.copy(alpha = 0.14f),
+                                            1.00f to Color.Transparent,
+                                        ),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                            }
+                    } else Modifier
+                )
                 .then(
                     if (onEmptyDoubleTap != null) {
                         Modifier.pointerInput(Unit) {
@@ -402,19 +496,55 @@ fun SyncedLyricsViewport(
                 contentType = { _, _ -> "lyric_line" }
             ) { idx, line ->
                 val isActive = document.isSynced && idx == activeLineIndex
+                val distanceFromActive = if (document.isSynced && activeLineIndex >= 0) {
+                    abs(idx - activeLineIndex)
+                } else {
+                    0
+                }
                 val lineAlpha = when {
                     !document.isSynced -> 0.92f
                     isActive -> 1.0f
                     activeLineIndex < 0 -> 0.65f
-                    abs(idx - activeLineIndex) == 1 -> 0.68f
-                    abs(idx - activeLineIndex) == 2 -> 0.52f
-                    else -> 0.32f
+                    isUserBrowsing -> 0.72f
+                    distanceFromActive == 1 -> 0.68f
+                    distanceFromActive == 2 -> 0.46f
+                    distanceFromActive == 3 -> 0.28f
+                    else -> 0.18f
                 }
+                val targetBlurDp = when {
+                    !useEdgeBlur || isActive || isUserBrowsing || !document.isSynced || activeLineIndex < 0 -> 0.dp
+                    distanceFromActive <= 1 -> 0.dp
+                    distanceFromActive == 2 -> 1.2.dp
+                    distanceFromActive == 3 -> 2.6.dp
+                    else -> 4.2.dp
+                }
+                val animatedBlurDp by animateDpAsState(
+                    targetValue = targetBlurDp,
+                    animationSpec = tween(durationMillis = 280),
+                    label = "lyricEdgeBlur",
+                )
+                val useApi31Blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animatedBlurDp > 0.dp
+                val legacySoftFocusShadow = if (!useApi31Blur && animatedBlurDp > 0.dp) {
+                    val shadowRadiusPx = with(density) { (animatedBlurDp * 2.8f).toPx() }
+                    Shadow(
+                        color = inactiveBaseColor.copy(alpha = (lineAlpha * 0.75f).coerceIn(0.08f, 0.5f)),
+                        offset = Offset.Zero,
+                        blurRadius = shadowRadiusPx,
+                    )
+                } else null
 
                 Column(
                     horizontalAlignment = hAlign,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (useApi31Blur) {
+                                Modifier.blur(
+                                    radius = animatedBlurDp,
+                                    edgeTreatment = BlurredEdgeTreatment.Unbounded,
+                                )
+                            } else Modifier
+                        )
                         .then(
                             if (interactive && onLineClick != null && line.startMs != null) {
                                 Modifier.clickable {
@@ -450,15 +580,25 @@ fun SyncedLyricsViewport(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
+                        val effectiveInactiveAlpha = if (legacySoftFocusShadow != null) {
+                            (inactiveBaseColor.alpha * lineAlpha * 0.82f).coerceIn(0.12f, 1f)
+                        } else {
+                            (inactiveBaseColor.alpha * lineAlpha).coerceIn(0.16f, 1f)
+                        }
                         Text(
                             text = line.text,
-                            color = inactiveBaseColor.copy(alpha = (inactiveBaseColor.alpha * lineAlpha).coerceIn(0.18f, 1f)),
+                            color = inactiveBaseColor.copy(alpha = effectiveInactiveAlpha),
                             fontFamily = inactiveFontFamily,
                             fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                             fontSize = effectiveInactiveSp.sp,
                             lineHeight = (effectiveInactiveSp * config.lineHeightFactor).sp,
                             letterSpacing = config.letterSpacingSp.sp,
                             textAlign = textAlign,
+                            style = if (legacySoftFocusShadow != null) {
+                                LocalTextStyle.current.copy(shadow = legacySoftFocusShadow)
+                            } else {
+                                LocalTextStyle.current
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -485,29 +625,18 @@ fun SyncedLyricsViewport(
                         )
                     }
 
-                    if (isActive && isInstrumentalNow) {
-                        Spacer(Modifier.height(6.dp))
-                        InstrumentalBreakDots(accentColor = accentColor, isPlaying = isPlaying, hAlign = hAlign)
+                    AnimatedVisibility(
+                        visible = isActive && isInstrumentalNow,
+                        enter = fadeIn(tween(450)),
+                        exit = fadeOut(tween(300))
+                    ) {
+                        Column(horizontalAlignment = hAlign) {
+                            Spacer(Modifier.height(6.dp))
+                            InstrumentalBreakDots(accentColor = accentColor, isPlaying = isPlaying, hAlign = hAlign)
+                        }
                     }
                 }
             }
-        }
-
-        if (edgeFadeHeight > 0.dp && edgeFadeColor.alpha > 0f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(edgeFadeHeight)
-                    .background(topFadeBrush)
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(edgeFadeHeight)
-                    .background(bottomFadeBrush)
-            )
         }
 
         // LyricGlow-style floating "Back to current line" pill while user is scrolling manually
@@ -577,7 +706,8 @@ private fun InstrumentalBreakDots(
             withFrameNanos { ns ->
                 val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 lastNs = ns
-                phase = (phase + dt * 2.6f) % 100f
+                // Calm ~2.1s breathing cycle instead of frantic fast bouncing
+                phase = (phase + dt * 0.48f) % 100f
             }
         }
     }
@@ -589,18 +719,24 @@ private fun InstrumentalBreakDots(
             else -> Alignment.Center
         }
     ) {
-        Canvas(modifier = Modifier.size(width = 48.dp, height = 14.dp)) {
+        Canvas(modifier = Modifier.size(width = 52.dp, height = 16.dp)) {
             val spacing = 14.dp.toPx()
             val startX = (size.width - spacing * 2f) * 0.5f
-            val baseY = size.height * 0.65f
+            val baseY = size.height * 0.62f
             val r = 3.2.dp.toPx()
             for (i in 0..2) {
-                val p = ((phase + i * 0.35f) % 1.0f)
-                val bounce = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+                val p = ((phase + i * 0.22f) % 1.0f)
+                val wave = ((1f - cos(p * 2f * PI.toFloat())) * 0.5f).coerceIn(0f, 1f)
+                val dotCenter = Offset(startX + i * spacing, baseY - wave * 2.2.dp.toPx())
                 drawCircle(
-                    color = accentColor.copy(alpha = 0.38f + 0.62f * bounce),
-                    radius = r * (1f + 0.25f * bounce),
-                    center = Offset(startX + i * spacing, baseY - bounce * 4.dp.toPx())
+                    color = accentColor.copy(alpha = 0.14f * wave),
+                    radius = r * (1.45f + 0.35f * wave),
+                    center = dotCenter,
+                )
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.28f + 0.68f * wave),
+                    radius = r * (0.88f + 0.28f * wave),
+                    center = dotCenter,
                 )
             }
         }

@@ -468,8 +468,8 @@ private fun AodScreenRoot(
                                     interactive = true,
                                     showBackToCurrentPill = false,
                                     horizontalPadding = 14.dp,
-                                    edgeFadeHeight = 20.dp,
-                                    edgeFadeColor = if (config.aodBlurredArtBg && bgBitmap != null) Color.Transparent else Color.Black,
+                                    edgeFadeHeight = 76.dp,
+                                    useEdgeBlur = true,
                                     onLineClick = { line ->
                                         line.startMs?.let { start ->
                                             PlaybackController.seekTo((start + currentDoc.offsetMs).coerceAtLeast(0L))

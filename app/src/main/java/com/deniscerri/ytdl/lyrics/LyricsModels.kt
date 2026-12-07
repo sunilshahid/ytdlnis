@@ -189,15 +189,27 @@ data class LyricsDocument(
         return result
     }
 
-    /** Returns whether [positionMs] falls into an instrumental break after the active line's singing has ended. */
+    /**
+     * Returns whether [positionMs] falls into a genuine instrumental break after the active line's
+     * singing has ended. Requires a real multi-second musical interlude so short breath pauses
+     * between verses never trigger the dots indicator.
+     */
     fun isInstrumentalBreak(positionMs: Long): Boolean {
         val index = activeLineIndex(positionMs)
         val line = lines.getOrNull(index) ?: return false
         val start = line.startMs ?: return false
         val nextStart = lines.getOrNull(index + 1)?.startMs?.takeIf { it > start } ?: return false
         val singingEnd = estimateLineSingingEndMs(index)
+        val hasExplicitEnd = line.endMs != null || line.hasWordTimings
+        val minSilenceGapMs = if (hasExplicitEnd) 5_000L else 6_000L
+        val silenceGapMs = nextStart - singingEnd
+        if (silenceGapMs < minSilenceGapMs) return false
+        if (!hasExplicitEnd && (nextStart - start) < 8_500L) return false
+
         val shifted = positionMs - offsetMs
-        return shifted in singingEnd until nextStart && (nextStart - singingEnd >= 2000L)
+        val entryMs = singingEnd + 500L
+        val exitMs = nextStart - 350L
+        return entryMs < exitMs && shifted in entryMs until exitMs
     }
 
     fun effectiveWordProgress(startMs: Long?, endMs: Long?, positionMs: Long): Float? {

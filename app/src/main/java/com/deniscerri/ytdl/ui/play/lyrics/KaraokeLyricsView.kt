@@ -1211,13 +1211,13 @@ class KaraokeLyricsView @JvmOverloads constructor(
             }
             val now = SystemClock.uptimeMillis()
             for (i in 0..2) {
-                val phase = ((now + i * 200L) % 1200L) / 1200.0
-                val bounce = sin(phase * Math.PI).toFloat().coerceIn(0f, 1f)
-                val dotAlpha = (effectiveAlpha * (0.35f + 0.65f * bounce)).coerceIn(0f, 1f)
-                val dotY = indicatorY - bounce * 4f * density
+                val phase = ((now + i * 360L) % 2200L) / 2200.0
+                val wave = ((1.0 - kotlin.math.cos(phase * 2.0 * Math.PI)) * 0.5).toFloat().coerceIn(0f, 1f)
+                val dotAlpha = (effectiveAlpha * (0.28f + 0.72f * wave)).coerceIn(0f, 1f)
+                val dotY = indicatorY - wave * 2.2f * density
                 val dotX = startX + i * dotSpacing
                 dotPaint.color = applyAlpha(accentColor, dotAlpha)
-                canvas.drawCircle(dotX, dotY, dotRadius * (1f + 0.25f * bounce), dotPaint)
+                canvas.drawCircle(dotX, dotY, dotRadius * (0.88f + 0.28f * wave), dotPaint)
             }
             postInvalidateOnAnimation()
         }

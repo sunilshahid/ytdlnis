@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,6 +87,7 @@ import com.deniscerri.ytdl.ui.play.lyrics.LyricsUiState
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,6 +117,7 @@ fun LyricsSheetContent(
     var showOffsetPill by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var isHeaderVisible by remember { mutableStateOf(true) }
+    var headerRevealToken by remember { mutableIntStateOf(0) }
 
     val document = renderedDocument ?: uiState.document
     val item = uiState.item
@@ -122,6 +125,14 @@ fun LyricsSheetContent(
 
     LaunchedEffect(item?.mediaId, currentMode) {
         isHeaderVisible = true
+        headerRevealToken++
+    }
+
+    // Automatically tuck away the mode selector pills after brief inactivity
+    LaunchedEffect(isHeaderVisible, headerRevealToken) {
+        if (!isHeaderVisible) return@LaunchedEffect
+        delay(2600L)
+        isHeaderVisible = false
     }
 
     val smoothPosMs by rememberSmoothPlaybackPositionMs(
@@ -165,7 +176,7 @@ fun LyricsSheetContent(
                     onSettingsClick = onSettingsClick
                 )
 
-                // Collapsible header controls (smoothly expands when scrolling up anywhere)
+                // Collapsible header controls (auto-hides after inactivity; only re-appears on deliberate scroll up)
                 AnimatedVisibility(
                     visible = isHeaderVisible,
                     enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
@@ -174,7 +185,10 @@ fun LyricsSheetContent(
                     LyricsHeaderControls(
                         document = document,
                         currentMode = currentMode,
-                        onSelectMode = onSelectMode
+                        onSelectMode = { mode ->
+                            headerRevealToken++
+                            onSelectMode(mode)
+                        }
                     )
                 }
             }
@@ -242,10 +256,16 @@ fun LyricsSheetContent(
                         showRomanization = romanizeEnabled,
                         interactive = true,
                         showBackToCurrentPill = true,
-                        edgeFadeColor = MaterialTheme.colorScheme.surface,
+                        edgeFadeHeight = 44.dp,
+                        useEdgeBlur = true,
                         onLineClick = onLineClick,
                         onScrollDirectionChange = { isScrollingUp ->
-                            isHeaderVisible = isScrollingUp
+                            if (isScrollingUp) {
+                                isHeaderVisible = true
+                                headerRevealToken++
+                            } else {
+                                isHeaderVisible = false
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
