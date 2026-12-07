@@ -247,7 +247,7 @@ fun VaultGalleryContent(
                                         text = { Text("View options") },
                                         leadingIcon = {
                                             Icon(
-                                                painter = painterResource(R.drawable.ic_sort),
+                                                painter = painterResource(R.drawable.baseline_sort_24),
                                                 contentDescription = null,
                                                 modifier = Modifier.size(18.dp),
                                             )

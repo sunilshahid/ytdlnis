@@ -1431,7 +1431,7 @@ class VaultActivity : AppCompatActivity() {
         val currentSettings = VaultRepository.loadSettings(this)
         val env = if (decoy) null else VaultRepository.loadEnvelopeOrNull(this)
         val kdfText = when {
-            env?.kdfAlgorithm == VaultEnvelopeEngine.KDF_ARGON2ID -> "Argon2id · 64 MiB"
+            env?.kdfAlgorithm == com.deniscerri.ytdl.vault.VaultEnvelope.KDF_ARGON2ID -> "Argon2id · 64 MiB"
             env != null -> "PBKDF2 · 600k"
             VaultArgon2.isAvailable -> "Argon2id · 64 MiB"
             else -> "PBKDF2 · 600k"
