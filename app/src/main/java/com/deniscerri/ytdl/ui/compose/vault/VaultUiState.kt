@@ -1,6 +1,7 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
+import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultPickerField
@@ -8,6 +9,7 @@ import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
+import com.deniscerri.ytdl.vault.download.VaultDownloadJob
 
 enum class VaultStage {
     SETUP,
@@ -34,6 +36,8 @@ data class VaultSettingsData(
     val deviceBoundEnabled: Boolean = false,
     val deviceBoundSupported: Boolean = false,
     val keyfileEnabled: Boolean = false,
+    val concurrentDownloads: Int = VaultSettings.DEFAULT_CONCURRENT_DOWNLOADS,
+    val concurrentFragments: Int = VaultSettings.DEFAULT_CONCURRENT_FRAGMENTS,
     val kdfLabel: String = "Argon2id",
 )
 
@@ -65,12 +69,17 @@ data class VaultUiState(
     val visibleFields: Set<VaultField> = VaultSettings.DEFAULT_VISIBLE_FIELDS,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
+    // Dedicated Vault Download Queue & sealed failed notices (primary session only)
+    val vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
+    val isVaultQueuePaused: Boolean = false,
+    val failedVaultDownloads: List<VaultFailedDownload> = emptyList(),
     // Unlock / Setup feedback
     val setupError: String? = null,
     val unlockError: String? = null,
     val lockoutRemainingSeconds: Int? = null,
     val canBiometricUnlock: Boolean = false,
-    val pendingResetAtMs: Long = 0L,
+    val hasPendingReset: Boolean = false,
+    val pendingResetRemainingMs: Long = 0L,
     val keyfileRequired: Boolean = false,
     val selectedKeyfileLabel: String? = null,
     // Busy overlay

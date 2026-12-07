@@ -22,21 +22,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +58,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,20 +65,33 @@ import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultSetupContent(
     errorMessage: String?,
-    onCreateVault: (password: String, confirm: String) -> Unit,
+    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
     modifier: Modifier = Modifier,
     isBusy: Boolean = false,
     busyLabel: String = "",
     onBackClick: (() -> Unit)? = null,
 ) {
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    // V-09: TextFieldState + OutlinedSecureTextField avoids immutable String password copies on heap.
+    val passwordState = rememberTextFieldState()
+    val confirmState = rememberTextFieldState()
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmVisible by remember { mutableStateOf(false) }
     var localHintError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            passwordState.clearText()
+            confirmState.clearText()
+        }
+    }
+
+    LaunchedEffect(passwordState.text, confirmState.text) {
+        if (localHintError != null) localHintError = null
+    }
 
     val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
@@ -93,12 +110,26 @@ fun VaultSetupContent(
 
     fun submitVaultCreation() {
         if (isBusy) return
+        val pwSeq = passwordState.text
+        val cfSeq = confirmState.text
+        val pwChars = CharArray(pwSeq.length) { i -> pwSeq[i] }
+        val cfChars = CharArray(cfSeq.length) { i -> cfSeq[i] }
         when {
-            password.length < 4 -> localHintError = tooShortMsg
-            password != confirmPassword -> localHintError = mismatchMsg
+            pwChars.size < 4 -> {
+                pwChars.fill('\u0000')
+                cfChars.fill('\u0000')
+                localHintError = tooShortMsg
+            }
+            !pwChars.contentEquals(cfChars) -> {
+                pwChars.fill('\u0000')
+                cfChars.fill('\u0000')
+                localHintError = mismatchMsg
+            }
             else -> {
                 localHintError = null
-                onCreateVault(password, confirmPassword)
+                passwordState.clearText()
+                confirmState.clearText()
+                onCreateVault(pwChars, cfChars)
             }
         }
     }
@@ -110,7 +141,6 @@ fun VaultSetupContent(
             .fillMaxSize()
             .background(cs.surface)
     ) {
-        // Subtle palette-driven top atmospheric glow matching app aesthetic
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,7 +182,6 @@ fun VaultSetupContent(
 
             Spacer(Modifier.height(18.dp))
 
-            // Expressive palette shield badge with soft radial halo
             Box(
                 modifier = Modifier
                     .size(96.dp)
@@ -220,12 +249,8 @@ fun VaultSetupContent(
                         cursorColor = cs.primary,
                     )
 
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = {
-                            password = it
-                            localHintError = null
-                        },
+                    OutlinedSecureTextField(
+                        state = passwordState,
                         enabled = !isBusy,
                         label = {
                             Text(
@@ -234,8 +259,11 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        textObfuscationMode = if (passwordVisible) {
+                            TextObfuscationMode.Visible
+                        } else {
+                            TextObfuscationMode.Hidden
+                        },
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
@@ -262,12 +290,8 @@ fun VaultSetupContent(
 
                     Spacer(Modifier.height(14.dp))
 
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = {
-                            confirmPassword = it
-                            localHintError = null
-                        },
+                    OutlinedSecureTextField(
+                        state = confirmState,
                         enabled = !isBusy,
                         label = {
                             Text(
@@ -276,16 +300,17 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        singleLine = true,
-                        visualTransformation = if (confirmVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        textObfuscationMode = if (confirmVisible) {
+                            TextObfuscationMode.Visible
+                        } else {
+                            TextObfuscationMode.Hidden
+                        },
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { submitVaultCreation() }
-                        ),
+                        onKeyboardAction = KeyboardActionHandler { submitVaultCreation() },
                         trailingIcon = {
                             IconButton(
                                 onClick = { confirmVisible = !confirmVisible },

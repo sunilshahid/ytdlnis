@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -228,9 +229,7 @@ class VaultImportActivity : AppCompatActivity() {
         )
     }
 
-    private fun submitSetup(password: String, confirm: String, requests: List<VaultImporter.MoveSourceRequest>) {
-        val pwChars = password.toCharArray()
-        val confChars = confirm.toCharArray()
+    private fun submitSetup(pwChars: CharArray, confChars: CharArray, requests: List<VaultImporter.MoveSourceRequest>) {
         if (pwChars.size < 4) {
             pwChars.fill('\u0000')
             confChars.fill('\u0000')
@@ -269,7 +268,7 @@ class VaultImportActivity : AppCompatActivity() {
         }
 
         var invalidatedNow = env.biometricInvalidated
-        if (env.biometricEnabled) {
+        if (env.biometricEnabled && !env.keyfileEnabled) {
             val bioIvCheck = env.biometricWrappedDekIvB64
             val bioCtCheck = env.biometricWrappedDekCtB64
             val keyValid = !bioIvCheck.isNullOrBlank() &&
@@ -284,42 +283,54 @@ class VaultImportActivity : AppCompatActivity() {
 
         val bioIv = env.biometricWrappedDekIvB64
         val bioCt = env.biometricWrappedDekCtB64
+        // V-08: Never offer biometric unlock while 2FA Keyfile is enabled.
         val canBio = !invalidatedNow &&
+            !env.keyfileEnabled &&
             env.biometricEnabled &&
             !bioIv.isNullOrBlank() &&
             !bioCt.isNullOrBlank() &&
             VaultBiometrics.isSupported(this)
 
-        val now = System.currentTimeMillis()
-        if (env.lockoutUntilMs > now) {
-            startLockoutTicker(env.lockoutUntilMs)
+        val remLockoutMs = VaultRepository.getRemainingLockoutMs(this, env)
+        if (remLockoutMs > 0L) {
+            startLockoutTicker(remLockoutMs)
         }
 
         uiState = uiState.copy(
             stage = VaultImportStage.UNLOCK,
-            unlockError = if (invalidatedNow) getString(R.string.vault_biometric_invalidated) else null,
+            unlockError = if (invalidatedNow && !env.keyfileEnabled) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
             keyfileRequired = env.keyfileEnabled
         )
 
-        if (canBio && !invalidatedNow && env.lockoutUntilMs <= now) {
+        if (canBio && !invalidatedNow && remLockoutMs <= 0L) {
             triggerBiometricUnlock(requests)
         }
     }
 
     private fun submitPasswordUnlock(
-        password: String,
-        recoveryPhrase: String?,
+        chars: CharArray,
+        recoveryPhraseChars: CharArray?,
         requests: List<VaultImporter.MoveSourceRequest>,
     ) {
-        if (unlockingInFlight) return
-        val chars = password.toCharArray()
-        if (chars.isEmpty()) return
+        if (unlockingInFlight) {
+            chars.fill('\u0000')
+            recoveryPhraseChars?.fill('\u0000')
+            return
+        }
+        if (chars.isEmpty()) {
+            recoveryPhraseChars?.fill('\u0000')
+            return
+        }
         val env = VaultRepository.loadEnvelopeOrNull(this)
         val kfBytes: ByteArray? = if (env?.keyfileEnabled == true) {
             when {
-                !recoveryPhrase.isNullOrBlank() -> {
-                    val rec = VaultKeyfile.recoverFromPhrase(recoveryPhrase)
+                recoveryPhraseChars != null && recoveryPhraseChars.any { !it.isWhitespace() } -> {
+                    val rec = try {
+                        VaultKeyfile.recoverFromPhraseChars(recoveryPhraseChars)
+                    } finally {
+                        recoveryPhraseChars.fill('\u0000')
+                    }
                     if (rec == null) {
                         chars.fill('\u0000')
                         uiState = uiState.copy(unlockError = getString(R.string.vault_recovery_phrase_invalid))
@@ -327,14 +338,21 @@ class VaultImportActivity : AppCompatActivity() {
                     }
                     rec
                 }
-                selectedKeyfileBytes != null -> selectedKeyfileBytes!!.copyOf()
+                selectedKeyfileBytes != null -> {
+                    recoveryPhraseChars?.fill('\u0000')
+                    selectedKeyfileBytes!!.copyOf()
+                }
                 else -> {
                     chars.fill('\u0000')
+                    recoveryPhraseChars?.fill('\u0000')
                     uiState = uiState.copy(unlockError = getString(R.string.vault_keyfile_needed_error))
                     return
                 }
             }
-        } else null
+        } else {
+            recoveryPhraseChars?.fill('\u0000')
+            null
+        }
         uiState = uiState.copy(unlockError = null)
         unlockingInFlight = true
         lifecycleScope.launch {
@@ -355,7 +373,7 @@ class VaultImportActivity : AppCompatActivity() {
                     }
                     is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> {
                         unlockingInFlight = false
-                        startLockoutTicker(System.currentTimeMillis() + res.remainingMs)
+                        startLockoutTicker(res.remainingMs)
                     }
                     is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                         unlockingInFlight = false
@@ -371,6 +389,9 @@ class VaultImportActivity : AppCompatActivity() {
                                 getString(R.string.vault_wrong_password_remaining, it)
                             } ?: getString(R.string.vault_wrong_password)
                             uiState = uiState.copy(unlockError = errText)
+                            if (res.backoffMs > 0L) {
+                                startLockoutTicker(res.backoffMs)
+                            }
                         }
                     }
                 }
@@ -383,6 +404,16 @@ class VaultImportActivity : AppCompatActivity() {
 
     private fun triggerBiometricUnlock(requests: List<VaultImporter.MoveSourceRequest>) {
         val env = VaultRepository.loadEnvelopeOrNull(this) ?: return
+        // V-08: Refuse biometric unlock when 2FA keyfile is active or lockout timer is running.
+        if (env.keyfileEnabled) {
+            uiState = uiState.copy(canBiometricUnlock = false)
+            return
+        }
+        val remLockoutMs = VaultRepository.getRemainingLockoutMs(this, env)
+        if (remLockoutMs > 0L) {
+            startLockoutTicker(remLockoutMs)
+            return
+        }
         val bioIv = env.biometricWrappedDekIvB64 ?: return
         val bioCt = env.biometricWrappedDekCtB64 ?: return
         if (unlockingInFlight) return
@@ -398,10 +429,14 @@ class VaultImportActivity : AppCompatActivity() {
                 externalPromptInFlight = false
                 unlockingInFlight = true
                 lifecycleScope.launch {
-                    VaultRepository.finishBiometricUnlock(this@VaultImportActivity, dek)
+                    val ok = VaultRepository.finishBiometricUnlock(this@VaultImportActivity, dek)
                     unlockingInFlight = false
-                    stopLockoutTicker()
-                    startImport(requests)
+                    if (ok) {
+                        stopLockoutTicker()
+                        startImport(requests)
+                    } else {
+                        showUnlockStep(requests)
+                    }
                 }
             },
             onInvalidated = {
@@ -420,17 +455,22 @@ class VaultImportActivity : AppCompatActivity() {
         )
     }
 
-    private fun startLockoutTicker(untilMs: Long) {
+    private fun startLockoutTicker(remainingMs: Long) {
         stopLockoutTicker()
+        // V-11: Count down using monotonic elapsedRealtime so manual OS clock changes cannot bypass it.
+        val deadlineElapsed = SystemClock.elapsedRealtime() + remainingMs.coerceAtLeast(0L)
         lockoutJob = lifecycleScope.launch {
             while (isActive) {
-                val remMs = untilMs - System.currentTimeMillis()
+                val remMs = deadlineElapsed - SystemClock.elapsedRealtime()
                 if (remMs <= 0L) {
-                    uiState = uiState.copy(unlockError = null)
+                    uiState = uiState.copy(lockoutRemainingSeconds = null, unlockError = null)
                     break
                 }
                 val secs = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-                uiState = uiState.copy(unlockError = getString(R.string.vault_locked_out, secs))
+                uiState = uiState.copy(
+                    lockoutRemainingSeconds = secs,
+                    unlockError = getString(R.string.vault_locked_out, secs)
+                )
                 delay(500L)
             }
         }

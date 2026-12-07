@@ -23,23 +23,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +61,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,30 +68,41 @@ import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultUnlockContent(
     errorMessage: String?,
     lockoutSeconds: Int?,
     canBiometricUnlock: Boolean,
-    onUnlockPassword: (password: String, recoveryPhrase: String?) -> Unit,
+    onUnlockPassword: (passwordChars: CharArray, recoveryPhraseChars: CharArray?) -> Unit,
     onUnlockBiometric: () -> Unit,
     modifier: Modifier = Modifier,
     isBusy: Boolean = false,
     busyLabel: String = "",
-    pendingResetAtMs: Long = 0L,
+    hasPendingReset: Boolean = false,
+    pendingResetRemainingMs: Long = 0L,
     keyfileRequired: Boolean = false,
     selectedKeyfileLabel: String? = null,
     onPickKeyfile: (() -> Unit)? = null,
     onForgotPassword: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
 ) {
-    var password by remember { mutableStateOf("") }
+    // V-09: TextFieldState + OutlinedSecureTextField avoids immutable String copies on every keystroke.
+    val passwordState = rememberTextFieldState()
     var passwordVisible by remember { mutableStateOf(false) }
     var useRecoveryPhrase by remember { mutableStateOf(false) }
-    var recoveryPhrase by remember { mutableStateOf("") }
+    val recoveryPhraseState = rememberTextFieldState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            passwordState.clearText()
+            recoveryPhraseState.clearText()
+        }
+    }
 
     val cs = MaterialTheme.colorScheme
     val isLockedOut = (lockoutSeconds ?: 0) > 0
+    val hasPasswordInput = passwordState.text.any { !it.isWhitespace() }
     val interactionSource = remember { MutableInteractionSource() }
     val isUnlockPressed by interactionSource.collectIsPressedAsState()
 
@@ -99,6 +114,24 @@ fun VaultUnlockContent(
         ),
         label = "unlock_scale"
     )
+
+    fun submitUnlock() {
+        if (isLockedOut || isBusy || !hasPasswordInput) return
+        val pwSeq = passwordState.text
+        val pwChars = CharArray(pwSeq.length) { i -> pwSeq[i] }
+        passwordState.clearText()
+
+        val phraseChars = if (useRecoveryPhrase) {
+            val phSeq = recoveryPhraseState.text
+            if (phSeq.any { !it.isWhitespace() }) {
+                CharArray(phSeq.length) { i -> phSeq[i] }.also {
+                    recoveryPhraseState.clearText()
+                }
+            } else null
+        } else null
+
+        onUnlockPassword(pwChars, phraseChars)
+    }
 
     Box(
         modifier = modifier
@@ -204,9 +237,8 @@ fun VaultUnlockContent(
                         .fillMaxWidth()
                         .padding(22.dp)
                 ) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
+                    OutlinedSecureTextField(
+                        state = passwordState,
                         label = {
                             Text(
                                 text = stringResource(R.string.vault_password_hint),
@@ -214,24 +246,18 @@ fun VaultUnlockContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        singleLine = true,
                         enabled = !isLockedOut && !isBusy,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        textObfuscationMode = if (passwordVisible) {
+                            TextObfuscationMode.Visible
+                        } else {
+                            TextObfuscationMode.Hidden
+                        },
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (!isLockedOut && !isBusy && password.isNotBlank()) {
-                                    val submitted = password
-                                    val phrase = if (useRecoveryPhrase) recoveryPhrase.trim().takeIf { it.isNotBlank() } else null
-                                    password = ""
-                                    onUnlockPassword(submitted, phrase)
-                                }
-                            }
-                        ),
+                        onKeyboardAction = KeyboardActionHandler { submitUnlock() },
                         trailingIcon = {
                             IconButton(
                                 onClick = { passwordVisible = !passwordVisible },
@@ -294,11 +320,8 @@ fun VaultUnlockContent(
                             }
                         } else {
                             OutlinedTextField(
-                                value = recoveryPhrase,
-                                onValueChange = { recoveryPhrase = it },
+                                state = recoveryPhraseState,
                                 label = { Text("12-word recovery phrase") },
-                                minLines = 2,
-                                maxLines = 3,
                                 enabled = !isLockedOut && !isBusy,
                                 keyboardOptions = KeyboardOptions(
                                     autoCorrectEnabled = false,
@@ -319,7 +342,7 @@ fun VaultUnlockContent(
                                 TextButton(
                                     onClick = {
                                         useRecoveryPhrase = false
-                                        recoveryPhrase = ""
+                                        recoveryPhraseState.clearText()
                                     },
                                     enabled = !isBusy,
                                 ) {
@@ -360,15 +383,8 @@ fun VaultUnlockContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = {
-                                if (!isLockedOut && !isBusy && password.isNotBlank()) {
-                                    val submitted = password
-                                    val phrase = if (useRecoveryPhrase) recoveryPhrase.trim().takeIf { it.isNotBlank() } else null
-                                    password = ""
-                                    onUnlockPassword(submitted, phrase)
-                                }
-                            },
-                            enabled = !isLockedOut && !isBusy && password.isNotBlank(),
+                            onClick = { submitUnlock() },
+                            enabled = !isLockedOut && !isBusy && hasPasswordInput,
                             interactionSource = interactionSource,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = cs.primary,
@@ -410,7 +426,7 @@ fun VaultUnlockContent(
                             }
                         }
 
-                        if (canBiometricUnlock && !isLockedOut) {
+                        if (canBiometricUnlock && !isLockedOut && !keyfileRequired) {
                             Spacer(Modifier.width(12.dp))
                             FilledTonalButton(
                                 onClick = { if (!isBusy) onUnlockBiometric() },
@@ -432,8 +448,8 @@ fun VaultUnlockContent(
                         }
                     }
 
-                    if (pendingResetAtMs > 0L) {
-                        val rem = (pendingResetAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (hasPendingReset) {
+                        val rem = pendingResetRemainingMs.coerceAtLeast(0L)
                         Spacer(Modifier.height(14.dp))
                         Text(
                             text = if (rem > 0L) {

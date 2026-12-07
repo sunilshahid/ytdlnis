@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
+import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
 
@@ -44,9 +45,9 @@ fun VaultScreen(
     pickerThumbnailLoader: DeviceThumbnailLoader?,
     onBackClick: () -> Unit,
     // Setup
-    onCreateVault: (password: String, confirm: String) -> Unit,
+    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
     // Unlock
-    onUnlockPassword: (password: String, recoveryPhrase: String?) -> Unit,
+    onUnlockPassword: (passwordChars: CharArray, recoveryPhraseChars: CharArray?) -> Unit,
     onUnlockBiometric: () -> Unit,
     onPickUnlockKeyfile: () -> Unit,
     onForgotPassword: () -> Unit,
@@ -66,6 +67,12 @@ fun VaultScreen(
     onOpenSettings: () -> Unit,
     onLockVault: () -> Unit,
     onOpenPicker: () -> Unit,
+    onPauseResumeVaultQueue: () -> Unit = {},
+    onCancelVaultJob: (String) -> Unit = {},
+    onCancelAllVaultJobs: () -> Unit = {},
+    onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onOpenDirectUrlDownload: () -> Unit = {},
     // Settings
     onCloseSettings: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
@@ -83,6 +90,8 @@ fun VaultScreen(
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
     onToggleDeviceBound: (Boolean) -> Unit,
     onToggleKeyfile: (Boolean) -> Unit,
+    onSetConcurrentDownloads: (Int) -> Unit = {},
+    onSetConcurrentFragments: (Int) -> Unit = {},
     onWipeVault: () -> Unit,
     onInternalOverlayVisibilityChange: (Boolean) -> Unit = {},
     // Picker
@@ -137,7 +146,8 @@ fun VaultScreen(
                         onUnlockBiometric = onUnlockBiometric,
                         isBusy = state.isBusy,
                         busyLabel = state.busyLabel,
-                        pendingResetAtMs = state.pendingResetAtMs,
+                        hasPendingReset = state.hasPendingReset,
+                        pendingResetRemainingMs = state.pendingResetRemainingMs,
                         keyfileRequired = state.keyfileRequired,
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
@@ -171,6 +181,15 @@ fun VaultScreen(
                         onOpenSettings = onOpenSettings,
                         onLockVault = onLockVault,
                         onOpenPicker = onOpenPicker,
+                        vaultQueueJobs = state.vaultQueueJobs,
+                        isVaultQueuePaused = state.isVaultQueuePaused,
+                        failedVaultDownloads = state.failedVaultDownloads,
+                        onPauseResumeVaultQueue = onPauseResumeVaultQueue,
+                        onCancelVaultJob = onCancelVaultJob,
+                        onCancelAllVaultJobs = onCancelAllVaultJobs,
+                        onRetryFailedVaultDownload = onRetryFailedVaultDownload,
+                        onDismissFailedVaultDownload = onDismissFailedVaultDownload,
+                        onOpenDirectUrlDownload = onOpenDirectUrlDownload,
                         onMenuVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onBackClick
                     )
@@ -194,6 +213,8 @@ fun VaultScreen(
                         onSelectTheftSensitivity = onSelectTheftSensitivity,
                         onToggleDeviceBound = onToggleDeviceBound,
                         onToggleKeyfile = onToggleKeyfile,
+                        onSetConcurrentDownloads = onSetConcurrentDownloads,
+                        onSetConcurrentFragments = onSetConcurrentFragments,
                         onWipeVault = onWipeVault,
                         onOverlayVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onCloseSettings
@@ -218,7 +239,7 @@ fun VaultScreen(
             }
         }
 
-        // Smooth in-Compose loading overlay for every async vault operation (create, unlock, import, decrypt, wipe)
+        // Smooth in-Compose loading overlay for every async vault operation
         AnimatedVisibility(
             visible = state.isBusy,
             enter = fadeIn(),

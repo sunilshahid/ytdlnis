@@ -29,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,7 +82,7 @@ fun VaultProtectedResetDialog(
     val cs = MaterialTheme.colorScheme
 
     var envelope by remember { mutableStateOf(VaultRepository.loadEnvelopeOrNull(context)) }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var clockTick by remember { mutableIntStateOf(0) }
     var confirmText by remember { mutableStateOf("") }
     var countdownSec by remember { mutableIntStateOf(5) }
     var isWiping by remember { mutableStateOf(false) }
@@ -111,7 +110,10 @@ fun VaultProtectedResetDialog(
     }
 
     val pendingAtMs = env.pendingResetAtMs
-    val cooldownRemainingMs = (pendingAtMs - nowMs).coerceAtLeast(0L)
+    // Re-evaluate using monotonic clock (elapsedRealtime + BOOT_COUNT) on each clockTick (V-11)
+    @Suppress("UNUSED_EXPRESSION")
+    clockTick
+    val cooldownRemainingMs = VaultRepository.getRemainingResetCooldownMs(context, env)
     val isCooldownScheduled = pendingAtMs > 0L && cooldownRemainingMs > 0L
     val isReadyToWipe = !env.resetCooldownEnabled || (pendingAtMs > 0L && cooldownRemainingMs == 0L)
 
@@ -119,7 +121,7 @@ fun VaultProtectedResetDialog(
     LaunchedEffect(isCooldownScheduled) {
         while (isCooldownScheduled) {
             delay(15_000L)
-            nowMs = System.currentTimeMillis()
+            clockTick++
         }
     }
 
@@ -349,7 +351,7 @@ fun VaultProtectedResetDialog(
                                 requireDeviceOwnerAuth {
                                     VaultRepository.scheduleResetCooldown(context)
                                     envelope = VaultRepository.loadEnvelopeOrNull(context)
-                                    nowMs = System.currentTimeMillis()
+                                    clockTick++
                                     onStateChanged()
                                     Toast.makeText(context, R.string.vault_reset_scheduled_toast, Toast.LENGTH_SHORT).show()
                                 }

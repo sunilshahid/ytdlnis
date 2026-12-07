@@ -34,7 +34,9 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +71,7 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
+import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 
 private const val SCREENSHOT_CONFIRM_PHRASE = "ALLOW SCREENSHOTS"
@@ -92,6 +95,8 @@ fun VaultSettingsContent(
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
     onToggleDeviceBound: (Boolean) -> Unit,
     onToggleKeyfile: (Boolean) -> Unit,
+    onSetConcurrentDownloads: (Int) -> Unit = {},
+    onSetConcurrentFragments: (Int) -> Unit = {},
     onWipeVault: () -> Unit,
     onOverlayVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
@@ -222,10 +227,16 @@ fun VaultSettingsContent(
             val secRows = buildList<@Composable (Shape) -> Unit> {
                 if (settings.biometricAvailable) {
                     add { shape ->
+                        val bioAllowed = !settings.keyfileEnabled
                         VaultSegmentedSwitchRow(
                             title = stringResource(R.string.vault_setting_biometrics),
-                            subtitle = stringResource(R.string.vault_setting_biometrics_summary),
-                            checked = settings.biometricEnabled,
+                            subtitle = if (bioAllowed) {
+                                stringResource(R.string.vault_setting_biometrics_summary)
+                            } else {
+                                stringResource(R.string.vault_biometric_disabled_by_keyfile)
+                            },
+                            checked = settings.biometricEnabled && bioAllowed,
+                            enabled = bioAllowed,
                             iconRes = R.drawable.baseline_security_24,
                             shape = shape,
                             onCheckedChange = onToggleBiometric,
@@ -485,7 +496,46 @@ fun VaultSettingsContent(
 
             Spacer(Modifier.height(18.dp))
 
-            // ── 4. Session ──────────────────────────────────────────────────
+            // ── 4. Vault Downloads (Separate Queue Tuning) ──────────────────
+            VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_downloads))
+            VaultSegmentedGroup(
+                rows = listOf(
+                    { shape ->
+                        VaultSegmentedStepperRow(
+                            title = stringResource(R.string.vault_setting_concurrent_downloads),
+                            subtitle = stringResource(
+                                R.string.vault_setting_concurrent_downloads_summary,
+                                settings.concurrentDownloads
+                            ),
+                            value = settings.concurrentDownloads,
+                            minValue = 1,
+                            maxValue = VaultSettings.MAX_CONCURRENT_DOWNLOADS,
+                            iconRes = R.drawable.ic_concurrent_downloads,
+                            shape = shape,
+                            onValueChange = onSetConcurrentDownloads,
+                        )
+                    },
+                    { shape ->
+                        VaultSegmentedStepperRow(
+                            title = stringResource(R.string.vault_setting_concurrent_fragments),
+                            subtitle = stringResource(
+                                R.string.vault_setting_concurrent_fragments_summary,
+                                settings.concurrentFragments
+                            ),
+                            value = settings.concurrentFragments,
+                            minValue = 1,
+                            maxValue = VaultSettings.MAX_CONCURRENT_FRAGMENTS,
+                            iconRes = R.drawable.baseline_downloading_24,
+                            shape = shape,
+                            onValueChange = onSetConcurrentFragments,
+                        )
+                    },
+                )
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            // ── 5. Session ──────────────────────────────────────────────────
             VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_player))
             VaultSegmentedGroup(
                 rows = listOf { shape ->
@@ -676,12 +726,13 @@ private fun VaultSegmentedSwitchRow(
     iconRes: Int,
     shape: Shape,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.985f else 1f,
+        targetValue = if (isPressed && enabled) 0.985f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
         label = "vault_switch_row_scale",
     )
@@ -692,9 +743,11 @@ private fun VaultSegmentedSwitchRow(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = if (enabled) 1f else 0.58f
             }
             .clip(shape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = { onCheckedChange(!checked) },
@@ -712,13 +765,13 @@ private fun VaultSegmentedSwitchRow(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (checked) cs.primaryContainer else cs.surfaceContainerHigh),
+                    .background(if (checked && enabled) cs.primaryContainer else cs.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    tint = if (checked) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    tint = if (checked && enabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -744,8 +797,117 @@ private fun VaultSegmentedSwitchRow(
             Spacer(Modifier.width(10.dp))
             YtdlSwitch(
                 checked = checked,
+                enabled = enabled,
                 onCheckedChange = onCheckedChange,
             )
+        }
+    }
+}
+
+@Composable
+private fun VaultSegmentedStepperRow(
+    title: String,
+    subtitle: String,
+    value: Int,
+    minValue: Int,
+    maxValue: Int,
+    iconRes: Int,
+    shape: Shape,
+    onValueChange: (Int) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = cs.surfaceContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(cs.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = cs.onPrimaryContainer,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilledTonalIconButton(
+                    onClick = { if (value > minValue) onValueChange(value - 1) },
+                    enabled = value > minValue,
+                    modifier = Modifier.size(32.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurface,
+                    ),
+                ) {
+                    Text(
+                        text = "−",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = cs.primaryContainer,
+                ) {
+                    Text(
+                        text = value.toString(),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = { if (value < maxValue) onValueChange(value + 1) },
+                    enabled = value < maxValue,
+                    modifier = Modifier.size(32.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurface,
+                    ),
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
     }
 }

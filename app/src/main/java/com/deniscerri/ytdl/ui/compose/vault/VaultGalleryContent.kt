@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -37,14 +38,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -71,9 +75,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
+import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultUiItem
+import com.deniscerri.ytdl.vault.download.VaultDownloadJob
+import com.deniscerri.ytdl.vault.download.VaultDownloadStatus
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,6 +109,15 @@ fun VaultGalleryContent(
     onOpenSettings: () -> Unit,
     onLockVault: () -> Unit,
     onOpenPicker: () -> Unit,
+    vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
+    isVaultQueuePaused: Boolean = false,
+    failedVaultDownloads: List<VaultFailedDownload> = emptyList(),
+    onPauseResumeVaultQueue: () -> Unit = {},
+    onCancelVaultJob: (String) -> Unit = {},
+    onCancelAllVaultJobs: () -> Unit = {},
+    onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onOpenDirectUrlDownload: () -> Unit = {},
     onMenuVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -243,6 +259,22 @@ fun VaultGalleryContent(
                                     expanded = topMoreMenuExpanded,
                                     onDismissRequest = { topMoreMenuExpanded = false },
                                 ) {
+                                    if (!isDecoy) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.vault_direct_url_action)) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_download_rounded),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                topMoreMenuExpanded = false
+                                                onOpenDirectUrlDownload()
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("View options") },
                                         leadingIcon = {
@@ -347,6 +379,26 @@ fun VaultGalleryContent(
                         }
                     },
                     shape = RoundedCornerShape(16.dp)
+                )
+            }
+
+            // Dedicated Private Vault Download Queue Banner (primary session only)
+            if (!isDecoy && vaultQueueJobs.isNotEmpty()) {
+                VaultQueueBannerCard(
+                    jobs = vaultQueueJobs,
+                    isPaused = isVaultQueuePaused,
+                    onPauseResume = onPauseResumeVaultQueue,
+                    onCancelJob = onCancelVaultJob,
+                    onCancelAll = onCancelAllVaultJobs,
+                )
+            }
+
+            // Sealed Failed / Interrupted Vault Downloads Banner (V-10, primary session only)
+            if (!isDecoy && failedVaultDownloads.isNotEmpty()) {
+                VaultFailedDownloadsBannerCard(
+                    failedItems = failedVaultDownloads,
+                    onRetry = onRetryFailedVaultDownload,
+                    onDismiss = onDismissFailedVaultDownload,
                 )
             }
 
@@ -924,4 +976,299 @@ private fun formatFileSize(bytes: Long): String {
     if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
     val gb = mb / 1024.0
     return String.format(Locale.US, "%.2f GB", gb)
+}
+
+@Composable
+private fun VaultQueueBannerCard(
+    jobs: List<VaultDownloadJob>,
+    isPaused: Boolean,
+    onPauseResume: () -> Unit,
+    onCancelJob: (String) -> Unit,
+    onCancelAll: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val activeCount = jobs.count {
+        it.status == VaultDownloadStatus.ACTIVE || it.status == VaultDownloadStatus.SEALING
+    }
+    val queuedCount = jobs.count {
+        it.status == VaultDownloadStatus.QUEUED || it.status == VaultDownloadStatus.PAUSED
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.22f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_download_rounded),
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.vault_queue_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (isPaused) {
+                            stringResource(R.string.vault_queue_paused)
+                        } else {
+                            stringResource(R.string.vault_queue_active_summary, activeCount, queuedCount)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onPauseResume,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (isPaused) R.drawable.ic_play_rounded else R.drawable.ic_pause_rounded
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(
+                            if (isPaused) R.string.vault_queue_resume_all else R.string.vault_queue_pause_all
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                TextButton(
+                    onClick = onCancelAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.vault_queue_cancel_all),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.error,
+                    )
+                }
+            }
+
+            val previewJobs = jobs.take(3)
+            previewJobs.forEach { job ->
+                val label = job.item.title.ifBlank { job.item.url }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val detail = when (job.status) {
+                                VaultDownloadStatus.SEALING -> "Encrypting…"
+                                VaultDownloadStatus.PAUSED -> stringResource(R.string.vault_queue_paused)
+                                VaultDownloadStatus.QUEUED -> "Queued"
+                                VaultDownloadStatus.ACTIVE -> {
+                                    if (job.progress > 0) "${job.progress}% · ${job.statusLine}"
+                                    else job.statusLine.ifBlank { "Downloading…" }
+                                }
+                            }
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onCancelJob(job.jobUuid) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_close_24),
+                                contentDescription = stringResource(R.string.cancel),
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    if (job.status == VaultDownloadStatus.ACTIVE && job.progress > 0) {
+                        LinearProgressIndicator(
+                            progress = { (job.progress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = cs.primary,
+                            trackColor = cs.surfaceContainerHighest,
+                        )
+                    } else if (job.status == VaultDownloadStatus.ACTIVE || job.status == VaultDownloadStatus.SEALING) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = cs.primary,
+                            trackColor = cs.surfaceContainerHighest,
+                        )
+                    }
+                }
+            }
+
+            if (jobs.size > previewJobs.size) {
+                Text(
+                    text = "+${jobs.size - previewJobs.size} more in Vault Queue",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultFailedDownloadsBannerCard(
+    failedItems: List<VaultFailedDownload>,
+    onRetry: (VaultFailedDownload) -> Unit,
+    onDismiss: (VaultFailedDownload) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cs.errorContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, cs.error.copy(alpha = 0.30f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_error_24),
+                    contentDescription = null,
+                    tint = cs.error,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.vault_failed_downloads_title, failedItems.size),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onErrorContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            val previewFailed = failedItems.take(3)
+            previewFailed.forEach { failed ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = failed.title.ifBlank { failed.url },
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = cs.onErrorContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (failed.errorReason.isNotBlank()) {
+                            Text(
+                                text = failed.errorReason,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onErrorContainer.copy(alpha = 0.80f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                        onClick = { onRetry(failed) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh_rounded),
+                            contentDescription = null,
+                            tint = cs.onErrorContainer,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.vault_failed_retry),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onErrorContainer,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDismiss(failed) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_close_24),
+                            contentDescription = stringResource(R.string.vault_failed_dismiss),
+                            tint = cs.onErrorContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            if (failedItems.size > previewFailed.size) {
+                Text(
+                    text = "+${failedItems.size - previewFailed.size} more failed",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onErrorContainer.copy(alpha = 0.8f),
+                )
+            }
+        }
+    }
 }

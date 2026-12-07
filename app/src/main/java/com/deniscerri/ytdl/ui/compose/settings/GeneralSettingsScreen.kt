@@ -317,7 +317,7 @@ fun GeneralSettingsScreen(
     // Private Vault outside-reset option (strictly hidden when Stealth Mode is active so nothing leaks)
     if (vaultEnvelope != null && !vaultEnvelope.stealthEnabled) {
         val pendingAt = vaultEnvelope.pendingResetAtMs
-        val remMs = (pendingAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        val remMs = VaultRepository.getRemainingResetCooldownMs(context, vaultEnvelope)
         val resetSummary = when {
             pendingAt > 0L && remMs > 0L -> stringResource(
                 R.string.vault_reset_scheduled_summary,
