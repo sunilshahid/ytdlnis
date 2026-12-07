@@ -4,10 +4,14 @@
  */
 
 #include <jni.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+
+#define ARGON2_MAX_MEMORY_KIB 262144U /* 256 MiB upper cap */
+#define ARGON2_MAX_TIME_COST  16U     /* 16 iterations upper cap */
 
 /* ============================================================================
  * Secure memory zeroization (cannot be optimized away by clang/gcc)
@@ -417,7 +421,10 @@ static int run_argon2id(
     uint32_t t_cost, uint32_t m_cost_kib, uint32_t parallelism,
     uint8_t *out, uint32_t outlen
 ) {
-    if (!out || outlen < 4 || t_cost < 1 || parallelism < 1 || parallelism > 16 || m_cost_kib < 8 * parallelism) {
+    if (!out || outlen < 4 || outlen > 1024 ||
+        t_cost < 1 || t_cost > ARGON2_MAX_TIME_COST ||
+        parallelism < 1 || parallelism > 16 ||
+        m_cost_kib < 8 * parallelism || m_cost_kib > ARGON2_MAX_MEMORY_KIB) {
         return -1;
     }
 
@@ -426,7 +433,11 @@ static int run_argon2id(
     uint32_t lane_length = segment_length * ARGON2_SYNC_POINTS;
     uint32_t memory_blocks = lane_length * parallelism;
 
-    argon2_block *memory = (argon2_block *)calloc(memory_blocks, sizeof(argon2_block));
+    if (memory_blocks == 0 || (size_t)memory_blocks > SIZE_MAX / sizeof(argon2_block)) {
+        return -1;
+    }
+
+    argon2_block *memory = (argon2_block *)calloc((size_t)memory_blocks, sizeof(argon2_block));
     if (!memory) {
         return -2;
     }
@@ -553,7 +564,10 @@ Java_com_deniscerri_ytdl_vault_crypto_VaultArgon2_nativeArgon2id(
     jint outputBytes
 ) {
     (void)thiz;
-    if (!jPassword || !jSalt || outputBytes <= 0 || outputBytes > 1024) {
+    if (!jPassword || !jSalt || outputBytes <= 0 || outputBytes > 1024 ||
+        iterations <= 0 || iterations > (jint)ARGON2_MAX_TIME_COST ||
+        memoryKiB <= 0 || memoryKiB > (jint)ARGON2_MAX_MEMORY_KIB ||
+        parallelism <= 0 || parallelism > 16) {
         return NULL;
     }
 

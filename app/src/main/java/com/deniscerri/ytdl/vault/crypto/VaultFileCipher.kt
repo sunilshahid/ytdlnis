@@ -26,7 +26,7 @@ object VaultFileCipher {
         outputFile: File,
         rootKey: ByteArray,
         uuid: String,
-        cipherVersion: Int = VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+        cipherVersion: Int = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): VaultHeader {
         require(plaintextLength >= 0L) { "Plaintext length must be known and >= 0" }
@@ -57,7 +57,9 @@ object VaultFileCipher {
             BufferedOutputStream(FileOutputStream(tempFile), chunkSize * 2).use { out ->
                 out.write(headerBytes)
                 when (cipherVersion) {
-                    VaultHeader.VERSION_GCM_CHUNKS, VaultHeader.VERSION_GCM_CHUNKS_PADDED -> {
+                    VaultHeader.VERSION_GCM_CHUNKS,
+                    VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+                    VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
                         val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
                         var chunkIndex = 0L
                         var rawBytesWritten = VaultHeader.HEADER_SIZE.toLong()
@@ -85,7 +87,7 @@ object VaultFileCipher {
 
                         // Pad tail to a 1 MiB boundary with random noise so exact original file
                         // sizes / video durations cannot be fingerprinted from disk storage.
-                        if (cipherVersion == VaultHeader.VERSION_GCM_CHUNKS_PADDED) {
+                        if (VaultHeader.isPaddedGcmVersion(cipherVersion)) {
                             val rem = rawBytesWritten % VaultHeader.PADDING_BOUNDARY_BYTES
                             if (rem != 0L) {
                                 var padRemaining = VaultHeader.PADDING_BOUNDARY_BYTES - rem
@@ -138,7 +140,9 @@ object VaultFileCipher {
             RandomAccessFile(file, "r").use { raf ->
                 raf.seek(VaultHeader.HEADER_SIZE.toLong())
                 when (header.version) {
-                    VaultHeader.VERSION_GCM_CHUNKS, VaultHeader.VERSION_GCM_CHUNKS_PADDED -> {
+                    VaultHeader.VERSION_GCM_CHUNKS,
+                    VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+                    VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
                         val enc = ByteArray(firstChunkPlainLen + VaultCryptoPrimitives.GCM_TAG_BYTES)
                         raf.readFully(enc)
                         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -183,7 +187,9 @@ object VaultFileCipher {
             RandomAccessFile(file, "r").use { raf ->
                 raf.seek(VaultHeader.HEADER_SIZE.toLong())
                 when (header.version) {
-                    VaultHeader.VERSION_GCM_CHUNKS, VaultHeader.VERSION_GCM_CHUNKS_PADDED -> {
+                    VaultHeader.VERSION_GCM_CHUNKS,
+                    VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+                    VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
                         val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
                         var chunkIndex = 0L
                         while (totalRead < header.payloadLength) {

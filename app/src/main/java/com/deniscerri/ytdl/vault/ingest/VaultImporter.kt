@@ -130,7 +130,7 @@ object VaultImporter {
                     outputFile = videoFile,
                     rootKey = itemSeed,
                     uuid = uuid,
-                    cipherVersion = VaultHeader.VERSION_GCM_CHUNKS
+                    cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5
                 )
             }
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
@@ -151,7 +151,7 @@ object VaultImporter {
                 mimeType = extracted.mimeType ?: inferMimeType(sourceFile.name),
                 dateAddedMs = System.currentTimeMillis(),
                 sourceUrl = sourceUrl,
-                cipherVersion = VaultHeader.VERSION_GCM_CHUNKS,
+                cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
                 originalFilePath = "",
                 originalDir = originalDir,
                 fromDownloadHistory = fromDownloadHistory,
@@ -190,19 +190,21 @@ object VaultImporter {
             val sealed = VaultIngestSeal.sealSecret(publicKeyDer, itemSeed)
             val tmpWrap = File(itemsDir, "${wrapFile.name}.writing")
             tmpWrap.writeBytes(sealed)
-            if (wrapFile.exists()) wrapFile.delete()
+            if (wrapFile.exists()) VaultStorage.overwriteAndDelete(wrapFile)
             if (!tmpWrap.renameTo(wrapFile)) {
-                tmpWrap.delete()
+                VaultStorage.overwriteAndDelete(tmpWrap)
                 throw IOException("Failed to write sealed vault item key")
             }
+            VaultStorage.normalizeTimestamp(wrapFile)
+            VaultStorage.normalizeTimestamp(itemsDir)
 
             VaultRepository.reconcilePendingIfUnlocked(context)
             uuid
         } catch (t: Throwable) {
-            videoFile.delete()
-            metaFile.delete()
-            thumbFile.delete()
-            wrapFile.delete()
+            VaultStorage.shredHeadAndDelete(videoFile)
+            VaultStorage.overwriteAndDelete(metaFile)
+            VaultStorage.overwriteAndDelete(thumbFile)
+            VaultStorage.overwriteAndDelete(wrapFile)
             throw t
         } finally {
             itemSeed.fill(0)
@@ -223,11 +225,13 @@ object VaultImporter {
         val decoy = VaultSessionManager.isDecoySession
         val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
         val uuid = UUID.randomUUID().toString()
+        val itemSeed = VaultCryptoPrimitives.randomBytes(32)
         val jobTempDir = VaultStorage.tempDirForJob(context, "import_$uuid")
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
         val thumbFile = VaultStorage.thumbFile(itemsDir, uuid)
+        val itemKeyFile = VaultStorage.itemKeyFile(itemsDir, uuid)
 
         try {
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
@@ -284,9 +288,9 @@ object VaultImporter {
                         input = input,
                         plaintextLength = plaintextLength,
                         outputFile = videoFile,
-                        rootKey = dek,
+                        rootKey = itemSeed,
                         uuid = uuid,
-                        cipherVersion = VaultHeader.VERSION_GCM_CHUNKS,
+                        cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
                         onProgress = onProgress
                     )
                 }
@@ -298,15 +302,15 @@ object VaultImporter {
                             input = input,
                             plaintextLength = plaintextLength,
                             outputFile = videoFile,
-                            rootKey = dek,
+                            rootKey = itemSeed,
                             uuid = uuid,
-                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS,
+                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
                             onProgress = onProgress
                         )
                     } ?: throw IOException("Unable to read selected video")
                 } catch (_: IOException) {
                     // Fallback if provider's reported OpenableColumns.SIZE differed from actual stream EOF.
-                    videoFile.delete()
+                    VaultStorage.shredHeadAndDelete(videoFile)
                     val staged = stageUriToTempFile(context, uriToRead, jobTempDir, onProgress)
                     tempCopy = staged
                     effectiveFile = staged
@@ -320,16 +324,16 @@ object VaultImporter {
                             input = input,
                             plaintextLength = plaintextLength,
                             outputFile = videoFile,
-                            rootKey = dek,
+                            rootKey = itemSeed,
                             uuid = uuid,
-                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS,
+                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
                             onProgress = onProgress
                         )
                     }
                 }
             }
 
-            VaultFileCipher.verifyFirstChunkAndHeader(videoFile, dek, uuid)
+            VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
 
             val resolvedTitle = request.title.trim()
                 .ifEmpty { matchedHistory?.title?.trim().orEmpty() }
@@ -359,7 +363,7 @@ object VaultImporter {
                     ?: inferMimeType(displayName),
                 dateAddedMs = System.currentTimeMillis(),
                 sourceUrl = matchedHistory?.url.orEmpty(),
-                cipherVersion = VaultHeader.VERSION_GCM_CHUNKS,
+                cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
                 originalFilePath = originalPathValue,
                 originalDir = originalDirValue,
                 fromDownloadHistory = matchedHistory != null,
@@ -372,11 +376,21 @@ object VaultImporter {
                 downloadId = matchedHistory?.downloadId ?: 0L
             )
 
+            // Wrap per-item random seed under active session DEK so every Flow B item (real or decoy)
+            // has identical sidecars to Flow A & chaff bundles and can be cryptographically shredded on delete.
+            VaultSidecarCrypto.writeEncryptedFile(
+                targetFile = itemKeyFile,
+                rootKey = dek,
+                itemId = uuid,
+                purpose = VaultSidecarCrypto.PURPOSE_ITEM_KEY,
+                plaintext = itemSeed
+            )
+
             val metaBytes = meta.toJsonString().toByteArray(StandardCharsets.UTF_8)
             try {
                 VaultSidecarCrypto.writeEncryptedFile(
                     targetFile = metaFile,
-                    rootKey = dek,
+                    rootKey = itemSeed,
                     itemId = uuid,
                     purpose = VaultSidecarCrypto.PURPOSE_META,
                     plaintext = metaBytes
@@ -389,7 +403,7 @@ object VaultImporter {
                 try {
                     VaultSidecarCrypto.writeEncryptedFile(
                         targetFile = thumbFile,
-                        rootKey = dek,
+                        rootKey = itemSeed,
                         itemId = uuid,
                         purpose = VaultSidecarCrypto.PURPOSE_THUMB,
                         plaintext = webp
@@ -433,11 +447,13 @@ object VaultImporter {
                 }
             }
         } catch (t: Throwable) {
-            videoFile.delete()
-            metaFile.delete()
-            thumbFile.delete()
+            VaultStorage.shredHeadAndDelete(videoFile)
+            VaultStorage.overwriteAndDelete(metaFile)
+            VaultStorage.overwriteAndDelete(thumbFile)
+            VaultStorage.overwriteAndDelete(itemKeyFile)
             throw t
         } finally {
+            itemSeed.fill(0)
             dek.fill(0)
             VaultStorage.releaseTempDirForJob(context, "import_$uuid")
         }

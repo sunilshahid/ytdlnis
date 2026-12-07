@@ -8,18 +8,21 @@ import java.util.Locale
  * Optional Offline 2FA Keyfile + 12-Word Recovery Phrase engine.
  *
  * - A generated keyfile is a 32-byte high-entropy binary file (`.ytdlkey`) deterministically
- *   derived from 11 random entropy words (88 bits) + 1 SHA-256 checksum word = 12 easy English
- *   words (256-word unambiguous vocabulary).
+ *   derived from 128 bits of cryptographic entropy + 4-bit SHA-256 checksum encoded across
+ *   12 words from the standard 2048-word BIP-39 English wordlist (11 bits per word).
  * - If the user loses their SD card / USB keyfile, typing the 12-word Recovery Phrase reconstructs
  *   the exact 32-byte keyfile in RAM so decryption stays 100% recoverable by the owner.
+ * - Legacy 256-word (88-bit) recovery phrases remain transparently supported on [recoverFromPhrase].
  * - Any arbitrary user-selected file can also be hashed (SHA-256) as a raw keyfile.
  */
 object VaultKeyfile {
 
     const val KEYFILE_BYTES = 32
     const val RECOVERY_WORD_COUNT = 12
-    private val KEYFILE_HKDF_SALT = "ytdlnis-vault-keyfile-v1".toByteArray(StandardCharsets.UTF_8)
-    private val KEYFILE_HKDF_INFO = "ytdlnis-vault-2fa-keyfile-bytes-v1".toByteArray(StandardCharsets.UTF_8)
+    private val KEYFILE_HKDF_SALT_V2 = "ytdlnis-vault-keyfile-v2".toByteArray(StandardCharsets.UTF_8)
+    private val KEYFILE_HKDF_INFO_V2 = "ytdlnis-vault-2fa-keyfile-bytes-v2".toByteArray(StandardCharsets.UTF_8)
+    private val KEYFILE_HKDF_SALT_V1 = "ytdlnis-vault-keyfile-v1".toByteArray(StandardCharsets.UTF_8)
+    private val KEYFILE_HKDF_INFO_V1 = "ytdlnis-vault-2fa-keyfile-bytes-v1".toByteArray(StandardCharsets.UTF_8)
 
     data class GeneratedKeyfile(
         val keyfileBytes: ByteArray,
@@ -32,18 +35,30 @@ object VaultKeyfile {
         }
     }
 
-    /** Generates a fresh 12-word Recovery Phrase and its deterministic 32-byte `.ytdlkey` payload. */
+    /** Generates a fresh 12-word (128-bit) Recovery Phrase and its deterministic 32-byte `.ytdlkey` payload. */
     fun generate(): GeneratedKeyfile {
-        val entropy = VaultCryptoPrimitives.randomBytes(11)
+        val entropy = VaultCryptoPrimitives.randomBytes(16)
         return try {
             val digest = MessageDigest.getInstance("SHA-256").digest(entropy)
-            val checksumByte = digest[0].toInt() and 0xFF
+            val checksum4 = (digest[0].toInt() ushr 4) and 0x0F
             val words = ArrayList<String>(RECOVERY_WORD_COUNT)
-            for (b in entropy) {
-                words.add(WORDLIST[b.toInt() and 0xFF])
+            for (w in 0 until RECOVERY_WORD_COUNT) {
+                var idx = 0
+                for (bitOffset in 0 until 11) {
+                    val globalBit = w * 11 + bitOffset
+                    val bit = if (globalBit < 128) {
+                        val byteIdx = globalBit ushr 3
+                        val bitInByte = 7 - (globalBit and 7)
+                        (entropy[byteIdx].toInt() ushr bitInByte) and 1
+                    } else {
+                        val csBit = 3 - (globalBit - 128)
+                        (checksum4 ushr csBit) and 1
+                    }
+                    idx = (idx shl 1) or bit
+                }
+                words.add(WORDLIST[idx])
             }
-            words.add(WORDLIST[checksumByte])
-            val keyBytes = deriveKeyfileBytesFromEntropy(entropy)
+            val keyBytes = deriveKeyfileBytesFromEntropy16(entropy)
             GeneratedKeyfile(keyfileBytes = keyBytes, recoveryWords = words)
         } finally {
             entropy.fill(0)
@@ -52,7 +67,7 @@ object VaultKeyfile {
 
     /**
      * Reconstructs the exact 32-byte keyfile from a user-entered 12-word Recovery Phrase.
-     * Validates every word and the 8-bit SHA-256 checksum so typos are caught immediately.
+     * Supports current 2048-word (128-bit) phrases and falls back to legacy 256-word (88-bit) phrases.
      */
     fun recoverFromPhrase(rawPhrase: String): ByteArray? {
         val tokens = rawPhrase
@@ -61,18 +76,73 @@ object VaultKeyfile {
             .split(Regex("[\\s,\\-_;:]+"))
             .filter { it.isNotBlank() }
         if (tokens.size != RECOVERY_WORD_COUNT) return null
+        return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
+    }
 
+    /** CharArray overload so callers can zeroize recovery phrase buffers immediately after recovery. */
+    fun recoverFromPhraseChars(rawPhraseChars: CharArray): ByteArray? {
+        val tokens = ArrayList<String>(RECOVERY_WORD_COUNT)
+        val cur = StringBuilder()
+        for (ch in rawPhraseChars) {
+            val isSep = ch.isWhitespace() || ch == ',' || ch == '-' || ch == '_' || ch == ';' || ch == ':'
+            if (isSep) {
+                if (cur.isNotEmpty()) {
+                    tokens.add(cur.toString().lowercase(Locale.ROOT))
+                    cur.setLength(0)
+                }
+            } else {
+                cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) {
+            tokens.add(cur.toString().lowercase(Locale.ROOT))
+            cur.setLength(0)
+        }
+        if (tokens.size != RECOVERY_WORD_COUNT) return null
+        return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
+    }
+
+    private fun recoverV2Bip39(tokens: List<String>): ByteArray? {
+        val entropy = ByteArray(16)
+        try {
+            var extractedChecksum = 0
+            for (w in 0 until RECOVERY_WORD_COUNT) {
+                val idx = WORD_TO_INDEX[tokens[w]] ?: return null
+                for (bitOffset in 0 until 11) {
+                    val globalBit = w * 11 + bitOffset
+                    val bit = (idx ushr (10 - bitOffset)) and 1
+                    if (globalBit < 128) {
+                        val byteIdx = globalBit ushr 3
+                        val bitInByte = 7 - (globalBit and 7)
+                        if (bit == 1) {
+                            entropy[byteIdx] = (entropy[byteIdx].toInt() or (1 shl bitInByte)).toByte()
+                        }
+                    } else {
+                        extractedChecksum = (extractedChecksum shl 1) or bit
+                    }
+                }
+            }
+            val digest = MessageDigest.getInstance("SHA-256").digest(entropy)
+            val expectedChecksum = (digest[0].toInt() ushr 4) and 0x0F
+            if (extractedChecksum != expectedChecksum) return null
+            return deriveKeyfileBytesFromEntropy16(entropy)
+        } finally {
+            entropy.fill(0)
+        }
+    }
+
+    private fun recoverLegacyV1(tokens: List<String>): ByteArray? {
         val entropy = ByteArray(11)
         try {
             for (i in 0 until 11) {
-                val idx = WORD_TO_INDEX[tokens[i]] ?: return null
+                val idx = LEGACY_WORD_TO_INDEX[tokens[i]] ?: return null
                 entropy[i] = idx.toByte()
             }
-            val expectedChecksum = WORD_TO_INDEX[tokens[11]] ?: return null
+            val expectedChecksum = LEGACY_WORD_TO_INDEX[tokens[11]] ?: return null
             val digest = MessageDigest.getInstance("SHA-256").digest(entropy)
             val actualChecksum = digest[0].toInt() and 0xFF
             if (expectedChecksum != actualChecksum) return null
-            return deriveKeyfileBytesFromEntropy(entropy)
+            return deriveKeyfileBytesFromEntropy11(entropy)
         } finally {
             entropy.fill(0)
         }
@@ -88,16 +158,31 @@ object VaultKeyfile {
         }
     }
 
-    private fun deriveKeyfileBytesFromEntropy(entropy11: ByteArray): ByteArray =
+    private fun deriveKeyfileBytesFromEntropy16(entropy16: ByteArray): ByteArray =
         VaultCryptoPrimitives.hkdfSha256(
-            ikm = entropy11,
-            salt = KEYFILE_HKDF_SALT,
-            info = KEYFILE_HKDF_INFO,
+            ikm = entropy16,
+            salt = KEYFILE_HKDF_SALT_V2,
+            info = KEYFILE_HKDF_INFO_V2,
             outputBytes = KEYFILE_BYTES,
         )
 
-    /** 256 unambiguous, short, phonetically distinct English words (8 bits per word). */
-    val WORDLIST: Array<String> = arrayOf(
+    private fun deriveKeyfileBytesFromEntropy11(entropy11: ByteArray): ByteArray =
+        VaultCryptoPrimitives.hkdfSha256(
+            ikm = entropy11,
+            salt = KEYFILE_HKDF_SALT_V1,
+            info = KEYFILE_HKDF_INFO_V1,
+            outputBytes = KEYFILE_BYTES,
+        )
+
+    /** Standard 2048-word BIP-39 English wordlist (11 bits per word, 128-bit entropy across 12 words). */
+    val WORDLIST: Array<String> get() = VaultWordlist.WORDS_2048
+
+    private val WORD_TO_INDEX: Map<String, Int> = HashMap<String, Int>(VaultWordlist.WORDS_2048.size * 2).apply {
+        VaultWordlist.WORDS_2048.forEachIndexed { index, word -> put(word, index) }
+    }
+
+    /** Legacy 256-word vocabulary retained exclusively for recovering pre-v2 recovery phrases. */
+    private val LEGACY_WORDLIST: Array<String> = arrayOf(
         "acorn", "actor", "adapt", "agent", "agree", "ahead", "alarm", "album",
         "alert", "alien", "alive", "allow", "alpha", "amber", "amend", "angel",
         "angle", "ankle", "apple", "apron", "arena", "armor", "arrow", "asset",
@@ -132,7 +217,7 @@ object VaultKeyfile {
         "flute", "focal", "focus", "foggy", "force", "forge", "forum", "fossil"
     )
 
-    private val WORD_TO_INDEX: Map<String, Int> = HashMap<String, Int>(WORDLIST.size * 2).apply {
-        WORDLIST.forEachIndexed { index, word -> put(word, index) }
+    private val LEGACY_WORD_TO_INDEX: Map<String, Int> = HashMap<String, Int>(LEGACY_WORDLIST.size * 2).apply {
+        LEGACY_WORDLIST.forEachIndexed { index, word -> put(word, index) }
     }
 }

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultStorage
 import java.io.File
 
 /**
@@ -144,7 +145,7 @@ object VaultMediaExtractor {
         val ffmpeg = runCatching { RuntimeManager.getInstance().ffmpegLocation }.getOrNull()
         if (ffmpeg == null || !ffmpeg.isAvailable) return null
         val tempThumb = File(jobTempDir, "vault_thumb_tmp.jpg")
-        tempThumb.delete()
+        VaultStorage.overwriteAndDelete(tempThumb)
         return try {
             val primaryCmd = listOf(
                 ffmpeg.executable.absolutePath,
@@ -155,7 +156,7 @@ object VaultMediaExtractor {
             )
             val ran = runCatching { RuntimeManager.getInstance().executeImpl(primaryCmd) }.isSuccess
             if (!ran || !tempThumb.exists() || tempThumb.length() <= 0L) {
-                tempThumb.delete()
+                VaultStorage.overwriteAndDelete(tempThumb)
                 val fallbackCmd = listOf(
                     ffmpeg.executable.absolutePath,
                     "-y", "-nostdin", "-i", sourceFile.absolutePath,
@@ -171,7 +172,7 @@ object VaultMediaExtractor {
                 null
             }
         } finally {
-            tempThumb.delete()
+            VaultStorage.overwriteAndDelete(tempThumb)
         }
     }
 }

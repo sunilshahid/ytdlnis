@@ -29,6 +29,10 @@ object VaultSessionManager {
         private set
 
     @Volatile
+    var activeSlotIndex: Int = 0
+        private set
+
+    @Volatile
     private var activePlayer: ExoPlayer? = null
 
     private val decryptedBitmaps =
@@ -37,12 +41,13 @@ object VaultSessionManager {
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
-    fun unlockWithKey(dek: ByteArray, decoy: Boolean = false) {
+    fun unlockWithKey(dek: ByteArray, decoy: Boolean = false, slotIndex: Int = 0) {
         synchronized(lock) {
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = dek.copyOf()
             dek.fill(0)
             isDecoySession = decoy
+            activeSlotIndex = slotIndex
             _isUnlocked.value = true
         }
     }
@@ -79,6 +84,7 @@ object VaultSessionManager {
         synchronized(lock) {
             _isUnlocked.value = false
             isDecoySession = false
+            activeSlotIndex = 0
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = null
             playerToRelease = activePlayer

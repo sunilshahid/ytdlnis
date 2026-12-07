@@ -122,7 +122,9 @@ class VaultDataSource(
         cachedChunkValidLen = 0
 
         when (verifiedHeader.version) {
-            VaultHeader.VERSION_GCM_CHUNKS, VaultHeader.VERSION_GCM_CHUNKS_PADDED -> {
+            VaultHeader.VERSION_GCM_CHUNKS,
+            VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+            VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
                 gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
                 val cache = cachedChunkPlain
                 if (cache == null || cache.size != verifiedHeader.chunkSize) {
@@ -162,7 +164,9 @@ class VaultDataSource(
         val hdr = header ?: throw IOException("VaultDataSource not opened")
 
         return when (hdr.version) {
-            VaultHeader.VERSION_GCM_CHUNKS, VaultHeader.VERSION_GCM_CHUNKS_PADDED -> readGcm(hdr, buffer, offset, length)
+            VaultHeader.VERSION_GCM_CHUNKS,
+            VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+            VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> readGcm(hdr, buffer, offset, length)
             @Suppress("DEPRECATION")
             VaultHeader.VERSION_CTR -> readCtr(buffer, offset, length)
             else -> C.RESULT_END_OF_INPUT
