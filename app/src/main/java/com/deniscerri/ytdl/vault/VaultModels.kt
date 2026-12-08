@@ -336,8 +336,10 @@ data class VaultSettings(
         const val DEFAULT_AUTO_WIPE_THRESHOLD = 10
         const val DEFAULT_INACTIVITY_LOCK_SEC = 120
         const val DEFAULT_CONCURRENT_DOWNLOADS = 1
+        const val MIN_CONCURRENT_DOWNLOADS = 1
         const val MAX_CONCURRENT_DOWNLOADS = 5
         const val DEFAULT_CONCURRENT_FRAGMENTS = 1
+        const val MIN_CONCURRENT_FRAGMENTS = 1
         const val MAX_CONCURRENT_FRAGMENTS = 16
         val DEFAULT_VISIBLE_FIELDS: Set<VaultField> = setOf(
             VaultField.RESOLUTION,
@@ -474,6 +476,8 @@ data class VaultEnvelope(
     val argon2Parallelism: Int = VaultArgon2.DEFAULT_PARALLELISM,
     /** v3 symmetric unlabeled slots (always 2 entries in randomized order). */
     val slots: List<VaultKeySlot> = emptyList(),
+    /** Optional 128-bit BIP-39 Master Recovery wrapped slot (random chaff when not set). */
+    val recoverySlot: VaultKeySlot? = null,
     /** Legacy v1/v2 primary fields (empty on v3 vaults). */
     val vaultSaltB64: String = "",
     val masterPasswordHashB64: String = "",
@@ -577,6 +581,7 @@ data class VaultEnvelope(
             put("decoyWrappedDekIvB64", decoyWrappedDekIvB64 ?: JSONObject.NULL)
             put("decoyWrappedDekCtB64", decoyWrappedDekCtB64 ?: JSONObject.NULL)
         }
+        put("recoverySlot", (recoverySlot ?: VaultKeySlot.randomChaff()).toJson())
         put("ingestPublicKeyB64", ingestPublicKeyB64)
         put("ingestPrivateKeySaltB64", ingestPrivateKeySaltB64)
         put("ingestPrivateKeyIvB64", ingestPrivateKeyIvB64)
@@ -650,6 +655,9 @@ data class VaultEnvelope(
                     parsedSlots.add(VaultKeySlot.fromJson(slotsArr.getJSONObject(i)))
                 }
             }
+            val parsedRecoverySlot = o.optJSONObject("recoverySlot")?.let {
+                runCatching { VaultKeySlot.fromJson(it) }.getOrNull()
+            }
             val dSalt = o.optStringOrNull("decoySaltB64")
             val dHash = o.optStringOrNull("decoyPasswordHashB64")
             val dIv = o.optStringOrNull("decoyWrappedDekIvB64")
@@ -664,6 +672,7 @@ data class VaultEnvelope(
                 argon2Iterations = o.optInt("argon2Iterations", VaultArgon2.DEFAULT_ITERATIONS),
                 argon2Parallelism = o.optInt("argon2Parallelism", VaultArgon2.DEFAULT_PARALLELISM),
                 slots = parsedSlots,
+                recoverySlot = parsedRecoverySlot,
                 vaultSaltB64 = o.optString("vaultSaltB64", ""),
                 masterPasswordHashB64 = o.optString("masterPasswordHashB64", ""),
                 wrappedDekIvB64 = o.optString("wrappedDekIvB64", ""),

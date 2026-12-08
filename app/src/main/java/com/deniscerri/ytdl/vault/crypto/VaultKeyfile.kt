@@ -23,14 +23,28 @@ object VaultKeyfile {
     private val KEYFILE_HKDF_INFO_V2 = "ytdlnis-vault-2fa-keyfile-bytes-v2".toByteArray(StandardCharsets.UTF_8)
     private val KEYFILE_HKDF_SALT_V1 = "ytdlnis-vault-keyfile-v1".toByteArray(StandardCharsets.UTF_8)
     private val KEYFILE_HKDF_INFO_V1 = "ytdlnis-vault-2fa-keyfile-bytes-v1".toByteArray(StandardCharsets.UTF_8)
+    private val RECOVERY_HKDF_SALT_V1 = "ytdlnis-vault-master-recovery-v1".toByteArray(StandardCharsets.UTF_8)
+    private val RECOVERY_HKDF_INFO_V1 = "ytdlnis-vault-master-recovery-key-v1".toByteArray(StandardCharsets.UTF_8)
 
     data class GeneratedKeyfile(
         val keyfileBytes: ByteArray,
+        val recoverySecretBytes: ByteArray,
         val recoveryWords: List<String>,
     ) {
         val recoveryPhrase: String get() = recoveryWords.joinToString(" ")
 
         fun wipe() {
+            keyfileBytes.fill(0)
+            recoverySecretBytes.fill(0)
+        }
+    }
+
+    data class RecoveredMasterPhrase(
+        val recoverySecretBytes: ByteArray,
+        val keyfileBytes: ByteArray,
+    ) {
+        fun wipe() {
+            recoverySecretBytes.fill(0)
             keyfileBytes.fill(0)
         }
     }
@@ -59,7 +73,12 @@ object VaultKeyfile {
                 words.add(WORDLIST[idx])
             }
             val keyBytes = deriveKeyfileBytesFromEntropy16(entropy)
-            GeneratedKeyfile(keyfileBytes = keyBytes, recoveryWords = words)
+            val recoveryBytes = deriveRecoverySecretFromEntropy16(entropy)
+            GeneratedKeyfile(
+                keyfileBytes = keyBytes,
+                recoverySecretBytes = recoveryBytes,
+                recoveryWords = words,
+            )
         } finally {
             entropy.fill(0)
         }
@@ -79,8 +98,43 @@ object VaultKeyfile {
         return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
     }
 
+    /**
+     * Recovers both the domain-separated Master Recovery secret (for Forgot Password recovery)
+     * and the 2FA Keyfile bytes from a 12-word BIP-39 Recovery Phrase without allocating an
+     * immutable String for the full phrase.
+     */
+    fun recoverMasterKeyFromPhraseChars(rawPhraseChars: CharArray): RecoveredMasterPhrase? {
+        val tokens = tokenizeChars(rawPhraseChars)
+        if (tokens.size != RECOVERY_WORD_COUNT) return null
+        val entropy = extractV2Bip39Entropy16(tokens) ?: return null
+        return try {
+            RecoveredMasterPhrase(
+                recoverySecretBytes = deriveRecoverySecretFromEntropy16(entropy),
+                keyfileBytes = deriveKeyfileBytesFromEntropy16(entropy),
+            )
+        } finally {
+            entropy.fill(0)
+        }
+    }
+
+    /** Convenience overload for JVM unit tests and callers holding a String phrase. */
+    fun recoverMasterKeyFromPhrase(rawPhrase: String): RecoveredMasterPhrase? {
+        val chars = rawPhrase.toCharArray()
+        return try {
+            recoverMasterKeyFromPhraseChars(chars)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+
     /** CharArray overload so callers can zeroize recovery phrase buffers immediately after recovery. */
     fun recoverFromPhraseChars(rawPhraseChars: CharArray): ByteArray? {
+        val tokens = tokenizeChars(rawPhraseChars)
+        if (tokens.size != RECOVERY_WORD_COUNT) return null
+        return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
+    }
+
+    private fun tokenizeChars(rawPhraseChars: CharArray): List<String> {
         val tokens = ArrayList<String>(RECOVERY_WORD_COUNT)
         val cur = StringBuilder()
         for (ch in rawPhraseChars) {
@@ -98,12 +152,12 @@ object VaultKeyfile {
             tokens.add(cur.toString().lowercase(Locale.ROOT))
             cur.setLength(0)
         }
-        if (tokens.size != RECOVERY_WORD_COUNT) return null
-        return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
+        return tokens
     }
 
-    private fun recoverV2Bip39(tokens: List<String>): ByteArray? {
+    private fun extractV2Bip39Entropy16(tokens: List<String>): ByteArray? {
         val entropy = ByteArray(16)
+        var ok = false
         try {
             var extractedChecksum = 0
             for (w in 0 until RECOVERY_WORD_COUNT) {
@@ -125,7 +179,17 @@ object VaultKeyfile {
             val digest = MessageDigest.getInstance("SHA-256").digest(entropy)
             val expectedChecksum = (digest[0].toInt() ushr 4) and 0x0F
             if (extractedChecksum != expectedChecksum) return null
-            return deriveKeyfileBytesFromEntropy16(entropy)
+            ok = true
+            return entropy
+        } finally {
+            if (!ok) entropy.fill(0)
+        }
+    }
+
+    private fun recoverV2Bip39(tokens: List<String>): ByteArray? {
+        val entropy = extractV2Bip39Entropy16(tokens) ?: return null
+        return try {
+            deriveKeyfileBytesFromEntropy16(entropy)
         } finally {
             entropy.fill(0)
         }
@@ -163,6 +227,14 @@ object VaultKeyfile {
             ikm = entropy16,
             salt = KEYFILE_HKDF_SALT_V2,
             info = KEYFILE_HKDF_INFO_V2,
+            outputBytes = KEYFILE_BYTES,
+        )
+
+    private fun deriveRecoverySecretFromEntropy16(entropy16: ByteArray): ByteArray =
+        VaultCryptoPrimitives.hkdfSha256(
+            ikm = entropy16,
+            salt = RECOVERY_HKDF_SALT_V1,
+            info = RECOVERY_HKDF_INFO_V1,
             outputBytes = KEYFILE_BYTES,
         )
 

@@ -23,6 +23,7 @@ import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultFileCipher
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
+import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
@@ -166,6 +167,7 @@ object VaultRepository {
         passwordChars: CharArray,
         enableDeviceBound: Boolean = false,
         keyfileBytes: ByteArray? = null,
+        recoverySecretBytes: ByteArray? = null,
     ): VaultEnvelope = withContext(Dispatchers.IO) {
         val preSalt = VaultCryptoPrimitives.randomBytes(16)
         val devicePepper = if (enableDeviceBound && VaultDevicePepper.isAvailable()) {
@@ -178,6 +180,7 @@ object VaultRepository {
             devicePepper = devicePepper,
             keyfileBytes = keyfileBytes,
             primarySaltOverride = preSalt,
+            recoverySecretBytes = recoverySecretBytes,
         )
         val dek = created.dek
         try {
@@ -201,7 +204,109 @@ object VaultRepository {
             dek.fill(0)
             devicePepper?.fill(0)
             keyfileBytes?.fill(0)
+            recoverySecretBytes?.fill(0)
             passwordChars.fill('\u0000')
+        }
+    }
+
+    sealed class PhraseRecoveryResult {
+        data object Success : PhraseRecoveryResult()
+        data class LockedOut(val remainingMs: Long) : PhraseRecoveryResult()
+        data class InvalidPhrase(
+            val remainingBeforeWipe: Int?,
+            val backoffMs: Long,
+            val autoWiped: Boolean,
+        ) : PhraseRecoveryResult()
+        data object PasswordTooShort : PhraseRecoveryResult()
+    }
+
+    /**
+     * Recovers a locked Vault via its 12-word BIP-39 Recovery Phrase and atomically sets a new
+     * Master Password without touching any encrypted video containers or decoy slots.
+     */
+    suspend fun recoverWithPhraseAndSetPassword(
+        context: Context,
+        recoveryPhraseChars: CharArray,
+        newPasswordChars: CharArray,
+    ): PhraseRecoveryResult = withContext(Dispatchers.IO) {
+        try {
+            if (newPasswordChars.size < 4) {
+                return@withContext PhraseRecoveryResult.PasswordTooShort
+            }
+            val env = loadEnvelopeOrNull(context)
+                ?: return@withContext PhraseRecoveryResult.InvalidPhrase(null, 0L, false)
+
+            val parsed = VaultKeyfile.recoverMasterKeyFromPhraseChars(recoveryPhraseChars)
+            try {
+                val outcome = VaultEnvelopeEngine.recoverPrimaryDekWithSecret(
+                    envelope = env,
+                    recoverySecretBytes = parsed?.recoverySecretBytes,
+                    nowMs = System.currentTimeMillis(),
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    bootCount = currentBootCount(context),
+                )
+                when (outcome) {
+                    is VaultEnvelopeEngine.RecoveryOutcome.LockedOut ->
+                        PhraseRecoveryResult.LockedOut(outcome.remainingMs)
+
+                    is VaultEnvelopeEngine.RecoveryOutcome.InvalidPhrase -> {
+                        if (outcome.autoWiped) {
+                            VaultStorage.wipeEntireVault(context)
+                        } else {
+                            saveEnvelope(context, outcome.updatedEnvelope)
+                        }
+                        PhraseRecoveryResult.InvalidPhrase(
+                            remainingBeforeWipe = outcome.remainingBeforeWipe,
+                            backoffMs = outcome.backoffMs,
+                            autoWiped = outcome.autoWiped,
+                        )
+                    }
+
+                    is VaultEnvelopeEngine.RecoveryOutcome.Success -> {
+                        val dek = outcome.dek
+                        val primarySlot = detectSettingsSlotForDek(context, dek)
+                        val newSalt = VaultCryptoPrimitives.randomBytes(16)
+                        val newPepper = if (env.deviceBoundEnabled && VaultDevicePepper.isAvailable()) {
+                            VaultDevicePepper.computePepper(context, newSalt, createIfMissing = true)
+                        } else null
+                        try {
+                            var updated = VaultEnvelopeEngine.rewrapPrimaryPassword(
+                                envelope = outcome.updatedEnvelope,
+                                currentDek = dek,
+                                newPasswordChars = newPasswordChars,
+                                primarySlotIndex = primarySlot,
+                                newSaltOverride = newSalt,
+                                devicePepper = newPepper,
+                                keyfileBytes = if (env.keyfileEnabled) parsed?.keyfileBytes else null,
+                                upgradeToArgon2 = VaultArgon2.isAvailable,
+                            )
+                            if (updated.keyfileEnabled && updated.biometricEnabled) {
+                                VaultBiometrics.deleteKey(context)
+                                updated = updated.copy(
+                                    biometricEnabled = false,
+                                    biometricInvalidated = false,
+                                    biometricWrappedDekIvB64 = null,
+                                    biometricWrappedDekCtB64 = null,
+                                )
+                            }
+                            saveEnvelope(context, updated)
+                            VaultStorage.migrateLegacyDecoyDirIfPresent(context)
+                            VaultStorage.ensureBothSettingsSlotsExist(context)
+                            reconcilePendingSealedItems(context, updated, dek)
+                            VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = primarySlot)
+                            PhraseRecoveryResult.Success
+                        } finally {
+                            dek.fill(0)
+                            newPepper?.fill(0)
+                        }
+                    }
+                }
+            } finally {
+                parsed?.wipe()
+            }
+        } finally {
+            recoveryPhraseChars.fill('\u0000')
+            newPasswordChars.fill('\u0000')
         }
     }
 
@@ -429,6 +534,7 @@ object VaultRepository {
         currentKeyfileBytes: ByteArray? = null,
         enableDeviceBound: Boolean,
         newKeyfileBytes: ByteArray? = null,
+        newRecoverySecretBytes: ByteArray? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val env = loadEnvelopeOrNull(context) ?: return@withContext false
         if (VaultSessionManager.isDecoySession) return@withContext false
@@ -469,6 +575,7 @@ object VaultRepository {
                     newSaltOverride = newSalt,
                     devicePepper = newPepper,
                     keyfileBytes = newKeyfileBytes,
+                    newRecoverySecretBytes = newRecoverySecretBytes,
                     upgradeToArgon2 = VaultArgon2.isAvailable,
                 )
                 // V-08: When 2FA Keyfile is active, disable & purge Biometric Quick Unlock so
@@ -503,6 +610,7 @@ object VaultRepository {
             oldLegacyPepper?.fill(0)
             currentKeyfileBytes?.fill(0)
             newKeyfileBytes?.fill(0)
+            newRecoverySecretBytes?.fill(0)
             currentPasswordChars.fill('\u0000')
         }
     }

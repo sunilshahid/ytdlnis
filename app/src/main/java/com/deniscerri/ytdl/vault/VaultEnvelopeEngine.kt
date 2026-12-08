@@ -22,6 +22,7 @@ object VaultEnvelopeEngine {
     private val PRIMARY_WRAP_AAD = "ytdlnis-vault-dek-v1".toByteArray(StandardCharsets.UTF_8)
     private val DECOY_WRAP_AAD = "ytdlnis-vault-decoy-dek-v1".toByteArray(StandardCharsets.UTF_8)
     private val SLOT_WRAP_AAD_V3 = "ytdlnis-vault-slot-v3".toByteArray(StandardCharsets.UTF_8)
+    private val RECOVERY_WRAP_AAD_V1 = "ytdlnis-vault-recovery-v1".toByteArray(StandardCharsets.UTF_8)
     private val INGEST_PRIV_AAD = "ytdlnis-vault-ingest-priv-v1".toByteArray(StandardCharsets.UTF_8)
 
     private const val STEALTH_ARGON2_MEM_KIB = 16_384 // 16 MiB
@@ -53,6 +54,22 @@ object VaultEnvelopeEngine {
         ) : UnlockOutcome()
     }
 
+    sealed class RecoveryOutcome {
+        data class Success(
+            val dek: ByteArray,
+            val updatedEnvelope: VaultEnvelope,
+        ) : RecoveryOutcome()
+
+        data class LockedOut(val remainingMs: Long) : RecoveryOutcome()
+
+        data class InvalidPhrase(
+            val updatedEnvelope: VaultEnvelope,
+            val autoWiped: Boolean,
+            val backoffMs: Long,
+            val remainingBeforeWipe: Int?,
+        ) : RecoveryOutcome()
+    }
+
     fun createNew(
         passwordChars: CharArray,
         iterations: Int = VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS,
@@ -60,6 +77,7 @@ object VaultEnvelopeEngine {
         devicePepper: ByteArray? = null,
         keyfileBytes: ByteArray? = null,
         primarySaltOverride: ByteArray? = null,
+        recoverySecretBytes: ByteArray? = null,
     ): CreatedVault {
         val dek = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES)
         val salt = primarySaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
@@ -115,6 +133,12 @@ object VaultEnvelopeEngine {
             kp.privateKeyDer.fill(0)
         }
 
+        val recoverySlot = if (recoverySecretBytes != null && recoverySecretBytes.isNotEmpty()) {
+            wrapRecoverySlot(dek, recoverySecretBytes)
+        } else {
+            VaultKeySlot.randomChaff()
+        }
+
         val envelope = VaultEnvelope(
             version = VaultEnvelope.CURRENT_VERSION,
             kdfAlgorithm = kdfAlgo,
@@ -123,6 +147,7 @@ object VaultEnvelopeEngine {
             argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
             argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
             slots = orderedSlots,
+            recoverySlot = recoverySlot,
             ingestPublicKeyB64 = VaultCryptoPrimitives.encodeBase64(kp.publicKeyDer),
             ingestPrivateKeySaltB64 = VaultCryptoPrimitives.encodeBase64(privSalt),
             ingestPrivateKeyIvB64 = VaultCryptoPrimitives.encodeBase64(privIv),
@@ -386,7 +411,8 @@ object VaultEnvelopeEngine {
 
     /**
      * Master password / KDF / Device-Bound / 2FA-Keyfile rotation without touching video payloads.
-     * Transparently upgrades legacy v1/v2 envelopes into v3 symmetric slots.
+     * Transparently upgrades legacy v1/v2 envelopes into v3 symmetric slots and preserves (or rotates)
+     * the Master Recovery slot.
      */
     fun rewrapPrimaryPassword(
         envelope: VaultEnvelope,
@@ -396,6 +422,7 @@ object VaultEnvelopeEngine {
         newSaltOverride: ByteArray? = null,
         devicePepper: ByteArray? = null,
         keyfileBytes: ByteArray? = null,
+        newRecoverySecretBytes: ByteArray? = null,
         upgradeToArgon2: Boolean = VaultArgon2.isAvailable,
     ): VaultEnvelope {
         val newSalt = newSaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
@@ -439,6 +466,11 @@ object VaultEnvelopeEngine {
             } else {
                 listOf(preservedOtherSlot, newPrimarySlot)
             }
+            val updatedRecoverySlot = if (newRecoverySecretBytes != null && newRecoverySecretBytes.isNotEmpty()) {
+                wrapRecoverySlot(currentDek, newRecoverySecretBytes)
+            } else {
+                envelope.recoverySlot
+            }
             envelope.copy(
                 version = VaultEnvelope.CURRENT_VERSION,
                 kdfAlgorithm = kdfAlgo,
@@ -446,6 +478,7 @@ object VaultEnvelopeEngine {
                 argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
                 argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
                 slots = updatedSlots,
+                recoverySlot = updatedRecoverySlot,
                 vaultSaltB64 = "",
                 masterPasswordHashB64 = "",
                 wrappedDekIvB64 = "",
@@ -643,6 +676,120 @@ object VaultEnvelopeEngine {
                 }
             }
         }
+    }
+
+    fun wrapRecoverySlot(dek: ByteArray, recoverySecretBytes: ByteArray): VaultKeySlot {
+        val salt = VaultCryptoPrimitives.randomBytes(16)
+        val recoveryKek = VaultCryptoPrimitives.hkdfSha256(
+            ikm = recoverySecretBytes,
+            salt = salt,
+            info = "ytdlnis-vault-recovery-kek-v1"
+        )
+        return try {
+            val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+            val ct = VaultCryptoPrimitives.encryptGcm(recoveryKek, iv, dek, RECOVERY_WRAP_AAD_V1)
+            VaultKeySlot(
+                saltB64 = VaultCryptoPrimitives.encodeBase64(salt),
+                wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
+                wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+            )
+        } finally {
+            recoveryKek.fill(0)
+        }
+    }
+
+    /**
+     * Unwraps the Primary Vault DEK using the 32-byte Master Recovery secret derived from the
+     * user's 12-word BIP-39 Recovery Phrase, verifying the DEK against `ingestPrivateKey`.
+     * Enforces identical monotonic lockout, exponential backoff, and auto-wipe protection.
+     */
+    fun recoverPrimaryDekWithSecret(
+        envelope: VaultEnvelope,
+        recoverySecretBytes: ByteArray?,
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = -1L,
+        bootCount: Int = -1,
+    ): RecoveryOutcome {
+        val remLockout = envelope.remainingLockoutMs(nowMs, nowElapsedMs, bootCount)
+        if (remLockout > 0L) {
+            return RecoveryOutcome.LockedOut(remLockout)
+        }
+
+        val slot = envelope.recoverySlot
+        if (slot != null && recoverySecretBytes != null && recoverySecretBytes.isNotEmpty()) {
+            val salt = runCatching { VaultCryptoPrimitives.decodeBase64(slot.saltB64) }.getOrNull()
+            val iv = runCatching { VaultCryptoPrimitives.decodeBase64(slot.wrappedDekIvB64) }.getOrNull()
+            val ct = runCatching { VaultCryptoPrimitives.decodeBase64(slot.wrappedDekCtB64) }.getOrNull()
+            if (salt != null && iv != null && ct != null && salt.isNotEmpty() && iv.isNotEmpty() && ct.isNotEmpty()) {
+                val recoveryKek = VaultCryptoPrimitives.hkdfSha256(
+                    ikm = recoverySecretBytes,
+                    salt = salt,
+                    info = "ytdlnis-vault-recovery-kek-v1"
+                )
+                val unwrappedDek = try {
+                    runCatching {
+                        VaultCryptoPrimitives.decryptGcm(recoveryKek, iv, ct, RECOVERY_WRAP_AAD_V1)
+                    }.getOrNull()
+                } finally {
+                    recoveryKek.fill(0)
+                }
+                if (unwrappedDek != null) {
+                    val isGenuinePrimary = runCatching {
+                        val priv = decryptIngestPrivateKey(envelope, unwrappedDek)
+                        priv.fill(0)
+                        true
+                    }.getOrDefault(false)
+                    if (isGenuinePrimary) {
+                        val cleanEnv = envelope.copy(
+                            failedAttempts = 0,
+                            lockoutUntilMs = 0L,
+                            lockoutScheduledAtMs = 0L,
+                            lockoutUntilElapsedMs = 0L,
+                            lockoutBootCount = -1,
+                            pendingResetAtMs = 0L,
+                            pendingResetScheduledAtMs = 0L,
+                            pendingResetUntilElapsedMs = 0L,
+                            pendingResetBootCount = -1,
+                        )
+                        return RecoveryOutcome.Success(dek = unwrappedDek, updatedEnvelope = cleanEnv)
+                    } else {
+                        unwrappedDek.fill(0)
+                    }
+                }
+            }
+        }
+
+        val attempts = envelope.failedAttempts + 1
+        val wipeThreshold = envelope.autoWipeThreshold
+        if (wipeThreshold > 0 && attempts >= wipeThreshold) {
+            return RecoveryOutcome.InvalidPhrase(
+                updatedEnvelope = envelope.copy(failedAttempts = attempts),
+                autoWiped = true,
+                backoffMs = 0L,
+                remainingBeforeWipe = 0,
+            )
+        }
+        val backoffSec = if (attempts >= 3) {
+            val shift = (attempts - 3).coerceAtMost(5)
+            (1 shl shift).coerceAtMost(30)
+        } else {
+            0
+        }
+        val backoffMs = backoffSec * 1000L
+        val updated = envelope.copy(
+            failedAttempts = attempts,
+            lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
+            lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
+            lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
+            lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
+        )
+        val remaining = if (wipeThreshold > 0) (wipeThreshold - attempts).coerceAtLeast(0) else null
+        return RecoveryOutcome.InvalidPhrase(
+            updatedEnvelope = updated,
+            autoWiped = false,
+            backoffMs = backoffMs,
+            remainingBeforeWipe = remaining,
+        )
     }
 
     fun decryptIngestPrivateKey(envelope: VaultEnvelope, primaryDek: ByteArray): ByteArray {
