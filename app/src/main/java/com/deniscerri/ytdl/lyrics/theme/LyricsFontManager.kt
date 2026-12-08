@@ -15,13 +15,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Resolves built-in system fonts and 15 on-demand downloadable Google Fonts via [FontsContractCompat]
- * without needing external Compose google-fonts dependencies in offline Gradle builds.
+ * Resolves built-in system fonts and 30+ curated on-demand downloadable Google Fonts via
+ * [FontsContractCompat] without needing external Compose google-fonts dependencies in offline
+ * Gradle builds.
  */
 object LyricsFontManager {
     private val cache = ConcurrentHashMap<String, Typeface>()
     private val fontFamilyCache = ConcurrentHashMap<String, FontFamily>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private val failed = ConcurrentHashMap.newKeySet<String>()
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
@@ -29,6 +31,27 @@ object LyricsFontManager {
         HandlerThread("LyricsFontFetcher").apply { start() }
     }
     private val workerHandler by lazy { Handler(workerThread.looper) }
+
+    fun isBuiltIn(fontId: String): Boolean =
+        fontId == "system_sans" || fontId == "system_serif" || fontId == "system_mono"
+
+    fun isLoaded(fontId: String): Boolean = isBuiltIn(fontId) || cache.containsKey(fontId)
+
+    fun isLoading(fontId: String): Boolean = inFlight.contains(fontId)
+
+    fun isFailed(fontId: String): Boolean = failed.contains(fontId) && !cache.containsKey(fontId)
+
+    /** Pre-fetches a batch of Google Fonts (retrying previously failed entries when re-opened). */
+    fun prefetch(context: Context, fontIds: Collection<String>) {
+        val appContext = context.applicationContext
+        for (id in fontIds) {
+            if (isLoaded(id) || isLoading(id)) continue
+            val option = LyricsThemeCatalog.FONTS.firstOrNull { it.id == id } ?: continue
+            if (option.googleQuery.isNullOrBlank()) continue
+            failed.remove(id)
+            requestAsync(appContext, option)
+        }
+    }
 
     fun resolveBaseTypeface(context: Context, fontId: String): Typeface {
         val option = LyricsThemeCatalog.FONTS.firstOrNull { it.id == fontId }
@@ -38,7 +61,9 @@ object LyricsFontManager {
             "system_mono" -> Typeface.MONOSPACE
             else -> {
                 cache[option.id]?.let { return it }
-                requestAsync(context, option)
+                if (!failed.contains(option.id)) {
+                    requestAsync(context, option)
+                }
                 Typeface.SANS_SERIF
             }
         }
@@ -79,6 +104,7 @@ object LyricsFontManager {
     private fun requestAsync(context: Context, option: LyricsFontOption) {
         val query = option.googleQuery ?: return
         if (!inFlight.add(option.id)) return
+        _revision.value = _revision.value + 1
         val appContext = context.applicationContext
         val request = FontRequest(
             "com.google.android.gms.fonts",
@@ -94,18 +120,23 @@ object LyricsFontManager {
                 object : FontsContractCompat.FontRequestCallback() {
                     override fun onTypefaceRetrieved(typeface: Typeface) {
                         cache[option.id] = typeface
+                        failed.remove(option.id)
                         inFlight.remove(option.id)
                         _revision.value = _revision.value + 1
                     }
 
                     override fun onTypefaceRequestFailed(reason: Int) {
                         inFlight.remove(option.id)
+                        failed.add(option.id)
+                        _revision.value = _revision.value + 1
                     }
                 },
                 workerHandler
             )
         }.onFailure {
             inFlight.remove(option.id)
+            failed.add(option.id)
+            _revision.value = _revision.value + 1
         }
     }
 }

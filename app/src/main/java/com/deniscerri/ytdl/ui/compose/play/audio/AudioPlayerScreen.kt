@@ -1,7 +1,16 @@
 package com.deniscerri.ytdl.ui.compose.play.audio
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.audiofx.AudioEffect
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -31,6 +40,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -45,13 +56,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -94,17 +108,27 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.database.DBManager
+import com.deniscerri.ytdl.lyrics.LyricsFormat
+import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
+import com.deniscerri.ytdl.lyrics.LyricsTagReader
+import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.model.PlaybackAudioTrack
 import com.deniscerri.ytdl.playback.model.PlaybackItem
+import com.deniscerri.ytdl.playback.model.PlaybackSource
 import com.deniscerri.ytdl.playback.model.PlaybackType
+import com.deniscerri.ytdl.search.MediaSearchIndexer
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
@@ -118,6 +142,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
@@ -452,9 +480,16 @@ fun AudioPlayerScreen(
 
                 Spacer(Modifier.width(14.dp))
 
-                // Track Title and Artist
+                // Track Title and Artist (tap to open rich audio info sheet)
                 Column(
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            showAudioInfoSheet = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
@@ -987,173 +1022,56 @@ fun AudioPlayerScreen(
             }
         }
 
-        // 7. Audio Details Bottom Sheet
+        // 7. Rich Audio Details Bottom Sheet
         if (showAudioInfoSheet) {
             @Suppress("DEPRECATION")
             val infoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val activeAudioLabel = remember(state.activeAudioTrackId, state.audioTracks, state.currentItem?.mediaId) {
+                com.deniscerri.ytdl.ui.play.VideoPlayerOverlays.getActiveAudioTrackLabel(PlaybackController.player())
+            }
+            var trackDetails by remember(item?.mediaId) { mutableStateOf<AudioTrackDetails?>(null) }
+            LaunchedEffect(item?.mediaId, state.activeAudioTrackId) {
+                val curItem = item ?: return@LaunchedEffect
+                // Read ExoPlayer tracks strictly on main thread before jumping to Dispatchers.IO
+                val exoSnapshot = extractExoAudioFormatSnapshot(PlaybackController.player())
+                trackDetails = withContext(Dispatchers.IO) {
+                    loadAudioTrackDetails(context, curItem, exoSnapshot)
+                }
+            }
             ModalBottomSheet(
                 onDismissRequest = { showAudioInfoSheet = false },
                 sheetState = infoSheetState
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.audio),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(16.dp))
-
-                    Text(
-                        text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = item?.artist ?: stringResource(R.string.unknown_artist),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    item?.durationMs?.let {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "Duration",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                it.toStringTimeStamp(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
+                AudioTrackInfoSheetContent(
+                    item = item,
+                    details = trackDetails,
+                    activeAudioLabel = activeAudioLabel,
+                    onSelectAudioTrack = {
+                        HapticUtil.performTabSelect(context, view)
+                        showAudioInfoSheet = false
+                        com.deniscerri.ytdl.ui.play.VideoPlayerOverlays.showAudioTrackSheet(
+                            context = context,
+                            player = PlaybackController.player(),
+                        )
+                    },
+                    onOpenEqualizer = {
+                        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                            putExtra(
+                                AudioEffect.EXTRA_AUDIO_SESSION,
+                                PlaybackController.player()?.audioSessionId ?: 0
                             )
                         }
-                    }
-
-                    item?.album?.takeIf { it.isNotBlank() }?.let {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "Album",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        if (intent.resolveActivity(context.packageManager) != null) {
+                            context.startActivity(intent)
                         }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Multi-language / container audio track selector row
-                    val activeAudioLabel = remember(state.activeAudioTrackId, state.audioTracks, state.currentItem?.mediaId) {
-                        com.deniscerri.ytdl.ui.play.VideoPlayerOverlays.getActiveAudioTrackLabel(PlaybackController.player())
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                HapticUtil.performTabSelect(context, view)
-                                showAudioInfoSheet = false
-                                com.deniscerri.ytdl.ui.play.VideoPlayerOverlays.showAudioTrackSheet(
-                                    context = context,
-                                    player = PlaybackController.player(),
-                                )
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_language),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.audio_track),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            Text(
-                                text = activeAudioLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                                    putExtra(
-                                        AudioEffect.EXTRA_AUDIO_SESSION,
-                                        PlaybackController.player()?.audioSessionId ?: 0
-                                    )
-                                }
-                                if (intent.resolveActivity(context.packageManager) != null) {
-                                    context.startActivity(intent)
-                                }
-                                showAudioInfoSheet = false
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Equalizer")
-                        }
-
-                        FilledTonalButton(
-                            onClick = {
-                                showAudioInfoSheet = false
-                                showQueueSheet = true
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text(stringResource(R.string.queue))
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-                }
+                        showAudioInfoSheet = false
+                    },
+                    onOpenQueue = {
+                        showAudioInfoSheet = false
+                        showQueueSheet = true
+                    },
+                )
             }
         }
 
@@ -1517,6 +1435,830 @@ private fun AudioPlayerScrubber(
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
             )
+        }
+    }
+}
+
+private data class ExoAudioFormatSnapshot(
+    val containerMimeType: String? = null,
+    val sampleMimeType: String? = null,
+    val codecs: String? = null,
+    val bitrateBps: Int = -1,
+    val sampleRateHz: Int = -1,
+    val channelCount: Int = -1,
+    val pcmEncoding: Int = C.ENCODING_INVALID,
+    val language: String? = null,
+    val durationMs: Long = 0L,
+)
+
+private data class AudioTrackDetails(
+    val formatBadge: String? = null,
+    val containerLabel: String? = null,
+    val codecLabel: String? = null,
+    val bitrateLabel: String? = null,
+    val sampleRateLabel: String? = null,
+    val channelsLabel: String? = null,
+    val bitDepthLabel: String? = null,
+    val durationMs: Long = 0L,
+    val languageLabel: String? = null,
+    val album: String? = null,
+    val albumArtist: String? = null,
+    val year: String? = null,
+    val genre: String? = null,
+    val trackNumber: String? = null,
+    val artworkDimensions: String? = null,
+    val lyricsStatus: String? = null,
+    val sourceLabel: String = "",
+    val fileName: String? = null,
+    val fileSizeLabel: String? = null,
+    val folderName: String? = null,
+    val fullPath: String? = null,
+    val modifiedDateLabel: String? = null,
+    val isVault: Boolean = false,
+)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun extractExoAudioFormatSnapshot(player: Player?): ExoAudioFormatSnapshot {
+    if (player == null) return ExoAudioFormatSnapshot()
+    val durationMs = runCatching { player.duration }.getOrDefault(0L).coerceAtLeast(0L)
+    val groups = runCatching { player.currentTracks.groups }.getOrNull().orEmpty()
+    for (group in groups) {
+        if (group.type != C.TRACK_TYPE_AUDIO || !group.isSelected) continue
+        for (i in 0 until group.length) {
+            if (!group.isTrackSelected(i)) continue
+            val fmt = group.getTrackFormat(i)
+            val bitrate = when {
+                fmt.bitrate > 0 -> fmt.bitrate
+                fmt.averageBitrate > 0 -> fmt.averageBitrate
+                fmt.peakBitrate > 0 -> fmt.peakBitrate
+                else -> -1
+            }
+            return ExoAudioFormatSnapshot(
+                containerMimeType = fmt.containerMimeType,
+                sampleMimeType = fmt.sampleMimeType,
+                codecs = fmt.codecs,
+                bitrateBps = bitrate,
+                sampleRateHz = fmt.sampleRate,
+                channelCount = fmt.channelCount,
+                pcmEncoding = fmt.pcmEncoding,
+                language = fmt.language,
+                durationMs = durationMs,
+            )
+        }
+    }
+    return ExoAudioFormatSnapshot(durationMs = durationMs)
+}
+
+private suspend fun loadAudioTrackDetails(
+    context: Context,
+    item: PlaybackItem,
+    exo: ExoAudioFormatSnapshot,
+): AudioTrackDetails {
+    val appCtx = context.applicationContext
+    val baseDurationMs = when {
+        exo.durationMs > 0L -> exo.durationMs
+        (item.durationMs ?: 0L) > 0L -> item.durationMs!!
+        else -> 0L
+    }
+
+    // Vault safety: never inspect filesystem paths, file names, or DB caches for Private Vault items
+    if (item.isVault) {
+        val codecInfo = formatAudioCodecLabel(exo.sampleMimeType, exo.codecs)
+        val badge = resolveAudioBadge(null, exo.containerMimeType, exo.sampleMimeType, exo.codecs)
+        return AudioTrackDetails(
+            formatBadge = badge,
+            containerLabel = formatContainerLabel(null, exo.containerMimeType, exo.sampleMimeType),
+            codecLabel = codecInfo,
+            bitrateLabel = if (exo.bitrateBps > 0) "${(exo.bitrateBps / 1000.0).roundToInt()} kbps" else null,
+            sampleRateLabel = formatSampleRate(exo.sampleRateHz),
+            channelsLabel = formatChannelLayout(exo.channelCount),
+            bitDepthLabel = formatPcmBitDepth(exo.pcmEncoding),
+            durationMs = baseDurationMs,
+            languageLabel = formatLanguageCode(exo.language),
+            album = item.album?.takeIf { it.isNotBlank() },
+            sourceLabel = "Private Vault (Encrypted)",
+            isVault = true,
+        )
+    }
+
+    val resolvedPath = MediaSearchIndexer.resolveFilePath(appCtx, item.localUri, item.extras)
+    val localFile = resolvedPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+
+    var fileName: String? = localFile?.name
+    var fileSizeBytes: Long = localFile?.length() ?: -1L
+    var folderName: String? = localFile?.parentFile?.name?.takeIf { it.isNotBlank() } ?: item.folderName
+    var fullPath: String? = localFile?.absolutePath ?: resolvedPath.takeIf { it.isNotBlank() }
+    var modifiedMs: Long = localFile?.lastModified()?.takeIf { it > 0L } ?: 0L
+    var ext: String? = localFile?.extension?.takeIf { it.isNotBlank() }
+
+    if ((fileSizeBytes <= 0L || fileName.isNullOrBlank()) && item.localUri?.startsWith("content://") == true) {
+        runCatching {
+            val uri = Uri.parse(item.localUri)
+            appCtx.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && fileName.isNullOrBlank()) {
+                        fileName = c.getString(nameIdx)?.takeIf { it.isNotBlank() }
+                    }
+                    if (sizeIdx >= 0 && fileSizeBytes <= 0L && !c.isNull(sizeIdx)) {
+                        fileSizeBytes = c.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        if (ext.isNullOrBlank() && !fileName.isNullOrBlank() && fileName!!.contains('.')) {
+            ext = fileName!!.substringAfterLast('.').takeIf { it.isNotBlank() }
+        }
+    }
+
+    // Enrich tags, bitrate, sample rate, bit depth & artwork dimensions via MediaMetadataRetriever
+    var mmrMime: String? = null
+    var mmrBitrateBps = -1
+    var mmrSampleRateHz = -1
+    var mmrBitsPerSample = -1
+    var mmrAlbum: String? = null
+    var mmrAlbumArtist: String? = null
+    var mmrYear: String? = null
+    var mmrGenre: String? = null
+    var mmrTrackNum: String? = null
+    var mmrDurationMs = 0L
+    var embeddedArtBytes: ByteArray? = null
+
+    if (localFile != null || item.localUri?.startsWith("content://") == true || item.localUri?.startsWith("file://") == true) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            if (localFile != null) {
+                mmr.setDataSource(localFile.absolutePath)
+            } else {
+                mmr.setDataSource(appCtx, Uri.parse(item.localUri))
+            }
+            mmrMime = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            mmrBitrateBps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: -1
+            mmrDurationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            mmrAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
+            mmrAlbumArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.takeIf { it.isNotBlank() }
+            mmrYear = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.takeIf { it.isNotBlank() }
+                ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.take(4)?.takeIf { it.all(Char::isDigit) }
+            mmrGenre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.takeIf { it.isNotBlank() }
+            mmrTrackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.takeIf { it.isNotBlank() }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                mmrSampleRateHz = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: -1
+                mmrBitsPerSample = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)?.toIntOrNull() ?: -1
+            } else if (exo.sampleRateHz <= 0) {
+                // Hidden key 38 (METADATA_KEY_SAMPLERATE) exists on API 23-30; safe inside runCatching
+                mmrSampleRateHz = runCatching { mmr.extractMetadata(38)?.toIntOrNull() ?: -1 }.getOrDefault(-1)
+            }
+            embeddedArtBytes = runCatching { mmr.embeddedPicture }.getOrNull()
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    // Fallback to pure-Kotlin FLAC/Ogg/Opus artwork header probe when MediaMetadataRetriever misses artwork
+    if (embeddedArtBytes == null && !item.localUri.isNullOrBlank()) {
+        embeddedArtBytes = runCatching { LyricsTagReader.readEmbeddedArtwork(appCtx, item.localUri) }.getOrNull()
+    }
+
+    val artworkDimensions = embeddedArtBytes?.let { bytes ->
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                "${opts.outWidth} × ${opts.outHeight} px"
+            } else null
+        }.getOrNull()
+    }
+
+    val finalDurationMs = if (baseDurationMs > 0L) baseDurationMs else mmrDurationMs
+    val exactBitrateBps = when {
+        exo.bitrateBps > 0 -> exo.bitrateBps
+        mmrBitrateBps > 0 -> mmrBitrateBps
+        else -> -1
+    }
+    val bitrateLabel = when {
+        exactBitrateBps > 0 -> "${(exactBitrateBps / 1000.0).roundToInt()} kbps"
+        fileSizeBytes > 0L && finalDurationMs > 1_000L -> {
+            val approxKbps = ((fileSizeBytes * 8_000L) / finalDurationMs / 1000.0).roundToInt()
+            if (approxKbps > 0) "~$approxKbps kbps" else null
+        }
+        else -> null
+    }
+    val sampleRateHz = if (exo.sampleRateHz > 0) exo.sampleRateHz else mmrSampleRateHz
+    val bitDepthLabel = when {
+        mmrBitsPerSample > 0 -> "$mmrBitsPerSample-bit"
+        else -> formatPcmBitDepth(exo.pcmEncoding)
+    }
+
+    // Lyrics status from Room cache or embedded tags
+    val lyricsStatus = runCatching {
+        val cached = DBManager.getInstance(appCtx).lyricsCacheDao.getByMediaId(item.mediaId)
+        if (cached != null && cached.rawLyrics.isNotBlank()) {
+            val parsed = LyricsParserRegistry.parse(
+                raw = cached.rawLyrics,
+                formatHint = runCatching { LyricsFormat.valueOf(cached.format) }.getOrNull(),
+            )
+            val syncText = when {
+                parsed.hasWordTimings -> "Word-synced"
+                parsed.isSynced || cached.isSynced -> "Line-synced"
+                else -> "Plain text"
+            }
+            val prov = cached.providerId?.let { pid ->
+                LyricsProviderRegistry.getProvider(pid)?.displayName ?: pid
+            } ?: when (cached.source.uppercase(Locale.ROOT)) {
+                "EMBEDDED" -> "Embedded"
+                "SIDECAR" -> "Sidecar (.lrc)"
+                "LRCLIB" -> "LRCLIB"
+                "USER" -> "Imported"
+                "ONLINE" -> "Online"
+                else -> cached.source
+            }
+            "$syncText · $prov"
+        } else if (!item.localUri.isNullOrBlank()) {
+            val emb = LyricsTagReader.read(appCtx, item.localUri)
+            if (emb != null) {
+                val parsed = LyricsParserRegistry.parse(raw = emb.raw, formatHint = emb.format)
+                val syncText = when {
+                    parsed.hasWordTimings -> "Word-synced"
+                    parsed.isSynced -> "Line-synced"
+                    else -> "Plain text"
+                }
+                "$syncText · Embedded"
+            } else {
+                "Not cached"
+            }
+        } else {
+            "Not cached"
+        }
+    }.getOrNull()
+
+    val sourceLabel = when (item.source) {
+        PlaybackSource.DOWNLOAD -> "YTDLnis Download"
+        PlaybackSource.LOCAL -> "Device Storage"
+        PlaybackSource.YOUTUBE -> "Online Stream"
+    }
+
+    val modifiedLabel = if (modifiedMs > 0L) {
+        runCatching {
+            SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(modifiedMs))
+        }.getOrNull()
+    } else null
+
+    val badge = resolveAudioBadge(ext, exo.containerMimeType ?: mmrMime, exo.sampleMimeType, exo.codecs)
+
+    return AudioTrackDetails(
+        formatBadge = badge,
+        containerLabel = formatContainerLabel(ext, exo.containerMimeType ?: mmrMime, exo.sampleMimeType),
+        codecLabel = formatAudioCodecLabel(exo.sampleMimeType ?: mmrMime, exo.codecs),
+        bitrateLabel = bitrateLabel,
+        sampleRateLabel = formatSampleRate(sampleRateHz),
+        channelsLabel = formatChannelLayout(exo.channelCount),
+        bitDepthLabel = bitDepthLabel,
+        durationMs = finalDurationMs,
+        languageLabel = formatLanguageCode(exo.language),
+        album = item.album?.takeIf { it.isNotBlank() } ?: mmrAlbum,
+        albumArtist = mmrAlbumArtist?.takeIf { !it.equals(item.artist, ignoreCase = true) },
+        year = mmrYear,
+        genre = mmrGenre,
+        trackNumber = mmrTrackNum,
+        artworkDimensions = artworkDimensions,
+        lyricsStatus = lyricsStatus,
+        sourceLabel = sourceLabel,
+        fileName = fileName,
+        fileSizeLabel = formatPreciseFileSize(fileSizeBytes),
+        folderName = folderName,
+        fullPath = fullPath,
+        modifiedDateLabel = modifiedLabel,
+        isVault = false,
+    )
+}
+
+private fun resolveAudioBadge(
+    ext: String?,
+    containerMime: String?,
+    sampleMime: String?,
+    codecs: String?,
+): String? {
+    ext?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.length in 2..5 }?.let { return it }
+    val s = (sampleMime ?: containerMime ?: codecs).orEmpty().lowercase(Locale.ROOT)
+    return when {
+        s.contains("flac") -> "FLAC"
+        s.contains("opus") -> "OPUS"
+        s.contains("alac") -> "ALAC"
+        s.contains("mpeg") || s.contains("mp3") -> "MP3"
+        s.contains("mp4a") || s.contains("aac") -> "AAC"
+        s.contains("vorbis") -> "OGG"
+        s.contains("wav") || s.contains("raw") -> "WAV"
+        s.contains("webm") -> "WEBM"
+        s.contains("ac3") || s.contains("eac3") -> "AC3"
+        else -> null
+    }
+}
+
+private fun formatContainerLabel(ext: String?, containerMime: String?, sampleMime: String?): String? {
+    val e = ext?.trim()?.lowercase(Locale.ROOT)
+    val c = (containerMime ?: sampleMime).orEmpty().lowercase(Locale.ROOT)
+    return when {
+        e == "m4a" || c.contains("mp4") -> "MP4 / M4A"
+        e == "opus" || (e == "ogg" && sampleMime?.contains("opus", true) == true) -> "Ogg / Opus"
+        e == "ogg" || c.contains("ogg") -> "Ogg"
+        e == "flac" || c.contains("flac") -> "FLAC"
+        e == "mp3" || c == "audio/mpeg" -> "MP3"
+        e == "webm" || c.contains("webm") -> "WebM"
+        e == "mkv" || e == "mka" || c.contains("matroska") -> "Matroska (MKA)"
+        e == "wav" || c.contains("wav") -> "WAV (RIFF)"
+        e == "aac" -> "ADTS (AAC)"
+        !e.isNullOrBlank() -> e.uppercase(Locale.ROOT)
+        !containerMime.isNullOrBlank() -> containerMime
+        else -> null
+    }
+}
+
+private fun formatAudioCodecLabel(sampleMime: String?, codecs: String?): String? {
+    val mime = sampleMime.orEmpty().lowercase(Locale.ROOT)
+    val c = codecs.orEmpty().lowercase(Locale.ROOT)
+    return when {
+        mime.contains("opus") || c.contains("opus") -> "Opus"
+        mime.contains("flac") || c.contains("flac") -> "FLAC (Lossless)"
+        mime.contains("alac") || c.contains("alac") -> "ALAC (Lossless)"
+        mime == "audio/mpeg" || mime.contains("mp3") -> "MP3 (MPEG Layer III)"
+        mime.contains("mp4a") || mime.contains("aac") || c.startsWith("mp4a") -> when {
+            c.contains("mp4a.40.29") -> "HE-AAC v2"
+            c.contains("mp4a.40.5") -> "HE-AAC"
+            c.contains("mp4a.40.2") -> "AAC-LC"
+            else -> "AAC"
+        }
+        mime.contains("vorbis") || c.contains("vorbis") -> "Vorbis"
+        mime.contains("eac3") -> "Dolby Digital Plus (E-AC-3)"
+        mime.contains("ac3") -> "Dolby Digital (AC-3)"
+        mime.contains("raw") || mime.contains("pcm") -> "PCM (Uncompressed)"
+        !codecs.isNullOrBlank() -> codecs
+        !sampleMime.isNullOrBlank() -> sampleMime
+        else -> null
+    }
+}
+
+private fun formatSampleRate(hz: Int): String? {
+    if (hz <= 0) return null
+    val khz = hz / 1000.0
+    return if (hz % 1000 == 0) {
+        "${hz / 1000} kHz"
+    } else {
+        String.format(Locale.US, "%.1f kHz", khz)
+    }
+}
+
+private fun formatChannelLayout(channels: Int): String? = when (channels) {
+    1 -> "Mono (1.0)"
+    2 -> "Stereo (2.0)"
+    6 -> "5.1 Surround"
+    8 -> "7.1 Surround"
+    else -> if (channels > 0) "$channels channels" else null
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun formatPcmBitDepth(encoding: Int): String? = when (encoding) {
+    C.ENCODING_PCM_8BIT -> "8-bit"
+    C.ENCODING_PCM_16BIT -> "16-bit"
+    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "24-bit"
+    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "32-bit"
+    C.ENCODING_PCM_FLOAT -> "32-bit float"
+    else -> null
+}
+
+private fun formatLanguageCode(lang: String?): String? {
+    val clean = lang?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) } ?: return null
+    return runCatching {
+        Locale.forLanguageTag(clean).getDisplayName(Locale.getDefault()).replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+        }
+    }.getOrDefault(clean)
+}
+
+private fun formatPreciseFileSize(bytes: Long): String? {
+    if (bytes <= 0L) return null
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(Locale.US, "%.2f GB", gb)
+        mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
+        kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
+        else -> "$bytes B"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioTrackInfoSheetContent(
+    item: PlaybackItem?,
+    details: AudioTrackDetails?,
+    activeAudioLabel: String,
+    onSelectAudioTrack: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
+    val scrollState = rememberScrollState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 20.dp)
+            .padding(top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Header: Artwork Thumbnail + Track Title + Artist + Source Badge
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                val artUrl = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri
+                if (artUrl != null && item?.isVault != true) {
+                    PicassoImage(
+                        url = artUrl,
+                        contentDescription = item?.title,
+                        contentScale = ContentScale.Crop,
+                        placeholderRes = R.drawable.ic_music_downloaded,
+                        fallbackUri = item?.localUri,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(
+                            if (item?.isVault == true) R.drawable.ic_lock else R.drawable.ic_music_downloaded
+                        ),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item?.artist?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_artist),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Spec Highlight Pill Chips (Format, Bitrate, Sample Rate, Channels, Bit Depth, Size)
+        val badges = remember(details) {
+            if (details == null) emptyList()
+            else listOfNotNull(
+                details.formatBadge,
+                details.bitrateLabel,
+                details.sampleRateLabel,
+                details.bitDepthLabel,
+                details.channelsLabel?.substringBefore(" ("),
+                details.fileSizeLabel,
+            )
+        }
+        if (badges.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                badges.forEachIndexed { idx, label ->
+                    Surface(
+                        shape = CircleShape,
+                        color = if (idx == 0) cs.primaryContainer else cs.secondaryContainer.copy(alpha = 0.72f),
+                        contentColor = if (idx == 0) cs.onPrimaryContainer else cs.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 1: Audio Stream Specs
+        val streamRows = remember(details, item) {
+            buildList {
+                details?.containerLabel?.let { add("Format" to it) }
+                details?.codecLabel?.let { add("Codec" to it) }
+                details?.bitrateLabel?.let { add("Bitrate" to it) }
+                details?.sampleRateLabel?.let { add("Sample rate" to it) }
+                details?.channelsLabel?.let { add("Channels" to it) }
+                details?.bitDepthLabel?.let { add("Bit depth" to it) }
+                val dur = details?.durationMs?.takeIf { it > 0L } ?: (item?.durationMs ?: 0L)
+                if (dur > 0L) add("Duration" to dur.toStringTimeStamp())
+                details?.languageLabel?.let { add("Language" to it) }
+            }
+        }
+        if (streamRows.isNotEmpty()) {
+            AudioInfoSectionCard(
+                title = "Audio Stream",
+                iconRes = R.drawable.baseline_audio_file_24,
+                rows = streamRows,
+            )
+        }
+
+        // Section 2: Track & Lyrics Metadata
+        val metaRows = remember(details, item) {
+            buildList {
+                (details?.album ?: item?.album?.takeIf { it.isNotBlank() })?.let { add("Album" to it) }
+                details?.albumArtist?.let { add("Album artist" to it) }
+                details?.year?.let { add("Year" to it) }
+                details?.genre?.let { add("Genre" to it) }
+                details?.trackNumber?.let { add("Track" to it) }
+                details?.artworkDimensions?.let { add("Artwork" to it) }
+                details?.lyricsStatus?.let { add("Lyrics" to it) }
+            }
+        }
+        if (metaRows.isNotEmpty()) {
+            AudioInfoSectionCard(
+                title = "Track Metadata",
+                iconRes = R.drawable.ic_info,
+                rows = metaRows,
+            )
+        }
+
+        // Section 3: File & Storage (Vault-safe redaction)
+        if (details != null) {
+            if (details.isVault) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_lock),
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Storage",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = details.sourceLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val fileRows = remember(details) {
+                    buildList {
+                        if (details.sourceLabel.isNotBlank()) add("Source" to details.sourceLabel)
+                        details.fileSizeLabel?.let { add("File size" to it) }
+                        details.fileName?.let { add("File name" to it) }
+                        details.folderName?.let { add("Folder" to it) }
+                        details.modifiedDateLabel?.let { add("Modified" to it) }
+                    }
+                }
+                AudioInfoSectionCard(
+                    title = "File & Storage",
+                    iconRes = R.drawable.baseline_folder_24,
+                    rows = fileRows,
+                    footerContent = details.fullPath?.let { path ->
+                        {
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = path,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = cs.secondaryContainer,
+                                    contentColor = cs.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            HapticUtil.performTabSelect(context, view)
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Audio file path", path))
+                                            Toast.makeText(context, "Path copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_copy_rounded),
+                                            contentDescription = "Copy path",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Copy",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        // Multi-language / container audio track selector row
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onSelectAudioTrack)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_language),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.audio_track),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = activeAudioLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Equalizer & Queue quick action buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onOpenEqualizer,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_equalizer),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Equalizer")
+            }
+
+            FilledTonalButton(
+                onClick = onOpenQueue,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(stringResource(R.string.queue))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioInfoSectionCard(
+    title: String,
+    iconRes: Int,
+    rows: List<Pair<String, String>>,
+    footerContent: (@Composable () -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.primary,
+                )
+            }
+
+            if (rows.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                rows.forEachIndexed { idx, (label, value) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 16.dp),
+                        )
+                        Text(
+                            text = value,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (idx < rows.lastIndex) {
+                        HorizontalDivider(
+                            color = cs.outlineVariant.copy(alpha = 0.22f),
+                            modifier = Modifier.padding(vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+
+            footerContent?.invoke()
         }
     }
 }

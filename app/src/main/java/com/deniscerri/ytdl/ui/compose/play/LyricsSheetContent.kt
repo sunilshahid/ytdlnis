@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -258,6 +261,8 @@ fun LyricsSheetContent(
                         showBackToCurrentPill = true,
                         edgeFadeHeight = 44.dp,
                         useEdgeBlur = true,
+                        artworkUri = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri,
+                        fallbackArtworkUri = item?.localUri,
                         onLineClick = onLineClick,
                         onScrollDirectionChange = { isScrollingUp ->
                             if (isScrollingUp) {
@@ -516,16 +521,32 @@ private fun LyricsHeaderControls(
             val modes = remember {
                 listOf(
                     "Focus" to LyricsDisplayMode.SIMPLE,
+                    "Cinema" to LyricsDisplayMode.CINEMA,
                     "Synced" to LyricsDisplayMode.SYNCED,
                     "Word" to LyricsDisplayMode.WORD_BY_WORD,
                     "Karaoke" to LyricsDisplayMode.KARAOKE,
+                    "Bilingual" to LyricsDisplayMode.BILINGUAL,
+                    "Vinyl" to LyricsDisplayMode.VINYL_STAGE,
+                    "Kinetic" to LyricsDisplayMode.KINETIC,
                 )
             }
-            Row(
+            val modeListState = rememberLazyListState()
+            LaunchedEffect(currentMode) {
+                val idx = modes.indexOfFirst { it.second == currentMode }
+                if (idx >= 0) {
+                    val visible = modeListState.layoutInfo.visibleItemsInfo.any { it.index == idx }
+                    if (!visible) {
+                        modeListState.animateScrollToItem(idx)
+                    }
+                }
+            }
+            LazyRow(
+                state = modeListState,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
-                modes.forEach { (label, mode) ->
+                items(items = modes, key = { (_, mode) -> mode.name }) { (label, mode) ->
                     val isSelected = currentMode == mode
                     val interactionSource = remember { MutableInteractionSource() }
                     val isPressed by interactionSource.collectIsPressedAsState()
@@ -570,14 +591,13 @@ private fun LyricsHeaderControls(
                         ),
                         interactionSource = interactionSource,
                         modifier = Modifier
-                            .weight(1f)
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
                             }
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(

@@ -46,8 +46,28 @@ data class LyricsLine(
 ) {
     val isSynchronized: Boolean get() = startMs != null
 
+    /**
+     * True only when the line genuinely carries per-word timings: at least 2 timed words with
+     * at least 2 distinct start timestamps (prevents single-span TTML / plain ASS false positives
+     * while tolerating an untimed lead-in/punctuation token).
+     */
     val hasWordTimings: Boolean
-        get() = words.isNotEmpty() && words.all { it.startMs != null }
+        get() {
+            if (words.size < 2) return false
+            var timedCount = 0
+            var firstStart = Long.MIN_VALUE
+            var hasDistinctStart = false
+            for (w in words) {
+                val s = w.startMs ?: continue
+                timedCount++
+                if (firstStart == Long.MIN_VALUE) {
+                    firstStart = s
+                } else if (s != firstStart) {
+                    hasDistinctStart = true
+                }
+            }
+            return timedCount >= 2 && hasDistinctStart
+        }
 }
 
 data class LyricsDocument(
@@ -64,7 +84,20 @@ data class LyricsDocument(
     val offsetMs: Long = 0L
 ) {
     val isSynced: Boolean get() = lines.any { it.isSynchronized }
-    val hasWordTimings: Boolean get() = lines.any { it.hasWordTimings }
+
+    /**
+     * Requires a meaningful portion of synced lines (at least 35% or >= 3 multi-word timed lines)
+     * so a single stray tag in a 50-line file never falsely marks the whole song as "Word synced".
+     */
+    val hasWordTimings: Boolean
+        get() {
+            val syncedLines = lines.filter { it.isSynchronized && it.text.isNotBlank() }
+            if (syncedLines.isEmpty()) return false
+            val wordTimedCount = syncedLines.count { it.hasWordTimings }
+            if (wordTimedCount == 0) return false
+            val minNeeded = minOf(3, syncedLines.size)
+            return wordTimedCount >= minNeeded && (wordTimedCount * 100 >= syncedLines.size * 35)
+        }
 
     /** Index of the last line whose start is <= the position, or -1 before the first line. */
     fun activeLineIndex(positionMs: Long): Int {
@@ -133,13 +166,20 @@ data class LyricsDocument(
         val tokens = tokenizeForEstimation(line.text)
         val totalSyllables = tokens.sumOf { countEstimatedSyllables(it).toDouble() }.coerceAtLeast(1.0)
         val punctPauseMs = tokens.sumOf { trailingPunctuationPauseMs(it) }
-        val naturalMs = (totalSyllables * 380.0 + punctPauseMs).toLong()
-            .coerceIn(maxOf(950L, tokens.size * 240L), maxOf(3_600L, (totalSyllables * 620.0).toLong() + punctPauseMs))
+        val naturalMs = (totalSyllables * 410.0 + punctPauseMs).toLong()
+            .coerceIn(maxOf(1_050L, tokens.size * 260L), maxOf(4_200L, (totalSyllables * 680.0).toLong() + punctPauseMs))
 
         return if (nextStart != null) {
             val gap = nextStart - start
-            val breathRoomMs = if (gap >= naturalMs + 180L) 140L else 0L
-            start + minOf(gap - breathRoomMs, naturalMs).coerceAtLeast(minOf(gap, 220L))
+            val breathRoomMs = if (gap >= naturalMs + 220L) 150L else 0L
+            // When the musical gap to the next line is moderate (up to 1.45x naturalMs), let the
+            // active line pace across ~92% of the phrase rather than rushing Row 0 too early.
+            val targetMs = if (gap <= (naturalMs * 1.45).toLong()) {
+                (gap - breathRoomMs).coerceAtLeast(minOf(gap, 240L))
+            } else {
+                minOf(gap - breathRoomMs, naturalMs).coerceAtLeast(minOf(gap, 240L))
+            }
+            start + targetMs
         } else {
             start + naturalMs
         }
@@ -266,21 +306,56 @@ data class LyricsDocument(
 
     private fun countEstimatedSyllables(token: String): Int {
         var cjkCount = 0
+        var indicAksharas = 0
         var latinVowelGroups = 0
         var prevVowel = false
+        var prevWasVirama = false
         for (ch in token) {
-            if (isCjkOrKanaOrHangul(ch) || ch.code in 0x0900..0x0D7F) {
+            val code = ch.code
+            if (isCjkOrKanaOrHangul(ch)) {
                 cjkCount++
                 prevVowel = false
+                prevWasVirama = false
+            } else if (code in 0x0900..0x0D7F) {
+                prevVowel = false
+                if (isIndicVirama(code)) {
+                    // Conjunct joiner (halant): merges next consonant into the current syllable (क + ् + ष = 1)
+                    prevWasVirama = true
+                } else if (isIndicCombiningMark(code)) {
+                    // Matras / anusvara / chandrabindu / nukta modify the current syllable without adding one
+                    prevWasVirama = false
+                } else if (Character.isLetter(ch)) {
+                    if (!prevWasVirama) indicAksharas++
+                    prevWasVirama = false
+                } else {
+                    prevWasVirama = false
+                }
             } else {
+                prevWasVirama = false
                 val isVowel = ch in "aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿ"
                 if (isVowel && !prevVowel) latinVowelGroups++
                 prevVowel = isVowel
             }
         }
-        if (cjkCount > 0) return cjkCount + latinVowelGroups
+        val nonLatin = cjkCount + indicAksharas
+        if (nonLatin > 0) return nonLatin + latinVowelGroups
         if (latinVowelGroups > 0) return latinVowelGroups
         return (token.count { it.isLetterOrDigit() } / 3).coerceAtLeast(1)
+    }
+
+    private fun isIndicVirama(code: Int): Boolean =
+        code == 0x094D || code == 0x09CD || code == 0x0A4D || code == 0x0ACD ||
+            code == 0x0B4D || code == 0x0BCD || code == 0x0C4D || code == 0x0CCD || code == 0x0D4D
+
+    private fun isIndicCombiningMark(code: Int): Boolean {
+        val offset = code and 0x7F
+        // Across Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam blocks,
+        // offsets 0x00..0x03 (chandrabindu/anusvara/visarga), 0x3A..0x4F (matras/nukta/virama),
+        // 0x51..0x57 (stress/length marks), 0x62..0x63 (vocalic vowel signs) are combining marks.
+        return offset in 0x00..0x03 ||
+            offset in 0x3A..0x4F ||
+            offset in 0x51..0x57 ||
+            offset in 0x62..0x63
     }
 
     private fun countRepeatedVowels(token: String): Int {

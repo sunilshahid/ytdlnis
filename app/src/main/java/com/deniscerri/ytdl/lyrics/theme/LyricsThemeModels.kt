@@ -17,10 +17,15 @@ enum class LyricsLineAnimation(val label: String, val description: String) {
     SLIDE_UP("Slide up", "New lines glide smoothly upward into focus."),
     WIPE("Wipe", "Each active line reveals smoothly from start to finish."),
     SCALE("Scale", "Active line gently scales up as focus lands on it."),
-    CASCADE("Cascade", "Staggered entrance as the focus shifts from line to line."),
+    CASCADE("Word cascade", "Words rise in a staggered waterfall cascade one after another."),
     ZOOM_IN("Zoom in", "Crisp zoom-in emphasis on the entering lyric line."),
     DROP("Drop", "Active line drops softly down into reading position."),
-    EXPAND_FROM_CENTER("Expand from center", "Line blooms outward from its center anchor.")
+    EXPAND_FROM_CENTER("Expand from center", "Line blooms outward from its center anchor."),
+    FOCUS_PULL("Focus pull", "Cinema depth-of-field pull sharpening cleanly into crisp focus."),
+    SPLIT_FLAP_3D("3D Split-flap", "Smooth 3D perspective tilt-in from below like a luxury hi-fi display."),
+    ELASTIC_TRACKING("Elastic tracking", "Line springs upward while letter-spacing gently settles inward."),
+    GLOW_BLOOM("Glow bloom", "Incoming line blooms softly out of an accent halo into sharp text."),
+    SLIDE_SWIPE("Slide swipe", "Subtle horizontal glide entering from your text alignment edge.")
 }
 
 enum class LyricsWordEffect(val label: String, val description: String) {
@@ -47,6 +52,7 @@ enum class LyricsWordHighlightStyle(val label: String, val description: String) 
 }
 
 enum class VisualizerStyle(val label: String) {
+    LIQUID_BEADS("Tide Pearls"),
     BARS("Bars"),
     MIRROR("Mirror"),
     WAVE("Wave"),
@@ -57,7 +63,13 @@ enum class VisualizerStyle(val label: String) {
     PULSE_RINGS("Pulse Rings"),
     STARLIGHT("Starlight"),
     LED_PEAKS("LED Peaks"),
-    SILK_WAVE("Silk Wave")
+    SILK_WAVE("Silk Wave"),
+    NEBULA_MIST("Nebula Mist"),
+    VINYL_ARCS("Vinyl Arcs"),
+    FIREFLIES("Fireflies"),
+    DNA_HELIX("DNA Helix"),
+    CONCERT_BEAMS("Concert Beams"),
+    HORIZON_DUNES("Horizon Dunes")
 }
 
 enum class FloatingTapAction(val label: String, val description: String) {
@@ -140,7 +152,9 @@ data class GradientPreset(
 data class LyricsFontOption(
     val id: String,
     val displayName: String,
-    val googleQuery: String? = null
+    val googleQuery: String? = null,
+    val category: String = "Modern Sans",
+    val sampleText: String = "Feel the rhythm tonight",
 )
 
 data class LyricsThemeConfig(
@@ -352,21 +366,51 @@ object LyricsThemeCatalog {
     )
 
     val FONTS: List<LyricsFontOption> = listOf(
-        LyricsFontOption("system_sans", "System Sans", null),
-        LyricsFontOption("system_serif", "System Serif", null),
-        LyricsFontOption("system_mono", "System Mono", null),
-        LyricsFontOption("poppins", "Poppins", "name=Poppins&weight=500"),
-        LyricsFontOption("playfair_display", "Playfair Display", "name=Playfair Display&weight=600"),
-        LyricsFontOption("bebas_neue", "Bebas Neue", "name=Bebas Neue"),
-        LyricsFontOption("caveat", "Caveat", "name=Caveat&weight=600"),
-        LyricsFontOption("inter", "Inter", "name=Inter&weight=600"),
-        LyricsFontOption("roboto", "Roboto", "name=Roboto&weight=500"),
-        LyricsFontOption("montserrat", "Montserrat", "name=Montserrat&weight=600"),
-        LyricsFontOption("lato", "Lato", "name=Lato&weight=700"),
-        LyricsFontOption("pacifico", "Pacifico", "name=Pacifico"),
-        LyricsFontOption("dancing_script", "Dancing Script", "name=Dancing Script&weight=600"),
-        LyricsFontOption("bangers", "Bangers", "name=Bangers"),
-        LyricsFontOption("orbitron", "Orbitron", "name=Orbitron&weight=600"),
+        // System (instant offline)
+        LyricsFontOption("system_sans", "System Sans", null, "System"),
+        LyricsFontOption("system_serif", "System Serif", null, "System"),
+        LyricsFontOption("system_mono", "System Mono", null, "System"),
+
+        // Modern Sans
+        LyricsFontOption("outfit", "Outfit", "name=Outfit&weight=600", "Modern Sans"),
+        LyricsFontOption("plus_jakarta_sans", "Plus Jakarta Sans", "name=Plus Jakarta Sans&weight=600", "Modern Sans"),
+        LyricsFontOption("space_grotesk", "Space Grotesk", "name=Space Grotesk&weight=600", "Modern Sans"),
+        LyricsFontOption("syne", "Syne", "name=Syne&weight=700", "Modern Sans"),
+        LyricsFontOption("manrope", "Manrope", "name=Manrope&weight=600", "Modern Sans"),
+        LyricsFontOption("dm_sans", "DM Sans", "name=DM Sans&weight=600", "Modern Sans"),
+        LyricsFontOption("poppins", "Poppins", "name=Poppins&weight=500", "Modern Sans"),
+        LyricsFontOption("inter", "Inter", "name=Inter&weight=600", "Modern Sans"),
+        LyricsFontOption("montserrat", "Montserrat", "name=Montserrat&weight=600", "Modern Sans"),
+        LyricsFontOption("roboto", "Roboto", "name=Roboto&weight=500", "Modern Sans"),
+        LyricsFontOption("lato", "Lato", "name=Lato&weight=700", "Modern Sans"),
+
+        // Editorial Serif
+        LyricsFontOption("playfair_display", "Playfair Display", "name=Playfair Display&weight=600", "Editorial Serif"),
+        LyricsFontOption("cinzel", "Cinzel", "name=Cinzel&weight=600", "Editorial Serif"),
+        LyricsFontOption("cormorant_garamond", "Cormorant Garamond", "name=Cormorant Garamond&weight=600", "Editorial Serif"),
+        LyricsFontOption("lora", "Lora", "name=Lora&weight=600", "Editorial Serif"),
+        LyricsFontOption("merriweather", "Merriweather", "name=Merriweather&weight=700", "Editorial Serif"),
+        LyricsFontOption("abril_fatface", "Abril Fatface", "name=Abril Fatface", "Editorial Serif"),
+
+        // Expressive & Display
+        LyricsFontOption("bebas_neue", "Bebas Neue", "name=Bebas Neue", "Display"),
+        LyricsFontOption("righteous", "Righteous", "name=Righteous", "Display"),
+        LyricsFontOption("caveat", "Caveat", "name=Caveat&weight=600", "Display"),
+        LyricsFontOption("pacifico", "Pacifico", "name=Pacifico", "Display"),
+        LyricsFontOption("dancing_script", "Dancing Script", "name=Dancing Script&weight=600", "Display"),
+        LyricsFontOption("permanent_marker", "Permanent Marker", "name=Permanent Marker", "Display"),
+        LyricsFontOption("indie_flower", "Indie Flower", "name=Indie Flower", "Display"),
+        LyricsFontOption("lobster", "Lobster", "name=Lobster", "Display"),
+        LyricsFontOption("orbitron", "Orbitron", "name=Orbitron&weight=600", "Display"),
+        LyricsFontOption("bangers", "Bangers", "name=Bangers", "Display"),
+        LyricsFontOption("jetbrains_mono", "JetBrains Mono", "name=JetBrains Mono&weight=600", "Display"),
+
+        // Hindi / Devanagari
+        LyricsFontOption("noto_sans_devanagari", "Noto Sans Devanagari", "name=Noto Sans Devanagari&weight=600", "Hindi", "दिल की धड़कन सुन ले"),
+        LyricsFontOption("noto_serif_devanagari", "Noto Serif Devanagari", "name=Noto Serif Devanagari&weight=600", "Hindi", "दिल की धड़कन सुन ले"),
+        LyricsFontOption("kalam", "Kalam", "name=Kalam&weight=700", "Hindi", "दिल की धड़कन सुन ले"),
+        LyricsFontOption("tiro_devanagari_hindi", "Tiro Devanagari Hindi", "name=Tiro Devanagari Hindi", "Hindi", "दिल की धड़कन सुन ले"),
+        LyricsFontOption("rozha_one", "Rozha One", "name=Rozha One", "Hindi", "दिल की धड़कन सुन ले"),
     )
 
     val LANGUAGE_OPTIONS: List<Pair<String, String>> = listOf(

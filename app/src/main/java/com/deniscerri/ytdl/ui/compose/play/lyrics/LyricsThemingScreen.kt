@@ -14,21 +14,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +57,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
@@ -75,6 +87,8 @@ fun LyricsThemingScreen(
     artPaletteColors: List<Int>?,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
+    currentAnchor: Float = 0.42f,
+    onAnchorChange: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -146,6 +160,8 @@ fun LyricsThemingScreen(
                     PlacementAndFontCard(
                         config = config,
                         dynamicAccent = dynamicAccent,
+                        currentAnchor = currentAnchor,
+                        onAnchorChange = onAnchorChange,
                         showFontMenu = showFontMenu,
                         onShowFontMenuChange = { showFontMenu = it }
                     )
@@ -474,15 +490,19 @@ private fun GradientsCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlacementAndFontCard(
     config: LyricsThemeConfig,
     dynamicAccent: Color,
+    currentAnchor: Float,
+    onAnchorChange: ((Float) -> Unit)?,
     showFontMenu: Boolean,
     onShowFontMenuChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
     val cardOffset = if (config.useActiveGradient) 1 else 0
     val totalCards = 5 + cardOffset
@@ -527,62 +547,135 @@ private fun PlacementAndFontCard(
             }
         }
 
+        // Active vertical placement presets + fine slider (shared across Synced, Word, Karaoke, Focus & Cinema)
+        if (onAnchorChange != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Vertical position", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = "${(currentAnchor * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = dynamicAccent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            val verticalPresets = remember {
+                listOf(
+                    "Top" to 0.25f,
+                    "Upper" to 0.38f,
+                    "Center" to 0.50f,
+                    "Lower" to 0.62f,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                verticalPresets.forEach { (label, presetVal) ->
+                    val selected = kotlin.math.abs(currentAnchor - presetVal) < 0.045f
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                onAnchorChange(presetVal)
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) dynamicAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (selected) dynamicAccent else Color.Transparent
+                        )
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) dynamicAccent else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+            DynamicAccentSlider(
+                value = currentAnchor.coerceIn(0.20f, 0.72f),
+                onValueChange = { onAnchorChange(it.coerceIn(0.20f, 0.72f)) },
+                valueRange = 0.20f..0.72f,
+                accentColor = dynamicAccent
+            )
+        }
+
         Spacer(Modifier.height(4.dp))
-        Text("Family", style = MaterialTheme.typography.labelLarge)
+        Text("Font gallery (${LyricsThemeCatalog.FONTS.size} styles)", style = MaterialTheme.typography.labelLarge)
         val currentFont = LyricsThemeCatalog.FONTS.firstOrNull { it.id == config.fontId }
             ?: LyricsThemeCatalog.FONTS.first()
+        val currentFontFamily = remember(currentFont.id, fontRev) {
+            LyricsFontManager.resolveComposeFontFamily(context, currentFont.id, 600)
+        }
 
-        Box {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onShowFontMenuChange(true) },
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                    HapticUtil.performTabSelect(context, view)
+                    onShowFontMenuChange(true)
+                },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         currentFont.displayName,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontFamily = LyricsFontManager.resolveComposeFontFamily(context, currentFont.id)
+                        fontFamily = currentFontFamily,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    Icon(painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24), contentDescription = null)
-                }
-            }
-
-            DropdownMenu(
-                expanded = showFontMenu,
-                onDismissRequest = { onShowFontMenuChange(false) }
-            ) {
-                LyricsThemeCatalog.FONTS.forEach { fontOpt ->
-                    val family = LyricsFontManager.resolveComposeFontFamily(context, fontOpt.id)
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = fontOpt.displayName,
-                                fontFamily = family,
-                                fontWeight = if (fontOpt.id == config.fontId) FontWeight.Bold else FontWeight.Normal,
-                                color = if (fontOpt.id == config.fontId) dynamicAccent else MaterialTheme.colorScheme.onSurface
-                            )
-                        },
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            LyricsThemeStore.update(context) { it.copy(fontId = fontOpt.id) }
-                            onShowFontMenuChange(false)
-                        }
+                    Text(
+                        currentFont.sampleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = currentFontFamily,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Icon(painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24), contentDescription = null)
             }
         }
 
+        if (showFontMenu) {
+            VisualFontGallerySheet(
+                selectedFontId = config.fontId,
+                dynamicAccent = dynamicAccent,
+                onSelect = { fontId ->
+                    HapticUtil.performTabSelect(context, view)
+                    LyricsThemeStore.update(context) { it.copy(fontId = fontId) }
+                    onShowFontMenuChange(false)
+                },
+                onDismiss = { onShowFontMenuChange(false) }
+            )
+        }
+
         Text(
-            "Google Fonts download on demand the first time you pick them (requires an active network connection).",
+            "Tap to browse live styled previews across Modern Sans, Serif, Display & Hindi/Devanagari fonts.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -867,5 +960,209 @@ private fun WordEffectsCard(
             valueRange = 50f..800f,
             accentColor = dynamicAccent
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VisualFontGallerySheet(
+    selectedFontId: String,
+    dynamicAccent: Color,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
+    val categories = remember {
+        listOf("All") + LyricsThemeCatalog.FONTS.map { it.category }.distinct()
+    }
+    var activeCategory by remember { mutableStateOf("All") }
+    val filteredFonts = remember(activeCategory) {
+        if (activeCategory == "All") LyricsThemeCatalog.FONTS
+        else LyricsThemeCatalog.FONTS.filter { it.category == activeCategory }
+    }
+
+    // Pre-fetch visible category fonts immediately on open so every preview swaps into its real typeface live
+    LaunchedEffect(filteredFonts) {
+        LyricsFontManager.prefetch(context, filteredFonts.map { it.id })
+    }
+
+    @Suppress("DEPRECATION")
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Font gallery",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${filteredFonts.size} curated lyrics typefaces",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(categories, key = { it }) { cat ->
+                    val selected = cat == activeCategory
+                    FilterChip(
+                        selected = selected,
+                        onClick = { activeCategory = cat },
+                        label = {
+                            Text(
+                                text = cat,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = dynamicAccent.copy(alpha = 0.22f),
+                            selectedLabelColor = dynamicAccent,
+                        )
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(filteredFonts, key = { it.id }) { fontOpt ->
+                    val isSelected = fontOpt.id == selectedFontId
+                    val isLoading = remember(fontOpt.id, fontRev) { LyricsFontManager.isLoading(fontOpt.id) }
+                    val isFailed = remember(fontOpt.id, fontRev) { LyricsFontManager.isFailed(fontOpt.id) }
+                    val family = remember(fontOpt.id, fontRev) {
+                        LyricsFontManager.resolveComposeFontFamily(context, fontOpt.id, 600)
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelect(fontOpt.id) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) {
+                            dynamicAccent.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) dynamicAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = fontOpt.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = family,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) dynamicAccent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = fontOpt.category,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = fontOpt.sampleText,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontFamily = family,
+                                    fontSize = 17.sp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            when {
+                                isLoading -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = dynamicAccent
+                                    )
+                                }
+                                isFailed -> {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ) {
+                                        Text(
+                                            text = "Offline",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                isSelected -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(dynamicAccent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_check),
+                                            contentDescription = null,
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

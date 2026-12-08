@@ -166,6 +166,8 @@ fun LyricsStudioHostScreen(
             )
             LyricsStudioRoute.THEMING -> LyricsThemingScreen(
                 artPaletteColors = artPaletteColors,
+                currentAnchor = currentAnchor,
+                onAnchorChange = onAnchorChange,
                 onBackClick = { popRoute() }
             )
             LyricsStudioRoute.SETTINGS -> LyricsStudioSettingsScreen(
@@ -704,7 +706,7 @@ private fun LyricsStudioSettingsScreen(
             }
 
             // Card 4: Visualizer (beta)
-            if (matchesFilter("visualizer bars mirror wave dots radial spectrum height accurate microphone")) {
+            if (matchesFilter("visualizer bars mirror wave dots radial spectrum aurora starlight liquid beads tide pearls nebula mist vinyl arcs fireflies dna helix concert beams horizon dunes silk height accurate microphone")) {
                 item(key = "settings_visualizer", contentType = "card") {
                     VisualizerSettingsCard(
                         config = config,
@@ -880,9 +882,9 @@ private fun LyricsStudioSettingsScreen(
                             style = MaterialTheme.typography.labelLarge
                         )
                         DynamicAccentSlider(
-                            value = currentAnchor,
-                            onValueChange = onAnchorChange,
-                            valueRange = 0.2f..0.5f,
+                            value = currentAnchor.coerceIn(0.20f, 0.72f),
+                            onValueChange = { onAnchorChange(it.coerceIn(0.20f, 0.72f)) },
+                            valueRange = 0.20f..0.72f,
                             accentColor = accent
                         )
                         Text(

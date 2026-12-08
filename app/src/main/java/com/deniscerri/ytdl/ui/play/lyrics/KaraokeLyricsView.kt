@@ -40,7 +40,11 @@ enum class LyricsDisplayMode {
     SYNCED,
     WORD_BY_WORD,
     KARAOKE,
-    SIMPLE
+    SIMPLE,
+    CINEMA,
+    BILINGUAL,
+    VINYL_STAGE,
+    KINETIC
 }
 
 /**
@@ -935,6 +939,33 @@ class KaraokeLyricsView @JvmOverloads constructor(
             LyricsLineAnimation.CASCADE -> {
                 canvas.translate(0f, inv * 10f * density)
                 lineAlpha * (0.4f + 0.6f * enterProgress)
+            }
+            LyricsLineAnimation.FOCUS_PULL -> {
+                val s = 0.94f + 0.06f * enterProgress
+                canvas.scale(s, s, anchorX, anchorY)
+                lineAlpha * (0.25f + 0.75f * enterProgress * enterProgress)
+            }
+            LyricsLineAnimation.SPLIT_FLAP_3D -> {
+                canvas.translate(0f, inv * 12f * density)
+                val sy = 0.65f + 0.35f * enterProgress
+                canvas.scale(1f, sy, anchorX, top + layout.height)
+                lineAlpha * (0.3f + 0.7f * enterProgress)
+            }
+            LyricsLineAnimation.ELASTIC_TRACKING -> {
+                canvas.translate(0f, inv * 12f * density)
+                val sx = 1f + inv * 0.08f
+                canvas.scale(sx, 1f, anchorX, anchorY)
+                lineAlpha * (0.35f + 0.65f * enterProgress)
+            }
+            LyricsLineAnimation.GLOW_BLOOM -> {
+                val s = 0.96f + 0.04f * enterProgress
+                canvas.scale(s, s, anchorX, anchorY)
+                lineAlpha * (0.3f + 0.7f * enterProgress)
+            }
+            LyricsLineAnimation.SLIDE_SWIPE -> {
+                val dir = if (themeConfig.alignment == LyricsAlignment.RIGHT) 1f else -1f
+                canvas.translate(dir * inv * 24f * density, 0f)
+                lineAlpha * (0.3f + 0.7f * enterProgress)
             }
         }
     }

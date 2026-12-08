@@ -8,6 +8,7 @@ import com.deniscerri.ytdl.lyrics.LyricsProvider
 import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
 import com.deniscerri.ytdl.lyrics.model.LyricsQuery
 import com.deniscerri.ytdl.lyrics.model.ProviderLyrics
+import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -111,8 +112,15 @@ object BetterLyricsProvider : LyricsProvider {
             val key = "$t|$a"
             if (!tried.add(key)) return
             val ttml = requestTtml(t, a, query.album, durationSec) ?: return
-            val preview = extractPreview(ttml)
-            val hasWords = ttml.contains("<span") && ttml.contains("begin=")
+            val parsedDoc = runCatching {
+                LyricsParserRegistry.parse(raw = ttml, formatHint = LyricsFormat.TTML)
+            }.getOrNull()
+            val preview = parsedDoc?.lines?.filter { it.text.isNotBlank() }?.take(2)
+                ?.joinToString("\n") { it.text }
+                ?.takeIf { it.isNotBlank() }
+                ?: extractPreview(ttml)
+            val hasWords = parsedDoc?.hasWordTimings ?: false
+            val isSynced = parsedDoc?.isSynced ?: true
             candidates.add(
                 LyricsCandidate(
                     providerId = id,
@@ -122,7 +130,7 @@ object BetterLyricsProvider : LyricsProvider {
                     albumName = query.album,
                     durationSec = durationSec,
                     format = LyricsFormat.TTML,
-                    isSynced = true,
+                    isSynced = isSynced,
                     hasWordTimings = hasWords,
                     preview = preview,
                     raw = ttml

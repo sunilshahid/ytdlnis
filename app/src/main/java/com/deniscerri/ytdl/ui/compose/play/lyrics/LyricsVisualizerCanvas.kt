@@ -23,7 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.C
 import com.deniscerri.ytdl.lyrics.theme.VisualizerStyle
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -135,6 +137,7 @@ fun LyricsVisualizerCanvas(
             strokePath = reusableStrokePath,
             timeSec = animTimeSec,
             peaks = peakLevels,
+            linePulse = linePulse,
         )
     }
 }
@@ -212,6 +215,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
     strokePath: Path = Path(),
     timeSec: Float = 0f,
     peaks: FloatArray? = null,
+    linePulse: Float = 0f,
 ) {
     val w = size.width
     val h = size.height
@@ -454,29 +458,632 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
             )
         }
         VisualizerStyle.STARLIGHT -> {
-            // Constellation of floating orbs drifting along twin harmonic orbits that swell on vocals
-            val count = 22
-            val stepX = w / (count + 1)
-            for (i in 0 until count) {
-                val frac = i.toFloat() / max(1, count - 1)
-                val lvl = levels[i * levels.size / count].coerceIn(0.06f, 1f)
-                val lane = if (i % 2 == 0) 1f else -1f
-                val drift = sin(timeSec * (1.2f + (i % 4) * 0.25f) + i * 0.85f)
-                val x = (i + 1) * stepX + cos(timeSec * 0.7f + i) * stepX * 0.22f
-                val y = h * 0.50f + lane * h * (0.14f + 0.28f * lvl) * (0.55f + 0.45f * drift)
-                val baseR = max(1.8f, min(w, h) * (0.022f + 0.036f * lvl))
-                val starColor = sampleColor(colors, frac)
-                // Soft outer halo
+            // 3-layer parallax starfield: background dust + mid glowing stars + 6 hero flare stars,
+            // organic golden-ratio distribution, constellation threads, and occasional shooting star.
+            var avgEnergy = 0f
+            for (v in levels) avgEnergy += v
+            avgEnergy = (avgEnergy / levels.size.coerceAtLeast(1)).coerceIn(0.08f, 1f)
+
+            // Layer 1: Tiny twinkling background dust (22 stars)
+            for (i in 0 until 22) {
+                val gx = ((i * 0.6180339f + 0.13f) % 1f)
+                val gyBase = ((i * 0.381966f + 0.27f) % 1f)
+                val yNorm = ((gyBase - timeSec * (0.012f + (i % 3) * 0.004f)) % 1f + 1f) % 1f
+                val twinkle = 0.45f + 0.55f * sin(timeSec * (1.8f + (i % 5) * 0.45f) + i * 1.7f)
+                val x = w * (0.03f + 0.94f * gx)
+                val y = h * (0.06f + 0.88f * yNorm)
+                val dustR = max(1.0f, min(w, h) * 0.011f)
+                val dustColor = sampleColor(colors, gx)
                 drawCircle(
-                    color = starColor.copy(alpha = (0.24f * lvl * alphaScale).coerceIn(0f, 1f)),
-                    radius = baseR * 2.3f,
-                    center = Offset(x, y.coerceIn(baseR, h - baseR))
+                    color = dustColor.copy(alpha = (0.35f * twinkle * alphaScale).coerceIn(0f, 1f)),
+                    radius = dustR,
+                    center = Offset(x, y)
                 )
-                // Bright orb core
+            }
+
+            // Layer 2 & 3: Mid-field glowing stars (12) + Hero 4-point flare stars (6)
+            val nodeCount = 18
+            val xs = FloatArray(nodeCount)
+            val ys = FloatArray(nodeCount)
+            val lvls = FloatArray(nodeCount)
+            val starCols = Array(nodeCount) { Color.White }
+
+            for (i in 0 until nodeCount) {
+                val fracX = ((i * 0.6180339f + 0.07f) % 1f)
+                val baseY = ((i * 0.7548777f + 0.19f) % 1f)
+                val speed = if (i < 6) 0.022f else 0.016f
+                val driftY = ((baseY - timeSec * speed) % 1f + 1f) % 1f
+                val swayX = sin(timeSec * (0.7f + (i % 4) * 0.2f) + i * 1.3f) * (w * 0.018f)
+                val lvl = levels[i * levels.size / nodeCount].coerceIn(0.08f, 1f)
+                val x = (w * (0.05f + 0.90f * fracX) + swayX).coerceIn(4f, w - 4f)
+                val y = (h * (0.10f + 0.80f * driftY) - lvl * h * 0.06f).coerceIn(4f, h - 4f)
+                xs[i] = x
+                ys[i] = y
+                lvls[i] = lvl
+                starCols[i] = sampleColor(colors, fracX)
+            }
+
+            // Subtle constellation hairline threads connecting nearby bright stars
+            val maxLinkDist = min(w * 0.24f, max(h * 1.15f, 90f))
+            val threadAlphaScale = (0.08f + 0.14f * avgEnergy) * alphaScale
+            for (i in 0 until nodeCount) {
+                for (j in i + 1 until nodeCount) {
+                    val dist = hypot(xs[i] - xs[j], ys[i] - ys[j])
+                    if (dist < maxLinkDist) {
+                        val proximity = 1f - (dist / maxLinkDist)
+                        val a = (threadAlphaScale * proximity * ((lvls[i] + lvls[j]) * 0.5f + 0.35f)).coerceIn(0f, 0.28f)
+                        if (a > 0.015f) {
+                            drawLine(
+                                color = starCols[i].copy(alpha = a),
+                                start = Offset(xs[i], ys[i]),
+                                end = Offset(xs[j], ys[j]),
+                                strokeWidth = 1.0f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Draw mid-field & hero stars
+            for (i in 0 until nodeCount) {
+                val isHero = i < 6
+                val lvl = lvls[i]
+                val pos = Offset(xs[i], ys[i])
+                val col = starCols[i]
+                val coreR = max(
+                    if (isHero) 2.2f else 1.5f,
+                    min(w, h) * (if (isHero) 0.024f + 0.026f * lvl else 0.015f + 0.018f * lvl)
+                )
+                val haloR = coreR * (if (isHero) 3.2f else 2.2f)
                 drawCircle(
-                    color = starColor.copy(alpha = ((0.55f + 0.45f * lvl) * alphaScale).coerceIn(0f, 1f)),
-                    radius = baseR,
-                    center = Offset(x, y.coerceIn(baseR, h - baseR))
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            col.copy(alpha = (0.34f * lvl * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = 0f),
+                        ),
+                        center = pos,
+                        radius = haloR,
+                    ),
+                    radius = haloR,
+                    center = pos
+                )
+                // Hero 4-point cross sparkle flares blooming on vocal peaks
+                if (isHero) {
+                    val flareLen = coreR * (2.6f + 3.4f * lvl)
+                    val flareAlpha = ((0.38f + 0.58f * lvl) * alphaScale).coerceIn(0f, 1f)
+                    drawLine(
+                        color = Color.White.copy(alpha = flareAlpha * 0.85f),
+                        start = Offset(pos.x - flareLen, pos.y),
+                        end = Offset(pos.x + flareLen, pos.y),
+                        strokeWidth = max(1.0f, coreR * 0.35f),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = flareAlpha * 0.85f),
+                        start = Offset(pos.x, pos.y - flareLen),
+                        end = Offset(pos.x, pos.y + flareLen),
+                        strokeWidth = max(1.0f, coreR * 0.35f),
+                        cap = StrokeCap.Round
+                    )
+                }
+                drawCircle(
+                    color = col.copy(alpha = ((0.62f + 0.38f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                    radius = coreR,
+                    center = pos
+                )
+                if (isHero) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = (0.88f * alphaScale).coerceIn(0f, 1f)),
+                        radius = coreR * 0.45f,
+                        center = pos
+                    )
+                }
+            }
+
+            // Soft diagonal shooting star triggered on strong beats / periodic cycle
+            val cometCycle = (timeSec * 0.22f) % 1f
+            val cometActive = cometCycle < 0.24f || linePulse > 0.35f
+            if (cometActive) {
+                val t = if (linePulse > 0.35f) (1f - linePulse).coerceIn(0f, 1f) else (cometCycle / 0.24f)
+                val fade = sin(t * PI.toFloat()).coerceIn(0f, 1f)
+                val startX = w * (0.14f + 0.58f * t)
+                val startY = h * (0.12f + 0.46f * t)
+                val tailLen = min(w * 0.16f, max(h * 0.65f, 36f))
+                val tailEnd = Offset(startX - tailLen, startY - tailLen * 0.42f)
+                val head = Offset(startX, startY)
+                drawLine(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0f),
+                            colors.first().copy(alpha = (0.55f * fade * alphaScale).coerceIn(0f, 1f)),
+                            Color.White.copy(alpha = (0.92f * fade * alphaScale).coerceIn(0f, 1f)),
+                        ),
+                        start = tailEnd,
+                        end = head
+                    ),
+                    start = tailEnd,
+                    end = head,
+                    strokeWidth = 2.0f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = (0.95f * fade * alphaScale).coerceIn(0f, 1f)),
+                    radius = 2.4f,
+                    center = head
+                )
+            }
+        }
+        VisualizerStyle.LIQUID_BEADS -> {
+            // "Tide Pearls": Twin translucent water ribbons + luminous crest foam hairline +
+            // glowing surface pearls riding exact wave surface coordinates + underwater shimmer
+            // reflections + splash micro-beads lifting off energetic crests.
+            val samples = 18
+            val stepX = w / (samples - 1)
+            val backColor = colors.last()
+            val frontColor = colors.first()
+
+            // 1. Deeper, slower translucent back-tide ribbon
+            fillPath.reset()
+            strokePath.reset()
+            fillPath.moveTo(0f, h)
+            var bPrevX = 0f
+            var bPrevY = h
+            for (i in 0 until samples) {
+                val frac = i.toFloat() / (samples - 1)
+                val lvl = levels[(frac * (levels.size - 1)).toInt().coerceIn(0, levels.lastIndex)]
+                val wave = sin(frac * 5.2f + timeSec * 1.05f + 1.4f) * 0.5f + 0.5f
+                val arch = 0.55f + 0.45f * sin(frac * PI.toFloat())
+                val amp = (0.26f + 0.40f * lvl * (0.5f + 0.5f * wave)) * arch
+                val px = i * stepX
+                val py = h - h * amp.coerceIn(0.12f, 0.86f)
+                if (i == 0) {
+                    fillPath.lineTo(px, py)
+                    strokePath.moveTo(px, py)
+                } else {
+                    val cx = (bPrevX + px) * 0.5f
+                    fillPath.cubicTo(cx, bPrevY, cx, py, px, py)
+                    strokePath.cubicTo(cx, bPrevY, cx, py, px, py)
+                }
+                bPrevX = px
+                bPrevY = py
+            }
+            fillPath.lineTo(w, h)
+            fillPath.close()
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        backColor.copy(alpha = (0.28f * alphaScale).coerceIn(0f, 1f)),
+                        backColor.copy(alpha = (0.04f * alphaScale).coerceIn(0f, 1f)),
+                    ),
+                    startY = h * 0.15f,
+                    endY = h,
+                )
+            )
+            drawPath(
+                path = strokePath,
+                color = backColor.copy(alpha = (0.42f * alphaScale).coerceIn(0f, 1f)),
+                style = Stroke(width = 1.6f, cap = StrokeCap.Round)
+            )
+
+            // 2. Brighter, faster front-tide ribbon + exact crest points for surface pearls
+            val frontXs = FloatArray(samples)
+            val frontYs = FloatArray(samples)
+            val frontLvls = FloatArray(samples)
+            fillPath.reset()
+            strokePath.reset()
+            fillPath.moveTo(0f, h)
+            var fPrevX = 0f
+            var fPrevY = h
+            for (i in 0 until samples) {
+                val frac = i.toFloat() / (samples - 1)
+                val lvl = levels[(frac * (levels.size - 1)).toInt().coerceIn(0, levels.lastIndex)]
+                val swell = sin(frac * 6.4f - timeSec * 1.85f) * 0.5f + 0.5f
+                val ripple = sin(frac * 12.5f + timeSec * 2.6f) * 0.16f
+                val arch = 0.52f + 0.48f * sin(frac * PI.toFloat())
+                val amp = (0.20f + 0.46f * lvl * (0.52f + 0.48f * swell) + ripple * lvl) * arch
+                val px = i * stepX
+                val py = h - h * amp.coerceIn(0.10f, 0.84f)
+                frontXs[i] = px
+                frontYs[i] = py
+                frontLvls[i] = lvl
+                if (i == 0) {
+                    fillPath.lineTo(px, py)
+                    strokePath.moveTo(px, py)
+                } else {
+                    val cx = (fPrevX + px) * 0.5f
+                    fillPath.cubicTo(cx, fPrevY, cx, py, px, py)
+                    strokePath.cubicTo(cx, fPrevY, cx, py, px, py)
+                }
+                fPrevX = px
+                fPrevY = py
+            }
+            fillPath.lineTo(w, h)
+            fillPath.close()
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        frontColor.copy(alpha = (0.42f * alphaScale).coerceIn(0f, 1f)),
+                        backColor.copy(alpha = (0.16f * alphaScale).coerceIn(0f, 1f)),
+                        frontColor.copy(alpha = (0.03f * alphaScale).coerceIn(0f, 1f)),
+                    ),
+                    startY = h * 0.18f,
+                    endY = h,
+                )
+            )
+            // Luminous foam highlight hairline along the front wave crest
+            drawPath(
+                path = strokePath,
+                brush = Brush.horizontalGradient(
+                    colors = colors.map { it.copy(alpha = (0.85f * alphaScale).coerceIn(0f, 1f)) }
+                ),
+                style = Stroke(width = 2.4f, cap = StrokeCap.Round)
+            )
+            drawPath(
+                path = strokePath,
+                color = Color.White.copy(alpha = (0.34f * alphaScale).coerceIn(0f, 1f)),
+                style = Stroke(width = 1.0f, cap = StrokeCap.Round)
+            )
+
+            // 3. Glowing surface pearls riding exact wave crest coordinates + underwater reflections + spray
+            for (i in 1 until samples - 1) {
+                val px = frontXs[i]
+                val py = frontYs[i]
+                val lvl = frontLvls[i]
+                val frac = i.toFloat() / (samples - 1)
+                val pearlColor = sampleColor(colors, frac)
+                val coreR = max(2.2f, min(w, h) * (0.028f + 0.032f * lvl))
+                val haloR = coreR * (2.6f + 1.2f * lvl)
+
+                // Subtle underwater vertical shimmer reflection right beneath the pearl
+                val waterDepth = (h - py).coerceAtLeast(0f)
+                if (waterDepth > coreR * 2f) {
+                    val reflY1 = (py + coreR * 2.2f).coerceAtMost(h - 2f)
+                    val reflY2 = (py + min(waterDepth * 0.55f, coreR * 5.2f)).coerceAtMost(h - 2f)
+                    drawOval(
+                        color = pearlColor.copy(alpha = (0.26f * lvl * alphaScale).coerceIn(0f, 1f)),
+                        topLeft = Offset(px - coreR * 1.15f, reflY1 - coreR * 0.45f),
+                        size = Size(coreR * 2.3f, coreR * 0.9f)
+                    )
+                    drawOval(
+                        color = pearlColor.copy(alpha = (0.14f * lvl * alphaScale).coerceIn(0f, 1f)),
+                        topLeft = Offset(px - coreR * 0.8f, reflY2 - coreR * 0.35f),
+                        size = Size(coreR * 1.6f, coreR * 0.7f)
+                    )
+                }
+
+                // Soft glowing pearl halo
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            pearlColor.copy(alpha = ((0.44f + 0.32f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                            pearlColor.copy(alpha = (0.12f * lvl * alphaScale).coerceIn(0f, 1f)),
+                            pearlColor.copy(alpha = 0f),
+                        ),
+                        center = Offset(px, py),
+                        radius = haloR,
+                    ),
+                    radius = haloR,
+                    center = Offset(px, py)
+                )
+                // Luminous pearl body + crisp specular highlight
+                drawCircle(
+                    color = pearlColor.copy(alpha = ((0.76f + 0.24f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                    radius = coreR,
+                    center = Offset(px, py)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = ((0.72f + 0.28f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                    radius = coreR * 0.42f,
+                    center = Offset(px - coreR * 0.22f, py - coreR * 0.22f)
+                )
+
+                // Bioluminescent splash micro-beads detaching gently upward on energetic crests
+                if (lvl > 0.42f && i % 2 == 1) {
+                    val sprayCount = if (lvl > 0.68f) 2 else 1
+                    for (s in 0 until sprayCount) {
+                        val cycle = ((timeSec * (0.95f + s * 0.35f) + i * 0.37f + s * 0.5f) % 1f)
+                        val rise = cycle * h * (0.20f + 0.16f * lvl)
+                        val driftX = sin(cycle * 5.2f + i + s * 2.1f) * coreR * 2.1f
+                        val sprayFade = sin(cycle * PI.toFloat()).coerceIn(0f, 1f) * ((lvl - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        val dropY = (py - coreR * 1.4f - rise).coerceAtLeast(3f)
+                        val dropR = max(1.1f, coreR * (0.38f - 0.14f * cycle))
+                        drawCircle(
+                            color = Color.White.copy(alpha = (0.78f * sprayFade * alphaScale).coerceIn(0f, 1f)),
+                            radius = dropR,
+                            center = Offset(px + driftX, dropY)
+                        )
+                        drawCircle(
+                            color = pearlColor.copy(alpha = (0.36f * sprayFade * alphaScale).coerceIn(0f, 1f)),
+                            radius = dropR * 2.2f,
+                            center = Offset(px + driftX, dropY)
+                        )
+                    }
+                }
+            }
+        }
+        VisualizerStyle.NEBULA_MIST -> {
+            // 5 soft overlapping radial nebula clouds slowly orbiting & breathing with bass/mids
+            val cloudCount = 5
+            val bass = levels.take(6).average().toFloat().coerceIn(0.08f, 1f)
+            for (i in 0 until cloudCount) {
+                val frac = i.toFloat() / max(1, cloudCount - 1)
+                val band = levels[(i * levels.size / cloudCount).coerceIn(0, levels.lastIndex)].coerceIn(0.08f, 1f)
+                val cx = w * (0.14f + 0.72f * (0.5f + 0.5f * sin(timeSec * (0.28f + i * 0.09f) + i * 1.4f)))
+                val cy = h * (0.35f + 0.36f * cos(timeSec * (0.36f + i * 0.07f) + i * 2.1f))
+                val r = max(w * 0.18f, h * (0.55f + 0.38f * (band * 0.6f + bass * 0.4f)))
+                val col = sampleColor(colors, frac)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            col.copy(alpha = ((0.36f + 0.24f * band) * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = (0.14f * band * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = 0f),
+                        ),
+                        center = Offset(cx, cy),
+                        radius = r,
+                    ),
+                    radius = r,
+                    center = Offset(cx, cy)
+                )
+            }
+        }
+        VisualizerStyle.VINYL_ARCS -> {
+            // Concentric minimalist hi-fi arcs rotating around center, expanding in arc-length with bands
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val maxR = min(w, h) * 0.46f
+            val ringCount = 6
+            for (r in 0 until ringCount) {
+                val frac = r.toFloat() / max(1, ringCount - 1)
+                val lvl = levels[(r * levels.size / ringCount).coerceIn(0, levels.lastIndex)].coerceIn(0.08f, 1f)
+                val radius = max(6f, maxR * (0.24f + 0.76f * frac))
+                val dir = if (r % 2 == 0) 1f else -1f
+                val startAngle = (timeSec * (26f + r * 9f) * dir + r * 48f) % 360f
+                val sweep = (62f + 170f * lvl).coerceIn(40f, 260f)
+                val col = sampleColor(colors, frac)
+                val topLeft = Offset(cx - radius, cy - radius)
+                val arcSize = Size(radius * 2f, radius * 2f)
+                drawArc(
+                    color = col.copy(alpha = ((0.38f + 0.58f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                    startAngle = startAngle,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = max(2.0f, (3.6f - frac * 1.4f)), cap = StrokeCap.Round)
+                )
+            }
+            drawCircle(
+                color = colors.first().copy(alpha = (0.45f * alphaScale).coerceIn(0f, 1f)),
+                radius = max(3f, maxR * 0.12f),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.6f)
+            )
+        }
+        VisualizerStyle.FIREFLIES -> {
+            // Warm glowing embers floating lazily upward from the bottom edge, brightening on vocals
+            val count = 24
+            for (i in 0 until count) {
+                val fracX = ((i * 0.6180339f + 0.11f) % 1f)
+                val lvl = levels[i * levels.size / count].coerceIn(0.08f, 1f)
+                val speed = 0.12f + (i % 5) * 0.035f + lvl * 0.08f
+                val cycle = ((timeSec * speed + i * 0.29f) % 1f)
+                val sway = sin(timeSec * (1.3f + (i % 4) * 0.35f) + i * 1.9f) * (w * 0.032f)
+                val x = (w * (0.04f + 0.92f * fracX) + sway).coerceIn(4f, w - 4f)
+                val y = h * (0.96f - 0.88f * cycle)
+                val fade = sin(cycle * PI.toFloat()).coerceIn(0f, 1f)
+                val pulse = 0.55f + 0.45f * sin(timeSec * 3.8f + i * 1.4f)
+                val col = sampleColor(colors, fracX)
+                val r = max(1.8f, min(w, h) * (0.018f + 0.026f * lvl))
+                val glowR = r * 3.2f
+                val a = (fade * pulse * (0.45f + 0.55f * lvl) * alphaScale).coerceIn(0f, 1f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(col.copy(alpha = a * 0.55f), col.copy(alpha = 0f)),
+                        center = Offset(x, y),
+                        radius = glowR
+                    ),
+                    radius = glowR,
+                    center = Offset(x, y)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = (a * 0.9f).coerceIn(0f, 1f)),
+                    radius = r * 0.65f,
+                    center = Offset(x, y)
+                )
+            }
+        }
+        VisualizerStyle.DNA_HELIX -> {
+            // Twin intertwined luminous sine strands with soft glowing rungs twisting to the beat
+            val samples = 24
+            val stepX = w / (samples - 1)
+            val midY = h * 0.50f
+            val colA = colors.first()
+            val colB = colors.last()
+
+            // First draw base-pair rungs connecting the two strands
+            for (i in 1 until samples - 1 step 2) {
+                val frac = i.toFloat() / (samples - 1)
+                val lvl = levels[(frac * (levels.size - 1)).toInt().coerceIn(0, levels.lastIndex)].coerceIn(0.08f, 1f)
+                val env = 0.35f + 0.65f * sin(frac * PI.toFloat())
+                val phase = frac * 10.5f - timeSec * 2.4f
+                val offset = sin(phase) * env * h * (0.18f + 0.24f * lvl)
+                val depth = abs(cos(phase))
+                val x = i * stepX
+                val y1 = midY + offset
+                val y2 = midY - offset
+                drawLine(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            colA.copy(alpha = ((0.22f + 0.45f * depth * lvl) * alphaScale).coerceIn(0f, 1f)),
+                            colB.copy(alpha = ((0.22f + 0.45f * depth * lvl) * alphaScale).coerceIn(0f, 1f)),
+                        ),
+                        startY = min(y1, y2),
+                        endY = max(y1, y2)
+                    ),
+                    start = Offset(x, y1),
+                    end = Offset(x, y2),
+                    strokeWidth = max(1.4f, 2.4f * depth),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Draw both intertwining helix ribbons + glowing nodes
+            for (strand in 0..1) {
+                strokePath.reset()
+                val sign = if (strand == 0) 1f else -1f
+                val sColor = if (strand == 0) colA else colB
+                var prevX = 0f
+                var prevY = midY
+                for (i in 0 until samples) {
+                    val frac = i.toFloat() / (samples - 1)
+                    val lvl = levels[(frac * (levels.size - 1)).toInt().coerceIn(0, levels.lastIndex)].coerceIn(0.08f, 1f)
+                    val env = 0.35f + 0.65f * sin(frac * PI.toFloat())
+                    val phase = frac * 10.5f - timeSec * 2.4f
+                    val px = i * stepX
+                    val py = midY + sign * sin(phase) * env * h * (0.18f + 0.24f * lvl)
+                    if (i == 0) {
+                        strokePath.moveTo(px, py)
+                    } else {
+                        val cx = (prevX + px) * 0.5f
+                        strokePath.cubicTo(cx, prevY, cx, py, px, py)
+                    }
+                    prevX = px
+                    prevY = py
+                    if (i % 2 == 1) {
+                        val nodeR = max(2.0f, min(w, h) * (0.020f + 0.022f * lvl))
+                        drawCircle(
+                            color = sColor.copy(alpha = ((0.65f + 0.35f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                            radius = nodeR,
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+                drawPath(
+                    path = strokePath,
+                    color = sColor.copy(alpha = (0.26f * alphaScale).coerceIn(0f, 1f)),
+                    style = Stroke(width = 6.0f, cap = StrokeCap.Round)
+                )
+                drawPath(
+                    path = strokePath,
+                    color = sColor.copy(alpha = (0.88f * alphaScale).coerceIn(0f, 1f)),
+                    style = Stroke(width = 2.2f, cap = StrokeCap.Round)
+                )
+            }
+        }
+        VisualizerStyle.CONCERT_BEAMS -> {
+            // Soft volumetric spotlight rays fanning upward from the bottom edge and swaying subtly
+            val beamCount = 5
+            for (b in 0 until beamCount) {
+                val frac = (b + 0.5f) / beamCount
+                val lvl = levels[(b * levels.size / beamCount).coerceIn(0, levels.lastIndex)].coerceIn(0.08f, 1f)
+                val baseX = w * frac
+                val swayDeg = sin(timeSec * (0.75f + b * 0.16f) + b * 1.25f) * 20f + (frac - 0.5f) * 24f
+                val swayRad = Math.toRadians(swayDeg.toDouble())
+                val beamH = h * (0.72f + 0.28f * lvl)
+                val topCenterX = baseX + (sin(swayRad) * beamH).toFloat()
+                val topY = (h - beamH).coerceAtLeast(0f)
+                val baseHalfW = max(6f, w * 0.018f)
+                val topHalfW = max(18f, w * (0.065f + 0.055f * lvl))
+                val col = sampleColor(colors, frac)
+
+                fillPath.reset()
+                fillPath.moveTo(baseX - baseHalfW, h)
+                fillPath.lineTo(topCenterX - topHalfW, topY)
+                fillPath.lineTo(topCenterX + topHalfW, topY)
+                fillPath.lineTo(baseX + baseHalfW, h)
+                fillPath.close()
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            col.copy(alpha = 0f),
+                            col.copy(alpha = ((0.16f + 0.22f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = ((0.36f + 0.28f * lvl) * alphaScale).coerceIn(0f, 1f)),
+                        ),
+                        startY = topY,
+                        endY = h,
+                    )
+                )
+                // Bright stage emitter flare at the base
+                val flareR = baseHalfW * (2.2f + lvl)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = (0.55f * lvl * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = (0.30f * lvl * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = 0f),
+                        ),
+                        center = Offset(baseX, h),
+                        radius = flareR,
+                    ),
+                    radius = flareR,
+                    center = Offset(baseX, h)
+                )
+            }
+        }
+        VisualizerStyle.HORIZON_DUNES -> {
+            // Layered translucent backlit mountain/dune silhouettes rippling with low, mid, high bands
+            val layers = 3
+            val samples = 16
+            val stepX = w / (samples - 1)
+            for (layer in 0 until layers) {
+                fillPath.reset()
+                strokePath.reset()
+                val layerFrac = layer.toFloat() / max(1, layers - 1)
+                val col = sampleColor(colors, layerFrac)
+                val bandStart = (layer * levels.size) / layers
+                val bandEnd = ((layer + 1) * levels.size) / layers
+                val baseH = 0.44f - layer * 0.11f
+                val drift = timeSec * (0.45f + layer * 0.30f) * (if (layer % 2 == 0) 1f else -1f)
+
+                fillPath.moveTo(0f, h)
+                var prevX = 0f
+                var prevY = h
+                for (i in 0 until samples) {
+                    val frac = i.toFloat() / (samples - 1)
+                    val bandIdx = (bandStart + (frac * (bandEnd - bandStart - 1)).toInt())
+                        .coerceIn(0, levels.lastIndex)
+                    val lvl = levels[bandIdx].coerceIn(0.08f, 1f)
+                    val ridge = 0.5f + 0.5f * sin(frac * (4.2f + layer * 1.9f) + drift + layer * 2.1f)
+                    val secondary = 0.5f + 0.5f * cos(frac * (7.8f + layer * 1.4f) - drift * 0.7f)
+                    val amp = baseH + (0.28f + 0.12f * layer) * lvl * (0.65f * ridge + 0.35f * secondary)
+                    val px = i * stepX
+                    val py = h - h * amp.coerceIn(0.08f, 0.92f)
+                    if (i == 0) {
+                        fillPath.lineTo(px, py)
+                        strokePath.moveTo(px, py)
+                    } else {
+                        val cx = (prevX + px) * 0.5f
+                        fillPath.cubicTo(cx, prevY, cx, py, px, py)
+                        strokePath.cubicTo(cx, prevY, cx, py, px, py)
+                    }
+                    prevX = px
+                    prevY = py
+                }
+                fillPath.lineTo(w, h)
+                fillPath.close()
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            col.copy(alpha = ((0.30f + layer * 0.08f) * alphaScale).coerceIn(0f, 1f)),
+                            col.copy(alpha = ((0.06f + layer * 0.02f) * alphaScale).coerceIn(0f, 1f)),
+                        ),
+                        startY = h * 0.12f,
+                        endY = h,
+                    )
+                )
+                drawPath(
+                    path = strokePath,
+                    color = col.copy(alpha = ((0.52f + layer * 0.16f) * alphaScale).coerceIn(0f, 1f)),
+                    style = Stroke(width = 1.6f + layer * 0.4f, cap = StrokeCap.Round)
                 )
             }
         }

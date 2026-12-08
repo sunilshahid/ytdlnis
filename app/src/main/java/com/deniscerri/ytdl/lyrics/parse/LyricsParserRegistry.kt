@@ -20,6 +20,8 @@ object LyricsParserRegistry {
 
     private val lrcStamp = Regex("""\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)]""")
     private val lrcWordStamp = Regex("""<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>""")
+    private val vttWordStamp = Regex("""<((?:\d{1,2}:)?\d{1,2}:\d{2}\.\d{1,3})>""")
+    private val leadingLrcStamps = Regex("""^(?:\s*\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)])+""")
     // Apple-Music / BetterLyrics TTML opens with an <?xml ...?> prolog (and sometimes a
     // DOCTYPE or comment) before the root element, so a plain startsWith("<tt") check misses it.
     private val ttmlRoot = Regex("""<tt(?::tt)?[\s>]""")
@@ -155,9 +157,34 @@ object LyricsParserRegistry {
         val result = mutableListOf<LyricsLine>()
 
         raw.lines().forEach { rawLine ->
-            val stamps = lrcStamp.findAll(rawLine).toList().ifEmpty { lrcWordStamp.findAll(rawLine).toList() }
+            val leadingMatch = leadingLrcStamps.find(rawLine)
+            val allBracketStamps = lrcStamp.findAll(rawLine).toList()
+            val leadStamps = if (leadingMatch != null) {
+                lrcStamp.findAll(leadingMatch.value).toList()
+            } else {
+                emptyList()
+            }
+            // Distinguish inline bracket word-synced LRC ("[00:01.00]Hello [00:01.40]world")
+            // from multi-timestamp repeated lines ("[00:01.00][01:01.00]Chorus line"):
+            // inline word stamps have non-blank text BETWEEN stamps!
+            val inlineBracketStamps = if (leadingMatch != null) {
+                allBracketStamps.filter { it.range.first >= leadingMatch.range.last + 1 }
+            } else {
+                emptyList()
+            }
+
+            val stamps = when {
+                leadStamps.isNotEmpty() -> leadStamps
+                allBracketStamps.isNotEmpty() -> allBracketStamps
+                else -> lrcWordStamp.findAll(rawLine).toList()
+            }
             if (stamps.isEmpty()) return@forEach
-            var content = rawLine.substring(stamps.last().range.last + 1)
+
+            var content = if (leadStamps.isNotEmpty()) {
+                rawLine.substring(leadingMatch!!.range.last + 1)
+            } else {
+                rawLine.substring(stamps.last().range.last + 1)
+            }
             if (content.isBlank()) {
                 // Trailing-stamp format ("text [00:01.00]"): recover the text that appears
                 // before the first stamp instead of dropping it.
@@ -167,7 +194,15 @@ object LyricsParserRegistry {
                 }
             }
             if (content.isBlank()) return@forEach
-            val wordMatches = lrcWordStamp.findAll(content).toList()
+
+            val angleWordMatches = lrcWordStamp.findAll(content).toList()
+            val bracketWordMatches = if (angleWordMatches.isEmpty() && inlineBracketStamps.isNotEmpty()) {
+                lrcStamp.findAll(content).toList()
+            } else {
+                emptyList()
+            }
+            val wordMatches = angleWordMatches.ifEmpty { bracketWordMatches }
+            val activeWordRegex = if (angleWordMatches.isNotEmpty()) lrcWordStamp else lrcStamp
             val firstLineStampMs = parseLrcTime(stamps.first().groupValues[1], stamps.first().groupValues[2]) + globalOffset
             var explicitLineEndMs: Long? = null
 
@@ -231,7 +266,7 @@ object LyricsParserRegistry {
                     }
                 }.trim()
             } else {
-                content.replace(lrcWordStamp, "").trim()
+                content.replace(activeWordRegex, "").trim()
             }.ifEmpty { return@forEach }
 
             stamps.forEach { stamp ->
@@ -345,6 +380,7 @@ object LyricsParserRegistry {
                 .replace("\\h", " ")
 
             val words = mutableListOf<LyricsWord>()
+            var sawKaraokeTag = false
             var cursor = 0
             var wordStart = start
             var pendingDuration: Long? = null
@@ -367,6 +403,7 @@ object LyricsParserRegistry {
                     }
                 }
                 assKaraoke.find(match.value)?.groupValues?.get(1)?.toLongOrNull()?.let {
+                    sawKaraokeTag = true
                     pendingDuration = it * 10L
                 }
                 cursor = match.range.last + 1
@@ -376,16 +413,15 @@ object LyricsParserRegistry {
                 val dur = pendingDuration
                 if (dur != null) {
                     words.add(LyricsWord(tail, wordStart, wordStart + dur))
-                } else if (words.isEmpty()) {
-                    words.add(LyricsWord(tail, start, end))
-                } else {
+                } else if (words.isNotEmpty()) {
                     val last = words.removeAt(words.lastIndex)
                     words.add(last.copy(text = last.text + " " + tail))
                 }
             }
             val text = marked.replace(assOverride, "").trim()
             if (text.isNotEmpty()) {
-                result.add(LyricsLine(text, start, end, words))
+                // Only keep words when real \k karaoke tags were present (prevents plain ASS false positives)
+                result.add(LyricsLine(text, start, end, if (sawKaraokeTag) words else emptyList()))
             }
         }
         return result
@@ -415,7 +451,55 @@ object LyricsParserRegistry {
             }
             val text = textLines.joinToString(" ")
             if (text.isNotBlank()) {
-                result.add(LyricsLine(text = stripHtml(text), startMs = start, endMs = end))
+                // Parse WebVTT inline word cues (<00:01.200> / <00:00:01.200>) before stripping HTML tags
+                val cueMatches = vttWordStamp.findAll(text).toList()
+                val parsedWords = if (cueMatches.isEmpty()) {
+                    emptyList()
+                } else {
+                    val built = ArrayList<LyricsWord>(cueMatches.size + 1)
+                    val firstCueMs = parseClock(cueMatches[0].groupValues[1]) ?: start
+                    val leadRaw = stripHtmlPreservingEdgeSpaces(text.substring(0, cueMatches[0].range.first))
+                    if (leadRaw.isNotBlank()) {
+                        built.add(
+                            LyricsWord(
+                                text = leadRaw.trim(),
+                                startMs = start,
+                                endMs = firstCueMs.coerceAtLeast(start + 1L),
+                                hasTrailingSpace = leadRaw.last().isWhitespace()
+                            )
+                        )
+                    }
+                    cueMatches.forEachIndexed { idx, match ->
+                        val wStart = parseClock(match.groupValues[1]) ?: start
+                        val nextMatch = cueMatches.getOrNull(idx + 1)
+                        val wEnd = nextMatch?.let { parseClock(it.groupValues[1]) } ?: end.takeIf { it > wStart }
+                        val rawSeg = stripHtmlPreservingEdgeSpaces(
+                            text.substring(match.range.last + 1, nextMatch?.range?.first ?: text.length)
+                        )
+                        if (rawSeg.isNotEmpty() && rawSeg.first().isWhitespace() && built.isNotEmpty()) {
+                            val prev = built.last()
+                            if (!prev.hasTrailingSpace) built[built.lastIndex] = prev.copy(hasTrailingSpace = true)
+                        }
+                        val trimmed = rawSeg.trim()
+                        if (trimmed.isNotEmpty()) {
+                            built.add(
+                                LyricsWord(
+                                    text = trimmed,
+                                    startMs = wStart,
+                                    endMs = wEnd,
+                                    hasTrailingSpace = rawSeg.last().isWhitespace()
+                                )
+                            )
+                        }
+                    }
+                    built.mapIndexed { idx, w ->
+                        if (idx == built.lastIndex) w.copy(hasTrailingSpace = false) else w
+                    }
+                }
+                val cleanText = stripHtml(text)
+                if (cleanText.isNotBlank()) {
+                    result.add(LyricsLine(text = cleanText, startMs = start, endMs = end, words = parsedWords))
+                }
             }
         }
         return result
@@ -632,6 +716,7 @@ object LyricsParserRegistry {
 
     private fun parseTtmlRegexFallback(raw: String): List<LyricsLine> {
         val pRegex = Regex("""<p\b([^>]*)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        val spanRegex = Regex("""<span\b([^>]*)>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
         val beginRegex = Regex("""begin=["']([^"']+)["']""")
         val endRegex = Regex("""end=["']([^"']+)["']""")
         val result = mutableListOf<LyricsLine>()
@@ -640,16 +725,55 @@ object LyricsParserRegistry {
             val inner = match.groupValues[2]
             val begin = beginRegex.find(attrs)?.groupValues?.get(1)?.let(::parseClock)
             val end = endRegex.find(attrs)?.groupValues?.get(1)?.let(::parseClock)
-            var clean = stripHtml(inner).trim()
+
+            // Preserve <span begin="..." end="..."> word timings even in regex fallback
+            val spanMatches = spanRegex.findAll(inner).toList()
+            val spanWords = mutableListOf<LyricsWord>()
+            spanMatches.forEachIndexed { idx, sm ->
+                val sAttrs = sm.groupValues[1]
+                val sBegin = beginRegex.find(sAttrs)?.groupValues?.get(1)?.let(::parseClock)
+                val sEnd = endRegex.find(sAttrs)?.groupValues?.get(1)?.let(::parseClock)
+                val sText = stripHtml(sm.groupValues[2]).trim()
+                if (sBegin != null && sText.isNotEmpty()) {
+                    val nextStartOff = spanMatches.getOrNull(idx + 1)?.range?.first ?: inner.length
+                    val between = inner.substring(sm.range.last + 1, nextStartOff)
+                    val trailingSpace = between.any { it.isWhitespace() } || sm.groupValues[2].lastOrNull()?.isWhitespace() == true
+                    spanWords.add(
+                        LyricsWord(
+                            text = sText,
+                            startMs = sBegin,
+                            endMs = sEnd,
+                            hasTrailingSpace = trailingSpace
+                        )
+                    )
+                }
+            }
+            val finalWords = spanWords.mapIndexed { idx, w ->
+                if (idx == spanWords.lastIndex) w.copy(hasTrailingSpace = false) else w
+            }
+            var clean = stripHtml(inner).replace(Regex("""\s+"""), " ").trim()
             if (lrcWordStamp.containsMatchIn(clean)) {
                 clean = clean.replace(lrcWordStamp, "").trim()
             }
             if (clean.isNotEmpty()) {
-                result.add(LyricsLine(text = clean, startMs = begin, endMs = end))
+                result.add(
+                    LyricsLine(
+                        text = clean,
+                        startMs = begin ?: finalWords.firstOrNull()?.startMs,
+                        endMs = end,
+                        words = finalWords
+                    )
+                )
             }
         }
         return result
     }
+
+    private fun stripHtmlPreservingEdgeSpaces(text: String): String = text
+        .replace(Regex("""<[^>]+>"""), "")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 
     private fun attr(parser: XmlPullParser, wanted: String): String? {
         for (i in 0 until parser.attributeCount) {
