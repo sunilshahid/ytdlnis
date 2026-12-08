@@ -13,6 +13,7 @@ import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.IncognitoSessionManager
+import com.deniscerri.ytdl.util.ObserveNetworkGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,6 +25,7 @@ fun DownloadSettingsScreen(
     onSelectArchivePath: () -> Unit,
     onSelectScheduleStart: () -> Unit,
     onSelectScheduleEnd: () -> Unit,
+    onOpenObserveSettings: () -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -312,6 +314,19 @@ fun DownloadSettingsScreen(
             showChevron = true,
             showDivider = false,
             onClick = onSelectScheduleEnd,
+        )
+    }
+
+    // Observe Sources Settings link (M3E segmented group)
+    SettingsGroup(title = stringResource(R.string.observe_sources)) {
+        val observeSummary = remember(context) { ObserveNetworkGuard.buildSettingsSummary(context) }
+        SettingsPreference(
+            title = "${stringResource(R.string.observe_sources)} ${stringResource(R.string.settings).lowercase()}",
+            summary = observeSummary,
+            iconRes = R.drawable.baseline_loop_24,
+            showChevron = true,
+            showDivider = false,
+            onClick = onOpenObserveSettings,
         )
     }
 

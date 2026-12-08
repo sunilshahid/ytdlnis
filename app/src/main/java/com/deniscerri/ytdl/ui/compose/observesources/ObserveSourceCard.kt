@@ -10,8 +10,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,6 +56,7 @@ import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.Extensions
 import com.deniscerri.ytdl.util.Extensions.calculateNextTimeForObserving
 import com.deniscerri.ytdl.util.Extensions.displayStatus
+import com.deniscerri.ytdl.util.ObserveNetworkGuard
 import java.text.DateFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -67,6 +71,7 @@ import java.util.Locale
  * 10 dp, so the visible gap between tiles is 20 dp. 20 dp corners, `colorSurfaceContainer` fill,
  * a 17 sp bold two-line title, a 12 sp bold URL and the status chip pinned to the bottom.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ObserveSourceCard(
     item: ObserveSourcesItem,
@@ -180,12 +185,46 @@ fun ObserveSourceCard(
 
                 Spacer(Modifier.height(10.dp))
 
-                ObserveChip(
-                    text = chipText,
-                    iconRes = chipIcon,
-                    container = chipContainer,
-                    content = chipContent,
-                )
+                val isWatchLater = remember(item.url) { ObserveNetworkGuard.isWatchLaterUrl(item.url) }
+                val skipReason = remember(item.id, isRunning) {
+                    if (isRunning) null else ObserveNetworkGuard.getLastSkipReason(context, item.id)
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ObserveChip(
+                        text = chipText,
+                        iconRes = chipIcon,
+                        container = chipContainer,
+                        content = chipContent,
+                    )
+                    if (isWatchLater) {
+                        ObserveChip(
+                            text = "Watch Later",
+                            iconRes = R.drawable.baseline_cookie_24,
+                            container = MaterialTheme.colorScheme.secondaryContainer,
+                            content = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (item.downloadItemTemplate.vaultMode) {
+                        ObserveChip(
+                            text = "Vault",
+                            iconRes = R.drawable.ic_lock,
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            content = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    if (!skipReason.isNullOrBlank()) {
+                        ObserveChip(
+                            text = skipReason,
+                            iconRes = R.drawable.metered_networks,
+                            container = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            content = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
             }
 
             // `download_progress`: indeterminate, 0.7 alpha, covering the card while the worker

@@ -13,13 +13,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.asFlow
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.preference.PreferenceManager
-import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -38,6 +39,9 @@ import com.deniscerri.ytdl.ui.compose.observesources.ObserveLinksDialog
 import com.deniscerri.ytdl.ui.compose.observesources.ObserveSourceDetailsSheet
 import com.deniscerri.ytdl.ui.compose.observesources.ObserveSourceSettingsSheet
 import com.deniscerri.ytdl.ui.compose.observesources.ObserveSourcesScreen
+import com.deniscerri.ytdl.ui.compose.settings.SettingsRoute
+import com.deniscerri.ytdl.ui.more.settings.SettingsActivity
+import com.deniscerri.ytdl.util.ObserveNetworkGuard
 import com.deniscerri.ytdl.util.UiUtil
 import com.deniscerri.ytdl.work.background.ObserveSourceWorker
 import com.google.android.material.snackbar.Snackbar
@@ -85,6 +89,17 @@ class ObserveSourcesFragment : ComposeFragment() {
         val items by itemsFlow.collectAsState(initial = emptyList())
 
         var runningIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        var settingsSummary by remember { mutableStateOf(ObserveNetworkGuard.buildSettingsSummary(requireContext())) }
+
+        DisposableEffect(viewLifecycleOwner) {
+            val lifecycleObserver = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    settingsSummary = ObserveNetworkGuard.buildSettingsSummary(requireContext())
+                }
+            }
+            viewLifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+            onDispose { viewLifecycleOwner.lifecycle.removeObserver(lifecycleObserver) }
+        }
 
         DisposableEffect(viewLifecycleOwner) {
             var previousRunning = emptySet<Long>()
@@ -114,11 +129,21 @@ class ObserveSourcesFragment : ComposeFragment() {
         ObserveSourcesScreen(
             items = items,
             runningIds = runningIds,
+            networkPolicySummary = settingsSummary,
             onBack = {
                 mainActivity.onBackPressedDispatcher.onBackPressed()
             },
             onNewSource = {
                 showDialog(null)
+            },
+            onWatchLaterQuickAdd = {
+                showDialog(null, presetWatchLater = true)
+            },
+            onOpenObserveSettings = {
+                val intent = Intent(requireContext(), SettingsActivity::class.java).apply {
+                    putExtra(SettingsActivity.EXTRA_INITIAL_ROUTE, SettingsRoute.OBSERVE_SOURCES.name)
+                }
+                startActivity(intent)
             },
             onDeleteAll = {
                 showDeleteAllConfirm = true
@@ -232,14 +257,20 @@ class ObserveSourcesFragment : ComposeFragment() {
         }
     }
 
-    private fun showDialog(url: String?) {
+    private fun showDialog(url: String?, presetWatchLater: Boolean = false) {
         lifecycleScope.launch {
             val bundle = Bundle()
-            bundle.putSerializable(
-                "type", downloadViewModel.getDownloadType(
-                    DownloadType.valueOf(preferences.getString("download_type", "auto")!!), ""
-                )
-            )
+            val defaultType = if (presetWatchLater) {
+                ObserveNetworkGuard.getDefaultDownloadType(requireContext())
+            } else {
+                val prefType = runCatching {
+                    DownloadType.valueOf(preferences.getString("download_type", "auto")!!)
+                }.getOrDefault(DownloadType.auto)
+                val resolved = downloadViewModel.getDownloadType(prefType, "")
+                if (resolved == DownloadType.auto) ObserveNetworkGuard.getDefaultDownloadType(requireContext()) else resolved
+            }
+            bundle.putSerializable("type", defaultType)
+            bundle.putBoolean("preset_watch_later", presetWatchLater)
 
             if (url != null) {
                 val item = withContext(Dispatchers.IO) {
@@ -254,15 +285,25 @@ class ObserveSourcesFragment : ComposeFragment() {
 
     private fun onItemSearch(item: ObserveSourcesItem) {
         runCatching {
-            val workConstraints = Constraints.Builder()
+            val ctx = requireContext()
+            // Check network & Trusted Home Wi-Fi policy FIRST before scheduling fetch
+            val gate = ObserveNetworkGuard.evaluateNetworkForRun(ctx, item.id)
+            if (!gate.allowed) {
+                ObserveNetworkGuard.setLastSkipReason(ctx, item.id, gate.reason)
+                view?.let { v ->
+                    Snackbar.make(v, gate.reason ?: "Waiting for allowed network", Snackbar.LENGTH_LONG).show()
+                }
+                return
+            }
+
             val workRequest = OneTimeWorkRequestBuilder<ObserveSourceWorker>()
                 .addTag("observeSources")
                 .addTag(item.id.toString())
-                .setConstraints(workConstraints.build())
+                .setConstraints(ObserveNetworkGuard.buildWorkConstraints(ctx, item.id))
                 .setInitialDelay(1000L, TimeUnit.MILLISECONDS)
                 .setInputData(Data.Builder().putLong("id", item.id).build())
 
-            WorkManager.getInstance(requireContext()).enqueueUniqueWork(
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
                 "OBSERVE${item.id}",
                 ExistingWorkPolicy.REPLACE,
                 workRequest.build()

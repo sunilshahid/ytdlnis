@@ -60,12 +60,14 @@ class ObserveSourcesViewModel(private val application: Application) : AndroidVie
     }
 
     fun delete(item: ObserveSourcesItem) = viewModelScope.launch(Dispatchers.IO) {
-        runCatching {  alarmScheduler.cancel(item.id) }
+        runCatching { alarmScheduler.cancel(item.id) }
+        com.deniscerri.ytdl.util.ObserveNetworkGuard.clearSourceMeta(application, item.id)
         repository.delete(item)
     }
 
     fun deleteAll() = viewModelScope.launch(Dispatchers.IO) {
         getAll().forEach { runCatching { alarmScheduler.cancel(it.id) } }
+        com.deniscerri.ytdl.util.ObserveNetworkGuard.clearAllSourceMeta(application)
         repository.deleteAll()
     }
 
@@ -76,6 +78,11 @@ class ObserveSourcesViewModel(private val application: Application) : AndroidVie
     suspend fun resetProcessedLinks(item: ObserveSourcesItem) {
         item.alreadyProcessedLinks = mutableListOf()
         item.ignoredLinks = mutableListOf()
+        com.deniscerri.ytdl.util.ObserveNetworkGuard.clearSyncedForSource(
+            application,
+            item.id,
+            com.deniscerri.ytdl.util.ObserveNetworkGuard.isWatchLaterUrl(item.url),
+        )
         update(item)
     }
 
@@ -91,12 +98,21 @@ class ObserveSourcesViewModel(private val application: Application) : AndroidVie
 
     suspend fun markCurrentAsProcessed(item: ObserveSourcesItem) {
         val db = DBManager.getInstance(application)
-        val resultRepo = ResultRepository(db.resultDao, db.commandTemplateDao, application)
+        val isWatchLater = com.deniscerri.ytdl.util.ObserveNetworkGuard.isWatchLaterUrl(item.url)
+        val useCookies = com.deniscerri.ytdl.util.ObserveNetworkGuard.getSourceUseCookies(application, item.id, item.url)
+        val flatPlaylist = com.deniscerri.ytdl.util.ObserveNetworkGuard.isFlatPlaylistEnabled(application)
         val urls = runCatching {
-            resultRepo.getResultsFromSource(item.url, resetResults = false, addToResults = false, singleItem = false)
+            if (isWatchLater || useCookies || flatPlaylist) {
+                com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil(application, db.commandTemplateDao)
+                    .getObserveSourceResults(item.url, useCookies = useCookies, forceFlatPlaylist = flatPlaylist || isWatchLater)
+            } else {
+                val resultRepo = ResultRepository(db.resultDao, db.commandTemplateDao, application)
+                resultRepo.getResultsFromSource(item.url, resetResults = false, addToResults = false, singleItem = false)
+            }
         }.getOrElse { emptyList() }.map { it.url }
         item.alreadyProcessedLinks = urls.toMutableList()
         item.ignoredLinks = mutableListOf()
+        com.deniscerri.ytdl.util.ObserveNetworkGuard.markSynced(application, item.id, urls, isWatchLater)
         repository.update(item)
     }
 }

@@ -1,13 +1,16 @@
 package com.deniscerri.ytdl.ui.compose.observesources
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,12 +22,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,11 +39,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
@@ -67,6 +75,9 @@ fun ObserveSourcesScreen(
     onItemClick: (ObserveSourcesItem) -> Unit,
     onItemLongClick: (ObserveSourcesItem) -> Unit,
     modifier: Modifier = Modifier,
+    networkPolicySummary: String = "",
+    onWatchLaterQuickAdd: () -> Unit = {},
+    onOpenObserveSettings: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -94,31 +105,13 @@ fun ObserveSourcesScreen(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 item(key = "new_source_bar") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                HapticUtil.performTabSelect(context, view)
-                                onNewSource()
-                            },
-                            shape = CircleShape,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_plus),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.new_source),
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                    ObserveTopActionBar(
+                        networkPolicySummary = networkPolicySummary,
+                        onNewSource = onNewSource,
+                        onWatchLaterQuickAdd = onWatchLaterQuickAdd,
+                        onOpenObserveSettings = onOpenObserveSettings,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
                 }
 
                 itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
@@ -145,30 +138,13 @@ fun ObserveSourcesScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item(span = { GridItemSpan(gridSize) }) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                HapticUtil.performTabSelect(context, view)
-                                onNewSource()
-                            },
-                            shape = CircleShape,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_plus),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.new_source),
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                    ObserveTopActionBar(
+                        networkPolicySummary = networkPolicySummary,
+                        onNewSource = onNewSource,
+                        onWatchLaterQuickAdd = onWatchLaterQuickAdd,
+                        onOpenObserveSettings = onOpenObserveSettings,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
                 }
 
                 items(items, key = { it.id }) { item ->
@@ -196,6 +172,15 @@ fun ObserveSourcesScreen(
             modifier = Modifier.align(Alignment.TopCenter),
             actions = {
                 Spacer(Modifier.width(8.dp))
+                GlassActionButton(
+                    iconRes = R.drawable.ic_settings,
+                    contentDescription = stringResource(R.string.settings),
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onOpenObserveSettings()
+                    },
+                )
+                Spacer(Modifier.width(6.dp))
                 Box {
                     GlassActionButton(
                         iconRes = R.drawable.baseline_more_vert_24,
@@ -207,6 +192,13 @@ fun ObserveSourcesScreen(
                         onDismissRequest = { menuExpanded = false },
                     ) {
                         DropdownMenuItem(
+                            text = { Text("Observe Settings") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenObserveSettings()
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.delete_all_sources)) },
                             onClick = {
                                 menuExpanded = false
@@ -217,5 +209,116 @@ fun ObserveSourcesScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ObserveTopActionBar(
+    networkPolicySummary: String,
+    onNewSource: () -> Unit,
+    onWatchLaterQuickAdd: () -> Unit,
+    onOpenObserveSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onNewSource()
+                },
+                shape = CircleShape,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_plus),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.new_source),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    HapticUtil.performTabSelect(context, view)
+                    onWatchLaterQuickAdd()
+                },
+                shape = CircleShape,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_cookie_24),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Watch Later",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (networkPolicySummary.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cs.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        onOpenObserveSettings()
+                    },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.metered_networks),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Observe Network & Defaults",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = networkPolicySummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
     }
 }

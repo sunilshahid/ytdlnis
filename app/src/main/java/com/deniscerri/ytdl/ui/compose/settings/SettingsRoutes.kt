@@ -9,6 +9,7 @@ enum class SettingsRoute(
 ) {
     MAIN(null, R.string.settings),
     DOWNLOADS("downloads", R.string.downloads),
+    OBSERVE_SOURCES(null, R.string.observe_sources),
     APPEARANCE("look_and_feel", R.string.look_and_feel),
     PLAYER("player", R.string.player),
     FOLDERS("folders", R.string.directories),
@@ -34,6 +35,7 @@ enum class SettingsRoute(
             R.id.folderSettingsFragment -> FOLDERS
             R.id.temporaryFilesFragment -> TEMPORARY_FILES
             R.id.downloadSettingsFragment -> DOWNLOADS
+            R.id.observeSourcesFragment -> OBSERVE_SOURCES
             R.id.processingSettingsFragment -> PROCESSING
             R.id.updateSettingsFragment -> UPDATING
             R.id.appUpdateSettingsFragment -> APP_UPDATE

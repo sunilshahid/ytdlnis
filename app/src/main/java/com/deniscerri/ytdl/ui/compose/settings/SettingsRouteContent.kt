@@ -173,7 +173,10 @@ fun SettingsRouteContent(
                             onNavigateTemporaryFiles = { onNavigate(SettingsRoute.TEMPORARY_FILES) },
                         )
                         SettingsRoute.TEMPORARY_FILES -> TemporaryFilesRoute()
-                        SettingsRoute.DOWNLOADS -> DownloadSettingsRoute()
+                        SettingsRoute.DOWNLOADS -> DownloadSettingsRoute(
+                            onNavigateObserveSettings = { onNavigate(SettingsRoute.OBSERVE_SOURCES) },
+                        )
+                        SettingsRoute.OBSERVE_SOURCES -> ObserveSourcesSettingsRoute()
                         SettingsRoute.PROCESSING -> ProcessingSettingsRoute()
                         SettingsRoute.UPDATING -> UpdateSettingsRoute(
                             onNavigate = onNavigate,
@@ -542,7 +545,9 @@ private fun TemporaryFilesRoute() {
 }
 
 @Composable
-private fun DownloadSettingsRoute() {
+private fun DownloadSettingsRoute(
+    onNavigateObserveSettings: () -> Unit,
+) {
     val activity = LocalContext.current as AppCompatActivity
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(activity) }
 
@@ -626,6 +631,7 @@ private fun DownloadSettingsRoute() {
                 activity.recreate()
             }
         },
+        onOpenObserveSettings = onNavigateObserveSettings,
         onReset = {
             prefs.edit {
                 listOf(
@@ -640,6 +646,17 @@ private fun DownloadSettingsRoute() {
             }
             DefaultPreferences.resetDownloading(activity)
             activity.recreate()
+        },
+    )
+}
+
+@Composable
+private fun ObserveSourcesSettingsRoute() {
+    val activity = LocalContext.current as AppCompatActivity
+    ObserveSourcesSettingsScreen(
+        onReset = {
+            com.deniscerri.ytdl.util.ObserveNetworkGuard.resetObserveSettings(activity)
+            Toast.makeText(activity, activity.getString(R.string.reset), Toast.LENGTH_SHORT).show()
         },
     )
 }

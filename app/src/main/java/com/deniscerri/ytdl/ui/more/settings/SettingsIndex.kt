@@ -778,6 +778,95 @@ object SettingsIndex {
             groupTitle = context.getString(R.string.scheduling),
             destinationId = R.id.downloadSettingsFragment,
         ),
+        // Observe Sources Settings
+        SearchSettingsItem(
+            title = "${context.getString(R.string.observe_sources)} ${context.getString(R.string.settings).lowercase()}",
+            summary = "Default fetching, Trusted Home Wi-Fi, Watch Later & auto-sync defaults",
+            key = "observe_sources_settings",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Default sync network",
+            summary = "Any network, Any unmetered Wi-Fi, or Specific Home Wi-Fi",
+            key = "observe_network_mode",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Saved Home Wi-Fi (SSID & BSSID)",
+            summary = "Match your specific home router before fetching or downloading observed sources",
+            key = "observe_home_wifi_ssid",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Fallback to Any Unmetered Wi-Fi",
+            summary = "Sync on any unmetered Wi-Fi if Location is off or SSID cannot be read",
+            key = "observe_wifi_fallback_any_unmetered",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Pause when battery is low",
+            summary = "Wait for normal battery level before running background Observe checks",
+            key = "observe_requires_battery_not_low",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Default check interval",
+            summary = "Default frequency for checking new Observe Sources",
+            key = "observe_default_interval_hours",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Default download type (Observe)",
+            summary = "Default Video, Audio, or CMD template for new Observe Sources",
+            key = "observe_default_download_type",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Lightweight playlist scan (--flat-playlist)",
+            summary = "Fetch only video IDs & titles (a few KB) before enqueueing",
+            key = "observe_flat_playlist",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Use cookies for Observe checks",
+            summary = "Attach YouTube cookies for Watch Later and private playlist syncing",
+            key = "observe_use_cookies",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "Default 'Only new uploads'",
+            summary = "Skip existing backlog on first scan for newly added Observe Sources",
+            key = "observe_default_only_new",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
+        SearchSettingsItem(
+            title = "YouTube Watch Later sync history",
+            summary = "Tracked Watch Later video IDs so watched/deleted videos don't re-download",
+            key = "observe_watch_later_history",
+            route = "observe_sources",
+            groupTitle = context.getString(R.string.observe_sources),
+            destinationId = R.id.observeSourcesFragment,
+        ),
         SearchSettingsItem(
             title = context.getString(R.string.use_sponsorblock),
             summary = null,
@@ -1396,7 +1485,7 @@ object SettingsIndex {
         ),
             ))
 
-            // Stealth-safe: only expose Private Vault Reset when a non-stealth vault exists
+            // Stealth-safe: only expose Private Vault Reset & Observe Vault Target when a non-stealth vault exists
             if (vaultEnvelope != null && !vaultEnvelope.stealthEnabled) {
                 add(
                     SearchSettingsItem(
@@ -1406,6 +1495,16 @@ object SettingsIndex {
                         route = "general",
                         groupTitle = context.getString(R.string.private_vault),
                         destinationId = R.id.generalSettingsFragment,
+                    )
+                )
+                add(
+                    SearchSettingsItem(
+                        title = "Default target: Private Vault",
+                        summary = "Send new video Observe Sources straight to your Private Vault queue",
+                        key = "observe_default_vault_target",
+                        route = "observe_sources",
+                        groupTitle = context.getString(R.string.observe_sources),
+                        destinationId = R.id.observeSourcesFragment,
                     )
                 )
             }
@@ -1534,6 +1633,20 @@ object SettingsIndex {
         "use_scheduler" to "schedule downloads timer auto start night time window",
         "schedule_start" to "scheduler start time begin scheduled downloads",
         "schedule_end" to "scheduler stop end time pause scheduled downloads",
+
+        // Observe Sources Settings
+        "observe_sources_settings" to "observe sources settings auto download sync playlist channel watch later wifi trusted home wifi defaults",
+        "observe_network_mode" to "observe network wifi only unmetered home wifi trusted wifi mobile data sync constraint",
+        "observe_home_wifi_ssid" to "home wifi trusted wifi ssid bssid router mac address location use current wifi observe",
+        "observe_wifi_fallback_any_unmetered" to "fallback unmetered wifi location off observe sync network",
+        "observe_requires_battery_not_low" to "battery saver low battery pause observe background worker power",
+        "observe_default_interval_hours" to "observe check frequency interval hours daily schedule polling auto sync",
+        "observe_default_download_type" to "observe default video audio command template download type",
+        "observe_default_vault_target" to "observe private vault direct to vault encrypted queue watch later target",
+        "observe_flat_playlist" to "flat playlist lightweight scan fast video ids observe watch later low data",
+        "observe_use_cookies" to "observe cookies watch later private playlist youtube account login auth",
+        "observe_default_only_new" to "observe only new uploads skip backlog first run",
+        "observe_watch_later_history" to "youtube watch later wl playlist synced video ids diff history clear avoid redownload",
 
         // Processing (Audio, Video, Subtitles, SponsorBlock)
         "use_sponsorblock" to "sponsorblock remove skip ads sponsor segments in downloads",

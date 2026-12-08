@@ -502,6 +502,70 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         return items
     }
 
+    /**
+     * Lightweight playlist/channel fetch tailored for Observe Sources & YouTube Watch Later.
+     * Always passes `--flat-playlist` when requested (only a few KB for video IDs + titles) and
+     * exports an ephemeral cookie snapshot whenever [useCookies] is true (required for Watch Later
+     * `list=WL` and private playlists even if global `use_cookies` is off).
+     */
+    suspend fun getObserveSourceResults(
+        url: String,
+        useCookies: Boolean,
+        forceFlatPlaylist: Boolean = true,
+    ): List<ResultItem> {
+        val isWatchLater = com.deniscerri.ytdl.util.ObserveNetworkGuard.isWatchLaterUrl(url)
+        val cookieFile = if (useCookies || isWatchLater) {
+            EphemeralCookieExporter.createEphemeralCookieFile(
+                context,
+                "observe_${System.currentTimeMillis()}"
+            )
+        } else null
+
+        try {
+            val request = YTDLRequest(listOf())
+            val effectiveTarget = if (isWatchLater && url.trim().equals(":ytwatchlater", ignoreCase = true)) {
+                ":ytwatchlater"
+            } else {
+                url.trim()
+            }
+            if (isWatchLater || effectiveTarget.isYoutubeURL()) {
+                val poBundle = PoTokenCoordinator.getOrMintForYtDlp(
+                    context,
+                    if (effectiveTarget.isURL()) effectiveTarget else null
+                )
+                request.setYoutubeExtractorArgs(effectiveTarget, poBundle)
+            }
+            request.addOption("-j")
+            if (forceFlatPlaylist || isWatchLater) {
+                request.addOption("--flat-playlist")
+            }
+            request.addOption("--lazy-playlist")
+            request.applyDefaultOptionsForFetchingData(
+                url = if (effectiveTarget.isURL()) effectiveTarget else null,
+                additionalCookieFile = cookieFile,
+            )
+            request.addOption(effectiveTarget)
+
+            val callerJob = currentCoroutineContext().job
+            val finalResults = mutableListOf<ResultItem>()
+            RuntimeManager.getInstance().runKillable { processId ->
+                RuntimeManager.getInstance().execute(request, processId) { _, _, line ->
+                    if (!callerJob.isActive) return@execute
+                    if (line.isBlank()) return@execute
+                    runCatching {
+                        val parsed = parseYTDLPListResults(listOf(line))
+                        if (parsed.isNotEmpty()) {
+                            finalResults.addAll(parsed)
+                        }
+                    }
+                }
+            }
+            return finalResults
+        } finally {
+            EphemeralCookieExporter.deleteEphemeralCookieFile(cookieFile)
+        }
+    }
+
     suspend fun getYoutubeWatchLater() : ArrayList<ResultItem> {
         val request = YTDLRequest(listOf())
         request.setYoutubeExtractorArgs(null, PoTokenCoordinator.getOrMintForYtDlp(context, null))

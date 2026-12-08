@@ -1,26 +1,35 @@
 package com.deniscerri.ytdl.ui.compose.settings
 
 import android.os.Build
+import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,17 +42,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.SingleChoiceDialog
+import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
+import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteMakerSheet
 import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteSwatch
 import com.deniscerri.ytdl.ui.compose.settings.appearance.ScallopedButton
@@ -89,9 +108,16 @@ fun AppearanceSettingsScreen(
     val modifyCardEntries = stringArrayResource(R.array.modify_download_card).toList()
     val modifyCardValues = stringArrayResource(R.array.modify_download_card_values).toList()
 
-    val currentIconValue = prefs.getString("ytdlnis_icon", "default")
-    val currentIconSummary = ThemeUtil.availableIcons.firstOrNull { it.activityAlias == currentIconValue }
-        ?.let { stringResource(it.nameResource) } ?: stringResource(R.string.defaultValue)
+    var currentIconValue by remember {
+        mutableStateOf(
+            prefs.getString("ytdlnis_icon", "Default").orEmpty().ifBlank { "Default" }
+        )
+    }
+    val selectedAppIcon = remember(currentIconValue) {
+        ThemeUtil.availableIcons.firstOrNull { it.activityAlias.equals(currentIconValue, ignoreCase = true) }
+            ?: ThemeUtil.AppIcon.Default
+    }
+    val currentIconSummary = stringResource(selectedAppIcon.nameResource)
 
     SettingsScreenColumn(modifier = modifier) {
         // Section: Theme
@@ -352,8 +378,23 @@ fun AppearanceSettingsScreen(
                 title = stringResource(R.string.app_icon),
                 summary = currentIconSummary,
                 iconRes = R.drawable.ic_frame,
-                showChevron = true,
                 showDivider = false,
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AdaptiveAppIconPreview(
+                            iconRes = selectedAppIcon.iconResource,
+                            contentDescription = currentIconSummary,
+                            size = 34.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        )
+                    }
+                },
                 onClick = {
                     if (onOpenIconPicker != null) onOpenIconPicker() else showIconPicker = true
                 }
@@ -469,14 +510,15 @@ fun AppearanceSettingsScreen(
 
     if (showIconPicker) {
         AppIconPickerDialog(
-            currentIcon = currentIconValue ?: "default",
+            currentIcon = selectedAppIcon.activityAlias,
             onSelectIcon = { appIcon ->
                 prefs.edit().putString("ytdlnis_icon", appIcon.activityAlias).apply()
-                val theme = prefs.getString("ytdlnis_theme", "System")!!
+                currentIconValue = appIcon.activityAlias
+                val theme = prefs.getString("ytdlnis_theme", "System") ?: "System"
                 (context as? android.app.Activity)?.let { activity ->
                     ThemeUtil.updateAppIcon(activity, theme, appIcon.activityAlias)
                 }
-                ThemeUtil.recreateAllActivities()
+                Toast.makeText(context, context.getString(appIcon.nameResource), Toast.LENGTH_SHORT).show()
                 showIconPicker = false
             },
             onDismiss = { showIconPicker = false }
@@ -484,59 +526,159 @@ fun AppearanceSettingsScreen(
     }
 }
 
+/**
+ * Renders Android `<adaptive-icon>` mipmap drawables safely inside Jetpack Compose.
+ * Compose's `painterResource` throws on `<adaptive-icon>` XML resources, so we rasterize the
+ * platform `Drawable` into an `ImageBitmap` and clip it into a circular launcher badge matching
+ * the classic `app_icon_item.xml` (`CircleImageView`) design.
+ */
+@Composable
+fun AdaptiveAppIconPreview(
+    @DrawableRes iconRes: Int,
+    contentDescription: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val sizePx = remember(size, density) { with(density) { size.roundToPx().coerceAtLeast(48) } }
+    val bitmap = remember(iconRes, sizePx) {
+        runCatching {
+            ContextCompat.getDrawable(context, iconRes)
+                ?.toBitmap(width = sizePx, height = sizePx)
+                ?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size),
+            )
+        } else {
+            Icon(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(size * 0.72f),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppIconPickerDialog(
     currentIcon: String,
     onSelectIcon: (ThemeUtil.AppIcon) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.app_icon)) },
-        text = {
+    val context = LocalContext.current
+    val view = LocalView.current
+    YtdlBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(top = 4.dp, bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.app_icon),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 360.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(ThemeUtil.availableIcons) { icon ->
-                    val isSelected = icon.activityAlias == currentIcon
+                items(ThemeUtil.availableIcons, key = { it.activityAlias }) { icon ->
+                    val isSelected = icon.activityAlias.equals(currentIcon, ignoreCase = true)
                     Surface(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectIcon(icon) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                onSelectIcon(icon)
+                            },
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = if (isSelected) {
+                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        },
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(8.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
                         ) {
-                            Image(
-                                painter = painterResource(icon.iconResource),
-                                contentDescription = stringResource(icon.nameResource),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(Modifier.height(4.dp))
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                AdaptiveAppIconPreview(
+                                    iconRes = icon.iconResource,
+                                    contentDescription = stringResource(icon.nameResource),
+                                    size = 56.dp,
+                                )
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_check),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 text = stringResource(icon.nameResource),
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
         }
-    )
+    }
 }

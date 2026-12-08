@@ -58,6 +58,16 @@ class SettingsActivity : BaseActivity() {
         if (!restored.isNullOrEmpty()) {
             routeStack.clear()
             routeStack.addAll(restored)
+        } else {
+            val initialRouteName = intent.getStringExtra(EXTRA_INITIAL_ROUTE)
+            val initialRoute = initialRouteName?.let { name ->
+                runCatching { SettingsRoute.valueOf(name) }.getOrNull()
+            }
+            if (initialRoute != null && initialRoute != SettingsRoute.MAIN) {
+                routeStack.clear()
+                routeStack.add(initialRoute)
+                intent.removeExtra(EXTRA_INITIAL_ROUTE)
+            }
         }
 
         onBackPressedDispatcher.addCallback(this) {
@@ -188,5 +198,6 @@ class SettingsActivity : BaseActivity() {
 
     companion object {
         private const val KEY_ROUTE_STACK = "settings_route_stack"
+        const val EXTRA_INITIAL_ROUTE = "initial_route"
     }
 }

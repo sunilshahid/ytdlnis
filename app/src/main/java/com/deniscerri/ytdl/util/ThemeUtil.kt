@@ -179,59 +179,50 @@ object ThemeUtil {
     }
 
 
-    fun updateAppIcon(activity: Activity, theme: String, appIconMode: String) {
-        //disable old icons
-        for (appIcon in availableIcons) {
-            val activityClass = "com.deniscerri.ytdl." + appIcon.activityAlias
+    fun updateAppIcon(activity: Activity, @Suppress("UNUSED_PARAMETER") theme: String, appIconMode: String) {
+        val targetAlias = when {
+            appIconMode.equals("LightIcon", ignoreCase = true) -> "LightIcon"
+            appIconMode.equals("DarkIcon", ignoreCase = true) -> "DarkIcon"
+            appIconMode.equals("BlueIcon", ignoreCase = true) -> "BlueIcon"
+            appIconMode.equals("GreenIcon", ignoreCase = true) -> "GreenIcon"
+            else -> "Default"
+        }
 
-            // remove old icons
-            activity.packageManager.setComponentEnabledSetting(
-                ComponentName(activity.packageName, activityClass),
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        val pm = activity.packageManager
+        val pkg = activity.packageName
+        val targetComponent = ComponentName(pkg, "com.deniscerri.ytdl.$targetAlias")
+
+        // Skip PackageManager mutations if the desired launcher alias is already active and others are disabled
+        val targetState = runCatching { pm.getComponentEnabledSetting(targetComponent) }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        val targetAlreadyActive = targetState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+            (targetAlias == "Default" && targetState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        val othersAlreadyDisabled = availableIcons
+            .filter { it.activityAlias != targetAlias }
+            .all { icon ->
+                val state = runCatching {
+                    pm.getComponentEnabledSetting(ComponentName(pkg, "com.deniscerri.ytdl.${icon.activityAlias}"))
+                }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                    (icon.activityAlias != "Default" && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            }
+        if (targetAlreadyActive && othersAlreadyDisabled) return
+
+        // Enable target alias FIRST so at least one LAUNCHER entry is always enabled
+        runCatching {
+            pm.setComponentEnabledSetting(
+                targetComponent,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP
             )
         }
 
-        var iconMode = appIconMode
-        if (appIconMode == "Default") {
-            iconMode = theme
-        }
-
-        when (iconMode) {
-            "LightIcon" -> {
-                activity.packageManager.setComponentEnabledSetting(
-                    ComponentName(activity.packageName, "com.deniscerri.ytdl.LightIcon"),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-            }
-            "DarkIcon" -> {
-                activity.packageManager.setComponentEnabledSetting(
-                    ComponentName(activity.packageName, "com.deniscerri.ytdl.DarkIcon"),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-            }
-            "BlueIcon" -> {
-                activity.packageManager.setComponentEnabledSetting(
-                    ComponentName(activity.packageName, "com.deniscerri.ytdl.BlueIcon"),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-            }
-            "GreenIcon" -> {
-                activity.packageManager.setComponentEnabledSetting(
-                    ComponentName(activity.packageName, "com.deniscerri.ytdl.GreenIcon"),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-            }
-            // or "System"
-            else -> {
-                //set dynamic icon
-                activity.packageManager.setComponentEnabledSetting(
-                    ComponentName(activity.packageName, "com.deniscerri.ytdl.Default"),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        // Disable all other launcher aliases
+        for (appIcon in availableIcons) {
+            if (appIcon.activityAlias == targetAlias) continue
+            runCatching {
+                pm.setComponentEnabledSetting(
+                    ComponentName(pkg, "com.deniscerri.ytdl.${appIcon.activityAlias}"),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP
                 )
             }
