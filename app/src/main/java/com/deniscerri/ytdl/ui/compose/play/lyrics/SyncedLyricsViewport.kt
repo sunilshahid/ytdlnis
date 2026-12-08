@@ -913,7 +913,7 @@ fun SyncedLyricsViewport(
             }
 
             // LyricGlow-style floating "Back to current line" pill while user is scrolling manually
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showReturnPill,
                 enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
                     slideInVertically(

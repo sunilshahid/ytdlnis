@@ -58,13 +58,12 @@ class Converters {
     fun stringToVideoPreferences(string: String): VideoPreferences = gson.fromJson(string, VideoPreferences::class.java)
 
     @TypeConverter
-    fun stringToListOfChapters(value: String?) = gson.fromJson(value, Array<ChapterItem>::class.java).toMutableList()
+    fun stringToListOfChapters(value: String?): MutableList<ChapterItem>? =
+        if (value == null) null else gson.fromJson(value, Array<ChapterItem>::class.java)?.toMutableList()
 
     @TypeConverter
-    fun listOfChaptersToString(list: List<ChapterItem?>?): String {
-        val gson = Gson()
-        return gson.toJson(list)
-    }
+    fun listOfChaptersToString(list: List<ChapterItem?>?): String? =
+        if (list == null) null else gson.toJson(list)
 
     @TypeConverter
     fun downloadItemToString(downloadItem: DownloadItem) : String {

@@ -36,11 +36,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -1154,11 +1153,7 @@ fun ObserveSourceConfigContent(
 
                             var catDropdownExpanded by remember { mutableStateOf(false) }
                             val categories = ObserveSourcesRepository.EveryCategory.entries
-                            ExposedDropdownMenuBox(
-                                expanded = catDropdownExpanded,
-                                onExpandedChange = { catDropdownExpanded = !catDropdownExpanded },
-                                modifier = Modifier.weight(1.5f)
-                            ) {
+                            Box(modifier = Modifier.weight(1.5f)) {
                                 val catLabel = stringResource(ObserveSourcesRepository.everyCategoryName[selectedCategory] ?: R.string.hours)
                                 OutlinedTextField(
                                     value = catLabel,
@@ -1166,9 +1161,14 @@ fun ObserveSourceConfigContent(
                                     readOnly = true,
                                     shape = RoundedCornerShape(14.dp),
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catDropdownExpanded) },
-                                    modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                ExposedDropdownMenu(
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable { catDropdownExpanded = !catDropdownExpanded }
+                                )
+                                DropdownMenu(
                                     expanded = catDropdownExpanded,
                                     onDismissRequest = { catDropdownExpanded = false }
                                 ) {

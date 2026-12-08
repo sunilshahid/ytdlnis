@@ -1573,8 +1573,8 @@ private suspend fun loadAudioTrackDetails(
                 }
             }
         }
-        if (ext.isNullOrBlank() && !fileName.isNullOrBlank() && fileName!!.contains('.')) {
-            ext = fileName!!.substringAfterLast('.').takeIf { it.isNotBlank() }
+        if (ext.isNullOrBlank() && !fileName.isNullOrBlank() && fileName.contains('.')) {
+            ext = fileName.substringAfterLast('.').takeIf { it.isNotBlank() }
         }
     }
 

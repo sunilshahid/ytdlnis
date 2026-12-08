@@ -174,7 +174,7 @@ object VaultStorage {
     }
 
     /**
-     * One-time migration moving any legacy `decoy_items/*` files into the unified `items/` pool
+     * One-time migration moving any legacy `decoy_items/` files into the unified `items/` pool
      * and securely removing the legacy `decoy_items/` folder so decoy structure never leaks on disk.
      */
     fun migrateLegacyDecoyDirIfPresent(context: Context) {
