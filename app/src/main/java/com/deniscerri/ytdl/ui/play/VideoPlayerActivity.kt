@@ -21,6 +21,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
@@ -33,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -99,6 +101,9 @@ class VideoPlayerActivity : BaseActivity() {
     private var backgroundPlayEnabled = false
     private var scaleAccumulator = 1.0f
     private var isScaling = false
+    private var multiTouchSession = false
+    private var ignoreGestureFromEdge = false
+    private var edgeSwipeMoved = false
     private var showRemainingTime = false
 
     private fun handleExit() {
@@ -159,11 +164,9 @@ class VideoPlayerActivity : BaseActivity() {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 isScaling = true
+                multiTouchSession = true
                 scaleAccumulator = 1.0f
-                gestureMode = GestureMode.NONE
-                doubleTapPending = false
-                lastTapUpTime = 0L
-                uiHandler.removeCallbacks(speedBoostRunnable)
+                cancelActiveSingleFingerGesture()
                 uiHandler.removeCallbacks(hideHints)
                 return true
             }
@@ -192,7 +195,10 @@ class VideoPlayerActivity : BaseActivity() {
                 scaleAccumulator = 1.0f
                 scheduleHideHints()
             }
-        })
+        }).apply {
+            // Keep scaling strictly 2-finger pinch so single-finger double-tap never triggers scale
+            isQuickScaleEnabled = false
+        }
     }
 
     private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -203,7 +209,7 @@ class VideoPlayerActivity : BaseActivity() {
     private var downX = 0f
     private var downY = 0f
     private var gestureStartPosition = 0L
-    private var gestureStartBrightness = 0.5f
+    private var gestureStartRawBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var gestureStartBrightnessPercent = 50f
     private var gestureStartVolume = 0
     private var gestureStartVolumePercent = 50f
@@ -1447,29 +1453,144 @@ class VideoPlayerActivity : BaseActivity() {
         )
     }
 
+    private fun endSpeedBoost(withHaptic: Boolean = false) {
+        if (!isSpeedBoostActive) return
+        isSpeedBoostActive = false
+        uiHandler.removeCallbacks(collapseSpeedBarRunnable)
+        attachedPlayer?.playbackParameters = PlaybackParameters(originalPlaybackSpeed, 1.0f)
+        uiState = uiState.copy(speedBoostVisible = false)
+        if (withHaptic) {
+            runCatching {
+                playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
+    }
+
+    private fun cancelActiveSingleFingerGesture() {
+        val prevMode = gestureMode
+        gestureMode = GestureMode.NONE
+        doubleTapPending = false
+        lastTapUpTime = 0L
+        uiHandler.removeCallbacks(speedBoostRunnable)
+        if (isSpeedBoostActive) {
+            endSpeedBoost(withHaptic = false)
+        }
+        when (prevMode) {
+            GestureMode.SEEK -> {
+                uiState = uiState.copy(seekPreviewText = null)
+            }
+            GestureMode.BRIGHTNESS -> {
+                setScreenBrightness(gestureStartRawBrightness)
+                uiHandler.removeCallbacks(hideLevelIndicatorRunnable)
+                uiState = uiState.copy(levelVisible = false)
+            }
+            GestureMode.VOLUME -> {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, gestureStartVolume, 0)
+                uiHandler.removeCallbacks(hideLevelIndicatorRunnable)
+                uiState = uiState.copy(levelVisible = false)
+            }
+            GestureMode.NONE -> {
+                if (uiState.seekPreviewText != null) {
+                    uiState = uiState.copy(seekPreviewText = null)
+                }
+            }
+        }
+    }
+
+    private fun isInSystemEdgeZone(x: Float, y: Float): Boolean {
+        val width = playerView.width
+        val height = playerView.height
+        if (width <= 0 || height <= 0) return false
+
+        val density = resources.displayMetrics.density
+        val rootInsets = ViewCompat.getRootWindowInsets(window.decorView)
+        val systemBars = rootInsets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+        val cutout = rootInsets?.displayCutout
+
+        val topInsetPx = maxOf(
+            systemBars?.top ?: 0,
+            cutout?.safeInsetTop ?: 0,
+        ).toFloat()
+        val bottomInsetPx = maxOf(
+            systemBars?.bottom ?: 0,
+            cutout?.safeInsetBottom ?: 0,
+        ).toFloat()
+
+        // Exclude top status-bar pull-down zone, bottom nav-bar swipe-up zone, and side back-gesture edges
+        val topMarginPx = maxOf(56f * density, topInsetPx + 20f * density)
+        val bottomMarginPx = maxOf(44f * density, bottomInsetPx + 12f * density)
+        val sideMarginPx = 20f * density
+
+        return y < topMarginPx ||
+            y > height - bottomMarginPx ||
+            x < sideMarginPx ||
+            x > width - sideMarginPx
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun handleTouch(event: MotionEvent): Boolean {
         if (locked) return true
 
-        // Scale gesture detector for pinch-to-zoom
-        scaleGestureDetector.onTouchEvent(event)
-        if (scaleGestureDetector.isInProgress || isScaling || event.pointerCount >= 2) {
+        val action = event.actionMasked
+
+        // 1. Fresh single-finger touch: reset session latches & check system-bar edge exclusion first
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouchSession = false
+            isScaling = false
             gestureMode = GestureMode.NONE
-            doubleTapPending = false
-            lastTapUpTime = 0L
-            uiHandler.removeCallbacks(speedBoostRunnable)
-            if (event.actionMasked == MotionEvent.ACTION_UP ||
-                event.actionMasked == MotionEvent.ACTION_CANCEL ||
-                event.actionMasked == MotionEvent.ACTION_POINTER_UP
-            ) {
-                if (event.pointerCount <= 1) {
-                    isScaling = false
+            edgeSwipeMoved = false
+            ignoreGestureFromEdge = isInSystemEdgeZone(event.x, event.y)
+            if (ignoreGestureFromEdge) {
+                downX = event.x
+                downY = event.y
+                doubleTapPending = false
+                uiHandler.removeCallbacks(speedBoostRunnable)
+                return false
+            }
+        }
+
+        // 2. Touches starting in top/bottom/side system edges never alter brightness, volume, or seek
+        if (ignoreGestureFromEdge) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (max(abs(event.x - downX), abs(event.y - downY)) > touchSlop) {
+                        edgeSwipeMoved = true
+                    }
+                    return edgeSwipeMoved
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val absorbed = edgeSwipeMoved
+                    ignoreGestureFromEdge = false
+                    edgeSwipeMoved = false
+                    gestureMode = GestureMode.NONE
+                    return absorbed
+                }
+                else -> return false
+            }
+        }
+
+        // 3. Always feed pinch-to-zoom detector; once multi-touch starts, stay latched until ALL fingers lift
+        scaleGestureDetector.onTouchEvent(event)
+        val isMultiTouchEvent = event.pointerCount >= 2 ||
+            action == MotionEvent.ACTION_POINTER_DOWN ||
+            action == MotionEvent.ACTION_POINTER_UP ||
+            scaleGestureDetector.isInProgress ||
+            isScaling
+
+        if (isMultiTouchEvent) {
+            multiTouchSession = true
+        }
+
+        if (multiTouchSession) {
+            cancelActiveSingleFingerGesture()
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                multiTouchSession = false
+                isScaling = false
             }
             return true
         }
 
-        when (event.actionMasked) {
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
@@ -1484,9 +1605,9 @@ class VideoPlayerActivity : BaseActivity() {
                 }
                 gestureMode = GestureMode.NONE
                 gestureStartPosition = attachedPlayer?.currentPosition ?: 0L
-                val currentBrightness = window.attributes.screenBrightness
+                gestureStartRawBrightness = window.attributes.screenBrightness
+                val currentBrightness = gestureStartRawBrightness
                     .takeIf { it >= 0f } ?: 0.5f
-                gestureStartBrightness = currentBrightness
                 gestureStartBrightnessPercent = currentBrightness * 100f
 
                 val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -1590,13 +1711,7 @@ class VideoPlayerActivity : BaseActivity() {
 
                 // If releasing speed boost: restore speed and hide bar
                 if (isSpeedBoostActive) {
-                    isSpeedBoostActive = false
-                    uiHandler.removeCallbacks(collapseSpeedBarRunnable)
-                    attachedPlayer?.playbackParameters = PlaybackParameters(originalPlaybackSpeed, 1.0f)
-                    uiState = uiState.copy(speedBoostVisible = false)
-                    runCatching {
-                        playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
+                    endSpeedBoost(withHaptic = true)
                     return true
                 }
 
@@ -1622,11 +1737,12 @@ class VideoPlayerActivity : BaseActivity() {
             MotionEvent.ACTION_CANCEL -> {
                 uiHandler.removeCallbacks(speedBoostRunnable)
                 if (isSpeedBoostActive) {
-                    isSpeedBoostActive = false
-                    uiHandler.removeCallbacks(collapseSpeedBarRunnable)
-                    attachedPlayer?.playbackParameters = PlaybackParameters(originalPlaybackSpeed, 1.0f)
-                    uiState = uiState.copy(speedBoostVisible = false)
+                    endSpeedBoost(withHaptic = false)
                 }
+                multiTouchSession = false
+                isScaling = false
+                ignoreGestureFromEdge = false
+                edgeSwipeMoved = false
                 doubleTapPending = false
                 gestureMode = GestureMode.NONE
                 scheduleHideHints()
