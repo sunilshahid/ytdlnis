@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.ui.compose.vault
 
 import android.app.Activity
 import android.os.Build
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,20 +13,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,8 +50,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -50,7 +63,7 @@ import com.deniscerri.ytdl.vault.VaultRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val CONFIRM_PHRASE = "DELETE VAULT"
+private const val CONFIRM_PHRASE = "DELETE"
 
 fun formatVaultCooldownRemaining(remainingMs: Long): String {
     val totalMinutes = ((remainingMs.coerceAtLeast(0L) + 59_999L) / 60_000L)
@@ -64,16 +77,19 @@ fun formatVaultCooldownRemaining(remainingMs: Long): String {
 }
 
 /**
- * Multi-layer anti-sabotage Vault reset dialog for forgotten Master Passwords:
- * 1. Mandatory OS Device Owner Authentication (PIN/Pattern/Password/Biometrics) on Android 7–16.
- * 2. Optional 24-hour safety cooldown (ON by default) that auto-cancels on normal vault unlock
- *    and posts zero notifications.
- * 3. Deliberate 5-second countdown + typed "DELETE VAULT" confirmation before wiping.
+ * Dual-mode Forgot Master Password dialog:
+ * 1. **Recover with 12-word Recovery Phrase**: unwraps the Primary Vault DEK and sets a new
+ *    Master Password without deleting any encrypted videos (enforcing monotonic lockout/backoff).
+ * 2. **Delete Vault (Anti-Sabotage Reset)**: OS Device Owner Authentication + optional 24h
+ *    monotonic cooldown + 5-second delay + typed `DELETE` confirmation (greyed out until `DELETE`
+ *    is typed, then red and clickable).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultProtectedResetDialog(
     onDismiss: () -> Unit,
     onResetComplete: () -> Unit,
+    onRecovered: () -> Unit = {},
     onAuthOverlayStateChange: (Boolean) -> Unit = {},
     onStateChanged: () -> Unit = {},
 ) {
@@ -82,13 +98,36 @@ fun VaultProtectedResetDialog(
     val cs = MaterialTheme.colorScheme
 
     var envelope by remember { mutableStateOf(VaultRepository.loadEnvelopeOrNull(context)) }
+    // Default to Delete view only if a 24h reset cooldown is already pending; otherwise show Recovery Phrase first.
+    var showDeleteMode by remember { mutableStateOf((envelope?.pendingResetAtMs ?: 0L) > 0L) }
     var clockTick by remember { mutableIntStateOf(0) }
+
+    // Recovery Phrase mode state (TextFieldState + clearText on dispose avoids persistent String secrets)
+    val phraseState = rememberTextFieldState()
+    val newPasswordState = rememberTextFieldState()
+    val confirmPasswordState = rememberTextFieldState()
+    var newPasswordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
+    var recoveryError by remember { mutableStateOf<String?>(null) }
+    var isRecovering by remember { mutableStateOf(false) }
+    var lockoutDeadlineElapsedMs by remember { mutableStateOf(0L) }
+    var lockoutRemainingSec by remember { mutableIntStateOf(0) }
+
+    // Delete mode state
     var confirmText by remember { mutableStateOf("") }
     var countdownSec by remember { mutableIntStateOf(5) }
     var isWiping by remember { mutableStateOf(false) }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val deviceSecure = remember(context) { VaultBiometrics.isDeviceSecure(context) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            phraseState.clearText()
+            newPasswordState.clearText()
+            confirmPasswordState.clearText()
+        }
+    }
 
     val legacyAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -109,6 +148,32 @@ fun VaultProtectedResetDialog(
         return
     }
 
+    // Initialize lockout countdown from envelope on open
+    LaunchedEffect(env) {
+        val rem = VaultRepository.getRemainingLockoutMs(context, env)
+        if (rem > 0L) {
+            lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + rem
+        }
+    }
+
+    // Monotonic lockout ticker for Recovery mode
+    LaunchedEffect(lockoutDeadlineElapsedMs) {
+        if (lockoutDeadlineElapsedMs <= 0L) {
+            lockoutRemainingSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val remMs = lockoutDeadlineElapsedMs - SystemClock.elapsedRealtime()
+            if (remMs <= 0L) {
+                lockoutRemainingSec = 0
+                lockoutDeadlineElapsedMs = 0L
+                break
+            }
+            lockoutRemainingSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            delay(400L)
+        }
+    }
+
     val pendingAtMs = env.pendingResetAtMs
     // Re-evaluate using monotonic clock (elapsedRealtime + BOOT_COUNT) on each clockTick (V-11)
     @Suppress("UNUSED_EXPRESSION")
@@ -118,16 +183,16 @@ fun VaultProtectedResetDialog(
     val isReadyToWipe = !env.resetCooldownEnabled || (pendingAtMs > 0L && cooldownRemainingMs == 0L)
 
     // Refresh cooldown clock every 15s while dialog is visible
-    LaunchedEffect(isCooldownScheduled) {
-        while (isCooldownScheduled) {
+    LaunchedEffect(showDeleteMode, isCooldownScheduled) {
+        while (showDeleteMode && isCooldownScheduled) {
             delay(15_000L)
             clockTick++
         }
     }
 
     // 5-second deliberate delay before destructive wipe button can be clicked
-    LaunchedEffect(isReadyToWipe) {
-        if (isReadyToWipe) {
+    LaunchedEffect(showDeleteMode, isReadyToWipe) {
+        if (showDeleteMode && isReadyToWipe) {
             countdownSec = 5
             while (countdownSec > 0) {
                 delay(1000L)
@@ -186,48 +251,135 @@ fun VaultProtectedResetDialog(
         }
     }
 
+    fun submitRecovery() {
+        if (isRecovering || lockoutRemainingSec > 0) return
+        val phSeq = phraseState.text
+        val nwSeq = newPasswordState.text
+        val cfSeq = confirmPasswordState.text
+
+        val phChars = CharArray(phSeq.length) { i -> phSeq[i] }
+        val nwChars = CharArray(nwSeq.length) { i -> nwSeq[i] }
+        val cfChars = CharArray(cfSeq.length) { i -> cfSeq[i] }
+
+        if (phChars.none { !it.isWhitespace() }) {
+            phChars.fill('\u0000')
+            nwChars.fill('\u0000')
+            cfChars.fill('\u0000')
+            recoveryError = context.getString(R.string.vault_recovery_phrase_invalid)
+            return
+        }
+        if (nwChars.size < 4) {
+            phChars.fill('\u0000')
+            nwChars.fill('\u0000')
+            cfChars.fill('\u0000')
+            recoveryError = context.getString(R.string.vault_password_too_short)
+            return
+        }
+        if (!nwChars.contentEquals(cfChars)) {
+            phChars.fill('\u0000')
+            nwChars.fill('\u0000')
+            cfChars.fill('\u0000')
+            recoveryError = context.getString(R.string.vault_password_mismatch)
+            return
+        }
+        cfChars.fill('\u0000')
+        recoveryError = null
+        isRecovering = true
+
+        scope.launch {
+            val result = runCatching {
+                VaultRepository.recoverWithPhraseAndSetPassword(context, phChars, nwChars)
+            }
+            isRecovering = false
+            result.onSuccess { res ->
+                when (res) {
+                    is VaultRepository.PhraseRecoveryResult.Success -> {
+                        phraseState.clearText()
+                        newPasswordState.clearText()
+                        confirmPasswordState.clearText()
+                        onStateChanged()
+                        Toast.makeText(
+                            context,
+                            R.string.vault_forgot_recovered_toast,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onRecovered()
+                    }
+                    is VaultRepository.PhraseRecoveryResult.LockedOut -> {
+                        lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + res.remainingMs
+                        recoveryError = null
+                    }
+                    is VaultRepository.PhraseRecoveryResult.InvalidPhrase -> {
+                        envelope = VaultRepository.loadEnvelopeOrNull(context)
+                        onStateChanged()
+                        if (res.autoWiped) {
+                            phraseState.clearText()
+                            newPasswordState.clearText()
+                            confirmPasswordState.clearText()
+                            Toast.makeText(context, R.string.vault_auto_wiped, Toast.LENGTH_LONG).show()
+                            onResetComplete()
+                        } else {
+                            recoveryError = res.remainingBeforeWipe?.let {
+                                context.getString(R.string.vault_wrong_password_remaining, it)
+                            } ?: context.getString(R.string.vault_recovery_phrase_invalid)
+                            if (res.backoffMs > 0L) {
+                                lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + res.backoffMs
+                            }
+                        }
+                    }
+                    is VaultRepository.PhraseRecoveryResult.PasswordTooShort -> {
+                        recoveryError = context.getString(R.string.vault_password_too_short)
+                    }
+                }
+            }.onFailure { err ->
+                recoveryError = err.message ?: context.getString(R.string.vault_recovery_phrase_invalid)
+            }
+        }
+    }
+
+    val busyNow = isWiping || isRecovering
+
     AlertDialog(
-        onDismissRequest = { if (!isWiping) onDismiss() },
+        onDismissRequest = { if (!busyNow) onDismiss() },
         properties = DialogProperties(
-            dismissOnBackPress = !isWiping,
-            dismissOnClickOutside = !isWiping,
+            dismissOnBackPress = !busyNow,
+            dismissOnClickOutside = !busyNow,
             securePolicy = SecureFlagPolicy.SecureOn
         ),
         icon = {
             Icon(
-                painter = painterResource(R.drawable.baseline_security_24),
+                painter = painterResource(
+                    if (showDeleteMode) R.drawable.baseline_delete_24 else R.drawable.baseline_security_24
+                ),
                 contentDescription = null,
-                tint = cs.error,
+                tint = if (showDeleteMode) cs.error else cs.primary,
                 modifier = Modifier.size(28.dp)
             )
         },
         title = {
             Text(
-                text = stringResource(R.string.vault_reset_title),
+                text = stringResource(
+                    if (showDeleteMode) R.string.vault_reset_title else R.string.vault_forgot_title
+                ),
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.vault_reset_intro),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
-
-                if (!deviceSecure) {
-                    Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (!showDeleteMode) {
                     Text(
-                        text = stringResource(R.string.vault_reset_no_device_lock_warn),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.error
+                        text = stringResource(R.string.vault_forgot_recovery_intro),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
                     )
-                }
 
-                Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                when {
-                    isWiping -> {
+                    if (isRecovering) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -235,145 +387,358 @@ fun VaultProtectedResetDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.5.dp,
-                                color = cs.error
+                                color = cs.primary
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                text = stringResource(R.string.vault_reset_wiping),
+                                text = stringResource(R.string.vault_forgot_recovering),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = cs.onSurface
                             )
                         }
-                    }
-
-                    isCooldownScheduled -> {
-                        val remStr = formatVaultCooldownRemaining(cooldownRemainingMs)
-                        Text(
-                            text = stringResource(R.string.vault_reset_scheduled_banner, remStr),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.primary
+                    } else {
+                        val fieldColors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = cs.primary,
+                            unfocusedBorderColor = cs.outlineVariant,
+                            focusedLabelColor = cs.primary,
+                            cursorColor = cs.primary,
                         )
-                    }
 
-                    isReadyToWipe -> {
-                        Text(
-                            text = stringResource(R.string.vault_reset_type_prompt),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = cs.onSurface
-                        )
-                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
-                            value = confirmText,
-                            onValueChange = { confirmText = it },
-                            label = { Text(stringResource(R.string.vault_reset_type_hint)) },
-                            singleLine = true,
+                            state = phraseState,
+                            enabled = lockoutRemainingSec == 0,
+                            label = { Text(stringResource(R.string.vault_forgot_phrase_label)) },
                             keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Characters,
                                 autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Text
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Next,
                             ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = cs.error,
-                                focusedLabelColor = cs.error,
-                                cursorColor = cs.error
-                            ),
+                            colors = fieldColors,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedSecureTextField(
+                            state = newPasswordState,
+                            enabled = lockoutRemainingSec == 0,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.vault_new_password_hint),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            textObfuscationMode = if (newPasswordVisible) {
+                                TextObfuscationMode.Visible
+                            } else {
+                                TextObfuscationMode.Hidden
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next,
+                            ),
+                            trailingIcon = {
+                                IconButton(onClick = { newPasswordVisible = !newPasswordVisible }) {
+                                    Icon(
+                                        painter = painterResource(
+                                            if (newPasswordVisible) R.drawable.baseline_disabled_visible_24 else R.drawable.ic_lock
+                                        ),
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedSecureTextField(
+                            state = confirmPasswordState,
+                            enabled = lockoutRemainingSec == 0,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.vault_confirm_password_hint),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            textObfuscationMode = if (confirmPasswordVisible) {
+                                TextObfuscationMode.Visible
+                            } else {
+                                TextObfuscationMode.Hidden
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            trailingIcon = {
+                                IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                                    Icon(
+                                        painter = painterResource(
+                                            if (confirmPasswordVisible) R.drawable.baseline_disabled_visible_24 else R.drawable.ic_lock
+                                        ),
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (lockoutRemainingSec > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(R.string.vault_locked_out, lockoutRemainingSec),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.error,
+                            )
+                        } else if (!recoveryError.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = recoveryError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.error,
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(6.dp))
+
+                        TextButton(
+                            onClick = {
+                                recoveryError = null
+                                confirmText = ""
+                                showDeleteMode = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_delete_24),
+                                contentDescription = null,
+                                tint = cs.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.vault_forgot_delete_instead),
+                                color = cs.error,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.vault_forgot_delete_intro),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+
+                    if (!deviceSecure) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.vault_reset_no_device_lock_warn),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error
                         )
                     }
 
-                    else -> {
-                        Text(
-                            text = stringResource(R.string.vault_reset_cooldown_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.primary
-                        )
+                    Spacer(Modifier.height(12.dp))
+
+                    when {
+                        isWiping -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = cs.error
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(R.string.vault_reset_wiping),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSurface
+                                )
+                            }
+                        }
+
+                        isCooldownScheduled -> {
+                            val remStr = formatVaultCooldownRemaining(cooldownRemainingMs)
+                            Text(
+                                text = stringResource(R.string.vault_reset_scheduled_banner, remStr),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.primary
+                            )
+                        }
+
+                        isReadyToWipe -> {
+                            Text(
+                                text = stringResource(R.string.vault_reset_type_prompt),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurface
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = confirmText,
+                                onValueChange = { confirmText = it },
+                                label = { Text(stringResource(R.string.vault_reset_type_hint)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Characters,
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Text
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = cs.error,
+                                    focusedLabelColor = cs.error,
+                                    cursorColor = cs.error
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        else -> {
+                            Text(
+                                text = stringResource(R.string.vault_reset_cooldown_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.primary
+                            )
+                        }
+                    }
+
+                    if (!isWiping) {
+                        Spacer(Modifier.height(10.dp))
+                        TextButton(
+                            onClick = { showDeleteMode = false },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vault_forgot_back_to_recovery),
+                                color = cs.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            if (!isWiping) {
-                when {
-                    isCooldownScheduled -> {
-                        OutlinedButton(
-                            onClick = {
-                                VaultRepository.cancelPendingReset(context)
-                                envelope = VaultRepository.loadEnvelopeOrNull(context)
-                                onStateChanged()
-                                Toast.makeText(context, R.string.vault_reset_cancelled_toast, Toast.LENGTH_SHORT).show()
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.vault_reset_cancel_button),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+            if (!busyNow) {
+                if (!showDeleteMode) {
+                    val hasPhrase = phraseState.text.any { !it.isWhitespace() }
+                    val hasNewPw = newPasswordState.text.length >= 4
+                    val hasConfirm = confirmPasswordState.text.length >= 4
+                    Button(
+                        onClick = { submitRecovery() },
+                        enabled = lockoutRemainingSec == 0 && hasPhrase && hasNewPw && hasConfirm,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.vault_forgot_recover_button),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
-
-                    isReadyToWipe -> {
-                        val phraseMatches = confirmText.trim().equals(CONFIRM_PHRASE, ignoreCase = false)
-                        val canExecute = phraseMatches && countdownSec == 0
-                        Button(
-                            onClick = {
-                                requireDeviceOwnerAuth {
-                                    executeWipeAndCreateNew()
-                                }
-                            },
-                            enabled = canExecute,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = cs.error,
-                                contentColor = cs.onError
-                            ),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = if (countdownSec > 0) {
-                                    stringResource(R.string.vault_reset_wait_countdown, countdownSec)
-                                } else {
-                                    stringResource(R.string.vault_reset_wipe_now_button)
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    else -> {
-                        Button(
-                            onClick = {
-                                requireDeviceOwnerAuth {
-                                    VaultRepository.scheduleResetCooldown(context)
+                } else {
+                    when {
+                        isCooldownScheduled -> {
+                            OutlinedButton(
+                                onClick = {
+                                    VaultRepository.cancelPendingReset(context)
                                     envelope = VaultRepository.loadEnvelopeOrNull(context)
-                                    clockTick++
                                     onStateChanged()
-                                    Toast.makeText(context, R.string.vault_reset_scheduled_toast, Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = cs.error,
-                                contentColor = cs.onError
-                            ),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.vault_reset_schedule_button),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                                    Toast.makeText(context, R.string.vault_reset_cancelled_toast, Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.vault_reset_cancel_button),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        isReadyToWipe -> {
+                            val phraseMatches = confirmText.trim().equals(CONFIRM_PHRASE, ignoreCase = false)
+                            val canExecute = phraseMatches && countdownSec == 0
+                            Button(
+                                onClick = {
+                                    requireDeviceOwnerAuth {
+                                        executeWipeAndCreateNew()
+                                    }
+                                },
+                                enabled = canExecute,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = cs.error,
+                                    contentColor = cs.onError,
+                                    disabledContainerColor = cs.onSurface.copy(alpha = 0.12f),
+                                    disabledContentColor = cs.onSurface.copy(alpha = 0.38f),
+                                ),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = if (countdownSec > 0) {
+                                        stringResource(R.string.vault_reset_wait_countdown, countdownSec)
+                                    } else {
+                                        stringResource(R.string.vault_reset_wipe_now_button)
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        else -> {
+                            Button(
+                                onClick = {
+                                    requireDeviceOwnerAuth {
+                                        VaultRepository.scheduleResetCooldown(context)
+                                        envelope = VaultRepository.loadEnvelopeOrNull(context)
+                                        clockTick++
+                                        onStateChanged()
+                                        Toast.makeText(context, R.string.vault_reset_scheduled_toast, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = cs.error,
+                                    contentColor = cs.onError
+                                ),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.vault_reset_schedule_button),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
             }
         },
         dismissButton = {
-            if (!isWiping) {
+            if (!busyNow) {
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.cancel))
                 }
