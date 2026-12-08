@@ -160,16 +160,8 @@ fun SettingsHostScreen(
             )
         }
 
-        // Layer 2: Search results styled as grouped M3 Expressive segmented Settings cards
+        // Layer 2: Search results in strict relevance order (no group re-bucketing burying top matches)
         if (isSearchActive && searchQuery.isNotBlank()) {
-            val groupedResults = remember(searchResults) {
-                val map = LinkedHashMap<String, MutableList<SearchSettingsItem>>()
-                searchResults.forEach { item ->
-                    val key = item.groupTitle?.takeIf { it.isNotBlank() } ?: ""
-                    map.getOrPut(key) { mutableListOf() }.add(item)
-                }
-                map.entries.map { it.key to it.value.toList() }
-            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -195,74 +187,69 @@ fun SettingsHostScreen(
                             .navigationBarsPadding(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
                     ) {
-                        groupedResults.forEachIndexed { groupIdx, (groupName, groupItems) ->
-                            if (groupName.isNotBlank()) {
-                                item(key = "hdr_${groupIdx}_$groupName") {
-                                    Text(
-                                        text = groupName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(
-                                            start = 12.dp,
-                                            top = if (groupIdx == 0) 4.dp else 18.dp,
-                                            bottom = 8.dp,
-                                        )
-                                    )
-                                }
-                            } else if (groupIdx > 0) {
-                                item(key = "sp_$groupIdx") { Spacer(Modifier.height(14.dp)) }
-                            }
+                        itemsIndexed(
+                            items = searchResults,
+                            key = { idx, item -> "res_${item.destinationId}_${item.key}_$idx" }
+                        ) { index, item ->
+                            val shape = segmentedItemShape(index, searchResults.size)
+                            val routeTitle = stringResource(SettingsRoute.fromDestinationId(item.destinationId).titleRes)
+                            val sectionLabel = item.groupTitle
+                                ?.takeIf { it.isNotBlank() && !it.equals(routeTitle, ignoreCase = true) }
+                                ?.let { "$routeTitle · $it" }
+                                ?: routeTitle
 
-                            itemsIndexed(
-                                items = groupItems,
-                                key = { idx, item -> "res_${groupIdx}_${idx}_${item.title}" }
-                            ) { index, item ->
-                                val shape = segmentedItemShape(index, groupItems.size)
-                                Surface(
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        onSearchResultClick(item)
-                                    },
-                                    shape = shape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                            Surface(
+                                onClick = {
+                                    HapticUtil.performTabSelect(context, view)
+                                    onSearchResultClick(item)
+                                },
+                                shape = shape,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = if (index < searchResults.lastIndex) 2.dp else 0.dp)
+                            ) {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(bottom = if (index < groupItems.lastIndex) 2.dp else 0.dp)
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 18.dp, vertical = 15.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (!item.summary.isNullOrBlank()) {
-                                                Text(
-                                                    text = item.summary,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(top = 3.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                            modifier = Modifier.size(20.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sectionLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                        if (!item.summary.isNullOrBlank()) {
+                                            Text(
+                                                text = item.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = 3.dp)
+                                            )
+                                        }
                                     }
+                                    Spacer(Modifier.width(12.dp))
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }

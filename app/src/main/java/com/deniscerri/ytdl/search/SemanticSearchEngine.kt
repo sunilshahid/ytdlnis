@@ -36,8 +36,8 @@ object SemanticSearchEngine {
     private const val TAG = "SemanticSearchEngine"
     private const val ASSET_PATH = "search/m2v_int8.bin"
     private const val MAGIC = 0x3156324D // "M2V1" little-endian
-    private const val SETTINGS_CACHE_FILE = "search_settings_vecs_v1.bin"
-    private const val SETTINGS_CACHE_MAGIC = 0x53563131 // "SV11"
+    private const val SETTINGS_CACHE_FILE = "search_settings_vecs_v2.bin"
+    private const val SETTINGS_CACHE_MAGIC = 0x53563132 // "SV12"
 
     private val loadMutex = Mutex()
     private val settingsCacheLock = Any()
@@ -62,6 +62,9 @@ object SemanticSearchEngine {
     // Precomputed setting vectors keyed by setting destinationId|key|title
     @Volatile
     private var settingsEmbeddingCache: Map<String, FloatArray>? = null
+
+    @Volatile
+    private var settingsEmbeddingFingerprint: Long = 0L
 
     val isReady: Boolean
         get() = loaded && !loadFailed && dim > 0 && weightBuffer != null
@@ -267,18 +270,19 @@ object SemanticSearchEngine {
         keyAndTexts: List<Pair<String, String>>,
     ): Map<String, FloatArray> {
         if (!isReady) return emptyMap()
+        val fingerprint = computeSettingsFingerprint(keyAndTexts)
         val existing = settingsEmbeddingCache
-        if (existing != null && existing.size == keyAndTexts.size) return existing
+        if (existing != null && settingsEmbeddingFingerprint == fingerprint) return existing
 
         return synchronized(settingsCacheLock) {
             val doubleCheck = settingsEmbeddingCache
-            if (doubleCheck != null && doubleCheck.size == keyAndTexts.size) return@synchronized doubleCheck
+            if (doubleCheck != null && settingsEmbeddingFingerprint == fingerprint) return@synchronized doubleCheck
 
-            val fingerprint = computeSettingsFingerprint(keyAndTexts)
             val cacheFile = File(context.applicationContext.filesDir, SETTINGS_CACHE_FILE)
             val fromDisk = readSettingsCache(cacheFile, fingerprint)
             if (fromDisk != null) {
                 settingsEmbeddingCache = fromDisk
+                settingsEmbeddingFingerprint = fingerprint
                 return@synchronized fromDisk
             }
 
@@ -288,6 +292,7 @@ object SemanticSearchEngine {
             }
             writeSettingsCache(cacheFile, fingerprint, built)
             settingsEmbeddingCache = built
+            settingsEmbeddingFingerprint = fingerprint
             built
         }
     }

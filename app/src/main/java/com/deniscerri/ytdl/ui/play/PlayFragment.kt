@@ -530,6 +530,7 @@ class PlayFragment : ComposeFragment() {
         LaunchedEffect(Unit) {
             MediaSearchIndexer.ensureHistoryBackfilledAsync(context)
         }
+        val searchIndexRevision by MediaSearchIndexer.indexRevision.collectAsStateWithLifecycle()
         val playbackSummaryFlow = remember {
             PlaybackController.state
                 .map { s ->
@@ -650,7 +651,7 @@ class PlayFragment : ComposeFragment() {
         var hybridPlayItems by remember { mutableStateOf<List<PlaybackItem>?>(null) }
         var hybridPlaySnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-        LaunchedEffect(destination, searchQuery, basePlayList) {
+        LaunchedEffect(destination, searchQuery, basePlayList, searchIndexRevision) {
             if (destination == PlayDestination.DEVICE || searchQuery.isBlank()) {
                 hybridPlayItems = null
                 hybridPlaySnippets = emptyMap()
@@ -724,7 +725,7 @@ class PlayFragment : ComposeFragment() {
         var hybridDeviceItems by remember { mutableStateOf<List<DeviceMedia>?>(null) }
         var hybridDeviceSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-        LaunchedEffect(destination, selectedFolder, searchQuery, scopedDeviceBase) {
+        LaunchedEffect(destination, selectedFolder, searchQuery, scopedDeviceBase, searchIndexRevision) {
             if (destination != PlayDestination.DEVICE || searchQuery.isBlank()) {
                 hybridDeviceItems = null
                 hybridDeviceSnippets = emptyMap()

@@ -108,11 +108,17 @@ data class DeviceMedia(
         artworkUri = albumArtUri?.toString(),
         source = PlaybackSource.LOCAL,
         localUri = contentUri.toString(),
-        extras = mapOf(KEY_FOLDER_PATH to folderPath)
+        extras = buildMap {
+            put(KEY_FOLDER_PATH, folderPath)
+            put(KEY_DEVICE_MEDIA_ID, mediaId)
+            filePath?.takeIf { it.isNotBlank() }?.let { put(KEY_FILE_PATH, it) }
+        }
     )
 
     companion object {
         const val KEY_FOLDER_PATH = "device.folder.path"
+        const val KEY_FILE_PATH = "device.file.path"
+        const val KEY_DEVICE_MEDIA_ID = "device.media.id"
     }
 }
 

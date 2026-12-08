@@ -26,6 +26,7 @@ import com.deniscerri.ytdl.ui.compose.theme.ThemeRevealHost
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.ApkInstallUtil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -76,6 +77,11 @@ class SettingsActivity : BaseActivity() {
                 settingViewModel.settingsFlow.collectLatest { res ->
                     val items = res.first
                     val query = res.second
+                    if (query.isBlank()) {
+                        searchResults = emptyList()
+                        return@collectLatest
+                    }
+                    delay(100L)
                     // Strictly scoped to SettingsIndex items only
                     searchResults = HybridSearchCoordinator.searchSettings(
                         context = this@SettingsActivity,

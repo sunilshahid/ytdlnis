@@ -820,6 +820,7 @@ private fun LibraryContent(
                 PlayTrackGridItem(
                     title = item.title,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                    lyricSnippet = itemLyricSnippets[item.mediaId],
                     artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
                     fallbackArtworkUri = item.localUri,
                     durationText = item.durationMs?.toStringTimeStamp(),
@@ -1272,6 +1273,7 @@ private fun DeviceContent(
                 PlayTrackGridItem(
                     title = item.title,
                     subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                    lyricSnippet = lyricSnippets[item.mediaId],
                     artworkUri = item.filePath ?: item.contentUri.toString(),
                     fallbackArtworkUri = item.albumArtUri?.toString(),
                     durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),

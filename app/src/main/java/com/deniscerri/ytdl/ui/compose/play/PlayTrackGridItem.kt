@@ -56,6 +56,7 @@ fun PlayTrackGridItem(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    lyricSnippet: String? = null,
     artworkUri: String? = null,
     fallbackArtworkUri: String? = null,
     durationText: String? = null,
@@ -253,6 +254,20 @@ fun PlayTrackGridItem(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (!lyricSnippet.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = lyricSnippet,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

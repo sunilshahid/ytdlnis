@@ -71,7 +71,7 @@ interface MediaSearchDao {
         """
         UPDATE media_search_index
         SET lyricsPlain = :lyricsPlain, lyricsRomanized = :lyricsRomanized, updatedAt = :updatedAt
-        WHERE mediaId = :mediaId OR (filePath != '' AND filePath = :filePath)
+        WHERE mediaId = :mediaId OR (:filePath != '' AND LOWER(filePath) = LOWER(:filePath))
         """
     )
     suspend fun updateLyricsForMedia(
@@ -79,6 +79,37 @@ interface MediaSearchDao {
         filePath: String,
         lyricsPlain: String,
         lyricsRomanized: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        """
+        UPDATE media_search_index
+        SET lyricsPlain = :lyricsPlain, lyricsRomanized = :lyricsRomanized, updatedAt = :updatedAt
+        WHERE mediaId IN (:mediaIds)
+           OR (:historyId > 0 AND historyId = :historyId)
+           OR (:filePath != '' AND LOWER(filePath) = LOWER(:filePath))
+        """
+    )
+    suspend fun updateLyricsForTargets(
+        mediaIds: List<String>,
+        historyId: Long,
+        filePath: String,
+        lyricsPlain: String,
+        lyricsRomanized: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        """
+        UPDATE media_search_index
+        SET lyricsPlain = '', lyricsRomanized = '', updatedAt = :updatedAt
+        WHERE mediaId IN (:mediaIds) OR (:historyId > 0 AND historyId = :historyId)
+        """
+    )
+    suspend fun clearLyricsForTargets(
+        mediaIds: List<String>,
+        historyId: Long,
         updatedAt: Long = System.currentTimeMillis(),
     )
 

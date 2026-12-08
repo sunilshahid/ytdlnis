@@ -3,13 +3,21 @@ package com.deniscerri.ytdl.ui.more.settings
 import android.content.Context
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.SearchSettingsItem
+import com.deniscerri.ytdl.vault.VaultRepository
 
 /**
  * Static settings search index replacing runtime XML PreferenceScreen crawling.
  */
 object SettingsIndex {
 
-    fun getAll(context: Context): List<SearchSettingsItem> = listOf(
+    fun getAll(context: Context): List<SearchSettingsItem> {
+        val foldersGroup = context.getString(R.string.directories)
+        val audioLabel = context.getString(R.string.audio)
+        val videoLabel = context.getString(R.string.video)
+        val vaultEnvelope = runCatching { VaultRepository.loadEnvelopeOrNull(context) }.getOrNull()
+
+        val rawItems = buildList {
+            addAll(listOf(
         SearchSettingsItem(
             title = context.getString(R.string.language),
             summary = null,
@@ -22,6 +30,14 @@ object SettingsIndex {
             title = context.getString(R.string.Theme),
             summary = context.getString(R.string.defaultValue),
             key = "ytdlnis_theme",
+            route = "appearance",
+            groupTitle = context.getString(R.string.appearance),
+            destinationId = R.id.appearanceSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = context.getString(R.string.palette),
+            summary = context.getString(R.string.palette_edit_summary),
+            key = "theme_palette",
             route = "appearance",
             groupTitle = context.getString(R.string.appearance),
             destinationId = R.id.appearanceSettingsFragment,
@@ -150,14 +166,6 @@ object SettingsIndex {
             title = context.getString(R.string.preferred_locale),
             summary = null,
             key = "locale",
-            route = "general",
-            groupTitle = context.getString(R.string.misc),
-            destinationId = R.id.generalSettingsFragment,
-        ),
-        SearchSettingsItem(
-            title = context.getString(R.string.preferred_home_screen),
-            summary = null,
-            key = "start_destination",
             route = "general",
             groupTitle = context.getString(R.string.misc),
             destinationId = R.id.generalSettingsFragment,
@@ -307,6 +315,14 @@ object SettingsIndex {
             destinationId = R.id.playerSettingsFragment,
         ),
         SearchSettingsItem(
+            title = "${context.getString(R.string.sponsorblock)} (${context.getString(R.string.video_playback)})",
+            summary = "Configure Auto-Skip, Skip Button, or Off per segment category",
+            key = "player_sponsorblock",
+            route = "player",
+            groupTitle = context.getString(R.string.video_playback),
+            destinationId = R.id.playerSettingsFragment,
+        ),
+        SearchSettingsItem(
             title = context.getString(R.string.show_device_files),
             summary = context.getString(R.string.show_device_files_summary),
             key = "show_device_files",
@@ -328,6 +344,14 @@ object SettingsIndex {
             key = "device_files_clear_folder",
             route = "player",
             groupTitle = context.getString(R.string.device_files_title),
+            destinationId = R.id.playerSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = "Lyrics Studio, Visualizers & AOD",
+            summary = "Gradients, fonts, alignment, animations, floating overlay & lockscreen AOD",
+            key = "lyrics_studio_aod",
+            route = "player",
+            groupTitle = context.getString(R.string.lyrics),
             destinationId = R.id.playerSettingsFragment,
         ),
         SearchSettingsItem(
@@ -451,19 +475,19 @@ object SettingsIndex {
             destinationId = R.id.folderSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.file_name_template),
+            title = "${context.getString(R.string.file_name_template)} [$videoLabel]",
             summary = null,
             key = "file_name_template",
             route = "folders",
-            groupTitle = null,
+            groupTitle = foldersGroup,
             destinationId = R.id.folderSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.file_name_template),
+            title = "${context.getString(R.string.file_name_template)} [$audioLabel]",
             summary = null,
             key = "file_name_template_audio",
             route = "folders",
-            groupTitle = null,
+            groupTitle = foldersGroup,
             destinationId = R.id.folderSettingsFragment,
         ),
         SearchSettingsItem(
@@ -827,7 +851,7 @@ object SettingsIndex {
             destinationId = R.id.processingSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.embed_thumb),
+            title = "${context.getString(R.string.embed_thumb)} [$audioLabel]",
             summary = context.getString(R.string.embed_thumb_summary),
             key = "embed_thumbnail",
             route = "processing",
@@ -915,7 +939,7 @@ object SettingsIndex {
             destinationId = R.id.processingSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.preferred_format_id),
+            title = "${context.getString(R.string.preferred_format_id)} [$audioLabel]",
             summary = context.getString(R.string.preferred_format_id_summary),
             key = "format_id_audio",
             route = "processing",
@@ -987,7 +1011,7 @@ object SettingsIndex {
             destinationId = R.id.processingSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.embed_thumb),
+            title = "${context.getString(R.string.embed_thumb)} [$videoLabel]",
             summary = context.getString(R.string.embed_thumb_summary),
             key = "video_embed_thumbnail",
             route = "processing",
@@ -1051,7 +1075,7 @@ object SettingsIndex {
             destinationId = R.id.processingSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.preferred_format_id),
+            title = "${context.getString(R.string.preferred_format_id)} [$videoLabel]",
             summary = context.getString(R.string.preferred_format_id_summary),
             key = "format_id",
             route = "processing",
@@ -1251,7 +1275,7 @@ object SettingsIndex {
             destinationId = R.id.advancedSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.format_importance),
+            title = "${context.getString(R.string.format_importance)} [$videoLabel]",
             summary = null,
             key = "format_importance_video",
             route = "advanced",
@@ -1259,7 +1283,7 @@ object SettingsIndex {
             destinationId = R.id.advancedSettingsFragment,
         ),
         SearchSettingsItem(
-            title = context.getString(R.string.format_importance),
+            title = "${context.getString(R.string.format_importance)} [$audioLabel]",
             summary = null,
             key = "format_importance_audio",
             route = "advanced",
@@ -1338,5 +1362,264 @@ object SettingsIndex {
             groupTitle = context.getString(R.string.backup_restore),
             destinationId = R.id.backupSettingsFragment,
         ),
+        SearchSettingsItem(
+            title = context.getString(R.string.package_name),
+            summary = context.packageName,
+            key = "about_package_name",
+            route = "about",
+            groupTitle = context.getString(R.string.about),
+            destinationId = R.id.aboutSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = "Discord",
+            summary = "https://discord.gg/WW3KYWxAPm",
+            key = "about_discord",
+            route = "about",
+            groupTitle = context.getString(R.string.about),
+            destinationId = R.id.aboutSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = "Telegram",
+            summary = "https://t.me/ytdlnis",
+            key = "about_telegram",
+            route = "about",
+            groupTitle = context.getString(R.string.about),
+            destinationId = R.id.aboutSettingsFragment,
+        ),
+        SearchSettingsItem(
+            title = context.getString(R.string.translators),
+            summary = context.getString(R.string.translators_summary),
+            key = "about_translators",
+            route = "about",
+            groupTitle = context.getString(R.string.about),
+            destinationId = R.id.aboutSettingsFragment,
+        ),
+            ))
+
+            // Stealth-safe: only expose Private Vault Reset when a non-stealth vault exists
+            if (vaultEnvelope != null && !vaultEnvelope.stealthEnabled) {
+                add(
+                    SearchSettingsItem(
+                        title = context.getString(R.string.vault_reset_title),
+                        summary = context.getString(R.string.vault_reset_summary),
+                        key = "vault_reset",
+                        route = "general",
+                        groupTitle = context.getString(R.string.private_vault),
+                        destinationId = R.id.generalSettingsFragment,
+                    )
+                )
+            }
+        }
+
+        return rawItems.map { item ->
+            val resolvedGroup = item.groupTitle?.takeIf { it.isNotBlank() }
+                ?: if (item.route == "folders") foldersGroup else item.groupTitle
+            val extraKeywords = KEYWORDS_BY_KEY[item.key].orEmpty()
+            item.copy(
+                groupTitle = resolvedGroup,
+                keywords = listOf(item.keywords, extraKeywords)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" "),
+            )
+        }
+    }
+
+    /**
+     * Curated searchable aliases & intent keywords for Settings entries (especially entries
+     * with short titles or null summaries) so both lexical matching and Model2Vec vectors
+     * understand natural phrasing accurately.
+     */
+    private val KEYWORDS_BY_KEY: Map<String, String> = mapOf(
+        // Appearance
+        "app_language" to "locale translation interface language english hindi urdu spanish",
+        "ytdlnis_theme" to "dark mode light mode night mode amoled oled dusk system black white theme appearance",
+        "theme_palette" to "color palette custom theme swatches seed accent material colors look and feel",
+        "ytdlnis_icon" to "launcher icon logo home screen badge app icon",
+        "theme_accent" to "accent color highlight tint palette primary color",
+        "material_you" to "dynamic color wallpaper monet android 12 palette theme",
+        "app_font" to "font typeface typography space grotesk system text style",
+        "high_contrast" to "pure black amoled oled dark mode white contrast accessibility theme",
+        "haptics_enabled" to "vibration vibrate haptic feedback tactile buzz touch",
+        "smooth_motion" to "refresh rate 90hz 120hz fps smooth scrolling animation",
+        "reduce_motion" to "disable animations accessibility minimal motion performance",
+        "glass_dock" to "liquid glass bottom navigation bar translucent blur dock",
+        "fullscreen_mode" to "hide status bar immersive full screen edge to edge",
+        "compact_mode" to "dense layout smaller rows compact list spacing",
+        "hide_thumbnails" to "privacy hide preview images cover art thumbnails",
+        "modify_download_card" to "customize download sheet buttons options card layout",
+        "display_over_apps" to "overlay floating window popup draw over other apps pip",
+
+        // General
+        "history_quick_action" to "history tap button share play open redownload action",
+        "locale" to "country region location trending youtube locale",
+        "navigation_bar" to "bottom bar tabs start screen default tab home screen navbar",
+        "label_visibility" to "navigation bar labels text icons hide tab titles",
+        "search_engine" to "youtube music soundcloud bilibili default search provider",
+        "check_clipboard_home" to "auto paste link url clipboard detect home",
+        "search_suggestions" to "autocomplete history search bar suggestions",
+        "swipe_gesture" to "swipe left right delete download card gestures",
+        "swipe_gestures_download_card" to "swipe download card switch audio video command",
+        "show_terminal" to "cli command line custom yt-dlp terminal tab",
+        "show_quick_download_share" to "share sheet instant download one tap quick share",
+        "show_count_downloads" to "badge counter active queued downloads number",
+        "write_ytdlp_terminal" to "prefill yt-dlp command terminal auto type",
+        "ignore_battery" to "background downloads doze unrestricted battery optimization keep alive",
+        "recommendations_home" to "youtube home feed trending recommendations",
+        "api_key" to "youtube data api v3 key token",
+        "youtube_data_fetching_extractor" to "newpipe ytdlp metadata extractor youtube fetch",
+        "formats_source" to "format extractor youtube metadata source",
+        "vault_reset" to "private vault reset delete wipe forgot password pin secret lock recovery phrase",
+
+        // Player & Lyrics
+        "scrub_preview_mini" to "video seekbar thumbnail preview scrub frame storyboard",
+        "player_sponsorblock" to "player sponsorblock skip ads sponsor intro outro selfpromo video playback",
+        "show_device_files" to "local media phone storage music audio video scanner device files",
+        "device_files_folder" to "local music folder filter directory device audio songs",
+        "device_files_clear_folder" to "reset local music folder show all device folders",
+        "lyrics_studio_aod" to "aod always on display lockscreen lock screen ambient screen off visualizer spectrum wave lyrics studio gradients fonts alignment animations floating overlay clock weather",
+        "lyrics_text_color" to "lyrics color highlight karaoke text appearance",
+        "lyrics_prefer_word_sync" to "karaoke syllable word by word synced lyrics timing",
+        "lyrics_provider_betterlyrics" to "online lyrics provider apple music ttml word synced",
+        "lyrics_provider_lyricsplus" to "online lyrics provider karaoke synced lyrics",
+        "lyrics_provider_lrclib" to "online lyrics provider lrclib lrc synced lyrics",
+        "lyrics_provider_youtube_subs" to "youtube captions subtitles lyrics fallback",
+
+        // Folders & Storage
+        "music_path" to "audio folder music download folder download location save directory path storage",
+        "video_path" to "video folder download folder download location save directory path storage",
+        "command_path" to "terminal command folder directory path",
+        "cache_path" to "cache folder temp temporary storage space cleanup directory",
+        "access_all_files" to "storage permission sd card external storage manage all files",
+        "check_available_storage" to "free space disk space low storage check memory",
+        "cache_downloads" to "temporary cache storage space internal storage download first",
+        "no_part" to "part files partial fragments temp storage",
+        "keep_cache" to "keep cached files delete cache clear space storage",
+        "file_name_template" to "video filename naming pattern output template title artist",
+        "file_name_template_audio" to "audio song filename naming pattern output template title artist",
+        "save_subdirectory" to "organize folders by artist album channel metadata subdirectory",
+        "trim_filenames" to "shorten long file names max length",
+        "restrict_filenames" to "ascii safe file names remove special characters",
+        "temporary_files" to "clear cache delete temp files free up storage space cleanup",
+        "temp_unfinished_downloads" to "clear partial incomplete downloads free storage space cleanup",
+        "temp_info_jsons" to "clear metadata json cache free storage space cleanup",
+        "temp_ytdlp_cache" to "clear ytdlp cache free storage space cleanup",
+        "temp_configs" to "clear temporary config files free storage space cleanup",
+        "temp_downloaded_installers" to "delete downloaded apk installer files free storage space cleanup",
+        "move_cache" to "transfer cached temporary files to download folder storage space",
+
+        // Downloading
+        "incognito" to "private mode no history secret hide downloads incognito",
+        "download_card" to "bottom sheet configure format before download card",
+        "quick_download" to "instant one tap download skip card fast",
+        "prevent_duplicate_downloads" to "skip already downloaded duplicate archive check",
+        "download_delay" to "wait cooldown throttle rate limit sleep between downloads",
+        "download_archive_path" to "archive file already downloaded history folder",
+        "metered_networks" to "mobile data cellular wifi only download network",
+        "force_ipv4" to "network ipv4 connection fix timeout",
+        "use_cookies" to "cookies login sign in account age restricted members private videos",
+        "proxy" to "socks5 http https vpn proxy server network bypass",
+        "preferred_download_type" to "default audio video command download mode",
+        "remember_download_type" to "remember last used audio video tab",
+        "concurrent_fragments" to "download speed faster threads parallel fragments dash hls",
+        "concurrent_downloads" to "download speed simultaneous parallel multiple downloads queue",
+        "limit_rate" to "download speed limit throttle bandwidth max kbps mbps slow down",
+        "buffer_size" to "download buffer memory speed stream chunk",
+        "socket_timeout" to "network timeout connection retry wait seconds",
+        "aria2" to "aria2c external downloader fast download speed multi connection",
+        "log_downloads" to "debug logs error log troubleshooting download history",
+        "cleanup_leftover_downloads" to "delete leftover failed temp files free space cleanup",
+        "retries" to "retry failed download network attempts",
+        "fragment_retries" to "retry failed dash hls fragment attempts",
+        "use_alarm_for_scheduling" to "scheduled downloads alarm manager timer workmanager background",
+        "use_scheduler" to "schedule downloads timer auto start night time window",
+        "schedule_start" to "scheduler start time begin scheduled downloads",
+        "schedule_end" to "scheduler stop end time pause scheduled downloads",
+
+        // Processing (Audio, Video, Subtitles, SponsorBlock)
+        "use_sponsorblock" to "sponsorblock remove skip ads sponsor segments in downloads",
+        "sponsorblock_filters" to "sponsorblock categories skip ads sponsor intro outro music off topic",
+        "sponsorblock_url" to "custom sponsorblock server api endpoint",
+        "mtime" to "file modified date timestamp upload date",
+        "write_description" to "save video description text file metadata",
+        "use_extra_commands" to "custom yt-dlp flags arguments extra cli options",
+        "force_keyframes" to "accurate video cut trim ffmpeg keyframes reencode",
+        "embed_metadata" to "id3 tags artist album title cover metadata audio video",
+        "audio_bitrate" to "audio quality bitrate 128k 192k 256k 320k kbps mp3 size",
+        "embed_thumbnail" to "audio album art cover artwork thumbnail mp3 m4a flac",
+        "crop_thumbnail" to "square album cover art 1:1 crop thumbnail",
+        "embed_lyrics" to "embed synced lyrics into audio file lrclib tags",
+        "auto_embed_lyrics" to "automatically fetch embed lyrics every audio download",
+        "save_lrc" to "save lrc sidecar lyrics file next to audio",
+        "embed_ttml" to "embed apple music word synced ttml lyrics audio",
+        "playlist_as_album" to "playlist name as album tag metadata music",
+        "audio_language" to "preferred audio track language dubbing original",
+        "audio_codec" to "audio quality codec opus aac mp3 flac vorbis alac",
+        "prefer_container_over_codec_audio" to "audio format container mp3 m4a opus priority",
+        "audio_format" to "audio format mp3 m4a opus flac wav aac quality container",
+        "format_id_audio" to "custom yt-dlp audio format selector id quality",
+        "prefer_drc_audio" to "dynamic range compression louder normalized audio",
+        "embed_subtitles" to "embed subtitles captions cc into video file",
+        "write_subtitles" to "download save subtitles captions srt vtt file",
+        "write_auto_subtitles" to "auto generated youtube captions subtitles download",
+        "no_keep_subs" to "delete subtitle files after embedding cleanup space",
+        "subs_lang" to "subtitle captions languages en hi es auto",
+        "sub_format" to "subtitle format srt vtt ass lrc",
+        "write_thumbnail" to "save thumbnail image cover jpg png webp file",
+        "video_embed_thumbnail" to "embed video cover thumbnail artwork mp4 mkv",
+        "thumbnail_format" to "thumbnail image format jpg png webp",
+        "add_chapters" to "video chapters timestamps sponsorblock markers",
+        "video_format" to "video format container mp4 mkv webm quality",
+        "recode_video" to "convert transcode recode video ffmpeg mp4 compatibility",
+        "compatible_video" to "h264 avc compatible video whatsapp gallery playback",
+        "video_codec" to "video quality codec av1 vp9 h264 avc hevc h265",
+        "video_quality" to "video resolution 4k 2160p 1440p 1080p 720p 480p hd quality",
+        "format_id" to "custom yt-dlp video format selector id quality",
+        "internal_plugin_ffmpeg_preset" to "ffmpeg encoding speed compression preset quality",
+        "remove_audio" to "mute video only no sound strip audio",
+        "also_download_audio" to "download separate audio file alongside video",
+        "preferred_format_size" to "video file size smaller save space data saver quality",
+        "preferred_format_size_audio" to "audio file size smaller save space data saver quality",
+
+        // Updating & Packages
+        "ytdlp_update_screen" to "update yt-dlp nightly master release channel version",
+        "app_update_screen" to "update app check new version github release beta",
+        "packages" to "ffmpeg python deno aria2c packages plugins dependencies",
+        "apk_install_method" to "shizuku root standard apk installer update method",
+        "apk_install_external_apk_id" to "external package installer app",
+        "format_order" to "sort formats quality resolution fps order",
+        "format_filter" to "filter available formats codec resolution",
+        "update_formats" to "refresh fetch formats download card automatically",
+        "ytdlp_source_label" to "custom yt-dlp fork repository channel nightly",
+        "auto_update_ytdlp" to "automatically update yt-dlp latest version",
+        "update_ytdlp_while_downloading" to "update yt-dlp before download",
+        "update_app" to "check for app updates new release notification",
+        "changelog" to "whats new release notes version history updates",
+
+        // Advanced
+        "yt_player_client" to "youtube player client android ios web tv mweb fix 403 error",
+        "generate_po_tokens" to "po token potoken youtube bot check sign in fix",
+        "use_app_language_for_metadata" to "translated titles descriptions metadata language",
+        "youtube_other_extractor_args" to "custom youtube extractor arguments yt-dlp",
+        "enable_data_fetching_extra_commands" to "extra yt-dlp flags metadata fetch",
+        "use_format_sorting" to "yt-dlp format sort order quality codec",
+        "format_importance_video" to "video quality priority resolution fps codec hdr",
+        "format_importance_audio" to "audio quality priority bitrate codec container",
+        "disable_write_info_json" to "disable info json metadata cache save space",
+        "no_check_certificates" to "ignore ssl tls certificate errors https",
+        "use_header" to "custom http user agent header",
+        "no_flat_playlist" to "playlist fetch full video details slow accurate",
+        "use_original_url_playlist" to "keep original playlist link url",
+
+        // Backup & Restore
+        "backup" to "export save backup settings history downloads cookies templates json",
+        "restore" to "import load restore backup settings history downloads json",
+        "automatic_backup" to "auto scheduled backup settings database",
+        "backup_path" to "backup folder save location directory path",
+
+        // About
+        "about_package_name" to "about app info package id version build",
+        "about_discord" to "about community support chat help discord server",
+        "about_telegram" to "about community channel support telegram updates",
+        "about_translators" to "about translations contributors weblate credits language",
     )
 }

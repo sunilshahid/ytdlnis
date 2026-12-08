@@ -8,4 +8,5 @@ data class SearchSettingsItem(
     val groupTitle: String? = null,
     val destinationId: Int = 0,
     val isHeader: Boolean = false,
+    val keywords: String = "",
 )

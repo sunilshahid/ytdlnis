@@ -345,6 +345,7 @@ class LyricsRepository(private val context: Context) {
     suspend fun clear(mediaId: String) {
         dao.delete(mediaId)
         _updates.tryEmit(LyricsChangeEvent(mediaId = mediaId, cleared = true))
+        com.deniscerri.ytdl.search.MediaSearchIndexer.clearLyricsAsync(context, mediaId)
     }
 
     private suspend fun cache(item: PlaybackItem, document: LyricsDocument, durationMs: Long) {
