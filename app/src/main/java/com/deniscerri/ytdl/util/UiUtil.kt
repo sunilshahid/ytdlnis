@@ -1091,9 +1091,14 @@ object UiUtil {
 
         val skippedVersions = preferences.getString("skip_updates", "")?.split(",")?.distinct()?.toMutableList() ?: mutableListOf()
 
+        @Suppress("USELESS_CAST")
+        val releaseBody = (v.body as String?).orEmpty()
+        val snackbarRoot: View = context.findViewById(R.id.frame_layout)
+            ?: context.findViewById(android.R.id.content)
+
         val updateDialog = MaterialAlertDialogBuilder(context)
             .setTitle(v.tag_name)
-            .setMessage(v.body)
+            .setMessage(releaseBody)
             .setCancelable(false)
             .setIcon(R.drawable.ic_update_app)
             .setNeutralButton(R.string.ignore){ d: DialogInterface?, _:Int ->
@@ -1118,7 +1123,7 @@ object UiUtil {
                 }
             }
         }).build()
-        mw.setMarkdown(textView, v.body)
+        mw.setMarkdown(textView, releaseBody)
 
         positiveButton = view.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
         negativeButton = view.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)
@@ -1144,7 +1149,7 @@ object UiUtil {
                         withContext(Dispatchers.Main) {
                             view.dismiss()
                             Snackbar.make(
-                                context.findViewById(R.id.frame_layout),
+                                snackbarRoot,
                                 it.message ?: context.getString(R.string.errored),
                                 Snackbar.LENGTH_LONG
                             ).show()
@@ -1162,7 +1167,7 @@ object UiUtil {
                             ApkInstallUtil.installApk(context, file, installLauncher) { result ->
                                 result.onSuccess {
                                 }.onFailure { f ->
-                                    Snackbar.make(context.findViewById(R.id.frame_layout), f.message ?: "", Snackbar.LENGTH_LONG).show()
+                                    Snackbar.make(snackbarRoot, f.message ?: "", Snackbar.LENGTH_LONG).show()
                                 }
                                 view.dismiss()
                             }

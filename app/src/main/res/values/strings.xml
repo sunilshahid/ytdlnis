@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name" translatable="false">YTDLnis Extended</string>
     <string name="playing_from">Playing from</string>
     <string name="fullscreen">Fullscreen</string>
     <string name="playback_position">Playback position</string>
@@ -707,7 +708,7 @@
     <string name="write_ytdlp_terminal">Auto write yt-dlp in terminal</string>
     <string name="clear">Clear</string>
 
-    <string name="welcome_title">Welcome to YTDLnis</string>
+    <string name="welcome_title">Welcome to YTDLnis Extended</string>
     <string name="welcome_subtitle">Download video and audio using yt-dlp. Let\'s get a few things set up first.</string>
     <string name="welcome_get_started">Get started</string>
     <string name="welcome_restore_backup">Restore from backup</string>
@@ -717,7 +718,7 @@
     <string name="welcome_guide_summary">The guide covers everything about the app, downloading, command templates and fixing common problems. You can open it any time from the website.</string>
     <string name="welcome_open_guide">Open guide</string>
     <string name="welcome_permissions_title">Permissions</string>
-    <string name="welcome_permissions_summary">YTDLnis works best with these. You can change them later in the settings.</string>
+    <string name="welcome_permissions_summary">YTDLnis Extended works best with these. You can change them later in the settings.</string>
     <string name="welcome_perm_storage">Storage access</string>
     <string name="welcome_perm_storage_summary">Needed to save your downloads to the device.</string>
     <string name="welcome_perm_notifications">Notifications</string>
@@ -732,7 +733,7 @@
     <string name="welcome_perm_folders_header">Restored folders</string>
     <string name="welcome_perm_folders_summary">Your backup uses these folders, but the app lost access to them. Allow each one again, or pick a different folder to use instead.</string>
     <string name="welcome_updates_title">Updates</string>
-    <string name="welcome_updates_summary">Choose how YTDLnis stays up to date.</string>
+    <string name="welcome_updates_summary">Choose how YTDLnis Extended stays up to date.</string>
     <string name="welcome_next">Next</string>
     <string name="welcome_finish">Finish</string>
     <string name="lyrics">Lyrics</string>

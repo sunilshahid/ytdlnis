@@ -6,15 +6,19 @@ import java.util.Date
 
 data class GithubRelease(
     @SerializedName(value = "html_url")
-    val html_url: String,
+    val html_url: String = "",
     @SerializedName(value = "tag_name")
-    var tag_name: String,
+    var tag_name: String = "",
     @SerializedName(value = "body")
-    var body: String,
+    var body: String = "",
     @SerializedName(value = "published_at")
-    var published_at: Date,
+    var published_at: Date? = null,
     @SerializedName(value = "assets")
-    var assets: List<GithubReleaseAsset>
+    var assets: List<GithubReleaseAsset> = emptyList(),
+    @SerializedName(value = "prerelease")
+    val prerelease: Boolean = false,
+    @SerializedName(value = "draft")
+    val draft: Boolean = false,
 )
 
 

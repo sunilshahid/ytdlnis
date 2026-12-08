@@ -1,5 +1,7 @@
 package com.deniscerri.ytdl.ui.compose.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.BuildConfig
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.util.UpdateUtil
 import java.io.File
 
 @Composable
@@ -148,9 +151,26 @@ fun AppUpdateSettingsScreen(
                 title = stringResource(R.string.changelog),
                 iconRes = R.drawable.ic_chapters,
                 showChevron = true,
-                showDivider = false,
+                showDivider = canUpdateApp,
                 onClick = onNavigateChangelog,
             )
+
+            if (canUpdateApp) {
+                SettingsPreference(
+                    title = stringResource(R.string.source_code),
+                    summary = UpdateUtil.APP_GITHUB_REPO,
+                    iconRes = R.drawable.ic_code,
+                    showChevron = true,
+                    showDivider = false,
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(UpdateUtil.APP_RELEASES_PAGE_URL))
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         // Reset

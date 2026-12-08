@@ -77,7 +77,7 @@ fun ChangelogScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = statusBarTop + 82.dp, bottom = 96.dp),
             ) {
-                items(releases, key = { it.html_url }) { release ->
+                items(releases, key = { it.html_url.ifBlank { it.tag_name } }) { release ->
                     ChangelogItem(release = release, markwon = markwon)
                 }
             }
@@ -116,17 +116,24 @@ private fun ChangelogItem(release: GithubRelease, markwon: Markwon) {
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
-                text = remember(release.published_at) {
+            val formattedDate = remember(release.published_at) {
+                release.published_at?.let { date ->
                     SimpleDateFormat(
                         DateFormat.getBestDateTimePattern(Locale.getDefault(), "ddMMMyyyy - HHmm"),
                         Locale.getDefault(),
-                    ).format(release.published_at.time)
-                },
-                modifier = Modifier.padding(horizontal = 10.dp),
-                fontSize = 14.sp,
-            )
+                    ).format(date.time)
+                }.orEmpty()
+            }
+            if (formattedDate.isNotEmpty()) {
+                Text(
+                    text = formattedDate,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    fontSize = 14.sp,
+                )
+            }
 
+            @Suppress("USELESS_CAST")
+            val releaseBody = (release.body as String?).orEmpty()
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -135,13 +142,13 @@ private fun ChangelogItem(release: GithubRelease, markwon: Markwon) {
                     TextView(ctx).apply {
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                         movementMethod = LinkMovementMethod.getInstance()
-                        markwon.setMarkdown(this, release.body)
+                        markwon.setMarkdown(this, releaseBody)
                     }
                 },
                 update = { view ->
-                    if (view.tag != release.body) {
-                        view.tag = release.body
-                        markwon.setMarkdown(view, release.body)
+                    if (view.tag != releaseBody) {
+                        view.tag = releaseBody
+                        markwon.setMarkdown(view, releaseBody)
                     }
                 },
             )

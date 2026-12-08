@@ -120,7 +120,7 @@ import kotlinx.coroutines.flow.map
  * Screen composable for the Home tab (Phase 4a & 4b).
  *
  * Implements:
- * - Expressive Header: "YTD.Ex" (YTD in red, .Ex in light green)
+ * - Classic MaterialToolbar-proportioned Header: "YTDL.Ex" (YTDL in brand red / theme primary, . in onSurface, Ex in green)
  * - M3 SearchBar with leading search lens and trailing overflow menu (more_vert) offering
  *   clear results / clear search history / copy URLs alongside the search-provider switch
  * - Search suggestions, provider chips, paged result cards,
@@ -344,8 +344,21 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(paddingValues),
         ) {
-            // 1. App Header / Logo: YTD.Ex
+            // 1. App Header / Logo: YTDL.Ex (matches classic MaterialToolbar position, TitleLarge weight & colors, with Ex in green)
             if (!state.isSelectionMode) {
+                val headerCs = MaterialTheme.colorScheme
+                val isDarkHeader = headerCs.surface.luminance() < 0.5f
+                val ytdlColor = if (
+                    !config.materialYou &&
+                    config.paletteId.equals("blue", ignoreCase = true) &&
+                    config.customSeed == null
+                ) {
+                    Color(0xFFD43C3B)
+                } else {
+                    headerCs.primary
+                }
+                val exGreenColor = if (isDarkHeader) Color(0xFF66BB6A) else Color(0xFF2E7D32)
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -361,7 +374,8 @@ fun HomeScreen(
                                 }
                             } else Modifier
                         )
-                        .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
+                        .heightIn(min = 56.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -369,24 +383,49 @@ fun HomeScreen(
                         text = buildAnnotatedString {
                             withStyle(
                                 SpanStyle(
-                                    color = Color(0xFFE53935),
-                                    fontWeight = FontWeight.Bold
+                                    color = ytdlColor,
+                                    fontWeight = FontWeight.Normal,
                                 )
                             ) {
-                                append("YTD")
+                                append("YTDL")
                             }
                             withStyle(
                                 SpanStyle(
-                                    color = Color(0xFF81C784),
-                                    fontWeight = FontWeight.Bold
+                                    color = headerCs.onSurface,
+                                    fontWeight = FontWeight.Normal,
                                 )
                             ) {
-                                append(".Ex")
+                                append(".")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    color = exGreenColor,
+                                    fontWeight = FontWeight.Normal,
+                                )
+                            ) {
+                                append("Ex")
                             }
                         },
-                        fontSize = 30.sp,
-                        letterSpacing = 0.5.sp
+                        style = MaterialTheme.typography.titleLarge,
                     )
+
+                    if (state.availableUpdates.isNotEmpty()) {
+                        YtdlActionChip(
+                            label = "${stringResource(R.string.update)} (${state.availableUpdates.size})",
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                showUpdatesDialog = true
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_update_app),
+                                    contentDescription = null,
+                                    tint = headerCs.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
                 }
             }
 

@@ -112,7 +112,7 @@ class ResultViewModel(private val application: Application) : AndroidViewModel(a
     val availableUpdates: MutableStateFlow<List<AvailableUpdate>> = MutableStateFlow(listOf())
 
     fun checkForUpdates(onAppUpdateFound: suspend () -> Unit = {}) {
-        if (BuildConfig.FLAVOR != "github" || !sharedPreferences.getBoolean("update_app", false)) return
+        if (BuildConfig.FLAVOR != "github" || !sharedPreferences.getBoolean("update_app", true)) return
 
         viewModelScope.launch(Dispatchers.IO) {
             val updateUtil = UpdateUtil(application)

@@ -4,11 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.util.UpdateUtil
 
 @Composable
 fun AboutSettingsScreen(
     packageName: String,
     onPackageNameClick: () -> Unit,
+    onSourceCodeClick: () -> Unit = {},
     onDiscordClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onTranslatorsClick: () -> Unit,
@@ -21,8 +23,16 @@ fun AboutSettingsScreen(
                 title = stringResource(R.string.package_name),
                 summary = packageName,
                 iconRes = R.drawable.baseline_exit_to_app_24,
-                showDivider = false,
                 onClick = onPackageNameClick,
+            )
+
+            SettingsPreference(
+                title = stringResource(R.string.source_code),
+                summary = UpdateUtil.APP_REPO_URL,
+                iconRes = R.drawable.ic_code,
+                showChevron = true,
+                showDivider = false,
+                onClick = onSourceCodeClick,
             )
         }
 

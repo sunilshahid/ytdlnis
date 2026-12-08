@@ -1642,6 +1642,11 @@ private fun AboutSettingsRoute() {
     AboutSettingsScreen(
         packageName = "${BuildConfig.APPLICATION_ID} v${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})",
         onPackageNameClick = { UiUtil.copyToClipboard(BuildConfig.APPLICATION_ID, activity) },
+        onSourceCodeClick = {
+            runCatching {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateUtil.APP_REPO_URL)))
+            }
+        },
         onDiscordClick = {
             runCatching {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://discord.gg/WW3KYWxAPm")))

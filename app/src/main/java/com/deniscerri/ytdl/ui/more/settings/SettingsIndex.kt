@@ -1460,6 +1460,14 @@ object SettingsIndex {
             destinationId = R.id.aboutSettingsFragment,
         ),
         SearchSettingsItem(
+            title = context.getString(R.string.source_code),
+            summary = com.deniscerri.ytdl.util.UpdateUtil.APP_REPO_URL,
+            key = "about_source_code",
+            route = "about",
+            groupTitle = context.getString(R.string.about),
+            destinationId = R.id.aboutSettingsFragment,
+        ),
+        SearchSettingsItem(
             title = "Discord",
             summary = "https://discord.gg/WW3KYWxAPm",
             key = "about_discord",
@@ -1731,6 +1739,7 @@ object SettingsIndex {
 
         // About
         "about_package_name" to "about app info package id version build",
+        "about_source_code" to "about github repo repository source code releases sunilshahid",
         "about_discord" to "about community support chat help discord server",
         "about_telegram" to "about community channel support telegram updates",
         "about_translators" to "about translations contributors weblate credits language",

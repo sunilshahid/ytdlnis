@@ -11,6 +11,7 @@ import com.deniscerri.ytdl.ui.compose.settings.AboutSettingsScreen
 import com.deniscerri.ytdl.ui.more.settings.SettingsActivity
 import com.deniscerri.ytdl.ui.more.settings.TranslatorsDialog
 import com.deniscerri.ytdl.util.UiUtil
+import com.deniscerri.ytdl.util.UpdateUtil
 
 class AboutSettingsFragment : ComposeFragment() {
 
@@ -25,6 +26,11 @@ class AboutSettingsFragment : ComposeFragment() {
             packageName = "${BuildConfig.APPLICATION_ID} v${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})",
             onPackageNameClick = {
                 UiUtil.copyToClipboard(BuildConfig.APPLICATION_ID, requireActivity())
+            },
+            onSourceCodeClick = {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateUtil.APP_REPO_URL)))
+                }
             },
             onDiscordClick = {
                 runCatching {

@@ -11,6 +11,7 @@ import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.core.models.YTDLRequest
 import com.deniscerri.ytdl.core.packages.PackageBase.Companion.sharedClient
 import com.deniscerri.ytdl.database.models.GithubRelease
+import com.deniscerri.ytdl.database.models.GithubReleaseAsset
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -34,82 +35,159 @@ class UpdateUtil(var context: Context) {
         Pair<String, RuntimeManager.UpdateChannel>("master", RuntimeManager.UpdateChannel.MASTER)
     )
 
-    private fun String.tagNameToVersionNumber() : Int {
-        return this.replace("-beta", "").replace(".", "").padEnd(10,'0').toInt()
+    private data class ParsedVersion(
+        val parts: List<Int>,
+        val isPrerelease: Boolean,
+    ) : Comparable<ParsedVersion> {
+        override fun compareTo(other: ParsedVersion): Int {
+            val maxLen = maxOf(parts.size, other.parts.size)
+            for (i in 0 until maxLen) {
+                val a = parts.getOrElse(i) { 0 }
+                val b = other.parts.getOrElse(i) { 0 }
+                if (a != b) return a.compareTo(b)
+            }
+            // Same numeric version: stable (false) > prerelease (true)
+            return when {
+                isPrerelease == other.isPrerelease -> 0
+                isPrerelease -> -1
+                else -> 1
+            }
+        }
+    }
+
+    private fun parseVersion(raw: String, prereleaseHint: Boolean = false): ParsedVersion? {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+        val match = SEMVER_REGEX.find(cleaned) ?: return null
+        val nums = match.groupValues[1]
+            .split(".")
+            .mapNotNull { it.toIntOrNull() }
+        if (nums.isEmpty()) return null
+        val isPre = prereleaseHint ||
+            cleaned.contains("beta", ignoreCase = true) ||
+            cleaned.contains("alpha", ignoreCase = true) ||
+            cleaned.contains("-rc", ignoreCase = true) ||
+            cleaned.contains(".rc", ignoreCase = true)
+        return ParsedVersion(nums, isPre)
+    }
+
+    private fun fetchGithubReleasesResult(): Result<List<GithubRelease>> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val req = URL(APP_RELEASES_URL)
+            conn = (req.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", APP_USER_AGENT)
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val myType = object : TypeToken<List<GithubRelease>>() {}.type
+                val parsed: List<GithubRelease>? = InputStreamReader(conn.inputStream).use { reader ->
+                    Gson().fromJson(reader, myType)
+                }
+                val normalized = parsed.orEmpty()
+                    .filterNot { it.draft }
+                    .map { rel ->
+                        @Suppress("USELESS_CAST")
+                        rel.copy(
+                            html_url = (rel.html_url as String?).orEmpty(),
+                            tag_name = (rel.tag_name as String?).orEmpty(),
+                            body = (rel.body as String?).orEmpty(),
+                            assets = (rel.assets as List<GithubReleaseAsset>?).orEmpty(),
+                        )
+                    }
+                Result.success(normalized)
+            } else {
+                Log.w(tag, "GitHub releases HTTP $code from $APP_RELEASES_URL")
+                Result.failure(Error(context.getString(R.string.network_error)))
+            }
+        } catch (e: Exception) {
+            Log.e(tag, e.toString())
+            Result.failure(Error(context.getString(R.string.network_error)))
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun tryGetNewVersion() : Result<GithubRelease> {
         try {
-            val skippedVersions = sharedPreferences.getString("skip_updates", "")?.split(",")?.distinct()?.toMutableList() ?: mutableListOf()
-            val res = getGithubReleases()
+            val skippedVersions = sharedPreferences.getString("skip_updates", "")
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
 
-            if (res.isEmpty()){
-                return Result.failure(Error(context.getString(R.string.network_error)))
+            val releasesResult = fetchGithubReleasesResult()
+            val res = releasesResult.getOrElse { err ->
+                return Result.failure(err)
             }
+
             sharedPreferences.edit().putLong(APP_LAST_CHECK_KEY, System.currentTimeMillis()).apply()
 
-            val currentVersion = BuildConfig.VERSION_NAME
-            val currentVerNumber = currentVersion.tagNameToVersionNumber()
-
-            val useBeta = sharedPreferences.getBoolean("update_beta", false)
-            var isInLatest = true
-
-            var v: GithubRelease
-            if (useBeta) {
-                v = res.firstOrNull { it.tag_name.contains("beta", true) } ?: res.first()
-                val stableV = res.first { !it.tag_name.contains("beta", true) }
-
-                val incomingVerNumber = v.tag_name.removePrefix("v").tagNameToVersionNumber()
-                val incomingStableVerNumber = stableV.tag_name.removePrefix("v").tagNameToVersionNumber()
-
-                //if in beta but latest stable higher
-                if (currentVerNumber < incomingStableVerNumber) {
-                    isInLatest = false
-                    v = stableV
-                }else{
-                    isInLatest = currentVerNumber >= incomingVerNumber
-                }
-            }else {
-                v = res.first { !it.tag_name.contains("beta", true) }
-                val incomingVerNumber = v.tag_name.removePrefix("v").tagNameToVersionNumber()
-
-                //if current version is beta but wants to downgrade to stable, allow it
-                isInLatest = if (currentVersion.contains("beta", true)) {
-                    false
-                }else {
-                    currentVerNumber >= incomingVerNumber
-                }
+            if (res.isEmpty()) {
+                return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
             }
 
-            if (skippedVersions.contains(v.tag_name)) isInLatest = true
-            if (isInLatest) return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+            val currentVersion = BuildConfig.VERSION_NAME
+            val currentParsed = parseVersion(currentVersion)
+                ?: return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+
+            val useBeta = sharedPreferences.getBoolean("update_beta", false)
+
+            // Prefer releases that carry at least one downloadable APK asset; ignore non-semver tags like nightly-*
+            val versioned = res.mapNotNull { release ->
+                val parsed = parseVersion(release.tag_name, prereleaseHint = release.prerelease) ?: return@mapNotNull null
+                release to parsed
+            }
+            val candidates = versioned.filter { (rel, _) ->
+                rel.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
+            }.ifEmpty { versioned }
+
+            if (candidates.isEmpty()) {
+                return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+            }
+
+            val latestStable = candidates
+                .filterNot { (_, parsed) -> parsed.isPrerelease }
+                .maxByOrNull { (_, parsed) -> parsed }
+
+            val chosen: Pair<GithubRelease, ParsedVersion> = if (useBeta) {
+                val latestAny = candidates.maxByOrNull { (_, parsed) -> parsed }
+                // If latest stable is strictly higher than current and >= latest beta, prefer stable
+                if (latestStable != null && (latestAny == null || latestStable.second >= latestAny.second)) {
+                    latestStable
+                } else {
+                    latestAny ?: return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+                }
+            } else {
+                latestStable ?: return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+            }
+
+            val (v, incomingParsed) = chosen
+
+            val isInLatest = if (!useBeta && currentParsed.isPrerelease) {
+                // Allow downgrading/switching from beta back to stable
+                false
+            } else {
+                currentParsed >= incomingParsed
+            }
+
+            if (isInLatest || skippedVersions.contains(v.tag_name)) {
+                return Result.failure(Error(context.getString(R.string.you_are_in_latest_version)))
+            }
             return Result.success(v)
-        }catch (e: Exception){
+        } catch (e: Exception) {
             e.printStackTrace()
             return Result.failure(e)
         }
     }
 
     fun getGithubReleases(): List<GithubRelease> {
-        val url = "https://api.github.com/repos/deniscerri/ytdlnis/releases"
-        val conn: HttpURLConnection
-        var json = listOf<GithubRelease>()
-        try {
-            val req = URL(url)
-            conn = req.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 10000
-            conn.readTimeout = 5000
-            if (conn.responseCode < 300) {
-                val myType = object : TypeToken<List<GithubRelease>>() {}.type
-                json = Gson().fromJson(InputStreamReader(conn.inputStream), myType)
-            }
-            conn.disconnect()
-        } catch (e: Exception) {
-            Log.e(tag, e.toString())
-        }
-        return json
+        return fetchGithubReleasesResult().getOrDefault(emptyList())
     }
 
     data class YTDLPUpdateResponse (
@@ -167,58 +245,110 @@ class UpdateUtil(var context: Context) {
             }
         }
 
+    private fun selectBestApkAsset(assets: List<GithubReleaseAsset>): GithubReleaseAsset? {
+        val apkAssets = assets.filter {
+            it.name.endsWith(".apk", ignoreCase = true) && it.browser_download_url.isNotBlank()
+        }
+        if (apkAssets.isEmpty()) return null
+
+        // Filter out incompatible flavors (foss / izzy) for github updates
+        val flavorFiltered = apkAssets.filter { asset ->
+            val lower = asset.name.lowercase()
+            !lower.contains("foss") && !lower.contains("izzy")
+        }.ifEmpty { apkAssets }
+
+        // Match debug vs release APKs when available, falling back cleanly if only one build type is published
+        val buildTypePreferred = if (BuildConfig.DEBUG) {
+            val debugMatches = flavorFiltered.filter { it.name.contains("debug", ignoreCase = true) }
+            val releaseMatches = flavorFiltered.filterNot { it.name.contains("debug", ignoreCase = true) }
+            debugMatches.ifEmpty { releaseMatches }.ifEmpty { flavorFiltered }
+        } else {
+            flavorFiltered.filterNot { it.name.contains("debug", ignoreCase = true) }.ifEmpty { flavorFiltered }
+        }
+
+        // 1. Exact ABI match in device preference order (e.g. arm64-v8a first)
+        for (abi in Build.SUPPORTED_ABIS) {
+            val abiMatch = buildTypePreferred.firstOrNull { it.name.contains(abi, ignoreCase = true) }
+            if (abiMatch != null) return abiMatch
+        }
+
+        // 2. Universal APK (matches YTDLnis-Extended-<ver>-universal-release-github.apk)
+        buildTypePreferred.firstOrNull { it.name.contains("universal", ignoreCase = true) }?.let { return it }
+
+        // 3. Any remaining compatible APK (e.g. single custom-named APK attached to release)
+        return buildTypePreferred.firstOrNull() ?: apkAssets.firstOrNull()
+    }
+
     @SuppressLint("Range", "UnspecifiedRegisterReceiverFlag")
     suspend fun downloadReleaseApk(release: GithubRelease, onProgress: (Long) -> Unit) : Result<File> {
         return withContext(Dispatchers.IO) {
+            var tempApk: File? = null
             try {
-                val releaseVersion = release.assets.firstOrNull {
-                    it.name.contains(Build.SUPPORTED_ABIS[0])
-                    && !it.name.contains("foss")
-                    && !it.name.contains("izzy")
-                }!!
-                File(FileUtil.getDefaultApksPath()).mkdirs()
-                val tempApk = File(FileUtil.getDefaultApksPath(), "${releaseVersion.browser_download_url.split("/").last()}")
+                val releaseVersion = selectBestApkAsset(release.assets)
+                    ?: return@withContext Result.failure(Exception(context.getString(R.string.couldnt_find_apk)))
 
-                //download
+                File(FileUtil.getDefaultApksPath()).mkdirs()
+                val fileName = releaseVersion.name.ifBlank {
+                    releaseVersion.browser_download_url.substringAfterLast('/').ifBlank { "update.apk" }
+                }
+                val targetApk = File(FileUtil.getDefaultApksPath(), fileName)
+                tempApk = targetApk
+
                 val request = Request.Builder()
                     .url(releaseVersion.browser_download_url)
+                    .header("User-Agent", APP_USER_AGENT)
                     .build()
 
-                val response = sharedClient.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(Throwable(response.body.string()))
-                }
+                sharedClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val errBody = runCatching { response.body.string() }.getOrDefault("HTTP ${response.code}")
+                        return@withContext Result.failure(Throwable(errBody.ifBlank { "HTTP ${response.code}" }))
+                    }
 
-                val body = response.body
-                val totalBytes = body.contentLength()
-                var bytesDownloaded = 0L
+                    val body = response.body
+                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: releaseVersion.size
+                    var bytesDownloaded = 0L
 
-                body.byteStream().use { inputStream ->
-                    tempApk.outputStream().use { outputStream ->
-                        val buffer = ByteArray(8192) // 8KB buffer
-                        var bytesRead: Int
+                    body.byteStream().use { inputStream ->
+                        targetApk.outputStream().use { outputStream ->
+                            val buffer = ByteArray(8192) // 8KB buffer
+                            var bytesRead: Int
 
-                        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                            if (!isActive) throw CancellationException("Download cancelled by user")
+                            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                                if (!isActive) throw CancellationException("Download cancelled by user")
 
-                            outputStream.write(buffer, 0, bytesRead)
-                            bytesDownloaded += bytesRead
+                                outputStream.write(buffer, 0, bytesRead)
+                                bytesDownloaded += bytesRead
 
-                            // Calculate percentage
-                            val progress = ((bytesDownloaded * 100) / totalBytes)
-                            onProgress(progress)
+                                if (totalBytes > 0L) {
+                                    val progress = ((bytesDownloaded * 100L) / totalBytes).coerceIn(0L, 100L)
+                                    onProgress(progress)
+                                }
+                            }
                         }
                     }
                 }
 
-                Result.success(tempApk)
+                onProgress(100L)
+                Result.success(targetApk)
+            } catch (e: CancellationException) {
+                runCatching { tempApk?.delete() }
+                throw e
             } catch (e: Exception) {
+                runCatching { tempApk?.delete() }
                 Result.failure(e)
             }
         }
     }
 
     companion object {
+        const val APP_GITHUB_REPO = "sunilshahid/ytdlnis"
+        const val APP_REPO_URL = "https://github.com/$APP_GITHUB_REPO"
+        const val APP_RELEASES_PAGE_URL = "$APP_REPO_URL/releases"
+        const val APP_RELEASES_URL = "https://api.github.com/repos/$APP_GITHUB_REPO/releases"
+        val APP_USER_AGENT = "YTDLnis-Extended/${BuildConfig.VERSION_NAME} ($APP_REPO_URL)"
+        private val SEMVER_REGEX = Regex("""^(\d+(?:\.\d+)*)""")
+
         const val APP_LAST_CHECK_KEY = "app_last_update_check"
         const val YTDLP_LAST_CHECK_KEY = "ytdlp_last_update_check"
         var updatingYTDL = false
