@@ -19,7 +19,6 @@
 #include <android/native_window_jni.h>
 
 #include <algorithm>
-#include <cassert>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
@@ -237,28 +236,28 @@ struct JniContext {
     return true;
   }
 
-  jobject input_buffer_class;
-  jobject output_buffer_class;
-  jobject byte_buffer_class;
-  jobject decoder_class;
-  jfieldID display_width_field;
-  jfieldID display_height_field;
-  jfieldID data_field;
-  jfieldID input_data_field;
-  jfieldID output_buffer_stride_array_field;
-  jfieldID ystride_field;
-  jfieldID uvstride_field;
-  jfieldID decoder_private_field;
-  jmethodID init_for_yuv_frame_method;
-  jmethodID release_input_buffer_method;
-  jmethodID init_output_buffer_method;
-  jmethodID set_flags_method;
-  jmethodID set_format_method;
-  jmethodID init_for_offset_frames_method;
-  jmethodID init_for_private_frame_method;
-  jmethodID create_direct_byte_buffer_method;
+  jobject input_buffer_class = nullptr;
+  jobject output_buffer_class = nullptr;
+  jobject byte_buffer_class = nullptr;
+  jobject decoder_class = nullptr;
+  jfieldID display_width_field = nullptr;
+  jfieldID display_height_field = nullptr;
+  jfieldID data_field = nullptr;
+  jfieldID input_data_field = nullptr;
+  jfieldID output_buffer_stride_array_field = nullptr;
+  jfieldID ystride_field = nullptr;
+  jfieldID uvstride_field = nullptr;
+  jfieldID decoder_private_field = nullptr;
+  jmethodID init_for_yuv_frame_method = nullptr;
+  jmethodID release_input_buffer_method = nullptr;
+  jmethodID init_output_buffer_method = nullptr;
+  jmethodID set_flags_method = nullptr;
+  jmethodID set_format_method = nullptr;
+  jmethodID init_for_offset_frames_method = nullptr;
+  jmethodID init_for_private_frame_method = nullptr;
+  jmethodID create_direct_byte_buffer_method = nullptr;
 
-  Dav1dContext* decoder;
+  Dav1dContext* decoder = nullptr;
 
   int libdav1d_status_code = kLibdav1dDecoderStatusOk;
   JniStatusCode jni_status_code = kJniStatusOk;
@@ -270,14 +269,14 @@ struct JniContext {
   std::vector<std::unique_ptr<PictureAllocatorData>>
       unused_picture_allocator_data;
   std::mutex unused_picture_allocator_data_mutex;  // NOLINT(build/c++11)
-  bool use_custom_allocator;
+  bool use_custom_allocator = false;
   std::unique_ptr<PictureAllocatorCookie> picture_allocator_cookie;
   ANativeWindow* native_window = nullptr;
   jobject surface = nullptr;
   int native_window_width = 0;
   int native_window_height = 0;
 
-  JavaVM* jvm;
+  JavaVM* jvm = nullptr;
 };
 
 void CopyFrameToDataBuffer(const Dav1dPicture* dav1d_picture, jbyte* data) {
@@ -496,74 +495,123 @@ DECODER_FUNC(jlong, dav1dInit, jint threads, jint max_frame_delay,
   context->libdav1d_status_code = dav1d_open(&context->decoder, &settings);
   if (context->libdav1d_status_code != 0) {
     context->jni_status_code = kJniStatusDecoderInitFailed;
+    return reinterpret_cast<jlong>(context);
   }
 
-  // Populate JNI References.
+  // Populate JNI References safely (check ExceptionCheck after every lookup so ART never aborts).
+  auto jni_lookup_failed = [&](const char* what) -> jlong {
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+    }
+    LOGE("JNI lookup failed in dav1dInit: %s", what);
+    context->jni_status_code = kJniStatusDecoderInitFailed;
+    return reinterpret_cast<jlong>(context);
+  };
+
   const jclass inputBufferClass =
       env->FindClass("androidx/media3/decoder/DecoderInputBuffer");
+  if (!inputBufferClass || env->ExceptionCheck()) {
+    return jni_lookup_failed("DecoderInputBuffer");
+  }
   const jclass outputBufferClass =
       env->FindClass("androidx/media3/decoder/VideoDecoderOutputBuffer");
+  if (!outputBufferClass || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer");
+  }
   const jclass decoderClass =
       env->FindClass("androidx/media3/decoder/av1/Dav1dDecoder");
+  if (!decoderClass || env->ExceptionCheck()) {
+    return jni_lookup_failed("Dav1dDecoder");
+  }
   const jclass byteBufferClass = env->FindClass("java/nio/ByteBuffer");
+  if (!byteBufferClass || env->ExceptionCheck()) {
+    return jni_lookup_failed("ByteBuffer");
+  }
 
   context->input_buffer_class = env->NewGlobalRef(inputBufferClass);
   context->output_buffer_class = env->NewGlobalRef(outputBufferClass);
   context->decoder_class = env->NewGlobalRef(decoderClass);
   context->byte_buffer_class = env->NewGlobalRef(byteBufferClass);
+  if (!context->input_buffer_class || !context->output_buffer_class ||
+      !context->decoder_class || !context->byte_buffer_class ||
+      env->ExceptionCheck()) {
+    return jni_lookup_failed("NewGlobalRef");
+  }
 
   context->input_data_field =
       env->GetFieldID(inputBufferClass, "data", "Ljava/nio/ByteBuffer;");
+  if (!context->input_data_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("DecoderInputBuffer.data");
+  }
   context->display_width_field =
       env->GetFieldID(outputBufferClass, "width", "I");
+  if (!context->display_width_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.width");
+  }
   context->display_height_field =
       env->GetFieldID(outputBufferClass, "height", "I");
+  if (!context->display_height_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.height");
+  }
   context->output_buffer_stride_array_field =
       env->GetFieldID(outputBufferClass, "yuvStrides", "[I");
+  if (!context->output_buffer_stride_array_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.yuvStrides");
+  }
   context->ystride_field = env->GetFieldID(outputBufferClass, "yStride", "I");
+  if (!context->ystride_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.yStride");
+  }
   context->uvstride_field = env->GetFieldID(outputBufferClass, "uvStride", "I");
+  if (!context->uvstride_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.uvStride");
+  }
   context->init_output_buffer_method =
       env->GetMethodID(outputBufferClass, "init", "(JILjava/nio/ByteBuffer;)V");
+  if (!context->init_output_buffer_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.init");
+  }
   context->data_field =
       env->GetFieldID(outputBufferClass, "data", "Ljava/nio/ByteBuffer;");
+  if (!context->data_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.data");
+  }
   context->decoder_private_field =
       env->GetFieldID(outputBufferClass, "decoderPrivate", "J");
+  if (!context->decoder_private_field || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.decoderPrivate");
+  }
   context->init_for_yuv_frame_method =
       env->GetMethodID(outputBufferClass, "initForYuvFrame", "(IIIII)Z");
+  if (!context->init_for_yuv_frame_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.initForYuvFrame");
+  }
   context->init_for_private_frame_method =
       env->GetMethodID(outputBufferClass, "initForPrivateFrame", "(II)V");
+  if (!context->init_for_private_frame_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.initForPrivateFrame");
+  }
   context->set_flags_method =
       env->GetMethodID(outputBufferClass, "setFlags", "(I)V");
+  if (!context->set_flags_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.setFlags");
+  }
   context->release_input_buffer_method =
       env->GetMethodID(decoderClass, "releaseInputBuffer",
                        "(Landroidx/media3/decoder/DecoderInputBuffer;)V");
+  if (!context->release_input_buffer_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("Dav1dDecoder.releaseInputBuffer");
+  }
   context->init_for_offset_frames_method =
       env->GetMethodID(outputBufferClass, "initForOffsetFrames", "(IIIIIII)Z");
+  if (!context->init_for_offset_frames_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("VideoDecoderOutputBuffer.initForOffsetFrames");
+  }
   context->create_direct_byte_buffer_method = env->GetStaticMethodID(
       byteBufferClass, "allocateDirect", "(I)Ljava/nio/ByteBuffer;");
-
-  // Assert JNI References are valid.
-  assert(inputBufferClass);
-  assert(outputBufferClass);
-  assert(decoderClass);
-  assert(byteBufferClass);
-  assert(context->input_buffer_class);
-  assert(context->output_buffer_class);
-  assert(context->input_data_field);
-  assert(context->data_field);
-  assert(context->display_width_field);
-  assert(context->display_height_field);
-  assert(context->ystride_field);
-  assert(context->uvstride_field);
-  assert(context->output_buffer_stride_array_field);
-  assert(context->decoder_private_field);
-  assert(context->init_output_buffer_method);
-  assert(context->set_flags_method);
-  assert(context->init_for_yuv_frame_method);
-  assert(context->init_for_private_frame_method);
-  assert(context->release_input_buffer_method);
-  assert(context->init_for_offset_frames_method);
-  assert(context->create_direct_byte_buffer_method);
+  if (!context->create_direct_byte_buffer_method || env->ExceptionCheck()) {
+    return jni_lookup_failed("ByteBuffer.allocateDirect");
+  }
 
   return reinterpret_cast<jlong>(context);
 }

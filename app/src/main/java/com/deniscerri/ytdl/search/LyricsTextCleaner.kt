@@ -9,12 +9,12 @@ import java.util.Locale
  */
 object LyricsTextCleaner {
 
-    private val LRC_META_TAG = Regex("""^\[(ar|ti|al|au|by|offset|re|ve|length):.*]$""", RegexOption.IGNORE_CASE)
-    private val LRC_TIMESTAMP = Regex("""\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?]""")
+    private val LRC_META_TAG = Regex("""^\[(ar|ti|al|au|by|offset|re|ve|length):.*\]$""", RegexOption.IGNORE_CASE)
+    private val LRC_TIMESTAMP = Regex("""\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]""")
     private val WORD_TIMESTAMP = Regex("""<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>""")
     private val XML_TAG = Regex("""<[^>]+>""")
     private val SRT_TIMECODE = Regex("""^\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}\s*-->.*$""")
-    private val ASS_OVERRIDE = Regex("""\{[^}]*}""")
+    private val ASS_OVERRIDE = Regex("""\{[^}]*\}""")
     private val MULTI_SPACE = Regex("""[ \t]+""")
 
     /**

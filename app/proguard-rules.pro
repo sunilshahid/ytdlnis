@@ -81,6 +81,39 @@
 -keep class com.deniscerri.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
 
+# Keep vendored Media3 AV1 (libdav1d) decoder and buffer classes/fields/methods looked up by JNI (dav1d_jni.cc)
+-keep class androidx.media3.decoder.av1.** { *; }
+-keep class androidx.media3.decoder.Buffer {
+    public void setFlags(int);
+    *;
+}
+-keep class androidx.media3.decoder.DecoderOutputBuffer {
+    *;
+}
+-keep class androidx.media3.decoder.DecoderInputBuffer {
+    public java.nio.ByteBuffer data;
+    *;
+}
+-keep class androidx.media3.decoder.VideoDecoderOutputBuffer {
+    public int width;
+    public int height;
+    public int[] yuvStrides;
+    public int yStride;
+    public int uvStride;
+    public java.nio.ByteBuffer data;
+    public long decoderPrivate;
+    public void init(long, int, java.nio.ByteBuffer);
+    public boolean initForYuvFrame(int, int, int, int, int);
+    public void initForPrivateFrame(int, int);
+    public boolean initForOffsetFrames(int, int, int, int, int, int, int);
+    *;
+}
+
+# Keep Shizuku reflection target used by ApkInstallUtil
+-keepclassmembers class rikka.shizuku.Shizuku {
+    *** newProcess(...);
+}
+
 # Keep `Companion` object fields of serializable classes.
 # This avoids serializer lookup through `getDeclaredClasses` as done for named companion objects.
 -if @kotlinx.serialization.Serializable class **
