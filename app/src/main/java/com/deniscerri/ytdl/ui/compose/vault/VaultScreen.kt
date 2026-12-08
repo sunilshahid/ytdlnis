@@ -44,8 +44,12 @@ fun VaultScreen(
     state: VaultUiState,
     pickerThumbnailLoader: DeviceThumbnailLoader?,
     onBackClick: () -> Unit,
-    // Setup
+    // Setup & Onboarding
     onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
+    onOnboardingCreateKeyfile: () -> Unit = {},
+    onOnboardingSkipKeyfile: () -> Unit = {},
+    onOnboardingCopyRecoveryPhrase: () -> Unit = {},
+    onOnboardingFinishRecovery: () -> Unit = {},
     // Unlock
     onUnlockPassword: (passwordChars: CharArray, recoveryPhraseChars: CharArray?) -> Unit,
     onUnlockBiometric: () -> Unit,
@@ -111,12 +115,17 @@ fun VaultScreen(
             targetState = state.stage,
             transitionSpec = {
                 when {
-                    targetState == VaultStage.SETTINGS || targetState == VaultStage.PICKER -> {
+                    targetState == VaultStage.SETTINGS ||
+                        targetState == VaultStage.PICKER ||
+                        targetState == VaultStage.SETUP_KEYFILE ||
+                        targetState == VaultStage.SETUP_RECOVERY -> {
                         (slideInHorizontally { width -> width } + fadeIn()).togetherWith(
                             slideOutHorizontally { width -> -width } + fadeOut()
                         )
                     }
-                    initialState == VaultStage.SETTINGS || initialState == VaultStage.PICKER -> {
+                    initialState == VaultStage.SETTINGS ||
+                        initialState == VaultStage.PICKER ||
+                        initialState == VaultStage.SETUP_KEYFILE -> {
                         (slideInHorizontally { width -> -width } + fadeIn()).togetherWith(
                             slideOutHorizontally { width -> width } + fadeOut()
                         )
@@ -134,6 +143,26 @@ fun VaultScreen(
                         isBusy = state.isBusy,
                         busyLabel = state.busyLabel,
                         onBackClick = onBackClick
+                    )
+                }
+
+                VaultStage.SETUP_KEYFILE -> {
+                    VaultOnboardingKeyfileContent(
+                        errorMessage = state.setupError,
+                        isBusy = state.isBusy,
+                        busyLabel = state.busyLabel,
+                        onCreateSecureFile = onOnboardingCreateKeyfile,
+                        onSkip = onOnboardingSkipKeyfile,
+                        onBackClick = onBackClick,
+                    )
+                }
+
+                VaultStage.SETUP_RECOVERY -> {
+                    VaultOnboardingRecoveryContent(
+                        recoveryWords = state.onboardingRecoveryWords,
+                        keyfileEnabled = state.onboardingKeyfileEnabled,
+                        onCopyPhrase = onOnboardingCopyRecoveryPhrase,
+                        onContinueToVault = onOnboardingFinishRecovery,
                     )
                 }
 

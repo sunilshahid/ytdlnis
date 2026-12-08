@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.vault.ui
 
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -36,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.common.MediaViewOptionsSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
+import com.deniscerri.ytdl.ui.compose.vault.VaultDeleteConfirmDialog
 import com.deniscerri.ytdl.ui.compose.vault.VaultProtectedResetDialog
 import com.deniscerri.ytdl.ui.compose.vault.VaultScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultSettingsData
@@ -85,6 +88,8 @@ class VaultActivity : AppCompatActivity() {
 
     private var uiState by mutableStateOf(VaultUiState())
     private var showProtectedResetDialog by mutableStateOf(false)
+    private var showDeleteVaultDialog by mutableStateOf(false)
+    private var isDeletingVault by mutableStateOf(false)
 
     private lateinit var pickerRepo: DeviceMediaRepository
     private lateinit var pickerThumbnails: DeviceThumbnailLoader
@@ -113,6 +118,9 @@ class VaultActivity : AppCompatActivity() {
     private var pendingGeneratedKeyfile: VaultKeyfile.GeneratedKeyfile? = null
     private var pendingKeyfilePasswordChars: CharArray? = null
     private var pendingKeyfileDeviceBound: Boolean = false
+    private var pendingOnboardingPasswordChars: CharArray? = null
+    private var pendingOnboardingKeyfile: VaultKeyfile.GeneratedKeyfile? = null
+    private var preserveClipboardOnce: Boolean = false
 
     private data class PendingOsDelete(
         val title: String,
@@ -212,6 +220,7 @@ class VaultActivity : AppCompatActivity() {
                         currentKeyfileBytes = null,
                         enableDeviceBound = deviceBound,
                         newKeyfileBytes = generated.keyfileBytes.copyOf(),
+                        newRecoverySecretBytes = generated.recoverySecretBytes.copyOf(),
                     )
                 }.getOrDefault(false)
             }
@@ -224,6 +233,32 @@ class VaultActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this@VaultActivity, R.string.vault_wrong_password, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private val saveOnboardingKeyfileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        externalOverlayInFlight = false
+        val generated = pendingOnboardingKeyfile
+        if (uri == null || generated == null) return@registerForActivityResult
+        showBusy(getString(R.string.vault_creating_vault))
+        lifecycleScope.launch {
+            val writeOk = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(generated.keyfileBytes)
+                        out.flush()
+                    } ?: error("Cannot write keyfile")
+                    true
+                }.getOrDefault(false)
+            }
+            if (!writeOk) {
+                hideBusy()
+                uiState = uiState.copy(setupError = getString(R.string.vault_keyfile_needed_error))
+                return@launch
+            }
+            finalizeOnboardingVaultCreation(withKeyfile = true)
         }
     }
 
@@ -315,6 +350,10 @@ class VaultActivity : AppCompatActivity() {
                         pickerThumbnailLoader = pickerThumbnails,
                         onBackClick = { handleBackAction() },
                         onCreateVault = { pw, confirm -> handleCreateVault(pw, confirm) },
+                        onOnboardingCreateKeyfile = { handleOnboardingCreateKeyfile() },
+                        onOnboardingSkipKeyfile = { handleOnboardingSkipKeyfile() },
+                        onOnboardingCopyRecoveryPhrase = { handleOnboardingCopyRecoveryPhrase() },
+                        onOnboardingFinishRecovery = { handleOnboardingFinishRecovery() },
                         onUnlockPassword = { pw, recoveryPhrase -> handlePasswordUnlock(pw, recoveryPhrase) },
                         onUnlockBiometric = { triggerBiometricUnlock() },
                         onPickUnlockKeyfile = { launchUnlockKeyfilePicker() },
@@ -405,6 +444,12 @@ class VaultActivity : AppCompatActivity() {
                             onDismiss = { showProtectedResetDialog = false },
                             onResetComplete = {
                                 showProtectedResetDialog = false
+                                wasUnlockedInSession = false
+                                clearOnboardingSecrets()
+                                renderCurrentState(autoTriggerBiometrics = false)
+                            },
+                            onRecovered = {
+                                showProtectedResetDialog = false
                                 renderCurrentState(autoTriggerBiometrics = false)
                             },
                             onAuthOverlayStateChange = { inFlight ->
@@ -419,6 +464,16 @@ class VaultActivity : AppCompatActivity() {
                                     } ?: 0L,
                                 )
                             }
+                        )
+                    }
+
+                    if (showDeleteVaultDialog) {
+                        VaultDeleteConfirmDialog(
+                            isDeleting = isDeletingVault,
+                            onDismiss = {
+                                if (!isDeletingVault) showDeleteVaultDialog = false
+                            },
+                            onConfirmDelete = { executeConfirmedVaultDelete() },
                         )
                     }
                 }
@@ -553,6 +608,8 @@ class VaultActivity : AppCompatActivity() {
         isSelectionMode = false
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
+        clearOnboardingSecrets()
+        showDeleteVaultDialog = false
         uiState = uiState.copy(
             isUnlocked = false,
             isSelectionMode = false,
@@ -562,6 +619,8 @@ class VaultActivity : AppCompatActivity() {
             vaultQueueJobs = emptyList(),
             isVaultQueuePaused = false,
             failedVaultDownloads = emptyList(),
+            onboardingRecoveryWords = emptyList(),
+            onboardingKeyfileEnabled = false,
             selectedKeyfileLabel = null,
             isBlackout = false
         )
@@ -601,9 +660,10 @@ class VaultActivity : AppCompatActivity() {
             }
             else -> {
                 wasUnlockedInSession = true
-                if (!isPasswordManagerEnabled()) {
+                if (!preserveClipboardOnce && !isPasswordManagerEnabled()) {
                     VaultRuntimeGuard.scrubClipboard(this)
                 }
+                preserveClipboardOnce = false
                 if (setupOnlyMode) {
                     setResult(RESULT_OK)
                     VaultSessionManager.lockAndZeroize()
@@ -616,6 +676,8 @@ class VaultActivity : AppCompatActivity() {
                     isInitialized = true,
                     isUnlocked = true,
                     isDecoy = isDecoyNow,
+                    onboardingRecoveryWords = emptyList(),
+                    onboardingKeyfileEnabled = false,
                     vaultQueueJobs = if (isDecoyNow) emptyList() else VaultDownloadQueue.jobs.value,
                     isVaultQueuePaused = if (isDecoyNow) false else VaultDownloadQueue.isPausedAll.value,
                     failedVaultDownloads = if (isDecoyNow) emptyList() else uiState.failedVaultDownloads,
@@ -623,6 +685,24 @@ class VaultActivity : AppCompatActivity() {
                 loadGallery()
             }
         }
+    }
+
+    private fun clearOnboardingSecrets() {
+        pendingOnboardingPasswordChars?.fill('\u0000')
+        pendingOnboardingPasswordChars = null
+        pendingOnboardingKeyfile?.wipe()
+        pendingOnboardingKeyfile = null
+    }
+
+    private fun copySensitiveToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = ClipData.newPlainText(label, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
     }
 
     private fun handleCreateVault(pw: CharArray, conf: CharArray) {
@@ -639,26 +719,103 @@ class VaultActivity : AppCompatActivity() {
             return
         }
         conf.fill('\u0000')
+        clearOnboardingSecrets()
+        pendingOnboardingPasswordChars = pw
+        pendingOnboardingKeyfile = VaultKeyfile.generate()
+        uiState = uiState.copy(
+            stage = VaultStage.SETUP_KEYFILE,
+            setupError = null,
+            onboardingRecoveryWords = emptyList(),
+            onboardingKeyfileEnabled = false,
+        )
+    }
+
+    private fun handleOnboardingCreateKeyfile() {
+        if (pendingOnboardingPasswordChars == null || pendingOnboardingKeyfile == null) {
+            clearOnboardingSecrets()
+            uiState = uiState.copy(stage = VaultStage.SETUP, setupError = null)
+            return
+        }
         uiState = uiState.copy(setupError = null)
+        externalOverlayInFlight = true
+        runCatching {
+            saveOnboardingKeyfileLauncher.launch("vault_keyfile.ytdlkey")
+        }.onFailure { err ->
+            externalOverlayInFlight = false
+            uiState = uiState.copy(setupError = err.message ?: "Error")
+        }
+    }
+
+    private fun handleOnboardingSkipKeyfile() {
         showBusy(getString(R.string.vault_creating_vault))
         lifecycleScope.launch {
-            runCatching {
-                VaultRepository.createVault(this@VaultActivity, pw)
-            }.onSuccess {
-                hideBusy()
-                if (setupOnlyMode) {
-                    setResult(RESULT_OK)
-                    VaultSessionManager.lockAndZeroize()
-                    finish()
-                    @Suppress("DEPRECATION")
-                    overridePendingTransition(0, 0)
-                } else {
-                    renderCurrentState()
-                }
-            }.onFailure { err ->
-                hideBusy()
-                uiState = uiState.copy(setupError = err.message ?: "Error")
+            finalizeOnboardingVaultCreation(withKeyfile = false)
+        }
+    }
+
+    private suspend fun finalizeOnboardingVaultCreation(withKeyfile: Boolean) {
+        val pw = pendingOnboardingPasswordChars
+        val generated = pendingOnboardingKeyfile
+        if (pw == null || generated == null) {
+            hideBusy()
+            clearOnboardingSecrets()
+            uiState = uiState.copy(stage = VaultStage.SETUP, setupError = null)
+            return
+        }
+        val outcome = runCatching {
+            VaultRepository.createVault(
+                context = this@VaultActivity,
+                passwordChars = pw.copyOf(),
+                keyfileBytes = if (withKeyfile) generated.keyfileBytes.copyOf() else null,
+                recoverySecretBytes = generated.recoverySecretBytes.copyOf(),
+            )
+        }
+        hideBusy()
+        outcome.onSuccess {
+            pendingOnboardingPasswordChars?.fill('\u0000')
+            pendingOnboardingPasswordChars = null
+            uiState = uiState.copy(
+                stage = VaultStage.SETUP_RECOVERY,
+                isInitialized = true,
+                isUnlocked = true,
+                setupError = null,
+                onboardingRecoveryWords = generated.recoveryWords,
+                onboardingKeyfileEnabled = withKeyfile,
+            )
+            if (withKeyfile) {
+                Toast.makeText(this@VaultActivity, R.string.vault_keyfile_enabled_toast, Toast.LENGTH_SHORT).show()
             }
+        }.onFailure { err ->
+            uiState = uiState.copy(
+                stage = VaultStage.SETUP_KEYFILE,
+                setupError = err.message ?: "Error",
+            )
+        }
+    }
+
+    private fun handleOnboardingCopyRecoveryPhrase() {
+        val phrase = pendingOnboardingKeyfile?.recoveryPhrase
+            ?: uiState.onboardingRecoveryWords.takeIf { it.isNotEmpty() }?.joinToString(" ")
+            ?: return
+        copySensitiveToClipboard("Vault Recovery Phrase", phrase)
+        preserveClipboardOnce = true
+        Toast.makeText(this, R.string.vault_onboarding_recovery_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleOnboardingFinishRecovery() {
+        clearOnboardingSecrets()
+        uiState = uiState.copy(
+            onboardingRecoveryWords = emptyList(),
+            onboardingKeyfileEnabled = false,
+        )
+        if (setupOnlyMode) {
+            setResult(RESULT_OK)
+            VaultSessionManager.lockAndZeroize()
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        } else {
+            renderCurrentState(autoTriggerBiometrics = false)
         }
     }
 
@@ -1999,8 +2156,7 @@ class VaultActivity : AppCompatActivity() {
         }
         showVaultDialog(d)
         d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("Vault Recovery Phrase", generated.recoveryPhrase))
+            copySensitiveToClipboard("Vault Recovery Phrase", generated.recoveryPhrase)
             Toast.makeText(this, R.string.vault_keyfile_phrase_copied, Toast.LENGTH_SHORT).show()
         }
     }
@@ -2265,22 +2421,38 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun confirmWipeVault() {
-        val d = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.vault_setting_wipe_all)
-            .setMessage(R.string.vault_wipe_confirm)
-            .setPositiveButton(R.string.delete) { _, _ ->
-                showBusy(getString(R.string.vault_setting_wipe_all))
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        VaultStorage.wipeEntireVault(this@VaultActivity)
-                    }
-                    hideBusy()
-                    smoothLockAndFinish()
-                }
+        showDeleteVaultDialog = true
+    }
+
+    private fun executeConfirmedVaultDelete() {
+        if (isDeletingVault) return
+        isDeletingVault = true
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                VaultStorage.wipeEntireVault(this@VaultActivity)
             }
-            .setNegativeButton(R.string.cancel, null)
-            .create()
-        showVaultDialog(d)
+            isDeletingVault = false
+            showDeleteVaultDialog = false
+            wasUnlockedInSession = false
+            clearOnboardingSecrets()
+            allItems = emptyList()
+            visibleItems = emptyList()
+            selectedIds.clear()
+            isSelectionMode = false
+            uiState = uiState.copy(
+                isUnlocked = false,
+                isInitialized = false,
+                isSelectionMode = false,
+                selectedIds = emptySet(),
+                allItems = emptyList(),
+                visibleItems = emptyList(),
+                vaultQueueJobs = emptyList(),
+                isVaultQueuePaused = false,
+                failedVaultDownloads = emptyList(),
+            )
+            // Land straight on Create Private Vault so creating a new Vault runs the full onboarding flow.
+            renderCurrentState(autoTriggerBiometrics = false)
+        }
     }
 
     private fun showBusy(text: String) {
@@ -2302,6 +2474,11 @@ class VaultActivity : AppCompatActivity() {
 
     private fun handleBackAction() {
         when (uiState.stage) {
+            VaultStage.SETUP_KEYFILE -> {
+                clearOnboardingSecrets()
+                uiState = uiState.copy(stage = VaultStage.SETUP, setupError = null)
+            }
+            VaultStage.SETUP_RECOVERY -> handleOnboardingFinishRecovery()
             VaultStage.PICKER -> closeInAppVideoPicker()
             VaultStage.SETTINGS -> closeVaultSettings()
             VaultStage.GALLERY -> {
@@ -2333,6 +2510,7 @@ class VaultActivity : AppCompatActivity() {
         inactivityWatchdog.disarm()
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
+        clearOnboardingSecrets()
         allItems = emptyList()
         VaultSessionManager.lockAndZeroize()
         if (setupOnlyMode) {
@@ -2351,7 +2529,8 @@ class VaultActivity : AppCompatActivity() {
         inactivityWatchdog.disarm()
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
-        uiState = uiState.copy(isBlackout = true)
+        clearOnboardingSecrets()
+        uiState = uiState.copy(isBlackout = true, onboardingRecoveryWords = emptyList())
         allItems = emptyList()
         VaultSessionManager.lockAndZeroize()
         finishAndRemoveTask()
@@ -2404,7 +2583,7 @@ class VaultActivity : AppCompatActivity() {
         }
 
         uiState = uiState.copy(isBlackout = false)
-        if (VaultSessionManager.isUnlocked.value) {
+        if (VaultSessionManager.isUnlocked.value && uiState.stage != VaultStage.SETUP_RECOVERY) {
             loadGallery()
         }
     }
@@ -2417,7 +2596,8 @@ class VaultActivity : AppCompatActivity() {
             !externalOverlayInFlight &&
             VaultSessionManager.isUnlocked.value
         ) {
-            uiState = uiState.copy(isBlackout = !hasFocus && internalOverlayCount == 0)
+            val modalOpen = internalOverlayCount > 0 || showDeleteVaultDialog || showProtectedResetDialog
+            uiState = uiState.copy(isBlackout = !hasFocus && !modalOpen)
         }
     }
 
@@ -2428,6 +2608,7 @@ class VaultActivity : AppCompatActivity() {
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
         onDialogKeyfilePicked = null
+        clearOnboardingSecrets()
         pendingGeneratedKeyfile?.wipe()
         pendingGeneratedKeyfile = null
         pendingKeyfilePasswordChars?.fill('\u0000')

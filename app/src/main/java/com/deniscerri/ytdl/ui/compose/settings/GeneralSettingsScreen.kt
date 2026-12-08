@@ -359,6 +359,11 @@ fun GeneralSettingsScreen(
                 vaultStateTick++
                 context.startActivity(VaultActivity.createIntent(context))
             },
+            onRecovered = {
+                showVaultResetDialog = false
+                vaultStateTick++
+                context.startActivity(VaultActivity.createIntent(context))
+            },
             onStateChanged = {
                 vaultStateTick++
             }

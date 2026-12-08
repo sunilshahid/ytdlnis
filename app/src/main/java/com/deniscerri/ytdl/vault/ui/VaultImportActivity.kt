@@ -1,11 +1,16 @@
 package com.deniscerri.ytdl.vault.ui
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -24,6 +29,7 @@ import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultImportScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultImportStage
 import com.deniscerri.ytdl.ui.compose.vault.VaultImportUiState
+import com.deniscerri.ytdl.ui.compose.vault.VaultProtectedResetDialog
 import com.deniscerri.ytdl.vault.VaultBiometrics
 import com.deniscerri.ytdl.vault.VaultEnvelopeEngine
 import com.deniscerri.ytdl.vault.VaultRepository
@@ -53,6 +59,7 @@ class VaultImportActivity : AppCompatActivity() {
     )
 
     private var uiState by mutableStateOf(VaultImportUiState())
+    private var showProtectedResetDialog by mutableStateOf(false)
 
     private var batchTotalCount = 0
     private var movedAndDeletedCount = 0
@@ -70,6 +77,38 @@ class VaultImportActivity : AppCompatActivity() {
     private var lockoutJob: Job? = null
     private var cachedRequests: List<VaultImporter.MoveSourceRequest> = emptyList()
     private var selectedKeyfileBytes: ByteArray? = null
+    private var pendingOnboardingPasswordChars: CharArray? = null
+    private var pendingOnboardingKeyfile: VaultKeyfile.GeneratedKeyfile? = null
+
+    private val saveOnboardingKeyfileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        externalPromptInFlight = false
+        val generated = pendingOnboardingKeyfile
+        if (uri == null || generated == null) return@registerForActivityResult
+        unlockingInFlight = true
+        showBusy(getString(R.string.vault_creating_vault))
+        lifecycleScope.launch {
+            val writeOk = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(generated.keyfileBytes)
+                        out.flush()
+                    } ?: error("Cannot write keyfile")
+                    true
+                }.getOrDefault(false)
+            }
+            if (!writeOk) {
+                unlockingInFlight = false
+                uiState = uiState.copy(
+                    stage = VaultImportStage.SETUP_KEYFILE,
+                    setupError = getString(R.string.vault_keyfile_needed_error),
+                )
+                return@launch
+            }
+            finalizeOnboardingVaultCreation(withKeyfile = true)
+        }
+    }
 
     private val pickKeyfileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -149,15 +188,51 @@ class VaultImportActivity : AppCompatActivity() {
                                 completeAndLock(RESULT_CANCELED)
                             }
                         },
-                        onCreateVault = { pw, conf -> submitSetup(pw, conf, cachedRequests) },
+                        onCreateVault = { pw, conf -> submitSetup(pw, conf) },
+                        onOnboardingCreateKeyfile = { handleOnboardingCreateKeyfile() },
+                        onOnboardingSkipKeyfile = { handleOnboardingSkipKeyfile() },
+                        onOnboardingBackToSetup = {
+                            clearOnboardingSecrets()
+                            uiState = uiState.copy(stage = VaultImportStage.SETUP, setupError = null)
+                        },
+                        onOnboardingCopyRecoveryPhrase = { handleOnboardingCopyRecoveryPhrase() },
+                        onOnboardingFinishRecovery = { handleOnboardingFinishRecovery(cachedRequests) },
                         onUnlockPassword = { pw, recoveryPhrase -> submitPasswordUnlock(pw, recoveryPhrase, cachedRequests) },
                         onPickUnlockKeyfile = {
                             externalPromptInFlight = true
                             runCatching { pickKeyfileLauncher.launch(arrayOf("*/*")) }
                                 .onFailure { externalPromptInFlight = false }
                         },
-                        onUnlockBiometric = { triggerBiometricUnlock(cachedRequests) }
+                        onUnlockBiometric = { triggerBiometricUnlock(cachedRequests) },
+                        onForgotPassword = { showProtectedResetDialog = true },
                     )
+
+                    if (showProtectedResetDialog) {
+                        VaultProtectedResetDialog(
+                            onDismiss = { showProtectedResetDialog = false },
+                            onResetComplete = {
+                                showProtectedResetDialog = false
+                                showSetupStep()
+                            },
+                            onRecovered = {
+                                showProtectedResetDialog = false
+                                stopLockoutTicker()
+                                startImport(cachedRequests)
+                            },
+                            onAuthOverlayStateChange = { inFlight ->
+                                externalPromptInFlight = inFlight
+                            },
+                            onStateChanged = {
+                                val latestEnv = VaultRepository.loadEnvelopeOrNull(this@VaultImportActivity)
+                                uiState = uiState.copy(
+                                    hasPendingReset = (latestEnv?.pendingResetAtMs ?: 0L) > 0L,
+                                    pendingResetRemainingMs = latestEnv?.let {
+                                        VaultRepository.getRemainingResetCooldownMs(this@VaultImportActivity, it)
+                                    } ?: 0L,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -165,8 +240,14 @@ class VaultImportActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!unlockingInFlight && !importingInFlight) {
-                    completeAndLock(RESULT_CANCELED)
+                if (unlockingInFlight || importingInFlight) return
+                when (uiState.stage) {
+                    VaultImportStage.SETUP_KEYFILE -> {
+                        clearOnboardingSecrets()
+                        uiState = uiState.copy(stage = VaultImportStage.SETUP, setupError = null)
+                    }
+                    VaultImportStage.SETUP_RECOVERY -> handleOnboardingFinishRecovery(cachedRequests)
+                    else -> completeAndLock(RESULT_CANCELED)
                 }
             }
         })
@@ -229,7 +310,14 @@ class VaultImportActivity : AppCompatActivity() {
         )
     }
 
-    private fun submitSetup(pwChars: CharArray, confChars: CharArray, requests: List<VaultImporter.MoveSourceRequest>) {
+    private fun clearOnboardingSecrets() {
+        pendingOnboardingPasswordChars?.fill('\u0000')
+        pendingOnboardingPasswordChars = null
+        pendingOnboardingKeyfile?.wipe()
+        pendingOnboardingKeyfile = null
+    }
+
+    private fun submitSetup(pwChars: CharArray, confChars: CharArray) {
         if (pwChars.size < 4) {
             pwChars.fill('\u0000')
             confChars.fill('\u0000')
@@ -243,22 +331,101 @@ class VaultImportActivity : AppCompatActivity() {
             return
         }
         confChars.fill('\u0000')
+        clearOnboardingSecrets()
+        pendingOnboardingPasswordChars = pwChars
+        pendingOnboardingKeyfile = VaultKeyfile.generate()
+        uiState = uiState.copy(
+            stage = VaultImportStage.SETUP_KEYFILE,
+            setupError = null,
+            onboardingRecoveryWords = emptyList(),
+            onboardingKeyfileEnabled = false,
+        )
+    }
+
+    private fun handleOnboardingCreateKeyfile() {
+        if (pendingOnboardingPasswordChars == null || pendingOnboardingKeyfile == null) {
+            clearOnboardingSecrets()
+            showSetupStep()
+            return
+        }
+        uiState = uiState.copy(setupError = null)
+        externalPromptInFlight = true
+        runCatching {
+            saveOnboardingKeyfileLauncher.launch("vault_keyfile.ytdlkey")
+        }.onFailure { err ->
+            externalPromptInFlight = false
+            uiState = uiState.copy(setupError = err.message ?: "Error")
+        }
+    }
+
+    private fun handleOnboardingSkipKeyfile() {
         unlockingInFlight = true
         showBusy(getString(R.string.vault_creating_vault))
         lifecycleScope.launch {
-            runCatching {
-                VaultRepository.createVault(this@VaultImportActivity, pwChars)
-            }.onSuccess {
-                unlockingInFlight = false
-                startImport(requests)
-            }.onFailure { err ->
-                unlockingInFlight = false
-                uiState = uiState.copy(
-                    stage = VaultImportStage.SETUP,
-                    setupError = err.message ?: "Error"
-                )
+            finalizeOnboardingVaultCreation(withKeyfile = false)
+        }
+    }
+
+    private suspend fun finalizeOnboardingVaultCreation(withKeyfile: Boolean) {
+        val pw = pendingOnboardingPasswordChars
+        val generated = pendingOnboardingKeyfile
+        if (pw == null || generated == null) {
+            unlockingInFlight = false
+            clearOnboardingSecrets()
+            showSetupStep()
+            return
+        }
+        val outcome = runCatching {
+            VaultRepository.createVault(
+                context = this@VaultImportActivity,
+                passwordChars = pw.copyOf(),
+                keyfileBytes = if (withKeyfile) generated.keyfileBytes.copyOf() else null,
+                recoverySecretBytes = generated.recoverySecretBytes.copyOf(),
+            )
+        }
+        unlockingInFlight = false
+        outcome.onSuccess {
+            pendingOnboardingPasswordChars?.fill('\u0000')
+            pendingOnboardingPasswordChars = null
+            uiState = uiState.copy(
+                stage = VaultImportStage.SETUP_RECOVERY,
+                setupError = null,
+                onboardingRecoveryWords = generated.recoveryWords,
+                onboardingKeyfileEnabled = withKeyfile,
+            )
+            if (withKeyfile) {
+                Toast.makeText(this@VaultImportActivity, R.string.vault_keyfile_enabled_toast, Toast.LENGTH_SHORT).show()
+            }
+        }.onFailure { err ->
+            uiState = uiState.copy(
+                stage = VaultImportStage.SETUP_KEYFILE,
+                setupError = err.message ?: "Error",
+            )
+        }
+    }
+
+    private fun handleOnboardingCopyRecoveryPhrase() {
+        val phrase = pendingOnboardingKeyfile?.recoveryPhrase
+            ?: uiState.onboardingRecoveryWords.takeIf { it.isNotEmpty() }?.joinToString(" ")
+            ?: return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = ClipData.newPlainText("Vault Recovery Phrase", phrase)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
         }
+        cm?.setPrimaryClip(clip)
+        Toast.makeText(this, R.string.vault_onboarding_recovery_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleOnboardingFinishRecovery(requests: List<VaultImporter.MoveSourceRequest>) {
+        clearOnboardingSecrets()
+        uiState = uiState.copy(
+            onboardingRecoveryWords = emptyList(),
+            onboardingKeyfileEnabled = false,
+        )
+        startImport(requests)
     }
 
     private fun showUnlockStep(requests: List<VaultImporter.MoveSourceRequest>) {
@@ -296,10 +463,13 @@ class VaultImportActivity : AppCompatActivity() {
             startLockoutTicker(remLockoutMs)
         }
 
+        val remResetMs = VaultRepository.getRemainingResetCooldownMs(this, env)
         uiState = uiState.copy(
             stage = VaultImportStage.UNLOCK,
             unlockError = if (invalidatedNow && !env.keyfileEnabled) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
+            hasPendingReset = env.pendingResetAtMs > 0L,
+            pendingResetRemainingMs = remResetMs,
             keyfileRequired = env.keyfileEnabled
         )
 
@@ -609,6 +779,7 @@ class VaultImportActivity : AppCompatActivity() {
         completedOrAborted = true
         importingInFlight = false
         stopLockoutTicker()
+        clearOnboardingSecrets()
         VaultSessionManager.lockAndZeroize()
         setResult(resultCode)
         finish()
@@ -621,7 +792,8 @@ class VaultImportActivity : AppCompatActivity() {
         completedOrAborted = true
         importingInFlight = false
         stopLockoutTicker()
-        uiState = uiState.copy(isBlackout = true)
+        clearOnboardingSecrets()
+        uiState = uiState.copy(isBlackout = true, onboardingRecoveryWords = emptyList())
         VaultSessionManager.lockAndZeroize()
         setResult(RESULT_CANCELED)
         finish()
@@ -658,6 +830,7 @@ class VaultImportActivity : AppCompatActivity() {
         stopLockoutTicker()
         selectedKeyfileBytes?.fill(0)
         selectedKeyfileBytes = null
+        clearOnboardingSecrets()
         runCatching { unregisterReceiver(screenOffReceiver) }
         if (!completedOrAborted) {
             VaultSessionManager.lockAndZeroize()

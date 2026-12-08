@@ -13,6 +13,8 @@ import com.deniscerri.ytdl.vault.download.VaultDownloadJob
 
 enum class VaultStage {
     SETUP,
+    SETUP_KEYFILE,
+    SETUP_RECOVERY,
     UNLOCK,
     GALLERY,
     SETTINGS,
@@ -73,8 +75,10 @@ data class VaultUiState(
     val vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
     val isVaultQueuePaused: Boolean = false,
     val failedVaultDownloads: List<VaultFailedDownload> = emptyList(),
-    // Unlock / Setup feedback
+    // Unlock / Setup / Onboarding feedback
     val setupError: String? = null,
+    val onboardingRecoveryWords: List<String> = emptyList(),
+    val onboardingKeyfileEnabled: Boolean = false,
     val unlockError: String? = null,
     val lockoutRemainingSeconds: Int? = null,
     val canBiometricUnlock: Boolean = false,

@@ -39,6 +39,8 @@ import com.deniscerri.ytdl.R
 enum class VaultImportStage {
     DISCLOSURE,
     SETUP,
+    SETUP_KEYFILE,
+    SETUP_RECOVERY,
     UNLOCK,
     PROGRESS
 }
@@ -47,9 +49,13 @@ data class VaultImportUiState(
     val stage: VaultImportStage = VaultImportStage.DISCLOSURE,
     val disclosureMessage: String = "",
     val setupError: String? = null,
+    val onboardingRecoveryWords: List<String> = emptyList(),
+    val onboardingKeyfileEnabled: Boolean = false,
     val unlockError: String? = null,
     val lockoutRemainingSeconds: Int? = null,
     val canBiometricUnlock: Boolean = false,
+    val hasPendingReset: Boolean = false,
+    val pendingResetRemainingMs: Long = 0L,
     val keyfileRequired: Boolean = false,
     val selectedKeyfileLabel: String? = null,
     val progressMessage: String = "",
@@ -62,9 +68,15 @@ fun VaultImportScreen(
     onContinueDisclosure: () -> Unit,
     onCancel: () -> Unit,
     onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
+    onOnboardingCreateKeyfile: () -> Unit = {},
+    onOnboardingSkipKeyfile: () -> Unit = {},
+    onOnboardingBackToSetup: () -> Unit = {},
+    onOnboardingCopyRecoveryPhrase: () -> Unit = {},
+    onOnboardingFinishRecovery: () -> Unit = {},
     onUnlockPassword: (passwordChars: CharArray, recoveryPhraseChars: CharArray?) -> Unit,
     onPickUnlockKeyfile: () -> Unit = {},
     onUnlockBiometric: () -> Unit,
+    onForgotPassword: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -137,6 +149,26 @@ fun VaultImportScreen(
                     )
                 }
 
+                VaultImportStage.SETUP_KEYFILE -> {
+                    VaultOnboardingKeyfileContent(
+                        errorMessage = state.setupError,
+                        isBusy = false,
+                        busyLabel = "",
+                        onCreateSecureFile = onOnboardingCreateKeyfile,
+                        onSkip = onOnboardingSkipKeyfile,
+                        onBackClick = onOnboardingBackToSetup,
+                    )
+                }
+
+                VaultImportStage.SETUP_RECOVERY -> {
+                    VaultOnboardingRecoveryContent(
+                        recoveryWords = state.onboardingRecoveryWords,
+                        keyfileEnabled = state.onboardingKeyfileEnabled,
+                        onCopyPhrase = onOnboardingCopyRecoveryPhrase,
+                        onContinueToVault = onOnboardingFinishRecovery,
+                    )
+                }
+
                 VaultImportStage.UNLOCK -> {
                     VaultUnlockContent(
                         errorMessage = state.unlockError,
@@ -144,9 +176,12 @@ fun VaultImportScreen(
                         canBiometricUnlock = state.canBiometricUnlock,
                         onUnlockPassword = onUnlockPassword,
                         onUnlockBiometric = onUnlockBiometric,
+                        hasPendingReset = state.hasPendingReset,
+                        pendingResetRemainingMs = state.pendingResetRemainingMs,
                         keyfileRequired = state.keyfileRequired,
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
+                        onForgotPassword = onForgotPassword,
                         onBackClick = onCancel
                     )
                 }
