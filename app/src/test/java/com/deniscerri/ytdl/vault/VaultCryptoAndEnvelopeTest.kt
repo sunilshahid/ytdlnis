@@ -287,11 +287,11 @@ class VaultCryptoAndEnvelopeTest {
         )
         assertEquals(iterations, created.envelope.kdfIterations)
         // V-07: v3 envelope has 2 symmetric unlabeled slots and zero password hashes or decoyConfigured flag
-        assertEquals(VaultEnvelope.ENVELOPE_VERSION_V3, created.envelope.envelopeVersion)
+        assertEquals(VaultEnvelope.CURRENT_VERSION, created.envelope.version)
         assertEquals(2, created.envelope.slots.size)
         val envJson = created.envelope.toJsonString()
         assertFalse(envJson.contains("decoyConfigured"))
-        assertFalse(envJson.contains("primaryPasswordHashB64"))
+        assertFalse(envJson.contains("masterPasswordHashB64"))
         assertFalse(envJson.contains("decoyPasswordHashB64"))
 
         // Unlock with correct password recovers exact DEK
@@ -401,12 +401,15 @@ class VaultCryptoAndEnvelopeTest {
 
     @Test
     fun vaultKeyfile_bip39_128bit_generateRecoverAndChecksumValidation() {
-        assertEquals(2048, VaultWordlist.WORDS.size)
-        assertEquals(2048, VaultWordlist.WORDS.toSet().size)
+        assertEquals(2048, VaultWordlist.WORDS_2048.size)
+        assertEquals(2048, VaultWordlist.WORDS_2048.toSet().size)
 
         val generated = VaultKeyfile.generate()
         assertEquals(VaultKeyfile.KEYFILE_BYTES, generated.keyfileBytes.size)
+        assertEquals(VaultKeyfile.KEYFILE_BYTES, generated.recoverySecretBytes.size)
         assertEquals(VaultKeyfile.RECOVERY_WORD_COUNT, generated.recoveryWords.size)
+        // Domain separation: 2FA keyfile bytes MUST differ from Master Recovery secret bytes
+        assertFalse(generated.keyfileBytes.contentEquals(generated.recoverySecretBytes))
 
         val recoveredFromString = VaultKeyfile.recoverFromPhrase(generated.recoveryPhrase)
         assertArrayEquals(generated.keyfileBytes, recoveredFromString)
@@ -414,6 +417,11 @@ class VaultCryptoAndEnvelopeTest {
         val phraseChars = generated.recoveryPhrase.toCharArray()
         val recoveredFromChars = VaultKeyfile.recoverFromPhraseChars(phraseChars)
         assertArrayEquals(generated.keyfileBytes, recoveredFromChars)
+
+        val masterRecovered = VaultKeyfile.recoverMasterKeyFromPhraseChars(generated.recoveryPhrase.toCharArray())!!
+        assertArrayEquals(generated.keyfileBytes, masterRecovered.keyfileBytes)
+        assertArrayEquals(generated.recoverySecretBytes, masterRecovered.recoverySecretBytes)
+        masterRecovered.wipe()
 
         // Mutating a word invalidates the 4-bit SHA-256 checksum or entropy
         val badWords = generated.recoveryWords.toMutableList()
@@ -423,6 +431,77 @@ class VaultCryptoAndEnvelopeTest {
             assertFalse(badRecovered.contentEquals(generated.keyfileBytes))
         }
         generated.wipe()
+    }
+
+    @Test
+    fun vaultEnvelopeEngine_masterRecoveryPhrase_recoversDekAndRejectsKeyfileSubstitution() {
+        val generated = VaultKeyfile.generate()
+        try {
+            val created = VaultEnvelopeEngine.createNew(
+                passwordChars = "OrigPass#123".toCharArray(),
+                iterations = 2_000,
+                useArgon2id = false,
+                keyfileBytes = generated.keyfileBytes.copyOf(),
+                recoverySecretBytes = generated.recoverySecretBytes.copyOf(),
+            )
+            // JSON round-trip preserves recoverySlot
+            val reloaded = VaultEnvelope.fromJsonString(created.envelope.toJsonString())
+
+            // Stealing only .ytdlkey (keyfileBytes) MUST NOT unlock the Master Recovery slot!
+            val keyfileAttack = VaultEnvelopeEngine.recoverPrimaryDekWithSecret(
+                envelope = reloaded,
+                recoverySecretBytes = generated.keyfileBytes,
+                nowMs = 1_000L,
+                nowElapsedMs = 1_000L,
+                bootCount = 1,
+            )
+            assertTrue(keyfileAttack is VaultEnvelopeEngine.RecoveryOutcome.InvalidPhrase)
+
+            // Valid 12-word recovery phrase recovers exact Primary DEK
+            val parsed = VaultKeyfile.recoverMasterKeyFromPhrase(generated.recoveryPhrase)!!
+            try {
+                val recovered = VaultEnvelopeEngine.recoverPrimaryDekWithSecret(
+                    envelope = reloaded,
+                    recoverySecretBytes = parsed.recoverySecretBytes,
+                    nowMs = 2_000L,
+                    nowElapsedMs = 2_000L,
+                    bootCount = 1,
+                )
+                assertTrue(recovered is VaultEnvelopeEngine.RecoveryOutcome.Success)
+                val ok = recovered as VaultEnvelopeEngine.RecoveryOutcome.Success
+                assertArrayEquals(created.dek, ok.dek)
+
+                // Re-wrapping password after recovery preserves recoverySlot and unlocks with new password
+                val resetEnv = VaultEnvelopeEngine.rewrapPrimaryPassword(
+                    envelope = ok.updatedEnvelope,
+                    currentDek = ok.dek,
+                    newPasswordChars = "FreshPass#999".toCharArray(),
+                    primarySlotIndex = created.primarySlotIndex,
+                    keyfileBytes = parsed.keyfileBytes,
+                    upgradeToArgon2 = false,
+                )
+                val unlocked = VaultEnvelopeEngine.unlockWithPassword(
+                    envelope = resetEnv,
+                    passwordChars = "FreshPass#999".toCharArray(),
+                    nowMs = 3_000L,
+                    keyfileBytes = generated.keyfileBytes,
+                ) as VaultEnvelopeEngine.UnlockOutcome.Success
+                assertArrayEquals(created.dek, unlocked.dek)
+                assertFalse(unlocked.isDecoy)
+
+                // Recovery phrase continues to work after password rotation
+                val recoveredAgain = VaultEnvelopeEngine.recoverPrimaryDekWithSecret(
+                    envelope = resetEnv,
+                    recoverySecretBytes = parsed.recoverySecretBytes,
+                    nowMs = 4_000L,
+                )
+                assertTrue(recoveredAgain is VaultEnvelopeEngine.RecoveryOutcome.Success)
+            } finally {
+                parsed.wipe()
+            }
+        } finally {
+            generated.wipe()
+        }
     }
 
     @Test
