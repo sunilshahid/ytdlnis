@@ -47,10 +47,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
@@ -84,6 +86,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
+    private var centeredSubtitleView: SubtitleView? = null
     private var uiState by mutableStateOf(VaultPlayerUiState())
 
 
@@ -274,6 +277,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     private fun initPlayerView(pv: PlayerView, title: String, accentArgb: Int) {
         playerView = pv
+        // Mount a viewport-bounded SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
+        // so pinch-to-zoom never crops subtitles at the bottom or side edges.
+        centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this)
         if (playerView.findViewById<View>(R.id.vault_player_back) == null) {
             val vaultControls = LayoutInflater.from(this).inflate(R.layout.exo_vault_player_control_view, playerView, false)
             playerView.addView(vaultControls)
@@ -330,6 +336,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 context = this,
                 player = p,
                 playerView = playerView,
+                subtitleViewOverride = centeredSubtitleView,
                 currentResizeMode = resizeMode,
                 backgroundPlayEnabled = false,
                 onSpeedSelected = { spd ->
@@ -398,7 +405,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             cycleResizeMode()
         }
 
-        VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+        VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
+        player?.let { p ->
+            centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(p.currentCues.cues))
+        }
         syncVaultSubtitleVisibility()
         updateMuteIcon()
         updatePlayPauseIcon()
@@ -414,9 +424,13 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun syncVaultSubtitleVisibility() {
         if (!::playerView.isInitialized) return
         val active = VideoPlayerOverlays.isSubtitleActive(player)
-        playerView.subtitleView?.visibility = if (active) View.VISIBLE else View.GONE
+        playerView.subtitleView?.visibility = View.GONE
+        centeredSubtitleView?.visibility = if (active) View.VISIBLE else View.GONE
         if (active) {
-            VideoPlayerOverlays.applySubtitleStyle(playerView, this)
+            VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
+            player?.let { p ->
+                centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(p.currentCues.cues))
+            }
         }
     }
 
@@ -453,6 +467,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
 
         built.addListener(object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) {
+                centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(cueGroup.cues))
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (::playerView.isInitialized) {
                     playerView.keepScreenOn = isPlaying

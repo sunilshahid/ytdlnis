@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
 import androidx.core.widget.NestedScrollView
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -279,19 +281,100 @@ object VideoPlayerOverlays {
     }
 
     /**
-     * Normalizes horizontal alignment and anchor to center so YouTube WebVTT cues that specify
-     * `align:start position:0%` always render centered cleanly.
+     * Mounts a viewport-bounded [SubtitleView] directly inside [playerView] right above
+     * `exo_content_frame` (and below playback controls/overlays), hiding the built-in subtitle view
+     * that lives inside `AspectRatioFrameLayout`.
+     *
+     * Media3's built-in `exo_subtitles` is a child of `AspectRatioFrameLayout`, so switching to
+     * `RESIZE_MODE_ZOOM` expands `AspectRatioFrameLayout` beyond the visible screen and cuts off
+     * subtitles at the bottom or left/right edges while inflating fractional font size. Mounting
+     * our [SubtitleView] directly on [playerView] keeps captions strictly inside the visible screen
+     * with consistent sizing across Fit, Zoom, and Stretch modes.
      */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun mountViewportSubtitleView(playerView: PlayerView, context: Context): SubtitleView {
+        playerView.subtitleView?.let { builtIn ->
+            builtIn.setCues(emptyList())
+            builtIn.visibility = View.GONE
+        }
+
+        // Reuse if already mounted on this PlayerView instance
+        (playerView.findViewWithTag<View>("ytdl_viewport_subtitles") as? SubtitleView)?.let { existing ->
+            return existing
+        }
+
+        val contentFrame = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+        val insertIndex = if (contentFrame != null && contentFrame.parent === playerView) {
+            playerView.indexOfChild(contentFrame) + 1
+        } else {
+            val controller = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
+            if (controller != null && controller.parent === playerView) {
+                playerView.indexOfChild(controller)
+            } else {
+                playerView.childCount
+            }
+        }
+
+        val density = context.resources.displayMetrics.density
+        val baseHorizontalPadPx = (16f * density).toInt()
+        val baseVerticalPadPx = (8f * density).toInt()
+
+        val customSub = SubtitleView(context).apply {
+            id = View.generateViewId()
+            tag = "ytdl_viewport_subtitles"
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setPadding(baseHorizontalPadPx, baseVerticalPadPx, baseHorizontalPadPx, baseVerticalPadPx)
+            isClickable = false
+            isFocusable = false
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(customSub) { view, insets ->
+            val cutout = insets.displayCutout
+            val leftPad = maxOf(baseHorizontalPadPx, (cutout?.safeInsetLeft ?: 0) + (8f * density).toInt())
+            val rightPad = maxOf(baseHorizontalPadPx, (cutout?.safeInsetRight ?: 0) + (8f * density).toInt())
+            val topPad = maxOf(baseVerticalPadPx, (cutout?.safeInsetTop ?: 0) + (4f * density).toInt())
+            val bottomPad = maxOf(baseVerticalPadPx, (cutout?.safeInsetBottom ?: 0) + (4f * density).toInt())
+            view.setPadding(leftPad, topPad, rightPad, bottomPad)
+            insets
+        }
+
+        playerView.addView(customSub, insertIndex)
+        ViewCompat.requestApplyInsets(customSub)
+        return customSub
+    }
+
+    /**
+     * Normalizes horizontal alignment and anchor to center so YouTube WebVTT cues that specify
+     * `align:start position:0%` always render centered cleanly, and clamps extreme fractional
+     * vertical line coordinates so captions never clip off the bottom or top screen edge.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
     fun centerSubtitleCues(cues: List<Cue>): List<Cue> {
         if (cues.isEmpty()) return cues
         return cues.map { cue ->
-            cue.buildUpon()
+            val builder = cue.buildUpon()
                 .setTextAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setMultiRowAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setPosition(0.5f)
                 .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
                 .setSize(Cue.DIMEN_UNSET)
-                .build()
+
+            if (cue.lineType == Cue.LINE_TYPE_FRACTION && cue.line != Cue.DIMEN_UNSET) {
+                when {
+                    cue.line > 0.90f -> {
+                        builder.setLine(0.90f, Cue.LINE_TYPE_FRACTION)
+                        builder.setLineAnchor(Cue.ANCHOR_TYPE_END)
+                    }
+                    cue.line < 0.05f -> {
+                        builder.setLine(0.05f, Cue.LINE_TYPE_FRACTION)
+                        builder.setLineAnchor(Cue.ANCHOR_TYPE_START)
+                    }
+                }
+            }
+            builder.build()
         }
     }
 

@@ -20,7 +20,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -475,21 +474,10 @@ class VideoPlayerActivity : BaseActivity() {
     private fun initPlayerView(pv: PlayerView) {
         playerView = pv
 
-        // Mount a centered SubtitleView cleanly at the exact z-order of PlayerView's built-in SubtitleView
-        // so YouTube VTT `align:start position:0%` cues never pin captions to the left edge.
-        pv.subtitleView?.let { builtIn ->
-            val parent = builtIn.parent as? ViewGroup
-            if (parent != null) {
-                val index = parent.indexOfChild(builtIn)
-                val customSub = SubtitleView(this).apply {
-                    id = View.generateViewId()
-                    layoutParams = builtIn.layoutParams
-                }
-                builtIn.visibility = View.GONE
-                parent.addView(customSub, index)
-                centeredSubtitleView = customSub
-            }
-        }
+        // Mount a viewport-bounded, centered SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
+        // so RESIZE_MODE_ZOOM never pushes subtitles off-screen or inflates their size, and YouTube VTT
+        // `align:start position:0%` cues stay centered cleanly.
+        centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this)
 
         // Seek-preview stack lives inside the player's control overlay so it fades with the HUD
         scrubPreview = playerView.findViewById(R.id.video_scrub_preview)
