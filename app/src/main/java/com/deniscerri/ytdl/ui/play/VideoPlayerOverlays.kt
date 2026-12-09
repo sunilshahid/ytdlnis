@@ -265,9 +265,27 @@ object VideoPlayerOverlays {
         val target = subtitleView ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val style = resolveCaptionStyle(prefs)
-        target.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
+        val dm = context.resources.displayMetrics
+        val viewW = target.width.takeIf { it > 0 } ?: dm.widthPixels
+        val viewH = target.height.takeIf { it > 0 } ?: dm.heightPixels
+        val isPortrait = viewH > viewW
+        // Because our viewport-mounted SubtitleView spans MATCH_PARENT on PlayerView (to prevent
+        // zoom clipping), Media3's default setFractionalTextSize multiplies 0.0533f against the
+        // full portrait screen height (~2x landscape height), producing huge 4-line captions.
+        // Scale against ~78% of viewport width in portrait (~15–17sp at 1.0x) and full height in
+        // landscape (~19–22sp at 1.0x), keeping consistent readable captions across Fit/Zoom/PiP.
+        val referenceHeightPx = if (isPortrait) {
+            minOf(viewH.toFloat(), viewW.toFloat() * 0.78f)
+        } else {
+            viewH.toFloat()
+        }
+        val minTextPx = 8f * dm.density
+        val textSizePx = (referenceHeightPx * SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
+            .coerceAtLeast(minTextPx)
+        target.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
         target.setApplyEmbeddedStyles(style.applyEmbeddedStyles)
-        target.setApplyEmbeddedFontSizes(style.applyEmbeddedStyles)
+        // Embedded fractional cue font sizes would still multiply against full portrait height.
+        target.setApplyEmbeddedFontSizes(style.applyEmbeddedStyles && !isPortrait)
         target.setStyle(
             CaptionStyleCompat(
                 style.fgColor,
@@ -327,8 +345,20 @@ object VideoPlayerOverlays {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setPadding(baseHorizontalPadPx, baseVerticalPadPx, baseHorizontalPadPx, baseVerticalPadPx)
+            setBottomPaddingFraction(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
             isClickable = false
             isFocusable = false
+        }
+
+        // Recompute pixel text size whenever dimensions change (first layout, rotation, PiP/multi-window)
+        customSub.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newW = right - left
+            val newH = bottom - top
+            val oldW = oldRight - oldLeft
+            val oldH = oldBottom - oldTop
+            if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0) {
+                view.post { applySubtitleStyle(view as SubtitleView, view.context) }
+            }
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(customSub) { view, insets ->

@@ -621,7 +621,7 @@ private fun PlacementAndFontCard(
         val currentFont = LyricsThemeCatalog.FONTS.firstOrNull { it.id == config.fontId }
             ?: LyricsThemeCatalog.FONTS.first()
         val currentFontFamily = remember(currentFont.id, fontRev) {
-            LyricsFontManager.resolveComposeFontFamily(context, currentFont.id, 600)
+            LyricsFontManager.resolveComposeFontFamily(context, currentFont.id, 500)
         }
 
         Surface(
@@ -1055,14 +1055,19 @@ private fun VisualFontGallerySheet(
                     val isLoading = remember(fontOpt.id, fontRev) { LyricsFontManager.isLoading(fontOpt.id) }
                     val isFailed = remember(fontOpt.id, fontRev) { LyricsFontManager.isFailed(fontOpt.id) }
                     val family = remember(fontOpt.id, fontRev) {
-                        LyricsFontManager.resolveComposeFontFamily(context, fontOpt.id, 600)
+                        LyricsFontManager.resolveComposeFontFamily(context, fontOpt.id, 500)
                     }
 
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelect(fontOpt.id) },
+                            .clickable {
+                                if (isFailed) {
+                                    LyricsFontManager.retry(context, fontOpt.id)
+                                }
+                                onSelect(fontOpt.id)
+                            },
                         shape = RoundedCornerShape(16.dp),
                         color = if (isSelected) {
                             dynamicAccent.copy(alpha = 0.16f)

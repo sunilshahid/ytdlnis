@@ -372,17 +372,17 @@ object LyricsThemeCatalog {
         LyricsFontOption("system_mono", "System Mono", null, "System"),
 
         // Modern Sans
+        LyricsFontOption("inter", "Inter", "name=Inter&weight=600", "Modern Sans"),
+        LyricsFontOption("roboto", "Roboto", "name=Roboto&weight=500", "Modern Sans"),
+        LyricsFontOption("poppins", "Poppins", "name=Poppins&weight=500", "Modern Sans"),
+        LyricsFontOption("montserrat", "Montserrat", "name=Montserrat&weight=600", "Modern Sans"),
+        LyricsFontOption("lato", "Lato", "name=Lato&weight=700", "Modern Sans"),
         LyricsFontOption("outfit", "Outfit", "name=Outfit&weight=600", "Modern Sans"),
         LyricsFontOption("plus_jakarta_sans", "Plus Jakarta Sans", "name=Plus Jakarta Sans&weight=600", "Modern Sans"),
         LyricsFontOption("space_grotesk", "Space Grotesk", "name=Space Grotesk&weight=600", "Modern Sans"),
         LyricsFontOption("syne", "Syne", "name=Syne&weight=700", "Modern Sans"),
         LyricsFontOption("manrope", "Manrope", "name=Manrope&weight=600", "Modern Sans"),
         LyricsFontOption("dm_sans", "DM Sans", "name=DM Sans&weight=600", "Modern Sans"),
-        LyricsFontOption("poppins", "Poppins", "name=Poppins&weight=500", "Modern Sans"),
-        LyricsFontOption("inter", "Inter", "name=Inter&weight=600", "Modern Sans"),
-        LyricsFontOption("montserrat", "Montserrat", "name=Montserrat&weight=600", "Modern Sans"),
-        LyricsFontOption("roboto", "Roboto", "name=Roboto&weight=500", "Modern Sans"),
-        LyricsFontOption("lato", "Lato", "name=Lato&weight=700", "Modern Sans"),
 
         // Editorial Serif
         LyricsFontOption("playfair_display", "Playfair Display", "name=Playfair Display&weight=600", "Editorial Serif"),
@@ -394,15 +394,15 @@ object LyricsThemeCatalog {
 
         // Expressive & Display
         LyricsFontOption("bebas_neue", "Bebas Neue", "name=Bebas Neue", "Display"),
-        LyricsFontOption("righteous", "Righteous", "name=Righteous", "Display"),
-        LyricsFontOption("caveat", "Caveat", "name=Caveat&weight=600", "Display"),
         LyricsFontOption("pacifico", "Pacifico", "name=Pacifico", "Display"),
+        LyricsFontOption("caveat", "Caveat", "name=Caveat&weight=600", "Display"),
         LyricsFontOption("dancing_script", "Dancing Script", "name=Dancing Script&weight=600", "Display"),
+        LyricsFontOption("bangers", "Bangers", "name=Bangers", "Display"),
+        LyricsFontOption("orbitron", "Orbitron", "name=Orbitron&weight=600", "Display"),
+        LyricsFontOption("righteous", "Righteous", "name=Righteous", "Display"),
         LyricsFontOption("permanent_marker", "Permanent Marker", "name=Permanent Marker", "Display"),
         LyricsFontOption("indie_flower", "Indie Flower", "name=Indie Flower", "Display"),
         LyricsFontOption("lobster", "Lobster", "name=Lobster", "Display"),
-        LyricsFontOption("orbitron", "Orbitron", "name=Orbitron&weight=600", "Display"),
-        LyricsFontOption("bangers", "Bangers", "name=Bangers", "Display"),
         LyricsFontOption("jetbrains_mono", "JetBrains Mono", "name=JetBrains Mono&weight=600", "Display"),
 
         // Hindi / Devanagari
