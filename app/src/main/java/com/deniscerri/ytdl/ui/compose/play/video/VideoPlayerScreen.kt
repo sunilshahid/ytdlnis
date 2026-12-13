@@ -74,6 +74,13 @@ fun VideoPlayerScreen(
     onUnlockClick: () -> Unit = {},
     onSkipSponsorClick: () -> Unit = {},
     onUndoSponsorSkipClick: () -> Unit = {},
+    onToggleZoomExpanded: () -> Unit = {},
+    onZoomOut: () -> Unit = {},
+    onZoomIn: () -> Unit = {},
+    onCenterZoom: () -> Unit = {},
+    onToggleTapToZoom: () -> Unit = {},
+    onResetZoom: () -> Unit = {},
+    onPlayFromStartClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -266,6 +273,30 @@ fun VideoPlayerScreen(
                 )
             }
         }
+
+        // Interactive zoom control bar (pinch anywhere, tap-spot zoom, center zoom, +/- , reset)
+        VideoZoomControlOverlay(
+            zoomScale = state.zoomScale,
+            isZoomExpanded = state.isZoomExpanded,
+            isTapToZoomMode = state.isTapToZoomMode,
+            controlsVisible = state.controlsVisible,
+            isLocked = state.isLocked,
+            accentColor = Color(0xFF64B5F6),
+            onToggleExpand = onToggleZoomExpanded,
+            onZoomOut = onZoomOut,
+            onZoomIn = onZoomIn,
+            onCenterZoom = onCenterZoom,
+            onToggleTapToZoom = onToggleTapToZoom,
+            onResetZoom = onResetZoom,
+        )
+
+        // 2-second "Resumed from MM:SS · Play from start" banner
+        VideoResumeBanner(
+            resumedTimeText = state.resumeBannerText,
+            isLocked = state.isLocked,
+            accentColor = Color(0xFF64B5F6),
+            onPlayFromStart = onPlayFromStartClick,
+        )
 
         // Fixed-position ReVanced-style Skip / Jump pill on the bottom-right (stays stationary; never drops when controls hide)
         AnimatedVisibility(

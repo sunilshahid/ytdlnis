@@ -257,18 +257,39 @@
 
             </LinearLayout>
 
-            <!-- Right: PiP -->
-            <ImageButton
-                android:id="@+id/video_pip"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
+            <!-- Right: Resize (left of PiP) + PiP -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_alignParentEnd="true"
                 android:layout_centerVertical="true"
-                android:background="@drawable/bg_glass_circle_btn"
-                android:contentDescription="@string/picture_in_picture"
-                android:padding="10dp"
-                android:src="@drawable/ic_pip"
-                app:tint="@android:color/white" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/video_resize"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_glass_circle_btn"
+                    android:contentDescription="@string/resize_mode"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_aspect_ratio"
+                    app:tint="@android:color/white" />
+
+                <ImageButton
+                    android:id="@+id/video_pip"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_glass_circle_btn"
+                    android:contentDescription="@string/picture_in_picture"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_pip"
+                    app:tint="@android:color/white" />
+
+            </LinearLayout>
 
         </RelativeLayout>
 

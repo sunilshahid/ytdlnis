@@ -39,6 +39,8 @@ import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.host.PlayerViewHost
+import com.deniscerri.ytdl.ui.compose.play.video.VideoResumeBanner
+import com.deniscerri.ytdl.ui.compose.play.video.VideoZoomControlOverlay
 
 data class VaultPlayerUiState(
     val isLoading: Boolean = true,
@@ -53,7 +55,12 @@ data class VaultPlayerUiState(
     val showBoostTicks: Boolean = true,
     val currentBoostIndex: Int = 4, // 2.0x
     val speedBoostLabel: String = "2.0x Speed Playing",
-    val boostSpeeds: List<Float> = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
+    val boostSpeeds: List<Float> = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f),
+    val controlsVisible: Boolean = false,
+    val zoomScale: Float = 1.0f,
+    val isZoomExpanded: Boolean = false,
+    val isTapToZoomMode: Boolean = false,
+    val resumeBannerText: String? = null,
 )
 
 /**
@@ -68,6 +75,13 @@ fun VaultPlayerScreen(
     onPlayerReady: (PlayerView) -> Unit = {},
     onPlayerRelease: (PlayerView) -> Unit = {},
     onUnlockClick: () -> Unit = {},
+    onToggleZoomExpanded: () -> Unit = {},
+    onZoomOut: () -> Unit = {},
+    onZoomIn: () -> Unit = {},
+    onCenterZoom: () -> Unit = {},
+    onToggleTapToZoom: () -> Unit = {},
+    onResetZoom: () -> Unit = {},
+    onPlayFromStartClick: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val accent = cs.primary
@@ -231,6 +245,30 @@ fun VaultPlayerScreen(
                 )
             }
         }
+
+        // Interactive zoom control bar (pinch anywhere, tap-spot zoom, center zoom, +/- , reset)
+        VideoZoomControlOverlay(
+            zoomScale = state.zoomScale,
+            isZoomExpanded = state.isZoomExpanded,
+            isTapToZoomMode = state.isTapToZoomMode,
+            controlsVisible = state.controlsVisible,
+            isLocked = state.isLocked,
+            accentColor = accent,
+            onToggleExpand = onToggleZoomExpanded,
+            onZoomOut = onZoomOut,
+            onZoomIn = onZoomIn,
+            onCenterZoom = onCenterZoom,
+            onToggleTapToZoom = onToggleTapToZoom,
+            onResetZoom = onResetZoom,
+        )
+
+        // 2-second "Resumed from MM:SS · Play from start" banner
+        VideoResumeBanner(
+            resumedTimeText = state.resumeBannerText,
+            isLocked = state.isLocked,
+            accentColor = accent,
+            onPlayFromStart = onPlayFromStartClick,
+        )
 
         // Top-most pure black blackout veil for instant panic blanking
         if (state.isBlackout) {

@@ -28,4 +28,8 @@ data class VideoPlayerUiState(
     val sponsorUndoMessage: String? = null,
     val seekPreviewText: String? = null,
     val errorMessage: String? = null,
+    val zoomScale: Float = 1.0f,
+    val isZoomExpanded: Boolean = false,
+    val isTapToZoomMode: Boolean = false,
+    val resumeBannerText: String? = null,
 )

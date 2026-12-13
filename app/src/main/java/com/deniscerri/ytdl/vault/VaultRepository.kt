@@ -1003,6 +1003,89 @@ object VaultRepository {
             }
         }
 
+    suspend fun loadItemMeta(context: Context, uuid: String): VaultItemMeta? =
+        withContext(Dispatchers.IO) {
+            val dek = VaultSessionManager.getKeyCopyOrNull() ?: return@withContext null
+            val itemsDir = VaultStorage.itemsDir(context, decoy = VaultSessionManager.isDecoySession)
+            val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, dek) }.getOrNull()
+            try {
+                if (itemRoot == null) return@withContext null
+                val metaFile = VaultStorage.metaFile(itemsDir, uuid)
+                if (!metaFile.exists()) return@withContext null
+                val rawBytes = VaultSidecarCrypto.readEncryptedFile(
+                    sourceFile = metaFile,
+                    rootKey = itemRoot,
+                    itemId = uuid,
+                    purpose = VaultSidecarCrypto.PURPOSE_META
+                )
+                try {
+                    VaultItemMeta.fromJsonString(String(rawBytes, StandardCharsets.UTF_8))
+                } finally {
+                    rawBytes.fill(0)
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                itemRoot?.fill(0)
+                dek.fill(0)
+            }
+        }
+
+    /**
+     * Persists a Vault item's playback position inside its encrypted `{uuid}.meta.enc` sidecar.
+     * Never writes any Vault path, title, or timestamp to plaintext Room or SharedPreferences.
+     */
+    fun updateItemPositionSync(context: Context, uuid: String, positionMs: Long, durationMs: Long): Boolean {
+        val dek = VaultSessionManager.getKeyCopyOrNull() ?: return false
+        val itemsDir = VaultStorage.itemsDir(context, decoy = VaultSessionManager.isDecoySession)
+        val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, dek) }.getOrNull()
+        return try {
+            if (itemRoot == null) return false
+            val metaFile = VaultStorage.metaFile(itemsDir, uuid)
+            if (!metaFile.exists()) return false
+            val savedPosition = when {
+                positionMs < 5_000L -> 0L
+                durationMs > 0L && (positionMs >= (durationMs * 0.96).toLong() || durationMs - positionMs <= 5_000L) -> 0L
+                else -> positionMs
+            }
+            val oldBytes = VaultSidecarCrypto.readEncryptedFile(
+                sourceFile = metaFile,
+                rootKey = itemRoot,
+                itemId = uuid,
+                purpose = VaultSidecarCrypto.PURPOSE_META
+            )
+            val updatedMeta = try {
+                VaultItemMeta.fromJsonString(String(oldBytes, StandardCharsets.UTF_8))
+                    .copy(lastPositionMs = savedPosition)
+            } finally {
+                oldBytes.fill(0)
+            }
+            val newBytes = updatedMeta.toJsonString().toByteArray(StandardCharsets.UTF_8)
+            try {
+                VaultSidecarCrypto.writeEncryptedFile(
+                    targetFile = metaFile,
+                    rootKey = itemRoot,
+                    itemId = uuid,
+                    purpose = VaultSidecarCrypto.PURPOSE_META,
+                    plaintext = newBytes
+                )
+            } finally {
+                newBytes.fill(0)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            itemRoot?.fill(0)
+            dek.fill(0)
+        }
+    }
+
+    suspend fun updateItemPosition(context: Context, uuid: String, positionMs: Long, durationMs: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            updateItemPositionSync(context, uuid, positionMs, durationMs)
+        }
+
     suspend fun deleteItems(context: Context, uuids: Collection<String>) = withContext(Dispatchers.IO) {
         val itemsDir = VaultStorage.itemsDir(context, decoy = VaultSessionManager.isDecoySession)
         for (uuid in uuids) {

@@ -38,7 +38,8 @@ data class VaultItemMeta(
     val durationText: String = "",
     val formatJson: String = "",
     val historyTimeSec: Long = 0L,
-    val downloadId: Long = 0L
+    val downloadId: Long = 0L,
+    val lastPositionMs: Long = 0L,
 ) {
     fun toJsonString(): String = JsonObject().apply {
         addProperty("id", id)
@@ -63,6 +64,7 @@ data class VaultItemMeta(
         addProperty("formatJson", formatJson)
         addProperty("historyTimeSec", historyTimeSec)
         addProperty("downloadId", downloadId)
+        addProperty("lastPositionMs", lastPositionMs)
     }.toString()
 
     companion object {
@@ -102,7 +104,8 @@ data class VaultItemMeta(
                 durationText = o.str("durationText", ""),
                 formatJson = o.str("formatJson", ""),
                 historyTimeSec = o.lng("historyTimeSec", 0L),
-                downloadId = o.lng("downloadId", 0L)
+                downloadId = o.lng("downloadId", 0L),
+                lastPositionMs = o.lng("lastPositionMs", 0L),
             )
         }
     }

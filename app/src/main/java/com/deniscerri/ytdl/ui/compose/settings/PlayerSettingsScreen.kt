@@ -48,6 +48,15 @@ fun PlayerSettingsScreen(
         // Video playback
         SettingsGroup(title = stringResource(R.string.video_playback)) {
             SettingsSwitchPreference(
+                title = stringResource(R.string.resume_video_playback),
+                summary = stringResource(R.string.resume_video_playback_summary),
+                key = "resume_video_playback",
+                defaultValue = true,
+                showDivider = true,
+                iconRes = R.drawable.ic_lyrics_play,
+            )
+
+            SettingsSwitchPreference(
                 title = stringResource(R.string.scrub_preview_mini),
                 summary = stringResource(R.string.scrub_preview_mini_summary),
                 key = "scrub_preview_mini",

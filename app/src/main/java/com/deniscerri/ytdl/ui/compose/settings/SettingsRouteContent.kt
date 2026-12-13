@@ -341,7 +341,7 @@ private fun PlayerSettingsRoute() {
             val prefs = PreferenceManager.getDefaultSharedPreferences(activity)
             prefs.edit {
                 listOf(
-                    "scrub_preview_mini", "show_device_files", "lyrics_text_color",
+                    "resume_video_playback", "scrub_preview_mini", "show_device_files", "lyrics_text_color",
                     "lyrics_prefer_word_sync", "lyrics_provider_betterlyrics",
                     "lyrics_provider_lyricsplus", "lyrics_provider_lrclib",
                     "lyrics_provider_youtube_subs",

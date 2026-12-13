@@ -64,6 +64,7 @@ class PlayerSettingsFragment : ComposeFragment() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
         val editor = prefs.edit()
         listOf(
+            "resume_video_playback",
             "scrub_preview_mini",
             "show_device_files",
             "lyrics_text_color",

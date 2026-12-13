@@ -307,6 +307,14 @@ object SettingsIndex {
             destinationId = R.id.generalSettingsFragment,
         ),
         SearchSettingsItem(
+            title = context.getString(R.string.resume_video_playback),
+            summary = context.getString(R.string.resume_video_playback_summary),
+            key = "resume_video_playback",
+            route = "player",
+            groupTitle = context.getString(R.string.video_playback),
+            destinationId = R.id.playerSettingsFragment,
+        ),
+        SearchSettingsItem(
             title = context.getString(R.string.scrub_preview_mini),
             summary = context.getString(R.string.scrub_preview_mini_summary),
             key = "scrub_preview_mini",
@@ -1578,6 +1586,7 @@ object SettingsIndex {
         "vault_reset" to "private vault reset delete wipe forgot password pin secret lock recovery phrase",
 
         // Player & Lyrics
+        "resume_video_playback" to "resume video playback continue watching last position remember timestamp start over",
         "scrub_preview_mini" to "video seekbar thumbnail preview scrub frame storyboard",
         "player_sponsorblock" to "player sponsorblock skip ads sponsor intro outro selfpromo video playback",
         "show_device_files" to "local media phone storage music audio video scanner device files",

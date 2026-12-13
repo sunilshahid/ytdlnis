@@ -75,8 +75,27 @@ object PlaybackController {
         val hasPrevious: Boolean get() = queue.isNotEmpty() && (shuffle || currentIndex > 0)
     }
 
+    data class VideoResumeEvent(
+        val mediaId: String,
+        val positionMs: Long,
+        val seq: Long,
+    )
+
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private val _videoResumeEvent = MutableStateFlow<VideoResumeEvent?>(null)
+    val videoResumeEvent: StateFlow<VideoResumeEvent?> = _videoResumeEvent.asStateFlow()
+    private var videoResumeSeq = 0L
+
+    fun clearVideoResumeEvent() {
+        _videoResumeEvent.value = null
+    }
+
+    /** Immediately saves the active track's playback position to `playback_history`. */
+    fun saveProgressNow(overridePositionMs: Long? = null) {
+        persistProgress(overridePositionMs)
+    }
 
     private val _audioSessionId = MutableStateFlow(androidx.media3.common.C.AUDIO_SESSION_ID_UNSET)
     val audioSessionId: StateFlow<Int> = _audioSessionId.asStateFlow()
@@ -298,6 +317,7 @@ object PlaybackController {
     fun playNow(items: List<PlaybackItem>, startIndex: Int = 0, autoPlay: Boolean = true) {
         val safeItems = items.filterNot { it.isVault || it.localUri?.startsWith("vault://", ignoreCase = true) == true }
         if (safeItems.isEmpty()) return
+        persistProgress()
         ensureConnected()
         nextResolveJob?.cancel()
         retriedMediaId = null
@@ -718,10 +738,12 @@ object PlaybackController {
      * must keep the persisted queue eligible for auto-restore on the next app open.
      */
     fun stop(dismissed: Boolean = false) {
+        persistProgress()
         currentResolveJob?.cancel()
         nextResolveJob?.cancel()
         pendingStart = null
         retriedMediaId = null
+        _videoResumeEvent.value = null
         controller?.stop()
         controller?.clearMediaItems()
         playerMediaIds.clear()
@@ -765,12 +787,39 @@ object PlaybackController {
         }
         currentResolveJob?.cancel()
         currentResolveJob = scope.launch {
+            var effectiveResumeMs = resumePositionMs
+            var autoResumedVideo = false
+            if (effectiveResumeMs == 0L &&
+                item.type == com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO &&
+                !item.isVault &&
+                item.localUri?.startsWith("vault://", ignoreCase = true) != true
+            ) {
+                val ctx = appContext
+                val resumeEnabled = ctx != null &&
+                    androidx.preference.PreferenceManager.getDefaultSharedPreferences(ctx)
+                        .getBoolean("resume_video_playback", true)
+                if (resumeEnabled && ctx != null) {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            DBManager.getInstance(ctx).playbackHistoryDao.getByMediaId(item.mediaId)
+                        }.getOrNull()
+                    }
+                    val savedPos = saved?.positionMs ?: 0L
+                    val savedDur = (saved?.durationMs ?: 0L).takeIf { it > 0L } ?: (item.durationMs ?: 0L)
+                    if (savedPos >= 5_000L &&
+                        (savedDur <= 0L || (savedPos < (savedDur * 0.96).toLong() && savedDur - savedPos > 5_000L))
+                    ) {
+                        effectiveResumeMs = savedPos
+                        autoResumedVideo = true
+                    }
+                }
+            }
             _state.update {
                 it.copy(
                     currentIndex = index,
                     buffering = true,
                     error = null,
-                    positionMs = resumePositionMs,
+                    positionMs = effectiveResumeMs,
                     durationMs = item.durationMs ?: 0L
                 )
             }
@@ -788,7 +837,7 @@ object PlaybackController {
             if (player == null) {
                 // The MediaController connection is still in flight. Replay this request when
                 // PlaybackController.init() finishes connecting.
-                pendingStart = PendingStart(index, autoPlay, resumePositionMs)
+                pendingStart = PendingStart(index, autoPlay, effectiveResumeMs)
                 _state.update { it.copy(buffering = false) }
                 return@launch
             }
@@ -797,10 +846,15 @@ object PlaybackController {
             playerMediaIds.clear()
             playerMediaIds.add(item.mediaId)
             player.prepare()
-            if (resumePositionMs > 0L) player.seekTo(resumePositionMs)
+            if (effectiveResumeMs > 0L) player.seekTo(effectiveResumeMs)
             player.playWhenReady = autoPlay
             _state.update { it.copy(buffering = false) }
-            onTrackChanged(index, resumePositionMs)
+            if (autoResumedVideo) {
+                _videoResumeEvent.value = VideoResumeEvent(item.mediaId, effectiveResumeMs, ++videoResumeSeq)
+            } else {
+                _videoResumeEvent.value = null
+            }
+            onTrackChanged(index, effectiveResumeMs)
             publishPlayerState()
             preResolveNext()
         }
@@ -1040,18 +1094,25 @@ object PlaybackController {
         persistProgress()
     }
 
-    private fun persistProgress() {
+    private fun persistProgress(overridePositionMs: Long? = null) {
         val state = _state.value
         val item = state.currentItem ?: return
         if (item.isVault || item.localUri?.startsWith("vault://", ignoreCase = true) == true) return
         val appContext = appContext ?: return
-        persistStateSnapshot(state.positionMs)
+        val livePos = overridePositionMs ?: controller?.currentPosition?.takeIf { it >= 0L } ?: state.positionMs
+        val liveDur = controller?.duration?.takeIf { it > 0L } ?: state.durationMs
+        val posToSave = when {
+            livePos < 0L -> 0L
+            liveDur > 0L && (livePos >= (liveDur * 0.96).toLong() || liveDur - livePos <= 5_000L) -> 0L
+            else -> livePos
+        }
+        persistStateSnapshot(posToSave)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 DBManager.getInstance(appContext).playbackHistoryDao.updatePositionOnly(
                     item.mediaId,
-                    state.positionMs,
-                    state.durationMs
+                    posToSave,
+                    liveDur
                 )
             }
         }
