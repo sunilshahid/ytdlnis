@@ -787,9 +787,8 @@ object PlaybackController {
         }
         currentResolveJob?.cancel()
         currentResolveJob = scope.launch {
-            var effectiveResumeMs = resumePositionMs
-            var autoResumedVideo = false
-            if (effectiveResumeMs == 0L &&
+            var resumePromptPositionMs = 0L
+            if (resumePositionMs == 0L &&
                 item.type == com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO &&
                 !item.isVault &&
                 item.localUri?.startsWith("vault://", ignoreCase = true) != true
@@ -809,8 +808,8 @@ object PlaybackController {
                     if (savedPos >= 5_000L &&
                         (savedDur <= 0L || (savedPos < (savedDur * 0.96).toLong() && savedDur - savedPos > 5_000L))
                     ) {
-                        effectiveResumeMs = savedPos
-                        autoResumedVideo = true
+                        // Start playing from 0:00 and offer a 2-second "Resume" banner to jump to savedPos.
+                        resumePromptPositionMs = savedPos
                     }
                 }
             }
@@ -819,7 +818,7 @@ object PlaybackController {
                     currentIndex = index,
                     buffering = true,
                     error = null,
-                    positionMs = effectiveResumeMs,
+                    positionMs = resumePositionMs,
                     durationMs = item.durationMs ?: 0L
                 )
             }
@@ -837,7 +836,7 @@ object PlaybackController {
             if (player == null) {
                 // The MediaController connection is still in flight. Replay this request when
                 // PlaybackController.init() finishes connecting.
-                pendingStart = PendingStart(index, autoPlay, effectiveResumeMs)
+                pendingStart = PendingStart(index, autoPlay, resumePositionMs)
                 _state.update { it.copy(buffering = false) }
                 return@launch
             }
@@ -846,15 +845,19 @@ object PlaybackController {
             playerMediaIds.clear()
             playerMediaIds.add(item.mediaId)
             player.prepare()
-            if (effectiveResumeMs > 0L) player.seekTo(effectiveResumeMs)
+            if (resumePositionMs > 0L) player.seekTo(resumePositionMs)
             player.playWhenReady = autoPlay
             _state.update { it.copy(buffering = false) }
-            if (autoResumedVideo) {
-                _videoResumeEvent.value = VideoResumeEvent(item.mediaId, effectiveResumeMs, ++videoResumeSeq)
+            if (resumePromptPositionMs >= 5_000L) {
+                _videoResumeEvent.value = VideoResumeEvent(item.mediaId, resumePromptPositionMs, ++videoResumeSeq)
             } else {
                 _videoResumeEvent.value = null
             }
-            onTrackChanged(index, effectiveResumeMs)
+            onTrackChanged(
+                index = index,
+                startPositionMs = resumePositionMs,
+                preserveHistoryPositionMs = resumePromptPositionMs,
+            )
             publishPlayerState()
             preResolveNext()
         }
@@ -1021,18 +1024,23 @@ object PlaybackController {
         startAt(next, autoPlay = state.playing || state.repeatMode != Player.REPEAT_MODE_OFF)
     }
 
-    private fun onTrackChanged(index: Int, startPositionMs: Long) {
+    private fun onTrackChanged(
+        index: Int,
+        startPositionMs: Long,
+        preserveHistoryPositionMs: Long = 0L,
+    ) {
         val item = _state.value.queue.getOrNull(index) ?: return
         if (item.isVault || item.localUri?.startsWith("vault://", ignoreCase = true) == true) return
         persistStateSnapshot(startPositionMs)
         val appContext = appContext ?: return
+        val historyPos = if (preserveHistoryPositionMs > 0L) preserveHistoryPositionMs else startPositionMs
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val dao = DBManager.getInstance(appContext).playbackHistoryDao
                 dao.record(item.toHistory())
                 dao.updateProgress(
                     item.mediaId,
-                    startPositionMs,
+                    historyPos,
                     _state.value.durationMs,
                     System.currentTimeMillis()
                 )

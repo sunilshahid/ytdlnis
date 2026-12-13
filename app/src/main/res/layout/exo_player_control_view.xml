@@ -194,104 +194,115 @@
         </LinearLayout>
 
         <!-- Controls Row: [Lock]  ...  [Prev] [Play/Pause] [Next]  ...  [Resize] [PiP] -->
-        <RelativeLayout
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp">
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <!-- Left: Lock -->
             <ImageButton
                 android:id="@+id/video_lock"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:layout_alignParentStart="true"
-                android:layout_centerVertical="true"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_glass_circle_btn"
                 android:contentDescription="@string/lock_controls"
-                android:padding="10dp"
+                android:padding="9dp"
+                android:scaleType="centerInside"
                 android:src="@drawable/ic_unlock"
                 app:tint="@android:color/white" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <!-- Center: Prev, Single Play/Pause Button, Next -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_centerInParent="true"
                 android:gravity="center"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@id/exo_prev"
                     style="@style/ExoMediaButton.Previous"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/previous"
-                    android:padding="11dp"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_skip_previous"
                     app:tint="@android:color/white" />
 
                 <!-- Single Play/Pause Button -->
                 <ImageButton
                     android:id="@id/exo_play_pause"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
-                    android:layout_marginStart="14dp"
-                    android:layout_marginEnd="14dp"
+                    android:layout_width="50dp"
+                    android:layout_height="50dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="10dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/play"
                     android:padding="11dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_play"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@id/exo_next"
                     style="@style/ExoMediaButton.Next"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/play_next"
-                    android:padding="11dp"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_skip_next"
                     app:tint="@android:color/white" />
 
             </LinearLayout>
 
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
             <!-- Right: Resize (left of PiP) + PiP -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_alignParentEnd="true"
-                android:layout_centerVertical="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/video_resize"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/resize_mode"
-                    android:padding="9dp"
+                    android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_aspect_ratio"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@+id/video_pip"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/picture_in_picture"
-                    android:padding="9dp"
+                    android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_pip"
                     app:tint="@android:color/white" />
 
             </LinearLayout>
 
-        </RelativeLayout>
+        </LinearLayout>
 
     </LinearLayout>
 

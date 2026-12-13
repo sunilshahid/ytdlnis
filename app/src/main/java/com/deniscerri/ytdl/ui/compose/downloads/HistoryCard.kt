@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,7 +66,6 @@ import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
 import com.deniscerri.ytdl.util.FileUtil
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,7 +74,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * In-memory cache of file-existence probes keyed by joined download paths.
@@ -293,6 +293,9 @@ private fun HistoryStandardCardDesign(
     }
 
     val filePresent = rememberHistoryFilePresent(item.downloadPath)
+    val grayscaleFilter = remember {
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    }
 
     val typeIcon = when (item.type) {
         DownloadType.audio -> if (filePresent) R.drawable.ic_music_downloaded else R.drawable.ic_music
@@ -323,19 +326,18 @@ private fun HistoryStandardCardDesign(
             ),
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (filePresent) 1f else 0.48f }
+            modifier = Modifier.fillMaxSize()
         ) {
-            // Background thumbnail
+            // Background thumbnail (desaturated grayscale + dimmed when deleted, matching original YTDLnis)
             PicassoImage(
                 url = item.thumb,
                 contentDescription = displayTitle,
                 contentScale = ContentScale.Crop,
+                colorFilter = if (filePresent) null else grayscaleFilter,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (filePresent) 1f else 0.45f
+                        alpha = if (filePresent) 1f else 0.55f
                     },
                 placeholderRes = R.drawable.ic_video,
             )
@@ -346,11 +348,19 @@ private fun HistoryStandardCardDesign(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.6f),
-                                Color.Black.copy(alpha = 0.25f),
-                                Color.Black.copy(alpha = 0.85f),
-                            ),
+                            colors = if (filePresent) {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.6f),
+                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Black.copy(alpha = 0.85f),
+                                )
+                            } else {
+                                listOf(
+                                    Color(0xFF1F1F1F).copy(alpha = 0.72f),
+                                    Color(0xFF1F1F1F).copy(alpha = 0.55f),
+                                    Color(0xFF1F1F1F).copy(alpha = 0.88f),
+                                )
+                            },
                         ),
                     ),
             )
@@ -378,7 +388,8 @@ private fun HistoryStandardCardDesign(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp),
+                            .padding(end = 8.dp)
+                            .graphicsLayer { alpha = if (filePresent) 1f else 0.58f },
                     ) {
                         Text(
                             text = displayTitle,
@@ -513,12 +524,15 @@ private fun HistoryDownloadCardDesign(
     val cardInteractionSource = remember { MutableInteractionSource() }
 
     val filePresent = rememberHistoryFilePresent(item.downloadPath)
+    val grayscaleFilter = remember {
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    }
 
     val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
+        targetValue = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            !filePresent -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surfaceContainer
         },
         label = "historyCardColor",
     )
@@ -589,9 +603,10 @@ private fun HistoryDownloadCardDesign(
                     url = item.thumb,
                     contentDescription = displayTitle,
                     contentScale = ContentScale.Crop,
+                    colorFilter = if (filePresent) null else grayscaleFilter,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = if (filePresent) 1f else 0.35f },
+                        .graphicsLayer { alpha = if (filePresent) 1f else 0.55f },
                     placeholderRes = R.drawable.ic_video,
                 )
 

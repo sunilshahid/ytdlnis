@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -427,6 +428,7 @@ fun HistoryDetailSheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Play Button
+            val canPlay = isPresent && item.type != DownloadType.command
             Button(
                 onClick = {
                     onDismiss()
@@ -436,7 +438,8 @@ fun HistoryDetailSheetContent(
                         Toast.makeText(context, R.string.could_not_resolve, Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = isPresent && item.type != DownloadType.command
+                enabled = canPlay,
+                modifier = Modifier.alpha(if (canPlay) 1f else 0.45f),
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_lyrics_play),
@@ -456,6 +459,7 @@ fun HistoryDetailSheetContent(
                 val canMoveToVault = isPresent && !videoPath.isNullOrBlank()
                 OutlinedButton(
                     enabled = canMoveToVault,
+                    modifier = Modifier.alpha(if (canMoveToVault) 1f else 0.45f),
                     onClick = {
                         val path = videoPath ?: return@OutlinedButton
                         onDismiss()

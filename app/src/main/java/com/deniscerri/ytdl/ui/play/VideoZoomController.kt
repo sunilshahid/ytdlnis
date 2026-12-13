@@ -113,32 +113,6 @@ class VideoZoomController(
     }
 
     /**
-     * Zooms directly onto an arbitrary point `(x, y)` in `PlayerView` coordinates so that spot
-     * becomes centered in the viewport.
-     */
-    fun zoomToPoint(x: Float, y: Float, targetScale: Float = DEFAULT_SPOT_SCALE) {
-        val frame = contentFrame ?: return
-        val pv = playerView ?: return
-        val clampedScale = targetScale.coerceIn(MIN_SCALE, MAX_SCALE)
-        val cx = frame.width / 2f
-        val cy = frame.height / 2f
-
-        val tapInFrameX = x - frame.left
-        val tapInFrameY = y - frame.top
-        // Convert screen tap back to unscaled content offset around center
-        val contentOffsetX = (tapInFrameX - cx - tx) / scale
-        val contentOffsetY = (tapInFrameY - cy - ty) / scale
-
-        scale = clampedScale
-        // Place that content point at the center of the frame
-        tx = -contentOffsetX * scale
-        ty = -contentOffsetY * scale
-
-        clampTranslation(pv, frame)
-        applyTransform()
-    }
-
-    /**
      * Symmetric center zoom:
      * - From 1.0x → zooms cleanly to 2.0x centered.
      * - If zoomed off-center → recenters smoothly at current scale.
@@ -247,6 +221,5 @@ class VideoZoomController(
         private const val ZOOMED_THRESHOLD = 1.01f
         private const val SNAP_TO_RESET_THRESHOLD = 1.04f
         private const val DEFAULT_CENTER_SCALE = 2.0f
-        private const val DEFAULT_SPOT_SCALE = 2.5f
     }
 }

@@ -102,16 +102,30 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var lastPanY = 0f
     private var controllerVisible = false
     private var pendingResumePositionMs = 0L
-    private var appliedResumePosition = false
+    private var showedResumeBanner = false
+    private var needsSurfaceRebind = false
 
     private val zoomController by lazy {
         VideoZoomController { scale, _ ->
-            val zoomed = scale > 1.01f
-            uiState = uiState.copy(
-                zoomScale = scale,
-                isZoomExpanded = if (zoomed) true else uiState.isZoomExpanded,
-            )
+            uiState = uiState.copy(zoomScale = scale)
         }
+    }
+
+    private val hideZoomPillRunnable = Runnable {
+        uiState = uiState.copy(zoomPillVisible = false)
+    }
+
+    private fun showZoomPillTemporarily(autoHide: Boolean = true) {
+        handler.removeCallbacks(hideZoomPillRunnable)
+        uiState = uiState.copy(zoomPillVisible = true)
+        if (autoHide) {
+            handler.postDelayed(hideZoomPillRunnable, ZOOM_PILL_TIMEOUT_MS)
+        }
+    }
+
+    private fun hideZoomPillImmediately() {
+        handler.removeCallbacks(hideZoomPillRunnable)
+        uiState = uiState.copy(zoomPillVisible = false)
     }
 
     private var keepOpenOnBack = false
@@ -162,6 +176,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         uiState = uiState.copy(levelVisible = false)
     }
     private val hideResumeBannerRunnable = Runnable {
+        pendingResumePositionMs = 0L
         uiState = uiState.copy(resumeBannerText = null)
     }
     private val periodicPositionSaveRunnable = object : Runnable {
@@ -180,22 +195,24 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 multiTouchSession = true
                 cancelActiveSingleFingerGesture()
                 zoomController.onPinchBegin(detector.focusX, detector.focusY)
+                showZoomPillTemporarily(autoHide = false)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 zoomController.onPinchScale(detector.scaleFactor, detector.focusX, detector.focusY)
-                showUnifiedFeedback(
-                    iconRes = R.drawable.ic_aspect_ratio,
-                    text = String.format(Locale.US, "%.1fx", zoomController.scale),
-                    timeoutMs = 1100L,
-                )
+                showZoomPillTemporarily(autoHide = false)
                 return true
             }
 
             override fun onScaleEnd(detector: ScaleGestureDetector) {
                 isScaling = false
                 zoomController.onPinchEnd()
+                if (zoomController.isZoomed) {
+                    showZoomPillTemporarily(autoHide = true)
+                } else {
+                    hideZoomPillImmediately()
+                }
             }
         }).apply {
             // Keep scaling strictly 2-finger pinch so single-finger double-tap never triggers scale
@@ -272,36 +289,25 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                         onUnlockClick = {
                             setLocked(false)
                         },
-                        onToggleZoomExpanded = {
-                            val next = !uiState.isZoomExpanded
-                            uiState = uiState.copy(
-                                isZoomExpanded = next,
-                                isTapToZoomMode = if (!next) false else uiState.isTapToZoomMode,
-                            )
+                        onZoomOut = {
+                            zoomController.zoomByStep(-0.5f)
+                            if (zoomController.isZoomed) showZoomPillTemporarily(autoHide = true)
+                            else hideZoomPillImmediately()
                         },
-                        onZoomOut = { zoomController.zoomByStep(-0.5f) },
-                        onZoomIn = { zoomController.zoomByStep(0.5f) },
+                        onZoomIn = {
+                            zoomController.zoomByStep(0.5f)
+                            showZoomPillTemporarily(autoHide = true)
+                        },
                         onCenterZoom = {
-                            uiState = uiState.copy(isTapToZoomMode = false)
                             zoomController.centerZoom()
-                            showUnifiedFeedback(
-                                iconRes = R.drawable.ic_aspect_ratio,
-                                text = String.format(Locale.US, "%s %.1fx", getString(R.string.zoom_center), zoomController.scale),
-                                timeoutMs = 1200L,
-                            )
-                        },
-                        onToggleTapToZoom = {
-                            uiState = uiState.copy(
-                                isTapToZoomMode = !uiState.isTapToZoomMode,
-                                isZoomExpanded = true,
-                            )
+                            if (zoomController.isZoomed) showZoomPillTemporarily(autoHide = true)
+                            else hideZoomPillImmediately()
                         },
                         onResetZoom = {
                             zoomController.reset()
-                            uiState = uiState.copy(isZoomExpanded = false, isTapToZoomMode = false)
-                            showUnifiedFeedback(R.drawable.ic_aspect_ratio, "1.0x", timeoutMs = 1000L)
+                            hideZoomPillImmediately()
                         },
-                        onPlayFromStartClick = { playVaultVideoFromStart() },
+                        onResumeSavedClick = { resumeVaultVideoPosition() },
                     )
                 }
             }
@@ -366,6 +372,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 if (visible) View.VISIBLE else View.GONE
             if (visible) {
                 updateDurationDisplay()
+                if (zoomController.isZoomed) {
+                    showZoomPillTemporarily(autoHide = true)
+                }
             }
         })
 
@@ -664,33 +673,42 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun maybeApplyPendingVaultResume() {
-        if (appliedResumePosition || pendingResumePositionMs < 5_000L || panicLocked || smoothExitInFlight) return
+        if (showedResumeBanner || pendingResumePositionMs < 5_000L || panicLocked || smoothExitInFlight) return
         val p = player ?: return
         if (p.playbackState != Player.STATE_READY) return
         val duration = currentDuration()
         val target = pendingResumePositionMs
-        appliedResumePosition = true
-        pendingResumePositionMs = 0L
-        if (duration > 0L && (target >= (duration * 0.96).toLong() || duration - target <= 5_000L)) return
-        p.seekTo(target)
-        updateDurationDisplay()
+        showedResumeBanner = true
+        if (duration > 0L && (target >= (duration * 0.96).toLong() || duration - target <= 5_000L)) {
+            pendingResumePositionMs = 0L
+            return
+        }
+        // Start from 0:00 and offer a 2-second "Resume" banner to jump to the saved timestamp.
         handler.removeCallbacks(hideResumeBannerRunnable)
         uiState = uiState.copy(resumeBannerText = target.toStringTimeStamp())
         handler.postDelayed(hideResumeBannerRunnable, RESUME_BANNER_TIMEOUT_MS)
     }
 
-    private fun playVaultVideoFromStart() {
+    private fun resumeVaultVideoPosition() {
+        val target = pendingResumePositionMs
+        pendingResumePositionMs = 0L
         handler.removeCallbacks(hideResumeBannerRunnable)
         uiState = uiState.copy(resumeBannerText = null)
-        player?.seekTo(0L)
-        updateDurationDisplay()
-        saveVaultPositionAsync(overridePositionMs = 0L)
+        if (target >= 5_000L) {
+            player?.seekTo(target)
+            updateDurationDisplay()
+            saveVaultPositionAsync(overridePositionMs = target)
+        }
     }
 
     private fun saveVaultPositionAsync(overridePositionMs: Long? = null) {
         val uuid = currentVaultUuid ?: return
         if (!VaultSessionManager.isUnlocked.value) return
         val pos = overridePositionMs ?: (player?.currentPosition ?: 0L)
+        if (overridePositionMs == null && pendingResumePositionMs >= 5_000L && pos < 5_000L) {
+            // Don't overwrite the saved resume timestamp before the user decides on the Resume banner
+            return
+        }
         val dur = currentDuration()
         lifecycleScope.launch {
             VaultRepository.updateItemPosition(this@VaultVideoPlayerActivity, uuid, pos, dur)
@@ -701,6 +719,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         val uuid = currentVaultUuid ?: return
         if (!VaultSessionManager.isUnlocked.value) return
         val pos = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+        if (pendingResumePositionMs >= 5_000L && pos < 5_000L) return
         val dur = currentDuration()
         runCatching {
             VaultRepository.updateItemPositionSync(this, uuid, pos, dur)
@@ -711,7 +730,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (resizeMode == mode && !zoomController.isZoomed) return
         resizeMode = mode
         zoomController.reset()
-        uiState = uiState.copy(isTapToZoomMode = false)
+        hideZoomPillImmediately()
         playerView.resizeMode = resizeMode
         zoomController.syncAspectRatio(player?.videoSize)
         val label = when (resizeMode) {
@@ -886,10 +905,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 lastPanX = event.x
                 lastPanY = event.y
                 speedBoostStartX = event.x
-                if (uiState.isTapToZoomMode) {
-                    handler.removeCallbacks(speedBoostRunnable)
-                    return true
-                }
                 val now = SystemClock.uptimeMillis()
                 doubleTapPending = now - lastTapUpTime <= DOUBLE_TAP_TIMEOUT_MS &&
                     abs(event.x - lastTapX) <= touchSlop * 6f
@@ -917,7 +932,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (uiState.isTapToZoomMode) return true
                 if (doubleTapPending) return true
 
                 val dx = event.x - downX
@@ -1008,20 +1022,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(speedBoostRunnable)
-                if (uiState.isTapToZoomMode) {
-                    zoomController.zoomToPoint(event.x, event.y)
-                    uiState = uiState.copy(isTapToZoomMode = false, isZoomExpanded = true)
-                    showUnifiedFeedback(
-                        iconRes = R.drawable.ic_aspect_ratio,
-                        text = String.format(Locale.US, "%.1fx", zoomController.scale),
-                        timeoutMs = 1200L,
-                    )
-                    runCatching {
-                        playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
-                    gestureMode = GestureMode.NONE
-                    return true
-                }
                 if (isSpeedBoostActive) {
                     endSpeedBoost()
                     return true
@@ -1273,18 +1273,24 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         setupImmersiveMode()
     }
 
-    private fun refreshVaultSurfaceAfterResume() {
+    private fun refreshVaultSurfaceAfterResume(forceRebind: Boolean = false) {
         if (!::playerView.isInitialized || panicLocked || smoothExitInFlight) return
         val p = player ?: return
-        if (playerView.player !== p) {
+        if (forceRebind || playerView.player !== p) {
+            playerView.player = null
             playerView.player = p
         }
+        needsSurfaceRebind = false
         playerView.onResume()
         playerView.resizeMode = resizeMode
         zoomController.syncAspectRatio(p.videoSize)
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
         if (!p.isPlaying && p.playbackState == Player.STATE_READY) {
-            p.seekTo(p.currentPosition)
+            val pos = p.currentPosition.coerceAtLeast(0L)
+            if (pos > 0L) {
+                p.seekTo(pos - 1L)
+            }
+            p.seekTo(pos)
         }
         playerView.post {
             zoomController.reclamp()
@@ -1295,7 +1301,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!panicLocked && VaultSessionManager.isUnlocked.value) {
-            refreshVaultSurfaceAfterResume()
+            refreshVaultSurfaceAfterResume(forceRebind = needsSurfaceRebind)
             if (::theftDetector.isInitialized) theftDetector.start(theftSensitivity)
             if (::inactivityWatchdog.isInitialized && player?.isPlaying != true) {
                 inactivityWatchdog.arm(inactivityLockSeconds)
@@ -1374,11 +1380,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (hasFocus) {
             if (!panicLocked && !smoothExitInFlight && VaultSessionManager.isUnlocked.value) {
                 uiState = uiState.copy(isBlackout = false)
-                refreshVaultSurfaceAfterResume()
+                if (::playerView.isInitialized) {
+                    playerView.postDelayed({ refreshVaultSurfaceAfterResume(forceRebind = true) }, 60L)
+                }
             }
             setupImmersiveMode()
         } else if (!exitingToGallery && !smoothExitInFlight && !panicLocked && internalOverlayCount == 0) {
             // Notification shade / external overlay popup appeared: immediately pause & veil private video
+            needsSurfaceRebind = true
             player?.pause()
             saveVaultPositionAsync()
             uiState = uiState.copy(isBlackout = true)
@@ -1390,6 +1399,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         private const val EXTRA_VAULT_TITLE = "vault_title"
         private const val PREF_SHOW_REMAINING_TIME = "video_show_remaining_time"
         private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
+        private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         private const val POSITION_SAVE_INTERVAL_MS = 10_000L
         private const val SEEK_WINDOW_MS = 60_000L
         private const val SEEK_STEP_MS = 10_000L

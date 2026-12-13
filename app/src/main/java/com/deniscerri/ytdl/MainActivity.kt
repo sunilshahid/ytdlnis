@@ -487,6 +487,9 @@ class MainActivity : BaseActivity() {
                 }
             }
             currentDestinationId = tabId
+            if (tabId == R.id.historyFragment) {
+                com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache()
+            }
             updateBackToStartEnabled()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to switch tab $tabId", e)

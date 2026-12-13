@@ -97,6 +97,13 @@ class HistoryFragment : ComposeFragment() {
         invalidateHistoryFilePresenceCache()
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden) {
+            invalidateHistoryFilePresenceCache()
+        }
+    }
+
     fun scrollToTop() {
         // Compose scroll handled within screen state
     }
@@ -195,6 +202,7 @@ class HistoryFragment : ComposeFragment() {
                     sharedPreferences,
                     removeItem = { itm, deleteFile ->
                         historyViewModel.delete(itm, deleteFile)
+                        invalidateHistoryFilePresenceCache()
                         (activity as? MainActivity)?.showBottomBarDock()
                     },
                     redownloadItem = { itm ->
@@ -277,6 +285,7 @@ class HistoryFragment : ComposeFragment() {
                             withContext(Dispatchers.IO) {
                                 historyViewModel.delete(itm, deleteFile)
                             }
+                            invalidateHistoryFilePresenceCache()
                             (activity as? MainActivity)?.showBottomBarDock()
                             if (!deleteFile) {
                                 view?.let { v ->
@@ -340,6 +349,7 @@ class HistoryFragment : ComposeFragment() {
                 selectedIds = emptySet()
                 coroutineScope.launch {
                     historyViewModel.deleteAllWithIDs(toDelete, deleteFiles)
+                    invalidateHistoryFilePresenceCache()
                     (activity as? MainActivity)?.showBottomBarDock()
                 }
             },

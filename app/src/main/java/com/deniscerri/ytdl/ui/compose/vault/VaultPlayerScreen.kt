@@ -58,8 +58,7 @@ data class VaultPlayerUiState(
     val boostSpeeds: List<Float> = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f),
     val controlsVisible: Boolean = false,
     val zoomScale: Float = 1.0f,
-    val isZoomExpanded: Boolean = false,
-    val isTapToZoomMode: Boolean = false,
+    val zoomPillVisible: Boolean = false,
     val resumeBannerText: String? = null,
 )
 
@@ -75,13 +74,11 @@ fun VaultPlayerScreen(
     onPlayerReady: (PlayerView) -> Unit = {},
     onPlayerRelease: (PlayerView) -> Unit = {},
     onUnlockClick: () -> Unit = {},
-    onToggleZoomExpanded: () -> Unit = {},
     onZoomOut: () -> Unit = {},
     onZoomIn: () -> Unit = {},
     onCenterZoom: () -> Unit = {},
-    onToggleTapToZoom: () -> Unit = {},
     onResetZoom: () -> Unit = {},
-    onPlayFromStartClick: () -> Unit = {},
+    onResumeSavedClick: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val accent = cs.primary
@@ -246,28 +243,25 @@ fun VaultPlayerScreen(
             }
         }
 
-        // Interactive zoom control bar (pinch anywhere, tap-spot zoom, center zoom, +/- , reset)
+        // Auto-hiding top zoom pill (pinch-only trigger, +/- , center, reset)
         VideoZoomControlOverlay(
             zoomScale = state.zoomScale,
-            isZoomExpanded = state.isZoomExpanded,
-            isTapToZoomMode = state.isTapToZoomMode,
+            zoomPillVisible = state.zoomPillVisible,
             controlsVisible = state.controlsVisible,
             isLocked = state.isLocked,
             accentColor = accent,
-            onToggleExpand = onToggleZoomExpanded,
             onZoomOut = onZoomOut,
             onZoomIn = onZoomIn,
             onCenterZoom = onCenterZoom,
-            onToggleTapToZoom = onToggleTapToZoom,
             onResetZoom = onResetZoom,
         )
 
-        // 2-second "Resumed from MM:SS · Play from start" banner
+        // 2-second "Paused at MM:SS · Resume" banner
         VideoResumeBanner(
-            resumedTimeText = state.resumeBannerText,
+            savedTimeText = state.resumeBannerText,
             isLocked = state.isLocked,
             accentColor = accent,
-            onPlayFromStart = onPlayFromStartClick,
+            onResumeClick = onResumeSavedClick,
         )
 
         // Top-most pure black blackout veil for instant panic blanking

@@ -1282,12 +1282,9 @@
     <string name="vault_forgot_back_to_recovery">Use recovery phrase instead</string>
     <string name="vault_forgot_delete_intro">Deleting permanently erases all encrypted videos, settings, and keys in this Vault.</string>
     <string name="resume_video_playback">Resume video playback</string>
-    <string name="resume_video_playback_summary">Automatically resume videos from where you left off</string>
-    <string name="resumed_from">Resumed from %1$s</string>
-    <string name="play_from_start">Play from start</string>
-    <string name="zoom_controls">Zoom</string>
+    <string name="resume_video_playback_summary">Show a quick Resume banner when reopening a partially watched video</string>
+    <string name="resume_from_prompt">Paused at %1$s</string>
+    <string name="resume_action">Resume</string>
     <string name="zoom_center">Center</string>
-    <string name="zoom_spot">Spot</string>
-    <string name="zoom_tap_spot_hint">Tap anywhere on video to zoom there</string>
     <string name="zoom_reset">Reset</string>
 </resources>

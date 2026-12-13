@@ -136,99 +136,106 @@
         </LinearLayout>
 
         <!-- Controls Row: [Lock]  ...  [-10s] [Play/Pause] [+10s]  ...  [Mute] [Resize] -->
-        <RelativeLayout
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp">
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <ImageButton
                 android:id="@+id/vault_player_screen_lock"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:layout_alignParentStart="true"
-                android:layout_centerVertical="true"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_glass_circle_btn"
                 android:contentDescription="@string/lock_controls"
-                android:padding="10dp"
+                android:padding="9dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_unlock"
                 app:tint="@android:color/white" />
 
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_centerInParent="true"
                 android:gravity="center"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/vault_player_rewind"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@null"
-                    android:padding="10dp"
+                    android:padding="9dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_rewind"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@id/exo_play_pause"
-                    android:layout_width="56dp"
-                    android:layout_height="56dp"
-                    android:layout_marginStart="12dp"
-                    android:layout_marginEnd="12dp"
+                    android:layout_width="50dp"
+                    android:layout_height="50dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="10dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/play"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_play"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@+id/vault_player_forward"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@null"
-                    android:padding="10dp"
+                    android:padding="9dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_lyrics_forward"
                     app:tint="@android:color/white" />
             </LinearLayout>
 
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_alignParentEnd="true"
-                android:layout_centerVertical="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/vault_player_mute"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/volume"
-                    android:padding="9dp"
+                    android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_volume_up"
                     app:tint="@android:color/white" />
 
                 <ImageButton
                     android:id="@+id/vault_player_aspect"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_glass_circle_btn"
                     android:contentDescription="@string/resize_mode"
-                    android:padding="9dp"
+                    android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_aspect_ratio"
                     app:tint="@android:color/white" />
             </LinearLayout>
-        </RelativeLayout>
+        </LinearLayout>
     </LinearLayout>
 
 </FrameLayout>

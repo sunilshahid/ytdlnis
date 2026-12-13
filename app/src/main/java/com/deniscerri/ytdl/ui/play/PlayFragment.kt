@@ -109,6 +109,7 @@ class PlayFragment : ComposeFragment() {
         if (!isAdded) return@registerForActivityResult
         if (res.resultCode == android.app.Activity.RESULT_OK) {
             filePresenceRefreshTick++
+            com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache()
             loadDeviceMedia(force = true)
         }
     }
@@ -460,6 +461,7 @@ class PlayFragment : ComposeFragment() {
             withContext(Dispatchers.Main) {
                 if (!isAdded) return@withContext
                 filePresenceRefreshTick++
+                com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache()
                 (activity as? MainActivity)?.showBottomBarDock()
                 if (dest == PlayDestination.HOME) {
                     loadDeviceMedia(force = true)
@@ -520,6 +522,7 @@ class PlayFragment : ComposeFragment() {
                 Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
                 if (deletedCount > 0) {
                     filePresenceRefreshTick++
+                    com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache()
                     (activity as? MainActivity)?.showBottomBarDock()
                     loadDeviceMedia(force = true)
                 }

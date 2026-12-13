@@ -2,7 +2,10 @@ package com.deniscerri.ytdl.ui.play
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import androidx.activity.OnBackPressedCallback
 import android.graphics.Color
@@ -106,20 +109,48 @@ class VideoPlayerActivity : BaseActivity() {
     private var lastPanX = 0f
     private var lastPanY = 0f
     private var lastHandledResumeSeq = 0L
+    private var pendingResumePositionMs = 0L
+    private var needsSurfaceRebind = false
 
     private val zoomController by lazy {
         VideoZoomController { scale, _ ->
-            val zoomed = scale > 1.01f
-            uiState = uiState.copy(
-                zoomScale = scale,
-                isZoomExpanded = if (zoomed) true else uiState.isZoomExpanded,
-            )
+            uiState = uiState.copy(zoomScale = scale)
         }
     }
 
+    private val hideZoomPillRunnable = Runnable {
+        uiState = uiState.copy(zoomPillVisible = false)
+    }
+
     private val hideResumeBannerRunnable = Runnable {
+        pendingResumePositionMs = 0L
         uiState = uiState.copy(resumeBannerText = null)
         PlaybackController.clearVideoResumeEvent()
+    }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                needsSurfaceRebind = true
+                if (!backgroundPlayEnabled) {
+                    PlaybackController.saveProgressNow()
+                    attachedPlayer?.pause()
+                }
+            }
+        }
+    }
+
+    private fun showZoomPillTemporarily(autoHide: Boolean = true) {
+        uiHandler.removeCallbacks(hideZoomPillRunnable)
+        uiState = uiState.copy(zoomPillVisible = true)
+        if (autoHide) {
+            uiHandler.postDelayed(hideZoomPillRunnable, ZOOM_PILL_TIMEOUT_MS)
+        }
+    }
+
+    private fun hideZoomPillImmediately() {
+        uiHandler.removeCallbacks(hideZoomPillRunnable)
+        uiState = uiState.copy(zoomPillVisible = false)
     }
 
     private fun handleExit() {
@@ -185,23 +216,24 @@ class VideoPlayerActivity : BaseActivity() {
                 cancelActiveSingleFingerGesture()
                 uiHandler.removeCallbacks(hideHints)
                 zoomController.onPinchBegin(detector.focusX, detector.focusY)
+                showZoomPillTemporarily(autoHide = false)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 zoomController.onPinchScale(detector.scaleFactor, detector.focusX, detector.focusY)
-                showUnifiedFeedback(
-                    iconRes = R.drawable.ic_aspect_ratio,
-                    text = String.format(Locale.US, "%.1fx", zoomController.scale),
-                    progress = null,
-                    timeoutMs = 1100L,
-                )
+                showZoomPillTemporarily(autoHide = false)
                 return true
             }
 
             override fun onScaleEnd(detector: ScaleGestureDetector) {
                 isScaling = false
                 zoomController.onPinchEnd()
+                if (zoomController.isZoomed) {
+                    showZoomPillTemporarily(autoHide = true)
+                } else {
+                    hideZoomPillImmediately()
+                }
                 scheduleHideHints()
             }
         }).apply {
@@ -428,7 +460,7 @@ class VideoPlayerActivity : BaseActivity() {
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
             if (::playerView.isInitialized) {
                 zoomController.reset()
-                uiState = uiState.copy(isTapToZoomMode = false)
+                hideZoomPillImmediately()
                 playerView.resizeMode = resizeMode
                 playerView.post { updateDurationDisplay() }
             }
@@ -492,48 +524,32 @@ class VideoPlayerActivity : BaseActivity() {
                         onUnlockClick = { setLocked(false) },
                         onSkipSponsorClick = { skipCurrentSponsorSegment() },
                         onUndoSponsorSkipClick = { undoLastSponsorSkip() },
-                        onToggleZoomExpanded = {
-                            val next = !uiState.isZoomExpanded
-                            uiState = uiState.copy(
-                                isZoomExpanded = next,
-                                isTapToZoomMode = if (!next) false else uiState.isTapToZoomMode,
-                            )
+                        onZoomOut = {
+                            zoomController.zoomByStep(-0.5f)
+                            if (zoomController.isZoomed) showZoomPillTemporarily(autoHide = true)
+                            else hideZoomPillImmediately()
                         },
-                        onZoomOut = { zoomController.zoomByStep(-0.5f) },
-                        onZoomIn = { zoomController.zoomByStep(0.5f) },
+                        onZoomIn = {
+                            zoomController.zoomByStep(0.5f)
+                            showZoomPillTemporarily(autoHide = true)
+                        },
                         onCenterZoom = {
-                            uiState = uiState.copy(isTapToZoomMode = false)
                             zoomController.centerZoom()
-                            showUnifiedFeedback(
-                                iconRes = R.drawable.ic_aspect_ratio,
-                                text = String.format(Locale.US, "%s %.1fx", getString(R.string.zoom_center), zoomController.scale),
-                                progress = null,
-                                timeoutMs = 1200L,
-                            )
-                        },
-                        onToggleTapToZoom = {
-                            uiState = uiState.copy(
-                                isTapToZoomMode = !uiState.isTapToZoomMode,
-                                isZoomExpanded = true,
-                            )
+                            if (zoomController.isZoomed) showZoomPillTemporarily(autoHide = true)
+                            else hideZoomPillImmediately()
                         },
                         onResetZoom = {
                             zoomController.reset()
-                            uiState = uiState.copy(isZoomExpanded = false, isTapToZoomMode = false)
-                            showUnifiedFeedback(
-                                iconRes = R.drawable.ic_aspect_ratio,
-                                text = "1.0x",
-                                progress = null,
-                                timeoutMs = 1000L,
-                            )
+                            hideZoomPillImmediately()
                         },
-                        onPlayFromStartClick = { playVideoFromStart() },
+                        onResumeSavedClick = { resumeSavedVideoPosition() },
                     )
                 }
             }
         }
         setContentView(composeView)
         PlaybackController.init(this)
+        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -585,6 +601,9 @@ class VideoPlayerActivity : BaseActivity() {
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_bottom_bar)?.visibility = if (isVisible) View.VISIBLE else View.GONE
             if (isVisible) {
                 updateDurationDisplay()
+                if (zoomController.isZoomed) {
+                    showZoomPillTemporarily(autoHide = true)
+                }
             }
             refreshChapterBarVisibility()
         })
@@ -1230,20 +1249,24 @@ class VideoPlayerActivity : BaseActivity() {
         }
     }
 
-    private fun showResumeBanner(resumedPositionMs: Long) {
-        if (resumedPositionMs < 5_000L || isInPictureInPictureMode) return
+    private fun showResumeBanner(savedPositionMs: Long) {
+        if (savedPositionMs < 5_000L || isInPictureInPictureMode) return
+        pendingResumePositionMs = savedPositionMs
         uiHandler.removeCallbacks(hideResumeBannerRunnable)
-        uiState = uiState.copy(resumeBannerText = resumedPositionMs.toStringTimeStamp())
+        uiState = uiState.copy(resumeBannerText = savedPositionMs.toStringTimeStamp())
         uiHandler.postDelayed(hideResumeBannerRunnable, RESUME_BANNER_TIMEOUT_MS)
     }
 
-    private fun playVideoFromStart() {
+    private fun resumeSavedVideoPosition() {
+        val target = pendingResumePositionMs
+        pendingResumePositionMs = 0L
         uiHandler.removeCallbacks(hideResumeBannerRunnable)
         uiState = uiState.copy(resumeBannerText = null)
         PlaybackController.clearVideoResumeEvent()
-        PlaybackController.seekTo(0L)
-        PlaybackController.saveProgressNow(0L)
-        updateDurationDisplay()
+        if (target >= 5_000L) {
+            PlaybackController.seekTo(target)
+            updateDurationDisplay()
+        }
     }
 
     private fun renderState(state: PlaybackController.UiState) {
@@ -1344,23 +1367,31 @@ class VideoPlayerActivity : BaseActivity() {
         renderState(PlaybackController.state.value)
     }
 
-    private fun refreshVideoSurfaceAfterResume() {
+    private fun refreshVideoSurfaceAfterResume(forceRebind: Boolean = false) {
         if (!::playerView.isInitialized) return
         val player = attachedPlayer ?: PlaybackController.player()
         if (player != null) {
             if (attachedPlayer !== player) {
                 attachPlayer(player)
+                needsSurfaceRebind = false
                 return
             }
-            if (playerView.player !== player) {
+            if (forceRebind || playerView.player !== player) {
+                // Full detach + reattach forces MediaCodecVideoRenderer to bind the recreated TextureView surface
+                playerView.player = null
                 playerView.player = player
             }
+            needsSurfaceRebind = false
             playerView.onResume()
             playerView.resizeMode = resizeMode
             zoomController.syncAspectRatio(player.videoSize)
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
             if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
-                player.seekTo(player.currentPosition)
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                if (pos > 0L) {
+                    player.seekTo(pos - 1L)
+                }
+                player.seekTo(pos)
             }
             playerView.post {
                 zoomController.reclamp()
@@ -1398,7 +1429,12 @@ class VideoPlayerActivity : BaseActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !isInPictureInPictureMode) setupImmersiveMode()
+        if (hasFocus && !isInPictureInPictureMode) {
+            setupImmersiveMode()
+            if (needsSurfaceRebind && ::playerView.isInitialized) {
+                playerView.postDelayed({ refreshVideoSurfaceAfterResume(forceRebind = true) }, 60L)
+            }
+        }
     }
 
     private fun cycleResizeMode() {
@@ -1414,7 +1450,7 @@ class VideoPlayerActivity : BaseActivity() {
         if (resizeMode == mode && !zoomController.isZoomed) return
         resizeMode = mode
         zoomController.reset()
-        uiState = uiState.copy(isTapToZoomMode = false)
+        hideZoomPillImmediately()
         playerView.resizeMode = resizeMode
         zoomController.syncAspectRatio(attachedPlayer?.videoSize)
         val label = when (resizeMode) {
@@ -1511,21 +1547,22 @@ class VideoPlayerActivity : BaseActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             zoomController.reset()
+            uiHandler.removeCallbacks(hideZoomPillRunnable)
             uiState = uiState.copy(
                 levelVisible = false,
                 speedBoostVisible = false,
                 seekPreviewText = null,
-                isZoomExpanded = false,
-                isTapToZoomMode = false,
+                zoomPillVisible = false,
                 resumeBannerText = null,
             )
             hideScrubPreview()
             playerView.useController = false
         } else {
+            needsSurfaceRebind = true
             playerView.useController = !locked
             setupImmersiveMode()
-            refreshVideoSurfaceAfterResume()
-            playerView.post { refreshVideoSurfaceAfterResume() }
+            refreshVideoSurfaceAfterResume(forceRebind = true)
+            playerView.postDelayed({ refreshVideoSurfaceAfterResume(forceRebind = true) }, 80L)
         }
     }
 
@@ -1769,10 +1806,6 @@ class VideoPlayerActivity : BaseActivity() {
                 lastPanX = event.x
                 lastPanY = event.y
                 speedBoostStartX = event.x
-                if (uiState.isTapToZoomMode) {
-                    uiHandler.removeCallbacks(speedBoostRunnable)
-                    return true
-                }
                 val now = SystemClock.uptimeMillis()
                 doubleTapPending = now - lastTapUpTime <= DOUBLE_TAP_TIMEOUT_MS &&
                     abs(event.x - lastTapX) <= touchSlop * 6f
@@ -1801,7 +1834,6 @@ class VideoPlayerActivity : BaseActivity() {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (uiState.isTapToZoomMode) return true
                 if (doubleTapPending) return true
 
                 val dx = event.x - downX
@@ -1899,20 +1931,6 @@ class VideoPlayerActivity : BaseActivity() {
 
             MotionEvent.ACTION_UP -> {
                 uiHandler.removeCallbacks(speedBoostRunnable)
-
-                if (uiState.isTapToZoomMode) {
-                    zoomController.zoomToPoint(event.x, event.y)
-                    uiState = uiState.copy(isTapToZoomMode = false, isZoomExpanded = true)
-                    showUnifiedFeedback(
-                        iconRes = R.drawable.ic_aspect_ratio,
-                        text = String.format(Locale.US, "%.1fx", zoomController.scale),
-                        progress = null,
-                        timeoutMs = 1200L,
-                    )
-                    HapticUtil.performTabSelect(this, playerView)
-                    gestureMode = GestureMode.NONE
-                    return true
-                }
 
                 // If releasing speed boost: restore speed and hide bar
                 if (isSpeedBoostActive) {
@@ -2037,7 +2055,7 @@ class VideoPlayerActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshVideoSurfaceAfterResume()
+        refreshVideoSurfaceAfterResume(forceRebind = needsSurfaceRebind)
         if (!isInPictureInPictureMode) {
             setupImmersiveMode()
         }
@@ -2053,7 +2071,11 @@ class VideoPlayerActivity : BaseActivity() {
 
     override fun onStop() {
         super.onStop()
+        needsSurfaceRebind = true
         PlaybackController.saveProgressNow()
+        if (!backgroundPlayEnabled && !isInPictureInPictureMode && !isChangingConfigurations) {
+            attachedPlayer?.pause()
+        }
         uiHandler.removeCallbacks(sponsorSkipRunnable)
         releasePlaybackAfterPreview()
         hideScrubPreview()
@@ -2067,6 +2089,7 @@ class VideoPlayerActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(screenOffReceiver) }
         PlaybackController.saveProgressNow()
         uiHandler.removeCallbacks(sponsorSkipRunnable)
         if (::scrubFrameLoader.isInitialized) {
@@ -2086,6 +2109,7 @@ class VideoPlayerActivity : BaseActivity() {
         private const val PREF_SCRUB_PREVIEW_MINI = "scrub_preview_mini"
         private const val PREF_SHOW_REMAINING_TIME = "video_show_remaining_time"
         private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
+        private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         /** Throttle interval for live ExoPlayer.seekTo() during full-screen scrubbing. */
         private const val LIVE_SEEK_THROTTLE_MS = 45L
         /** Leave a tail so the segment's last frame is not swallowed by the seek. */
