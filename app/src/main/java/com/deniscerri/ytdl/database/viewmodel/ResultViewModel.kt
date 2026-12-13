@@ -281,7 +281,7 @@ class ResultViewModel(private val application: Application) : AndroidViewModel(a
             it.copy(
                 processing = false,
                 errorMessage = null,
-                actions = mutableListOf()
+                canContinueOnError = false,
             )
         }
     }

@@ -635,7 +635,9 @@ class PlayFragment : ComposeFragment() {
             value = withContext(Dispatchers.IO) {
                 recentHistory.mapNotNull { row ->
                     val localUri = row.localUri
-                    if (!localUri.isNullOrBlank() && row.streamUrl.isNullOrBlank()) {
+                    if (!localUri.isNullOrBlank() &&
+                        row.source != com.deniscerri.ytdl.playback.model.PlaybackSource.YOUTUBE.name
+                    ) {
                         if (!localMediaUriExists(context, localUri)) return@mapNotNull null
                     }
                     val base = PlaybackItem.fromPlaybackHistory(row)
@@ -663,7 +665,9 @@ class PlayFragment : ComposeFragment() {
             value = withContext(Dispatchers.IO) {
                 likedItems.filter { item ->
                     val localUri = item.localUri
-                    if (!localUri.isNullOrBlank() && item.streamUrl.isNullOrBlank()) {
+                    if (!localUri.isNullOrBlank() &&
+                        item.source != com.deniscerri.ytdl.playback.model.PlaybackSource.YOUTUBE
+                    ) {
                         localMediaUriExists(context, localUri)
                     } else {
                         true

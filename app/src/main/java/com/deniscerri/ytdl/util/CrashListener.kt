@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   no handler stacking).
  * - Synchronously writes complete diagnostics (exception class, full nested cause chain, thread,
  *   device/OS/app build, heap stats, playback state, breadcrumbs, and bounded logcat tail) to
- *   `filesDir/crash_logs/*.log` with `fd.sync()` BEFORE chaining to Android's kill handler so fatal
+ *   `filesDir/crash_logs/<file>.log` with `fd.sync()` BEFORE chaining to Android's kill handler so fatal
  *   crashes are never lost to async coroutine races or SQLite locks/OOM.
  * - Imports pending crash files and API 30+ [ApplicationExitInfo] records (native SIGABRT/SIGSEGV,
  *   ANRs, OOM kills) into the Room `logs` table on next launch so they appear in Download/Bug Logs.
@@ -322,8 +322,8 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
                 if (item == null) {
                     "idle"
                 } else {
-                    val label = if (isIncognito) "<redacted-incognito>" else item.kind.name
-                    "playing=${st.isPlaying}, kind=$label, pos=${st.positionMs}/${st.durationMs}ms, queue=${st.queue.size}"
+                    val label = if (isIncognito) "<redacted-incognito>" else item.type.name
+                    "playing=${st.playing}, type=$label, pos=${st.positionMs}/${st.durationMs}ms, queue=${st.queue.size}"
                 }
             }.getOrDefault("unavailable")
 

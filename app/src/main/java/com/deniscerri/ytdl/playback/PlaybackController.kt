@@ -795,10 +795,10 @@ object PlaybackController {
                 item.localUri?.startsWith("vault://", ignoreCase = true) != true
             ) {
                 val ctx = appContext
-                val resumeEnabled = ctx != null &&
+                if (ctx != null &&
                     androidx.preference.PreferenceManager.getDefaultSharedPreferences(ctx)
                         .getBoolean("resume_video_playback", true)
-                if (resumeEnabled && ctx != null) {
+                ) {
                     val saved = withContext(Dispatchers.IO) {
                         runCatching {
                             DBManager.getInstance(ctx).playbackHistoryDao.getByMediaId(item.mediaId)
