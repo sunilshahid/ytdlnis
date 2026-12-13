@@ -117,7 +117,6 @@ fun VaultGalleryContent(
     onCancelAllVaultJobs: () -> Unit = {},
     onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
     onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
-    onOpenDirectUrlDownload: () -> Unit = {},
     onMenuVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -259,22 +258,6 @@ fun VaultGalleryContent(
                                     expanded = topMoreMenuExpanded,
                                     onDismissRequest = { topMoreMenuExpanded = false },
                                 ) {
-                                    if (!isDecoy) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.vault_direct_url_action)) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_download_rounded),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                topMoreMenuExpanded = false
-                                                onOpenDirectUrlDownload()
-                                            }
-                                        )
-                                    }
                                     DropdownMenuItem(
                                         text = { Text("View options") },
                                         leadingIcon = {

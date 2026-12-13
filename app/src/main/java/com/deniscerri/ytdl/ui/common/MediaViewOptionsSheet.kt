@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -341,6 +344,10 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
             },
             onDone = {
                 dismiss()
+            },
+            onCanScrollBackwardChanged = { canScrollUp ->
+                (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)
+                    ?.behavior?.isDraggable = !canScrollUp
             }
         )
     }
@@ -461,6 +468,7 @@ fun MediaViewOptionsContent(
     onFieldToggled: (fieldName: String, isChecked: Boolean) -> Unit,
     onReset: () -> Unit,
     onDone: () -> Unit,
+    onCanScrollBackwardChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -532,10 +540,17 @@ fun MediaViewOptionsContent(
     val (orderPrimaryRes, orderSecondaryRes) = SortOrderLabels.orderLabelRes(sortCategory)
     val isPrimary = SortOrderLabels.isPrimarySelected(sortCategory, isDescending)
 
+    val scrollState = rememberScrollState()
+    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+    LaunchedEffect(scrollState.canScrollBackward) {
+        onCanScrollBackwardChanged(scrollState.canScrollBackward)
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .nestedScroll(nestedScrollInterop)
+            .verticalScroll(scrollState)
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {

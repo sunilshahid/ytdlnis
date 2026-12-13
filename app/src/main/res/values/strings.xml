@@ -1255,10 +1255,7 @@
     <string name="vault_failed_downloads_title">Failed vault downloads (%1$d)</string>
     <string name="vault_failed_retry">Retry</string>
     <string name="vault_failed_dismiss">Dismiss</string>
-    <string name="vault_direct_url_action">Download URL privately</string>
-    <string name="vault_direct_url_hint">Paste video URL</string>
     <string name="vault_direct_url_queued">Added to Private Vault queue</string>
-    <string name="vault_direct_url_invalid">Enter a valid http(s) video URL</string>
     <string name="vault_delete_confirm_title">Delete Private Vault?</string>
     <string name="vault_delete_type_prompt">Type DELETE below to confirm permanent deletion.</string>
     <string name="vault_delete_type_hint">DELETE</string>

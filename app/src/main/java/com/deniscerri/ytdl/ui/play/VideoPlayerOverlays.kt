@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,8 +55,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1014,13 +1017,18 @@ object VideoPlayerOverlays {
      */
     fun showSponsorBlockSettingsSheet(
         context: Context,
+        secureWindow: Boolean = false,
         onChanged: () -> Unit = {}
     ) {
         val dialog = BottomSheetDialog(context)
+        if (secureWindow) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val composeView = ComposeView(context).apply {
+            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
@@ -1029,11 +1037,17 @@ object VideoPlayerOverlays {
                     version
                     var masterEnabled by remember { mutableStateOf(SponsorBlockPrefs.isPlayerEnabled(context)) }
                     val cs = MaterialTheme.colorScheme
+                    val scrollState = rememberScrollState()
+                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                    LaunchedEffect(scrollState.canScrollBackward) {
+                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                    }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .nestedScroll(nestedScrollInterop)
+                            .verticalScroll(scrollState)
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1218,15 +1232,22 @@ object VideoPlayerOverlays {
         val singleTrackOnly = totalCount <= 1
 
         val composeView = ComposeView(context).apply {
+            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
                     val cs = MaterialTheme.colorScheme
                     val view = androidx.compose.ui.platform.LocalView.current
+                    val scrollState = rememberScrollState()
+                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                    LaunchedEffect(scrollState.canScrollBackward) {
+                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .nestedScroll(nestedScrollInterop)
+                            .verticalScroll(scrollState)
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1869,6 +1890,7 @@ object VideoPlayerOverlays {
         val initialSpeed = player?.playbackParameters?.speed ?: 1.0f
 
         val composeView = ComposeView(context).apply {
+            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
@@ -1883,11 +1905,17 @@ object VideoPlayerOverlays {
                     }
                     val subtitleSummary = remember(player) { getActiveSubtitleLabel(player, context) }
                     val sponsorEnabled = remember(context) { SponsorBlockPrefs.isPlayerEnabled(context) }
+                    val scrollState = rememberScrollState()
+                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                    LaunchedEffect(scrollState.canScrollBackward) {
+                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                    }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .nestedScroll(nestedScrollInterop)
+                            .verticalScroll(scrollState)
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

@@ -76,7 +76,6 @@ fun VaultScreen(
     onCancelAllVaultJobs: () -> Unit = {},
     onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
     onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
-    onOpenDirectUrlDownload: () -> Unit = {},
     // Settings
     onCloseSettings: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
@@ -218,7 +217,6 @@ fun VaultScreen(
                         onCancelAllVaultJobs = onCancelAllVaultJobs,
                         onRetryFailedVaultDownload = onRetryFailedVaultDownload,
                         onDismissFailedVaultDownload = onDismissFailedVaultDownload,
-                        onOpenDirectUrlDownload = onOpenDirectUrlDownload,
                         onMenuVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onBackClick
                     )

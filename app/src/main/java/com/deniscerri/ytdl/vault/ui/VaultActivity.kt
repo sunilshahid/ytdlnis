@@ -394,7 +394,6 @@ class VaultActivity : AppCompatActivity() {
                         onCancelAllVaultJobs = { VaultDownloadQueue.cancelAll(this@VaultActivity) },
                         onRetryFailedVaultDownload = { failed -> handleRetryFailedVaultDownload(failed) },
                         onDismissFailedVaultDownload = { failed -> handleDismissFailedVaultDownload(failed) },
-                        onOpenDirectUrlDownload = { showDirectUrlDownloadDialog() },
                         onCloseSettings = { closeVaultSettings() },
                         onToggleBiometric = { enable -> handleToggleBiometric(enable) },
                         onTogglePasswordManager = { enable -> handleTogglePasswordManager(enable) },
@@ -1289,53 +1288,6 @@ class VaultActivity : AppCompatActivity() {
                 VaultRepository.dismissSealedFailedDownload(this@VaultActivity, failed.id)
             }
             loadGallery()
-        }
-    }
-
-    private fun showDirectUrlDownloadDialog() {
-        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
-        val density = resources.displayMetrics.density
-        val pad = (18 * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
-        }
-        val urlLayout = TextInputLayout(this).apply {
-            hint = getString(R.string.vault_direct_url_hint)
-        }
-        val urlInput = TextInputEditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        }
-        urlLayout.addView(urlInput)
-        container.addView(urlLayout)
-
-        val d = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.vault_direct_url_action)
-            .setView(container)
-            .setPositiveButton(R.string.ok, null)
-            .setNegativeButton(R.string.cancel, null)
-            .create()
-        showVaultDialog(d)
-
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val rawUrl = urlInput.text?.toString()?.trim().orEmpty()
-            if (!rawUrl.startsWith("http://", ignoreCase = true) &&
-                !rawUrl.startsWith("https://", ignoreCase = true)
-            ) {
-                urlLayout.error = getString(R.string.vault_direct_url_invalid)
-                return@setOnClickListener
-            }
-            urlInput.text?.clear()
-            d.dismiss()
-            lifecycleScope.launch {
-                val queued = VaultDownloadQueue.enqueueDirectUrl(this@VaultActivity, rawUrl)
-                Toast.makeText(
-                    this@VaultActivity,
-                    if (queued) R.string.vault_direct_url_queued else R.string.vault_direct_url_invalid,
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
         }
     }
 

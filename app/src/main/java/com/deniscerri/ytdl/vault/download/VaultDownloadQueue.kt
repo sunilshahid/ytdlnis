@@ -181,51 +181,6 @@ object VaultDownloadQueue {
         return addedJobs.size
     }
 
-    /**
-     * Queues a raw video URL directly from inside the unlocked Private Vault (V-02 recommendation)
-     * so the URL never touches Home search history, `results`, or Picasso caches.
-     */
-    suspend fun enqueueDirectUrl(context: Context, rawUrl: String): Boolean {
-        val url = rawUrl.trim()
-        if (!url.startsWith("http://", ignoreCase = true) &&
-            !url.startsWith("https://", ignoreCase = true)
-        ) {
-            return false
-        }
-        val sp = PreferenceManager.getDefaultSharedPreferences(context)
-        val container = sp.getString("video_format", "mp4").orEmpty().ifBlank { "mp4" }
-        val item = DownloadItem(
-            id = 0L,
-            url = url,
-            title = "",
-            author = "",
-            thumb = "",
-            duration = "",
-            type = DownloadType.video,
-            format = Format(),
-            container = container,
-            downloadSections = "",
-            allFormats = mutableListOf(),
-            downloadPath = FileUtil.getDefaultVideoPath(),
-            website = "",
-            downloadSize = "",
-            playlistTitle = "",
-            audioPreferences = AudioPreferences(),
-            videoPreferences = VideoPreferences(),
-            extraCommands = "",
-            customFileNameTemplate = "",
-            SaveThumb = false,
-            status = "Queued",
-            downloadStartTime = 0L,
-            logID = null,
-            playlistURL = null,
-            incognito = true,
-            vaultMode = true,
-            vaultJobUuid = "",
-        )
-        return enqueue(context, listOf(item)) > 0
-    }
-
     /** Retries a sealed failed/interrupted Vault download and shreds its `.fail.enc` notice. */
     suspend fun retryFailed(context: Context, failed: VaultFailedDownload): Boolean {
         val appCtx = context.applicationContext
