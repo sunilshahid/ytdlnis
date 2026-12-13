@@ -239,7 +239,7 @@ fun SyncedLyricsViewport(
 
     // Mode: Focus (`SIMPLE`) renders a clean single-line stage anchored to user's scrollAnchor
     if (mode == LyricsDisplayMode.SIMPLE) {
-        val clampedIdx = if (document.isSynced && activeLineIndex >= 0) {
+        val clampedIdx = if (document.isSynced && activeLineIndex >= 0 && document.lines.isNotEmpty()) {
             activeLineIndex.coerceIn(0, document.lines.lastIndex)
         } else {
             0
@@ -312,7 +312,7 @@ fun SyncedLyricsViewport(
 
     // Mode: Cinema (`CINEMA`) renders a theatrical 3-line stage (previous / hero active / next)
     if (mode == LyricsDisplayMode.CINEMA) {
-        val clampedIdx = if (document.isSynced && activeLineIndex >= 0) {
+        val clampedIdx = if (document.isSynced && activeLineIndex >= 0 && document.lines.isNotEmpty()) {
             activeLineIndex.coerceIn(0, document.lines.lastIndex)
         } else {
             0
@@ -935,6 +935,7 @@ fun SyncedLyricsViewport(
                         isUserBrowsing = false
                         lastSnapRequestToken++
                         scope.launch {
+                            if (document.lines.isEmpty()) return@launch
                             val target = activeLineIndex.coerceIn(0, document.lines.lastIndex)
                             if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
                                 listState.animateScrollToItem(target)

@@ -616,9 +616,11 @@ private fun fastStackBlurBitmap(source: Bitmap, radius: Int): Bitmap {
         scaleH = maxDim
         scaleW = ((source.width.toFloat() / source.height.coerceAtLeast(1)) * maxDim).roundToInt().coerceAtLeast(16)
     }
-    val scaled = Bitmap.createScaledBitmap(source, scaleW, scaleH, true)
-    val out = scaled.copy(Bitmap.Config.ARGB_8888, true)
+    if (source.isRecycled || source.width <= 0 || source.height <= 0) return source
+    val scaled = runCatching { Bitmap.createScaledBitmap(source, scaleW, scaleH, true) }.getOrNull() ?: return source
+    val out = runCatching { scaled.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull()
     if (scaled !== source) scaled.recycle()
+    if (out == null) return source
 
     val w = out.width
     val h = out.height

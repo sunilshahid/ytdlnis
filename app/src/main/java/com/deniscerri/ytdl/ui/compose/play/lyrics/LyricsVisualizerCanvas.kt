@@ -219,7 +219,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
 ) {
     val w = size.width
     val h = size.height
-    if (w <= 2f || h <= 2f || levels.isEmpty()) return
+    if (w <= 10f || h <= 10f || levels.isEmpty()) return
 
     val baseBrush = palette?.baseBrush ?: Brush.horizontalGradient(colors.map { it.copy(alpha = it.alpha * alphaScale) })
 
@@ -495,8 +495,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val driftY = ((baseY - timeSec * speed) % 1f + 1f) % 1f
                 val swayX = sin(timeSec * (0.7f + (i % 4) * 0.2f) + i * 1.3f) * (w * 0.018f)
                 val lvl = levels[i * levels.size / nodeCount].coerceIn(0.08f, 1f)
-                val x = (w * (0.05f + 0.90f * fracX) + swayX).coerceIn(4f, w - 4f)
-                val y = (h * (0.10f + 0.80f * driftY) - lvl * h * 0.06f).coerceIn(4f, h - 4f)
+                val x = (w * (0.05f + 0.90f * fracX) + swayX).coerceIn(4f, max(4f, w - 4f))
+                val y = (h * (0.10f + 0.80f * driftY) - lvl * h * 0.06f).coerceIn(4f, max(4f, h - 4f))
                 xs[i] = x
                 ys[i] = y
                 lvls[i] = lvl
@@ -873,7 +873,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val speed = 0.12f + (i % 5) * 0.035f + lvl * 0.08f
                 val cycle = ((timeSec * speed + i * 0.29f) % 1f)
                 val sway = sin(timeSec * (1.3f + (i % 4) * 0.35f) + i * 1.9f) * (w * 0.032f)
-                val x = (w * (0.04f + 0.92f * fracX) + sway).coerceIn(4f, w - 4f)
+                val x = (w * (0.04f + 0.92f * fracX) + sway).coerceIn(4f, max(4f, w - 4f))
                 val y = h * (0.96f - 0.88f * cycle)
                 val fade = sin(cycle * PI.toFloat()).coerceIn(0f, 1f)
                 val pulse = 0.55f + 0.45f * sin(timeSec * 3.8f + i * 1.4f)
@@ -916,14 +916,16 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVisualizerFrame
                 val x = i * stepX
                 val y1 = midY + offset
                 val y2 = midY - offset
+                val gStartY = min(y1, y2)
+                val gEndY = max(gStartY + 1f, max(y1, y2))
                 drawLine(
                     brush = Brush.verticalGradient(
                         colors = listOf(
                             colA.copy(alpha = ((0.22f + 0.45f * depth * lvl) * alphaScale).coerceIn(0f, 1f)),
                             colB.copy(alpha = ((0.22f + 0.45f * depth * lvl) * alphaScale).coerceIn(0f, 1f)),
                         ),
-                        startY = min(y1, y2),
-                        endY = max(y1, y2)
+                        startY = gStartY,
+                        endY = gEndY
                     ),
                     start = Offset(x, y1),
                     end = Offset(x, y2),

@@ -116,95 +116,107 @@ object LyricsThemeStore {
         update(context) { it.copy(aodLayout = DEFAULT_AOD_LAYOUT) }
     }
 
+    private fun SharedPreferences.safeBool(key: String, def: Boolean): Boolean =
+        runCatching { getBoolean(key, def) }.getOrDefault(def)
+
+    private fun SharedPreferences.safeInt(key: String, def: Int): Int =
+        runCatching { getInt(key, def) }.getOrDefault(def)
+
+    private fun SharedPreferences.safeFloat(key: String, def: Float): Float =
+        runCatching { getFloat(key, def) }.getOrDefault(def)
+
+    private fun SharedPreferences.safeString(key: String, def: String?): String? =
+        runCatching { getString(key, def) }.getOrDefault(def)
+
     private fun readFromPrefs(prefs: SharedPreferences): LyricsThemeConfig {
         val def = LyricsThemeConfig()
-        val stopsRaw = prefs.getString(KEY_CUSTOM_GRADIENT_STOPS, null)
+        val stopsRaw = prefs.safeString(KEY_CUSTOM_GRADIENT_STOPS, null)
         val customStops = stopsRaw?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
             ?.takeIf { it.size >= 2 } ?: def.customGradientStops
 
-        val photoRaw = prefs.getString(KEY_AOD_PHOTO_URIS, null)
+        val photoRaw = prefs.safeString(KEY_AOD_PHOTO_URIS, null)
         val photoUris = photoRaw?.split("|")?.filter { it.isNotBlank() } ?: emptyList()
 
-        val alignName = prefs.getString(KEY_ALIGNMENT, def.alignment.name)
-        val lineAnimName = prefs.getString(KEY_LINE_ANIMATION, def.lineAnimation.name)
-        val wordStyleName = prefs.getString(KEY_WORD_HIGHLIGHT_STYLE, def.wordHighlightStyle.name)
-        val wordEffectName = prefs.getString(KEY_WORD_EFFECT, def.wordEffect.name)
-        val visStyleName = prefs.getString(KEY_VISUALIZER_STYLE, def.visualizerStyle.name)
-        val tapActionName = prefs.getString(KEY_FLOATING_TAP_ACTION, def.floatingTapAction.name)
-        val artStyleName = prefs.getString(KEY_AOD_ALBUM_ART_STYLE, def.aodAlbumArtStyle.name)
-        val photoModeName = prefs.getString(KEY_AOD_PHOTO_MODE, def.aodPhotoMode.name)
-        val latRaw = prefs.getString(KEY_AOD_WEATHER_LAT, null)?.toDoubleOrNull() ?: Double.NaN
-        val lonRaw = prefs.getString(KEY_AOD_WEATHER_LON, null)?.toDoubleOrNull() ?: Double.NaN
+        val alignName = prefs.safeString(KEY_ALIGNMENT, def.alignment.name)
+        val lineAnimName = prefs.safeString(KEY_LINE_ANIMATION, def.lineAnimation.name)
+        val wordStyleName = prefs.safeString(KEY_WORD_HIGHLIGHT_STYLE, def.wordHighlightStyle.name)
+        val wordEffectName = prefs.safeString(KEY_WORD_EFFECT, def.wordEffect.name)
+        val visStyleName = prefs.safeString(KEY_VISUALIZER_STYLE, def.visualizerStyle.name)
+        val tapActionName = prefs.safeString(KEY_FLOATING_TAP_ACTION, def.floatingTapAction.name)
+        val artStyleName = prefs.safeString(KEY_AOD_ALBUM_ART_STYLE, def.aodAlbumArtStyle.name)
+        val photoModeName = prefs.safeString(KEY_AOD_PHOTO_MODE, def.aodPhotoMode.name)
+        val latRaw = prefs.safeString(KEY_AOD_WEATHER_LAT, null)?.toDoubleOrNull() ?: Double.NaN
+        val lonRaw = prefs.safeString(KEY_AOD_WEATHER_LON, null)?.toDoubleOrNull() ?: Double.NaN
 
-        val layoutRaw = prefs.getString(KEY_AOD_LAYOUT, null)
+        val layoutRaw = prefs.safeString(KEY_AOD_LAYOUT, null)
         val layout = LyricsThemeCatalog.deserializeLayout(layoutRaw)
         cachedLayoutRef = layout
         cachedLayoutJson = layoutRaw ?: LyricsThemeCatalog.serializeLayout(layout)
 
         return LyricsThemeConfig(
-            overlayMasterEnabled = prefs.getBoolean(KEY_OVERLAY_MASTER, def.overlayMasterEnabled),
-            batterySaverAware = prefs.getBoolean(KEY_BATTERY_SAVER_AWARE, def.batterySaverAware),
-            showLyricNotification = prefs.getBoolean(KEY_LYRIC_NOTIFICATION, def.showLyricNotification),
-            floatingEnabled = prefs.getBoolean(KEY_FLOATING_ENABLED, def.floatingEnabled),
-            floatingBubbleMode = prefs.getBoolean(KEY_FLOATING_BUBBLE, def.floatingBubbleMode),
-            floatingOpenFullScreen = prefs.getBoolean(KEY_FLOATING_FULLSCREEN, def.floatingOpenFullScreen),
-            floatingHideResizeHandles = prefs.getBoolean(KEY_FLOATING_HIDE_HANDLES, def.floatingHideResizeHandles),
+            overlayMasterEnabled = prefs.safeBool(KEY_OVERLAY_MASTER, def.overlayMasterEnabled),
+            batterySaverAware = prefs.safeBool(KEY_BATTERY_SAVER_AWARE, def.batterySaverAware),
+            showLyricNotification = prefs.safeBool(KEY_LYRIC_NOTIFICATION, def.showLyricNotification),
+            floatingEnabled = prefs.safeBool(KEY_FLOATING_ENABLED, def.floatingEnabled),
+            floatingBubbleMode = prefs.safeBool(KEY_FLOATING_BUBBLE, def.floatingBubbleMode),
+            floatingOpenFullScreen = prefs.safeBool(KEY_FLOATING_FULLSCREEN, def.floatingOpenFullScreen),
+            floatingHideResizeHandles = prefs.safeBool(KEY_FLOATING_HIDE_HANDLES, def.floatingHideResizeHandles),
             floatingTapAction = runCatching { FloatingTapAction.valueOf(tapActionName ?: "") }
                 .getOrDefault(def.floatingTapAction),
-            floatingCardWidthDp = prefs.getInt(KEY_FLOATING_WIDTH, def.floatingCardWidthDp).coerceIn(220, 480),
-            floatingCardHeightDp = prefs.getInt(KEY_FLOATING_HEIGHT, def.floatingCardHeightDp).coerceIn(150, 560),
-            floatingBgOpacity = prefs.getFloat(KEY_FLOATING_BG_OPACITY, def.floatingBgOpacity).coerceIn(0f, 1f),
-            floatingTextOpacity = prefs.getFloat(KEY_FLOATING_TEXT_OPACITY, def.floatingTextOpacity).coerceIn(0.30f, 1f),
-            aodEnabled = prefs.getBoolean(KEY_AOD_ENABLED, def.aodEnabled),
-            aodClockAboveLyrics = prefs.getBoolean(KEY_AOD_CLOCK_ABOVE, def.aodClockAboveLyrics),
-            aodAutoBrightness = prefs.getBoolean(KEY_AOD_AUTO_BRIGHTNESS, def.aodAutoBrightness),
-            aodBrightness = prefs.getFloat(KEY_AOD_BRIGHTNESS, def.aodBrightness).coerceIn(0.01f, 1.0f),
-            aodBlurredArtBg = prefs.getBoolean(KEY_AOD_BLURRED_ART_BG, def.aodBlurredArtBg),
-            aodBlurStrength = prefs.getFloat(KEY_AOD_BLUR_STRENGTH, def.aodBlurStrength).coerceIn(0f, 1f),
-            autoDismissNoLyrics = prefs.getBoolean(KEY_AUTO_DISMISS_NO_LYRICS, def.autoDismissNoLyrics),
+            floatingCardWidthDp = prefs.safeInt(KEY_FLOATING_WIDTH, def.floatingCardWidthDp).coerceIn(220, 480),
+            floatingCardHeightDp = prefs.safeInt(KEY_FLOATING_HEIGHT, def.floatingCardHeightDp).coerceIn(150, 560),
+            floatingBgOpacity = prefs.safeFloat(KEY_FLOATING_BG_OPACITY, def.floatingBgOpacity).coerceIn(0f, 1f),
+            floatingTextOpacity = prefs.safeFloat(KEY_FLOATING_TEXT_OPACITY, def.floatingTextOpacity).coerceIn(0.30f, 1f),
+            aodEnabled = prefs.safeBool(KEY_AOD_ENABLED, def.aodEnabled),
+            aodClockAboveLyrics = prefs.safeBool(KEY_AOD_CLOCK_ABOVE, def.aodClockAboveLyrics),
+            aodAutoBrightness = prefs.safeBool(KEY_AOD_AUTO_BRIGHTNESS, def.aodAutoBrightness),
+            aodBrightness = prefs.safeFloat(KEY_AOD_BRIGHTNESS, def.aodBrightness).coerceIn(0.01f, 1.0f),
+            aodBlurredArtBg = prefs.safeBool(KEY_AOD_BLURRED_ART_BG, def.aodBlurredArtBg),
+            aodBlurStrength = prefs.safeFloat(KEY_AOD_BLUR_STRENGTH, def.aodBlurStrength).coerceIn(0f, 1f),
+            autoDismissNoLyrics = prefs.safeBool(KEY_AUTO_DISMISS_NO_LYRICS, def.autoDismissNoLyrics),
             aodAlbumArtStyle = runCatching { AodAlbumArtStyle.valueOf(artStyleName ?: "") }
                 .getOrDefault(def.aodAlbumArtStyle),
-            aodWeatherCity = prefs.getString(KEY_AOD_WEATHER_CITY, def.aodWeatherCity) ?: def.aodWeatherCity,
+            aodWeatherCity = prefs.safeString(KEY_AOD_WEATHER_CITY, def.aodWeatherCity) ?: def.aodWeatherCity,
             aodWeatherLat = latRaw,
             aodWeatherLon = lonRaw,
-            aodWeatherUseFahrenheit = prefs.getBoolean(KEY_AOD_WEATHER_FAHRENHEIT, def.aodWeatherUseFahrenheit),
+            aodWeatherUseFahrenheit = prefs.safeBool(KEY_AOD_WEATHER_FAHRENHEIT, def.aodWeatherUseFahrenheit),
             aodPhotoUris = photoUris,
             aodPhotoMode = runCatching { AodPhotoMode.valueOf(photoModeName ?: "") }
                 .getOrDefault(def.aodPhotoMode),
-            aodPhotoCycleSec = prefs.getInt(KEY_AOD_PHOTO_CYCLE_SEC, def.aodPhotoCycleSec).coerceIn(5, 180),
+            aodPhotoCycleSec = prefs.safeInt(KEY_AOD_PHOTO_CYCLE_SEC, def.aodPhotoCycleSec).coerceIn(5, 180),
             aodLayout = layout,
-            useAlbumArtColors = prefs.getBoolean(KEY_USE_ART_COLORS, def.useAlbumArtColors),
-            inactiveColorArgb = prefs.getInt(KEY_INACTIVE_COLOR, def.inactiveColorArgb),
-            activeColorArgb = prefs.getInt(KEY_ACTIVE_COLOR, def.activeColorArgb),
-            useActiveGradient = prefs.getBoolean(KEY_USE_GRADIENT, def.useActiveGradient),
-            gradientPresetId = prefs.getString(KEY_GRADIENT_PRESET, def.gradientPresetId) ?: def.gradientPresetId,
+            useAlbumArtColors = prefs.safeBool(KEY_USE_ART_COLORS, def.useAlbumArtColors),
+            inactiveColorArgb = prefs.safeInt(KEY_INACTIVE_COLOR, def.inactiveColorArgb),
+            activeColorArgb = prefs.safeInt(KEY_ACTIVE_COLOR, def.activeColorArgb),
+            useActiveGradient = prefs.safeBool(KEY_USE_GRADIENT, def.useActiveGradient),
+            gradientPresetId = prefs.safeString(KEY_GRADIENT_PRESET, def.gradientPresetId) ?: def.gradientPresetId,
             customGradientStops = customStops,
-            customGradientAngleDeg = prefs.getFloat(KEY_GRADIENT_ANGLE, def.customGradientAngleDeg),
+            customGradientAngleDeg = prefs.safeFloat(KEY_GRADIENT_ANGLE, def.customGradientAngleDeg),
             alignment = runCatching { LyricsAlignment.valueOf(alignName ?: "") }.getOrDefault(def.alignment),
-            fontId = prefs.getString(KEY_FONT_ID, def.fontId) ?: def.fontId,
-            activeFontWeight = prefs.getInt(KEY_ACTIVE_WEIGHT, def.activeFontWeight).coerceIn(100, 900),
-            inactiveFontWeight = prefs.getInt(KEY_INACTIVE_WEIGHT, def.inactiveFontWeight).coerceIn(100, 900),
-            activeSizeSp = prefs.getFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 48f),
-            inactiveSizeSp = prefs.getFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 32f),
-            lineHeightFactor = prefs.getFloat(KEY_LINE_HEIGHT, def.lineHeightFactor).coerceIn(1.0f, 1.8f),
-            letterSpacingSp = prefs.getFloat(KEY_LETTER_SPACING, def.letterSpacingSp).coerceIn(-1.0f, 4.0f),
+            fontId = prefs.safeString(KEY_FONT_ID, def.fontId) ?: def.fontId,
+            activeFontWeight = prefs.safeInt(KEY_ACTIVE_WEIGHT, def.activeFontWeight).coerceIn(100, 900),
+            inactiveFontWeight = prefs.safeInt(KEY_INACTIVE_WEIGHT, def.inactiveFontWeight).coerceIn(100, 900),
+            activeSizeSp = prefs.safeFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 48f),
+            inactiveSizeSp = prefs.safeFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 32f),
+            lineHeightFactor = prefs.safeFloat(KEY_LINE_HEIGHT, def.lineHeightFactor).coerceIn(1.0f, 1.8f),
+            letterSpacingSp = prefs.safeFloat(KEY_LETTER_SPACING, def.letterSpacingSp).coerceIn(-1.0f, 4.0f),
             lineAnimation = runCatching { LyricsLineAnimation.valueOf(lineAnimName ?: "") }
                 .getOrDefault(def.lineAnimation),
-            lineTransitionMs = prefs.getInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(0, 1500),
+            lineTransitionMs = prefs.safeInt(KEY_LINE_TRANSITION_MS, def.lineTransitionMs).coerceIn(0, 1500),
             wordHighlightStyle = runCatching { LyricsWordHighlightStyle.valueOf(wordStyleName ?: "") }
                 .getOrDefault(def.wordHighlightStyle),
             wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
                 .getOrDefault(def.wordEffect),
-            perWordRevealMs = prefs.getInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(50, 800),
-            visualizerEnabled = prefs.getBoolean(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
+            perWordRevealMs = prefs.safeInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(50, 800),
+            visualizerEnabled = prefs.safeBool(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
             visualizerStyle = runCatching { VisualizerStyle.valueOf(visStyleName ?: "") }
                 .getOrDefault(def.visualizerStyle),
-            visualizerHeightDp = prefs.getInt(KEY_VISUALIZER_HEIGHT, def.visualizerHeightDp).coerceIn(32, 160),
-            visualizerAccurate = prefs.getBoolean(KEY_VISUALIZER_ACCURATE, def.visualizerAccurate),
-            visualizerShowNoLyricsAnim = prefs.getBoolean(KEY_VISUALIZER_NO_LYRICS_ANIM, def.visualizerShowNoLyricsAnim),
-            lyricsLanguage = prefs.getString(KEY_LANGUAGE, def.lyricsLanguage) ?: def.lyricsLanguage,
-            localLyricsFolderUri = prefs.getString(KEY_LOCAL_FOLDER_URI, null),
-            localLyricsFolderName = prefs.getString(KEY_LOCAL_FOLDER_NAME, null),
+            visualizerHeightDp = prefs.safeInt(KEY_VISUALIZER_HEIGHT, def.visualizerHeightDp).coerceIn(32, 160),
+            visualizerAccurate = prefs.safeBool(KEY_VISUALIZER_ACCURATE, def.visualizerAccurate),
+            visualizerShowNoLyricsAnim = prefs.safeBool(KEY_VISUALIZER_NO_LYRICS_ANIM, def.visualizerShowNoLyricsAnim),
+            lyricsLanguage = prefs.safeString(KEY_LANGUAGE, def.lyricsLanguage) ?: def.lyricsLanguage,
+            localLyricsFolderUri = prefs.safeString(KEY_LOCAL_FOLDER_URI, null),
+            localLyricsFolderName = prefs.safeString(KEY_LOCAL_FOLDER_NAME, null),
         )
     }
 

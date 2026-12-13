@@ -83,25 +83,46 @@ object PlaybackColors {
         item ?: return null
         artPaletteCache.get(item.mediaId)?.let { return it }
         val bitmap = PlaybackArtworkLoader.bitmapFor(context, item) ?: return null
-        val palette = extractArtPalette(bitmap) ?: return null
+        val palette = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            extractArtPalette(bitmap)
+        } ?: return null
         artPaletteCache.put(item.mediaId, palette)
         return palette
     }
 
-    fun extractArtPalette(bitmap: Bitmap): LyricsArtPalette? {
-        if (bitmap.isRecycled) return null
-        val size = 48
+    private fun prepareSoftwareSample(bitmap: Bitmap, size: Int): Bitmap? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val isHardware = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        val softwareSource = if (isHardware) {
+            runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return null
+        } else {
+            bitmap
+        }
         val scaled = runCatching {
-            if (bitmap.width <= size && bitmap.height <= size) bitmap
-            else Bitmap.createScaledBitmap(bitmap, size, size, true)
-        }.getOrNull() ?: return null
+            if (softwareSource.width <= size && softwareSource.height <= size) {
+                softwareSource
+            } else {
+                Bitmap.createScaledBitmap(softwareSource, size, size, true)
+            }
+        }.getOrNull()
+        if (softwareSource !== bitmap && scaled !== softwareSource) {
+            softwareSource.recycle()
+        }
+        return scaled
+    }
+
+    fun extractArtPalette(bitmap: Bitmap): LyricsArtPalette? {
+        val scaled = prepareSoftwareSample(bitmap, 48) ?: return null
 
         val counts = HashMap<Int, Int>(256)
         val sums = HashMap<Int, LongArray>(256)
         val w = scaled.width
         val h = scaled.height
         val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val readOk = runCatching { scaled.getPixels(pixels, 0, w, 0, 0, w, h) }.isSuccess
+        if (scaled !== bitmap) scaled.recycle()
+        if (!readOk) return null
         for (pixel in pixels) {
             if (Color.alpha(pixel) < 32) continue
             val bucket = quantize(pixel)
@@ -112,7 +133,6 @@ object PlaybackColors {
             sum[2] += Color.blue(pixel)
             sum[3] += 1
         }
-        if (scaled !== bitmap) scaled.recycle()
         if (counts.isEmpty()) return null
 
         val totalPixels = counts.values.sum().coerceAtLeast(1)
@@ -244,19 +264,16 @@ object PlaybackColors {
      * appear weighted by vividness (saturation) and mid-brightness. No androidx.palette needed.
      */
     fun extractDominant(bitmap: Bitmap): Int? {
-        if (bitmap.isRecycled) return null
-        val size = 48
-        val scaled = runCatching {
-            if (bitmap.width <= size && bitmap.height <= size) bitmap
-            else Bitmap.createScaledBitmap(bitmap, size, size, true)
-        }.getOrNull() ?: return null
+        val scaled = prepareSoftwareSample(bitmap, 48) ?: return null
 
         val counts = HashMap<Int, Int>(256)
         val sums = HashMap<Int, LongArray>(256)
         val w = scaled.width
         val h = scaled.height
         val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val readOk = runCatching { scaled.getPixels(pixels, 0, w, 0, 0, w, h) }.isSuccess
+        if (scaled !== bitmap) scaled.recycle()
+        if (!readOk) return null
         for (pixel in pixels) {
             if (Color.alpha(pixel) < 32) continue
             val bucket = quantize(pixel)
@@ -267,7 +284,6 @@ object PlaybackColors {
             sum[2] += Color.blue(pixel)
             sum[3] += 1
         }
-        if (scaled !== bitmap) scaled.recycle()
 
         var bestBucket = -1
         var bestScore = 0f

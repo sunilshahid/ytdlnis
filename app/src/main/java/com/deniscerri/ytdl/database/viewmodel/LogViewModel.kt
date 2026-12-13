@@ -63,7 +63,12 @@ class LogViewModel(private val application: Application) : AndroidViewModel(appl
             val log = repository.getLogByID(id)
             val dir = File("${FileUtil.getCachePath(application)}/Logs/")
             dir.mkdirs()
-            val tmp = File("${dir.absolutePath}/[YTDLnis Log] ${log!!.title}.txt")
+            val safeTitle = log!!.title
+                .replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_")
+                .trim()
+                .take(80)
+                .ifBlank { "log_${log.id}" }
+            val tmp = File("${dir.absolutePath}/[YTDLnis Log] $safeTitle.txt")
             tmp.delete()
             tmp.createNewFile()
             tmp.writeText(log.content)

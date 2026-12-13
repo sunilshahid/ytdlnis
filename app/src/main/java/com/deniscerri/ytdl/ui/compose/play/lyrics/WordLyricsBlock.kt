@@ -1313,7 +1313,11 @@ private fun buildWordBoxes(
             val fragLen = (lineEndOff - lineStartOff).toFloat()
             val fragStart = if (startLine == endLine) 0f else (accChars / totalTokenChars).coerceIn(0f, 1f)
             accChars += fragLen
-            val fragEnd = if (startLine == endLine || visualLine == endLine) 1f else (accChars / totalTokenChars).coerceIn(fragStart + 0.02f, 1f)
+            val fragEnd = if (startLine == endLine || visualLine == endLine) {
+                1f
+            } else {
+                (accChars / totalTokenChars).coerceIn(minOf(fragStart + 0.02f, 1f), 1f)
+            }
 
             val a = layout.getHorizontalPosition(lineStartOff, true)
             val b = layout.getHorizontalPosition(lineEndOff, false)

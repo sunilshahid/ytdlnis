@@ -426,10 +426,12 @@ fun AodProgressBarWidget(
                 size = Size(fillW, trackH),
                 cornerRadius = CornerRadius(trackH * 0.5f)
             )
+            val thumbR = 4.dp.toPx()
+            val maxThumbX = (size.width - thumbR).coerceAtLeast(thumbR)
             drawCircle(
                 color = Color.White,
-                radius = 4.dp.toPx(),
-                center = Offset(fillW.coerceIn(4.dp.toPx(), size.width - 4.dp.toPx()), size.height * 0.5f)
+                radius = thumbR,
+                center = Offset(fillW.coerceIn(thumbR, maxThumbX), size.height * 0.5f)
             )
         }
         Spacer(Modifier.height(2.dp))

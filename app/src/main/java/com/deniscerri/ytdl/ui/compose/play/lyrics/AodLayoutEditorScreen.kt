@@ -400,7 +400,11 @@ fun AodLayoutEditorScreen(
                                 val rowCostDp = max(24f, previewInactiveSp * config.lineHeightFactor + 6f)
                                 val usableHeightDp = (boxH.value - 18f).coerceAtLeast(24f)
                                 val lineCount = (usableHeightDp / rowCostDp).toInt().coerceIn(1, EDITOR_SAMPLE_LINES.size)
-                                fittedLyricsLinesCount = lineCount
+                                androidx.compose.runtime.SideEffect {
+                                    if (fittedLyricsLinesCount != lineCount) {
+                                        fittedLyricsLinesCount = lineCount
+                                    }
+                                }
                                 val centerIdx = EDITOR_SAMPLE_LINES.size / 2
                                 val half = lineCount / 2
                                 val startIdx = (centerIdx - half).coerceIn(0, EDITOR_SAMPLE_LINES.size - lineCount)
@@ -421,7 +425,7 @@ fun AodLayoutEditorScreen(
                                                 style = TextStyle(
                                                     fontFamily = fontFamily,
                                                     fontSize = previewActiveSp.sp,
-                                                    fontWeight = FontWeight(config.activeFontWeight),
+                                                    fontWeight = FontWeight(config.activeFontWeight.coerceIn(100, 900)),
                                                     letterSpacing = config.letterSpacingSp.sp,
                                                     brush = angledLinearBrush(activeColors, 500f, 60f, config.resolvedAngleDeg())
                                                 ),
@@ -440,7 +444,7 @@ fun AodLayoutEditorScreen(
                                                 text = lineText,
                                                 color = Color(config.inactiveColorArgb).copy(alpha = fadeAlpha),
                                                 fontFamily = inactiveFont,
-                                                fontWeight = FontWeight(config.inactiveFontWeight),
+                                                fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                                                 fontSize = previewInactiveSp.sp,
                                                 letterSpacing = config.letterSpacingSp.sp,
                                                 textAlign = align,

@@ -117,8 +117,10 @@ fun PlayerSettingsScreen(
                 showChevron = true,
                 onClick = {
                     val activity = context as? androidx.fragment.app.FragmentActivity ?: return@SettingsPreference
-                    com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment.newInstance()
-                        .show(activity.supportFragmentManager, "lyricsSettings")
+                    com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment.showSafely(
+                        fragmentManager = activity.supportFragmentManager,
+                        tag = "lyricsSettings",
+                    )
                 }
             )
 

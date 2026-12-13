@@ -12,6 +12,7 @@ import com.deniscerri.ytdl.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -142,19 +143,19 @@ object LyricsFontManager {
         cache[fontId] = typeface
         failed.remove(fontId)
         inFlight.remove(fontId)
-        _revision.value = _revision.value + 1
+        _revision.update { it + 1 }
     }
 
     private fun markFailed(fontId: String) {
         inFlight.remove(fontId)
         failed.add(fontId)
-        _revision.value = _revision.value + 1
+        _revision.update { it + 1 }
     }
 
     private fun requestAsync(appContext: Context, option: LyricsFontOption) {
         val query = option.googleQuery ?: return
         if (!inFlight.add(option.id)) return
-        _revision.value = _revision.value + 1
+        _revision.update { it + 1 }
 
         // Tier 1: check persistent local disk cache off the main thread before hitting GMS/network
         diskAndHttpPool.execute {

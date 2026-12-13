@@ -1,34 +1,23 @@
 package com.deniscerri.ytdl
 
 import android.app.Application
-import android.content.Intent
 import android.os.Build
-import android.os.Looper
 import android.webkit.WebView
-import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import androidx.preference.PreferenceManager
-import com.deniscerri.ytdl.auth.YouTubeSessionEngine
 import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.core.models.ExecuteException
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.repository.ObserveSourcesRepository
-import com.deniscerri.ytdl.services.BgUtilsPoTokenGeneratorService
-import com.deniscerri.ytdl.util.ApkInstallUtil
-import com.deniscerri.ytdl.util.BgUtilsPoTokenGeneratorUtil
+import com.deniscerri.ytdl.util.CrashListener
 import com.deniscerri.ytdl.util.EphemeralCookieExporter
 import com.deniscerri.ytdl.util.Extensions.hasReachedEnd
 import com.deniscerri.ytdl.util.NotificationUtil
 import com.deniscerri.ytdl.util.ObserveAlarmScheduler
 import com.deniscerri.ytdl.util.ThemeUtil
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 
@@ -37,6 +26,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashListener.install(this)
+        CrashListener.importPendingCrashLogs(this)
 
         val sharedPreferences =  PreferenceManager.getDefaultSharedPreferences(this@App)
         setDefaultValues()
@@ -49,7 +40,7 @@ class App : Application() {
             return
         }
 
-        applicationScope = CoroutineScope(SupervisorJob())
+        applicationScope = CoroutineScope(SupervisorJob() + CrashListener.coroutineExceptionHandler)
         applicationScope.launch((Dispatchers.IO)) {
             try {
                 createNotificationChannels()
@@ -77,11 +68,8 @@ class App : Application() {
                 // this never blocks the UI or clears a healthy session.
                 com.deniscerri.ytdl.core.SessionOrchestrator.runStartupCookieCheck(this@App)
 
-            }catch (e: Exception){
-                Looper.prepare().runCatching {
-                    Toast.makeText(this@App, e.message, Toast.LENGTH_SHORT).show()
-                }
-                e.printStackTrace()
+            } catch (e: Exception) {
+                CrashListener.recordNonFatal("AppStartup", e)
             }
         }
     }

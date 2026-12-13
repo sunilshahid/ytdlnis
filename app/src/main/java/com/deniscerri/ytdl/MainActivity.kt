@@ -142,11 +142,14 @@ class MainActivity : BaseActivity() {
     }
 
     private fun openInAppLyricsSettings(renderedDocument: com.deniscerri.ytdl.lyrics.LyricsDocument?) {
-        if (supportFragmentManager.findFragmentByTag("lyricsSettings") != null) return
-        isLyricsSettingsOpen = true
-        com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment
-            .newInstance(renderedDocument = renderedDocument)
-            .show(supportFragmentManager, "lyricsSettings")
+        if (com.deniscerri.ytdl.ui.play.lyrics.LyricsSettingsDialogFragment.showSafely(
+                fragmentManager = supportFragmentManager,
+                tag = "lyricsSettings",
+                renderedDocument = renderedDocument,
+            )
+        ) {
+            isLyricsSettingsOpen = true
+        }
     }
     private var activeDownloadCount = 0
     private var shellNavTabs by mutableStateOf<List<ShellNavTab>>(emptyList())
@@ -183,7 +186,7 @@ class MainActivity : BaseActivity() {
             finish()
             return
         }
-        CrashListener(this).registerExceptionHandler()
+        CrashListener.install(applicationContext)
         ThemeUtil.updateTheme(this)
         @Suppress("DEPRECATION")
         window.navigationBarColor = SurfaceColors.SURFACE_2.getColor(this)

@@ -178,9 +178,14 @@ class LyricsSheetFragment : DialogFragment() {
                             onSearchClick = { showSearchDialog = true },
                             onImportClick = { importLyricsLauncher.launch(arrayOf("*/*")) },
                             onSettingsClick = {
-                                isSettingsOverlayOpen = true
-                                LyricsSettingsDialogFragment.newInstance(renderedDocument = renderedDocument)
-                                    .show(parentFragmentManager, "lyricsSettings")
+                                if (LyricsSettingsDialogFragment.showSafely(
+                                        fragmentManager = parentFragmentManager,
+                                        tag = "lyricsSettings",
+                                        renderedDocument = renderedDocument,
+                                    )
+                                ) {
+                                    isSettingsOverlayOpen = true
+                                }
                             },
                             animationsActive = !isSettingsOverlayOpen && sheetVisible,
                         )
