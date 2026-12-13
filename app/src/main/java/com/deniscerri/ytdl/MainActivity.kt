@@ -245,7 +245,7 @@ class MainActivity : BaseActivity() {
                     showBottomBar = showBottomBar,
                     miniPlayerAllowed = miniPlayerAllowed,
                     onIncognitoDisabled = {
-                        isIncognito = false
+                        handleIncognitoExited()
                         Snackbar.make(window.decorView, R.string.incognito_session_cleared, Snackbar.LENGTH_SHORT).show()
                     },
                     onOpenPlayer = { openInAppAudioPlayer() },
@@ -550,6 +550,25 @@ class MainActivity : BaseActivity() {
 
     fun showBottomNavigation() {
         showBottomBar = true
+        dockController?.showImmediately()
+    }
+
+    fun showBottomBarDock() {
+        showBottomBar = true
+        dockController?.showImmediately()
+    }
+
+    private fun handleIncognitoExited() {
+        isIncognito = false
+        applyIncognitoWindowSecurity()
+        if (::resultViewModel.isInitialized) {
+            resultViewModel.purgeForIncognitoExit()
+        }
+        (supportFragmentManager.findFragmentByTag("tab_${R.id.homeFragment}") as? HomeFragment)
+            ?.clearForIncognitoExit()
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.deniscerri.ytdl.util.IncognitoSessionManager.purgeIncognitoSession(applicationContext)
+        }
     }
 
     fun disableBottomNavigation() {}
@@ -565,7 +584,13 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        isIncognito = preferences.getBoolean("incognito", false)
+        val wasIncognito = isIncognito
+        val nowIncognito = preferences.getBoolean("incognito", false)
+        if (wasIncognito && !nowIncognito) {
+            handleIncognitoExited()
+        } else {
+            isIncognito = nowIncognito
+        }
         updateShellTabs()
         if (!inSubScreen) {
             showBottomNavigation()

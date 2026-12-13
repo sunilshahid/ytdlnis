@@ -222,6 +222,7 @@ class DeviceMediaRepository(context: Context) {
                 val displayName = it.stringOrNull(nameColumn) ?: it.stringOrNull(titleColumn).orEmpty()
                 val relative = it.stringOrNull(relativeColumn)
                 val data = it.stringOrNull(dataColumn)
+                if (!data.isNullOrBlank() && !File(data).exists()) continue
                 val folder = normalizeFolder(relative ?: folderFromData(data))
                 if (!inScope(folder, folderPath)) continue
                 data?.takeIf { it.isNotBlank() }?.let { indexedPaths += it }

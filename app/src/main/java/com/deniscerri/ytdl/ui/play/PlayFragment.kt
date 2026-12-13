@@ -7,9 +7,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
@@ -90,6 +91,7 @@ class PlayFragment : ComposeFragment() {
     private var deviceFields by mutableStateOf<Set<DeviceField>>(emptySet())
     private var deviceShowCarousel by mutableStateOf(false)
     private var devicePrefsSignature: String = ""
+    private var filePresenceRefreshTick by mutableIntStateOf(0)
 
     private val devicePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -106,6 +108,7 @@ class PlayFragment : ComposeFragment() {
     ) { res ->
         if (!isAdded) return@registerForActivityResult
         if (res.resultCode == android.app.Activity.RESULT_OK) {
+            filePresenceRefreshTick++
             loadDeviceMedia(force = true)
         }
     }
@@ -139,11 +142,12 @@ class PlayFragment : ComposeFragment() {
         super.onResume()
         if (!isAdded) return
         (activity as? MainActivity)?.showBottomNavigation()
+        filePresenceRefreshTick++
         checkDevicePermissions()
         refreshPlayPreferences()
-        val devicePrefsChanged = refreshDevicePreferences()
-        if (hasDevicePermission && (deviceItems.isEmpty() || devicePrefsChanged)) {
-            loadDeviceMedia(force = devicePrefsChanged)
+        refreshDevicePreferences()
+        if (hasDevicePermission) {
+            loadDeviceMedia(force = true)
         }
     }
 
@@ -455,6 +459,8 @@ class PlayFragment : ComposeFragment() {
             }
             withContext(Dispatchers.Main) {
                 if (!isAdded) return@withContext
+                filePresenceRefreshTick++
+                (activity as? MainActivity)?.showBottomBarDock()
                 if (dest == PlayDestination.HOME) {
                     loadDeviceMedia(force = true)
                     if (targets.size == 1 && fileDeletedCount > 0) {
@@ -512,7 +518,11 @@ class PlayFragment : ComposeFragment() {
                         getString(R.string.delete_device_files_partial, deletedCount, targets.size)
                 }
                 Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
-                if (deletedCount > 0) loadDeviceMedia(force = true)
+                if (deletedCount > 0) {
+                    filePresenceRefreshTick++
+                    (activity as? MainActivity)?.showBottomBarDock()
+                    loadDeviceMedia(force = true)
+                }
             }
         }
     }
@@ -571,50 +581,93 @@ class PlayFragment : ComposeFragment() {
             }.toMap()
         }
 
-        val downloadQueue = remember(downloadHistory, deviceByPath) {
-            val filtered = downloadHistory
-                .filter { it.type == DownloadType.audio || it.type == DownloadType.video }
-                .filter { it.downloadPath.isNotEmpty() }
-                .distinctBy { it.url }
-                .take(200)
-            historyByPath = filtered.associateBy { item ->
-                val p = item.downloadPath.firstOrNull().orEmpty()
-                if (p.isNotEmpty()) File(p).absolutePath.lowercase() else ""
-            }.filterKeys { it.isNotEmpty() }
-            downloadItemsById = filtered.associateBy { it.id }
-            filtered.map { history ->
-                val base = PlaybackItem.fromHistory(history)
-                val path = history.downloadPath.firstOrNull()?.let { p ->
-                    runCatching { File(p).absolutePath.lowercase() }.getOrNull()
+        val downloadQueue by produceState(
+            initialValue = emptyList<PlaybackItem>(),
+            downloadHistory,
+            deviceByPath,
+            filePresenceRefreshTick
+        ) {
+            val result = withContext(Dispatchers.IO) {
+                val filtered = downloadHistory
+                    .filter { it.type == DownloadType.audio || it.type == DownloadType.video }
+                    .filter { history ->
+                        history.downloadPath.any { path ->
+                            path.isNotBlank() && FileUtil.exists(path)
+                        }
+                    }
+                    .distinctBy { it.url }
+                    .take(200)
+                val byPath = filtered.associateBy { item ->
+                    val p = item.downloadPath.firstOrNull { it.isNotBlank() && FileUtil.exists(it) }.orEmpty()
+                    if (p.isNotEmpty()) File(p).absolutePath.lowercase() else ""
+                }.filterKeys { it.isNotEmpty() }
+                val byId = filtered.associateBy { it.id }
+                val mapped = filtered.map { history ->
+                    val base = PlaybackItem.fromHistory(history)
+                    val path = history.downloadPath.firstOrNull { it.isNotBlank() && FileUtil.exists(it) }?.let { p ->
+                        runCatching { File(p).absolutePath.lowercase() }.getOrNull()
+                    }
+                    val deviceMatch = path?.let { deviceByPath[it] }
+                    if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
+                        base.copy(
+                            title = deviceMatch.title.ifBlank { base.title },
+                            artist = deviceMatch.artist,
+                            album = base.album ?: deviceMatch.album,
+                            durationMs = base.durationMs ?: deviceMatch.durationMs.takeIf { it > 0L }
+                        )
+                    } else {
+                        base
+                    }
                 }
-                val deviceMatch = path?.let { deviceByPath[it] }
-                if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
-                    base.copy(
-                        title = deviceMatch.title.ifBlank { base.title },
-                        artist = deviceMatch.artist,
-                        album = base.album ?: deviceMatch.album,
-                        durationMs = base.durationMs ?: deviceMatch.durationMs.takeIf { it > 0L }
-                    )
-                } else {
-                    base
+                Triple(byPath, byId, mapped)
+            }
+            historyByPath = result.first
+            downloadItemsById = result.second
+            value = result.third
+        }
+
+        val recentQueue by produceState(
+            initialValue = emptyList<PlaybackItem>(),
+            recentHistory,
+            deviceByPath,
+            filePresenceRefreshTick
+        ) {
+            value = withContext(Dispatchers.IO) {
+                recentHistory.mapNotNull { row ->
+                    val localUri = row.localUri
+                    if (!localUri.isNullOrBlank() && row.streamUrl.isNullOrBlank()) {
+                        if (!localMediaUriExists(context, localUri)) return@mapNotNull null
+                    }
+                    val base = PlaybackItem.fromPlaybackHistory(row)
+                    val localPath = localUri?.takeIf { it.startsWith("file://") }?.removePrefix("file://")
+                    val deviceMatch = localPath?.let { runCatching { File(it).absolutePath.lowercase() }.getOrNull() }
+                        ?.let { deviceByPath[it] }
+                    if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
+                        base.copy(
+                            title = deviceMatch.title.ifBlank { base.title },
+                            artist = deviceMatch.artist,
+                            album = base.album ?: deviceMatch.album
+                        )
+                    } else {
+                        base
+                    }
                 }
             }
         }
 
-        val recentQueue = remember(recentHistory, deviceByPath) {
-            recentHistory.map { row ->
-                val base = PlaybackItem.fromPlaybackHistory(row)
-                val localPath = row.localUri?.takeIf { it.startsWith("file://") }?.removePrefix("file://")
-                val deviceMatch = localPath?.let { runCatching { File(it).absolutePath.lowercase() }.getOrNull() }
-                    ?.let { deviceByPath[it] }
-                if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
-                    base.copy(
-                        title = deviceMatch.title.ifBlank { base.title },
-                        artist = deviceMatch.artist,
-                        album = base.album ?: deviceMatch.album
-                    )
-                } else {
-                    base
+        val existingLikedItems by produceState(
+            initialValue = likedItems,
+            likedItems,
+            filePresenceRefreshTick
+        ) {
+            value = withContext(Dispatchers.IO) {
+                likedItems.filter { item ->
+                    val localUri = item.localUri
+                    if (!localUri.isNullOrBlank() && item.streamUrl.isNullOrBlank()) {
+                        localMediaUriExists(context, localUri)
+                    } else {
+                        true
+                    }
                 }
             }
         }
@@ -636,10 +689,10 @@ class PlayFragment : ComposeFragment() {
             recentHistory.associate { it.mediaId to it.lastPlayedAt }
         }
 
-        val basePlayList = remember(destination, downloadQueue, likedItems, recentQueue) {
+        val basePlayList = remember(destination, downloadQueue, existingLikedItems, recentQueue) {
             when (destination) {
                 PlayDestination.HOME -> downloadQueue
-                PlayDestination.LIKED -> likedItems
+                PlayDestination.LIKED -> existingLikedItems
                 PlayDestination.RECENT -> recentQueue
                 PlayDestination.DEVICE -> emptyList()
             }
@@ -795,7 +848,7 @@ class PlayFragment : ComposeFragment() {
             isPlaying = playbackSummary.playing,
             likedIds = likedIds,
             homeCount = downloadQueue.size,
-            likedCount = likedItems.size,
+            likedCount = existingLikedItems.size,
             recentCount = recentQueue.size,
             deviceCount = deviceItems.size,
             onSelectDestination = { newDest ->
@@ -849,7 +902,25 @@ class PlayFragment : ComposeFragment() {
             onDeleteDeviceMedia = { selected -> deleteDeviceMediaItems(selected) },
             onRequestDevicePermission = {
                 devicePermissionLauncher.launch(DevicePermissions.required())
+            },
+            onEnsureBottomBarVisible = {
+                (activity as? MainActivity)?.showBottomBarDock()
             }
         )
+    }
+
+    private fun localMediaUriExists(context: android.content.Context, localUri: String): Boolean {
+        val parsed = runCatching { Uri.parse(localUri) }.getOrNull()
+        return when {
+            parsed?.scheme == "content" -> runCatching {
+                context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+            }.getOrDefault(false)
+            parsed?.scheme == "file" -> {
+                val p = parsed.path
+                !p.isNullOrBlank() && FileUtil.exists(p)
+            }
+            !localUri.contains("://") -> FileUtil.exists(localUri)
+            else -> true
+        }
     }
 }

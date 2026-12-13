@@ -63,13 +63,17 @@ import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
+import com.deniscerri.ytdl.util.FileUtil
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * In-memory cache of file-existence probes keyed by joined download paths.
@@ -77,9 +81,16 @@ import kotlinx.coroutines.withContext
  * disk `stat()` syscalls while updating reactively from [Dispatchers.IO].
  */
 private val historyFilePresenceCache = ConcurrentHashMap<String, Boolean>()
+private val historyFilePresenceRevision = MutableStateFlow(0)
+
+fun invalidateHistoryFilePresenceCache() {
+    historyFilePresenceCache.clear()
+    historyFilePresenceRevision.update { it + 1 }
+}
 
 @Composable
 private fun rememberHistoryFilePresent(downloadPath: List<String>): Boolean {
+    val rev by historyFilePresenceRevision.collectAsStateWithLifecycle()
     val cacheKey = remember(downloadPath) {
         downloadPath.filter { it.isNotBlank() }.joinToString(separator = "\u0000")
     }
@@ -88,9 +99,10 @@ private fun rememberHistoryFilePresent(downloadPath: List<String>): Boolean {
     val present by produceState(
         initialValue = cached ?: true,
         key1 = cacheKey,
+        key2 = rev,
     ) {
         val exists = withContext(Dispatchers.IO) {
-            downloadPath.any { path -> path.isNotBlank() && File(path).exists() }
+            downloadPath.any { path -> path.isNotBlank() && FileUtil.exists(path) }
         }
         historyFilePresenceCache[cacheKey] = exists
         value = exists
@@ -310,7 +322,11 @@ private fun HistoryStandardCardDesign(
                 },
             ),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (filePresent) 1f else 0.48f }
+        ) {
             // Background thumbnail
             PicassoImage(
                 url = item.thumb,
@@ -319,7 +335,7 @@ private fun HistoryStandardCardDesign(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (filePresent) 1f else 0.65f
+                        alpha = if (filePresent) 1f else 0.45f
                     },
                 placeholderRes = R.drawable.ic_video,
             )
@@ -405,9 +421,10 @@ private fun HistoryStandardCardDesign(
                         color = if (filePresent) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
                         },
                         modifier = Modifier.size(38.dp),
+                        enabled = filePresent,
                         onClick = {
                             if (filePresent) {
                                 onActionClick()
@@ -421,7 +438,7 @@ private fun HistoryStandardCardDesign(
                                 tint = if (filePresent) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onSurface
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                                 },
                                 modifier = Modifier.size(20.dp),
                             )
@@ -574,7 +591,7 @@ private fun HistoryDownloadCardDesign(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = if (filePresent) 1f else 0.6f },
+                        .graphicsLayer { alpha = if (filePresent) 1f else 0.35f },
                     placeholderRes = R.drawable.ic_video,
                 )
 
@@ -604,7 +621,8 @@ private fun HistoryDownloadCardDesign(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 4.dp),
+                    .padding(end = 4.dp)
+                    .graphicsLayer { alpha = if (filePresent) 1f else 0.45f },
             ) {
                 Text(
                     text = displayTitle,
@@ -657,13 +675,16 @@ private fun HistoryDownloadCardDesign(
             }
 
             Surface(
+                enabled = filePresent,
                 onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onActionClick()
+                    if (filePresent) {
+                        HapticUtil.performTabSelect(context, view)
+                        onActionClick()
+                    }
                 },
                 shape = CircleShape,
                 color = if (filePresent) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -671,7 +692,7 @@ private fun HistoryDownloadCardDesign(
                         painter = painterResource(typeIcon),
                         contentDescription = stringResource(R.string.share),
                         tint = if (filePresent) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(20.dp),
                     )
                 }

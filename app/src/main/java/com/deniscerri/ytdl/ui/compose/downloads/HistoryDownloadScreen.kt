@@ -49,10 +49,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,8 +110,10 @@ fun HistoryDownloadScreen(
     useDownloadCardDesign: Boolean,
     enableSwipe: Boolean,
     showDownloadQueueButton: Boolean,
+    canMoveSelectedToVault: Boolean = true,
     modifier: Modifier = Modifier,
     lazyListState: LazyListState = rememberLazyListState(),
+    onEnsureBottomBarVisible: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onSortChange: (HistorySortType) -> Unit = {},
     onTypeFilterChange: (String) -> Unit = {},
@@ -148,6 +153,14 @@ fun HistoryDownloadScreen(
     val headerTop = rememberGradientHeaderTopPadding()
     val surfaceColor = MaterialTheme.colorScheme.surface
     val cs = MaterialTheme.colorScheme
+
+    LaunchedEffect(lazyListState, totalCount) {
+        snapshotFlow { !lazyListState.canScrollBackward && !lazyListState.canScrollForward }
+            .distinctUntilChanged()
+            .collect { fitsOnScreen ->
+                if (fitsOnScreen) onEnsureBottomBarVisible()
+            }
+    }
 
     Box(
         modifier = modifier
@@ -435,13 +448,32 @@ fun HistoryDownloadScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.private_vault)) },
+                            text = {
+                                Text(
+                                    stringResource(R.string.private_vault),
+                                    color = if (canMoveSelectedToVault) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    }
+                                )
+                            },
+                            enabled = canMoveSelectedToVault,
                             onClick = {
                                 selectionMenuExpanded = false
                                 onMoveSelectedToVault()
                             },
                             leadingIcon = {
-                                Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(20.dp))
+                                Icon(
+                                    painterResource(R.drawable.ic_lock),
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = if (canMoveSelectedToVault) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    }
+                                )
                             },
                         )
                     }

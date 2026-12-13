@@ -3,14 +3,17 @@ package com.deniscerri.ytdl.ui
 import android.Manifest
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.util.ThemeUtil
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -18,11 +21,55 @@ import com.google.android.material.elevation.SurfaceColors
 import kotlin.system.exitProcess
 
 open class BaseActivity : AppCompatActivity() {
+    private var incognitoPrefs: SharedPreferences? = null
+    private val incognitoPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "incognito") {
+            applyIncognitoWindowSecurity()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeUtil.updateTheme(this)
         @Suppress("DEPRECATION")
         window.navigationBarColor = SurfaceColors.SURFACE_2.getColor(this)
         super.onCreate(savedInstanceState)
+        incognitoPrefs = PreferenceManager.getDefaultSharedPreferences(this)
+        applyIncognitoWindowSecurity()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        incognitoPrefs?.registerOnSharedPreferenceChangeListener(incognitoPrefListener)
+        applyIncognitoWindowSecurity()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyIncognitoWindowSecurity()
+    }
+
+    override fun onStop() {
+        incognitoPrefs?.unregisterOnSharedPreferenceChangeListener(incognitoPrefListener)
+        super.onStop()
+    }
+
+    /**
+     * Blacks out Android Recents snapshots and blocks screenshots whenever Incognito Mode is on.
+     * Vault activities extend AppCompatActivity directly and manage their own VaultRuntimeGuard.
+     */
+    protected fun applyIncognitoWindowSecurity() {
+        val isIncognito = runCatching {
+            (incognitoPrefs ?: PreferenceManager.getDefaultSharedPreferences(this))
+                .getBoolean("incognito", false)
+        }.getOrDefault(false)
+        if (isIncognito) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { setRecentsScreenshotEnabled(!isIncognito) }
+        }
     }
 
     fun askPermissions(includeOptional: Boolean = true) {

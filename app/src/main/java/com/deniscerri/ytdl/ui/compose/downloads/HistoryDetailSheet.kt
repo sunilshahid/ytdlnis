@@ -436,7 +436,7 @@ fun HistoryDetailSheetContent(
                         Toast.makeText(context, R.string.could_not_resolve, Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = item.type != DownloadType.command
+                enabled = isPresent && item.type != DownloadType.command
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_lyrics_play),
@@ -447,19 +447,24 @@ fun HistoryDetailSheetContent(
                 Text(text = stringResource(R.string.play))
             }
 
-            // Move to Vault Button
-            val availableFiles = remember(item.downloadPath) { item.downloadPath.filter { FileUtil.exists(it) } }
+            // Move to Vault Button (always visible for videos; greyed out / disabled when deleted)
+            val availableFiles = remember(item.downloadPath, isPresent) {
+                if (isPresent) item.downloadPath.filter { FileUtil.exists(it) } else emptyList()
+            }
             val videoPath = availableFiles.firstOrNull()
-            if (isPresent && item.type == DownloadType.video && !videoPath.isNullOrBlank()) {
+            if (item.type == DownloadType.video) {
+                val canMoveToVault = isPresent && !videoPath.isNullOrBlank()
                 OutlinedButton(
+                    enabled = canMoveToVault,
                     onClick = {
+                        val path = videoPath ?: return@OutlinedButton
                         onDismiss()
                         context.startActivity(
                             VaultImportActivity.createIntent(
                                 context = context,
                                 title = item.title,
-                                filePath = videoPath,
-                                originalFileName = File(videoPath).name,
+                                filePath = path,
+                                originalFileName = File(path).name,
                                 playbackMediaId = "dl:${item.id}",
                                 historyId = item.id
                             )

@@ -38,8 +38,10 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -61,8 +63,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -145,6 +150,7 @@ fun PlayScreen(
     onAddDeviceToQueue: (DeviceMedia) -> Unit,
     onMoveDeviceMediaToVault: (List<DeviceMedia>) -> Unit,
     onDeleteDeviceMedia: (List<DeviceMedia>) -> Unit,
+    onEnsureBottomBarVisible: () -> Unit = {},
     onRequestDevicePermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -261,6 +267,7 @@ fun PlayScreen(
                         onAddDeviceToQueue = onAddDeviceToQueue,
                         onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
                         onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
+                        onEnsureBottomBarVisible = onEnsureBottomBarVisible,
                     )
                 } else {
                     LibraryContent(
@@ -291,6 +298,7 @@ fun PlayScreen(
                                 onDeleteTracks(listOf(item))
                             }
                         },
+                        onEnsureBottomBarVisible = onEnsureBottomBarVisible,
                     )
                 }
             }
@@ -335,10 +343,34 @@ fun PlayScreen(
                                 expanded = selectionMenuExpanded,
                                 onDismissRequest = { selectionMenuExpanded = false }
                             ) {
+                                val hasMovableSelected = if (destination == PlayDestination.DEVICE) {
+                                    visibleDeviceMedia.any { it.mediaId in selectedIds && it.type == PlaybackType.VIDEO }
+                                } else {
+                                    items.any { it.mediaId in selectedIds && canMoveTrackToVault(it) }
+                                }
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.move_to_vault)) },
+                                    text = {
+                                        Text(
+                                            stringResource(R.string.move_to_vault),
+                                            color = if (hasMovableSelected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            }
+                                        )
+                                    },
+                                    enabled = hasMovableSelected,
                                     leadingIcon = {
-                                        Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(20.dp))
+                                        Icon(
+                                            painterResource(R.drawable.ic_lock),
+                                            null,
+                                            Modifier.size(20.dp),
+                                            tint = if (hasMovableSelected) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            }
+                                        )
                                     },
                                     onClick = {
                                         selectionMenuExpanded = false
@@ -767,8 +799,12 @@ private fun LibraryContent(
     canMoveToVault: (PlaybackItem) -> Boolean,
     onMoveToVault: (PlaybackItem) -> Unit,
     onRequestDeleteTrack: (PlaybackItem) -> Unit,
+    onEnsureBottomBarVisible: () -> Unit = {},
 ) {
     if (items.isEmpty()) {
+        LaunchedEffect(destination) {
+            onEnsureBottomBarVisible()
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -805,7 +841,16 @@ private fun LibraryContent(
 
     if (isGrid) {
         val uniqueItems = remember(items) { items.distinctBy { it.mediaId } }
+        val gridState = rememberLazyGridState()
+        LaunchedEffect(gridState, uniqueItems.size) {
+            snapshotFlow { !gridState.canScrollBackward && !gridState.canScrollForward }
+                .distinctUntilChanged()
+                .collect { fitsOnScreen ->
+                    if (fitsOnScreen) onEnsureBottomBarVisible()
+                }
+        }
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = 150.dp),
             contentPadding = PaddingValues(
                 start = 12.dp,
@@ -848,7 +893,16 @@ private fun LibraryContent(
     } else if (destination == PlayDestination.HOME) {
         val videoItems = remember(items) { items.filter { it.type == PlaybackType.VIDEO }.distinctBy { it.mediaId } }
         val audioItems = remember(items) { items.filter { it.type == PlaybackType.AUDIO }.distinctBy { it.mediaId } }
+        val homeListState = rememberLazyListState()
+        LaunchedEffect(homeListState, videoItems.size, audioItems.size) {
+            snapshotFlow { !homeListState.canScrollBackward && !homeListState.canScrollForward }
+                .distinctUntilChanged()
+                .collect { fitsOnScreen ->
+                    if (fitsOnScreen) onEnsureBottomBarVisible()
+                }
+        }
         LazyColumn(
+            state = homeListState,
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -945,7 +999,16 @@ private fun LibraryContent(
     } else {
         // LIKED & RECENTLY PLAYED — clean compact Settings-style segmented containers
         val uniqueItems = remember(items) { items.distinctBy { it.mediaId } }
+        val listState = rememberLazyListState()
+        LaunchedEffect(listState, uniqueItems.size) {
+            snapshotFlow { !listState.canScrollBackward && !listState.canScrollForward }
+                .distinctUntilChanged()
+                .collect { fitsOnScreen ->
+                    if (fitsOnScreen) onEnsureBottomBarVisible()
+                }
+        }
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -1060,7 +1123,13 @@ private fun DeviceContent(
     onAddDeviceToQueue: (DeviceMedia) -> Unit,
     onMoveMediaToVault: (DeviceMedia) -> Unit,
     onRequestDeleteMedia: (DeviceMedia) -> Unit,
+    onEnsureBottomBarVisible: () -> Unit = {},
 ) {
+    LaunchedEffect(media.size, folders.size, selectedFolder, hasPermission) {
+        if (!hasPermission || (media.isEmpty() && folders.isEmpty())) {
+            onEnsureBottomBarVisible()
+        }
+    }
     if (!hasPermission) {
         Box(
             modifier = Modifier

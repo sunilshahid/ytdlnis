@@ -28,6 +28,8 @@ import com.deniscerri.ytdl.database.repository.HistoryRepository.HistorySortType
 import com.deniscerri.ytdl.database.viewmodel.DownloadCardViewModel
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.database.viewmodel.HistoryViewModel
+import androidx.compose.runtime.produceState
+import com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache
 import com.deniscerri.ytdl.ui.compose.downloads.HistoryDownloadScreen
 import com.deniscerri.ytdl.ui.compose.downloads.collectAsPagingItems
 import com.deniscerri.ytdl.ui.compose.host.ComposeFragment
@@ -90,6 +92,11 @@ class HistoryFragment : ComposeFragment() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        invalidateHistoryFilePresenceCache()
+    }
+
     fun scrollToTop() {
         // Compose scroll handled within screen state
     }
@@ -127,6 +134,20 @@ class HistoryFragment : ComposeFragment() {
         }
 
         val coroutineScope = rememberCoroutineScope()
+        val canMoveSelectedToVault by produceState(initialValue = false, key1 = selectedIds) {
+            if (selectedIds.isEmpty()) {
+                value = false
+            } else {
+                val ids = selectedIds.toList()
+                value = withContext(Dispatchers.IO) {
+                    ids.any { id ->
+                        val itm = historyViewModel.getByID(id) ?: return@any false
+                        itm.type == DownloadType.video &&
+                            itm.downloadPath.any { path -> path.isNotBlank() && FileUtil.exists(path) }
+                    }
+                }
+            }
+        }
 
         HistoryDownloadScreen(
             items = pagingItems,
@@ -143,6 +164,8 @@ class HistoryFragment : ComposeFragment() {
             useDownloadCardDesign = useDownloadCardDesign,
             enableSwipe = enableSwipe,
             showDownloadQueueButton = !showingDownloadQueue,
+            canMoveSelectedToVault = canMoveSelectedToVault,
+            onEnsureBottomBarVisible = { (activity as? MainActivity)?.showBottomBarDock() },
             onSearchQueryChange = { query ->
                 searchQuery = query
                 historyViewModel.setQueryFilter(query)
@@ -164,7 +187,7 @@ class HistoryFragment : ComposeFragment() {
                 sharedPreferences.edit().putBoolean("history_use_download_card_design", useDownloadCardDesign).apply()
             },
             onCardClick = { item ->
-                val filePresent = item.downloadPath.isNotEmpty() && item.downloadPath.any { File(it).exists() }
+                val filePresent = item.downloadPath.isNotEmpty() && item.downloadPath.any { FileUtil.exists(it) }
                 UiUtil.showHistoryItemDetailsCard(
                     item,
                     requireActivity(),
@@ -172,6 +195,7 @@ class HistoryFragment : ComposeFragment() {
                     sharedPreferences,
                     removeItem = { itm, deleteFile ->
                         historyViewModel.delete(itm, deleteFile)
+                        (activity as? MainActivity)?.showBottomBarDock()
                     },
                     redownloadItem = { itm ->
                         val downloadItem = downloadViewModel.createDownloadItemFromHistory(itm)
@@ -253,6 +277,7 @@ class HistoryFragment : ComposeFragment() {
                             withContext(Dispatchers.IO) {
                                 historyViewModel.delete(itm, deleteFile)
                             }
+                            (activity as? MainActivity)?.showBottomBarDock()
                             if (!deleteFile) {
                                 view?.let { v ->
                                     Snackbar.make(
@@ -292,12 +317,15 @@ class HistoryFragment : ComposeFragment() {
             },
             onClearAllHistory = { deleteFiles ->
                 historyViewModel.deleteAll(deleteFiles)
+                (activity as? MainActivity)?.showBottomBarDock()
             },
             onClearDeletedHistory = {
                 historyViewModel.clearDeleted()
+                (activity as? MainActivity)?.showBottomBarDock()
             },
             onClearDuplicateHistory = {
                 historyViewModel.deleteDuplicates()
+                (activity as? MainActivity)?.showBottomBarDock()
             },
             onCopyAllUrls = {
                 coroutineScope.launch {
@@ -312,6 +340,7 @@ class HistoryFragment : ComposeFragment() {
                 selectedIds = emptySet()
                 coroutineScope.launch {
                     historyViewModel.deleteAllWithIDs(toDelete, deleteFiles)
+                    (activity as? MainActivity)?.showBottomBarDock()
                 }
             },
             onShareSelected = {
@@ -343,11 +372,12 @@ class HistoryFragment : ComposeFragment() {
                             val itm = historyViewModel.getByID(id) ?: return@mapNotNull null
                             if (itm.type != DownloadType.video) return@mapNotNull null
                             val localPath = itm.downloadPath.firstOrNull { path ->
-                                !path.startsWith("content://") && File(path).let { f -> f.exists() && f.isFile }
+                                !path.startsWith("content://") && FileUtil.exists(path)
                             }
                             val contentUri = if (localPath == null) {
-                                itm.downloadPath.firstOrNull { it.startsWith("content://") }
-                                    ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                itm.downloadPath.firstOrNull { path ->
+                                    path.startsWith("content://") && FileUtil.exists(path)
+                                }?.let { runCatching { Uri.parse(it) }.getOrNull() }
                             } else null
                             if (localPath == null && contentUri == null) return@mapNotNull null
                             VaultImporter.MoveSourceRequest(

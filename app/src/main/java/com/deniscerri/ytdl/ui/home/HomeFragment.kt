@@ -482,6 +482,29 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         // Compose scroll-to-top hook
     }
 
+    /**
+     * Immediately clears the Home search bar text, suggestions, active search state, failed queries,
+     * selection state, and Room search results when Incognito Mode is disabled.
+     */
+    fun clearForIncognitoExit() {
+        uiState = uiState.copy(
+            searchQuery = "",
+            isSearchActive = false,
+            results = emptyList(),
+            failedQueries = emptyList(),
+            playlistFilters = emptyList(),
+            selectedPlaylistFilter = "",
+            suggestions = emptyList(),
+            selectedItemIds = emptySet(),
+            isSelectionMode = false,
+            showDownloadAllFab = false,
+            copiedUrl = null,
+        )
+        if (::resultViewModel.isInitialized) {
+            resultViewModel.purgeForIncognitoExit()
+        }
+    }
+
     fun onDownloadAnyway(url: String) {
         lifecycleScope.launch {
             val type = DownloadType.valueOf(sharedPreferences?.getString("preferred_download_type", "video") ?: "video")

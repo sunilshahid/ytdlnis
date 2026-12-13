@@ -264,6 +264,28 @@ class ResultViewModel(private val application: Application) : AndroidViewModel(a
         getHomeRecommendations()
     }
 
+    /**
+     * Fully purges in-flight searches, cached/failed queries, playlist filters, and all Room
+     * ResultItem rows when exiting Incognito Mode so no incognito URL or search result survives.
+     */
+    fun purgeForIncognitoExit() = viewModelScope.launch(Dispatchers.IO) {
+        val runningJobs = listOfNotNull(parsingQueries, homeRecommendationsJob) +
+            synchronized(parsingQueriesJobList) { parsingQueriesJobList.toList() }
+        cancelParsingQueries()
+        homeRecommendationsJob?.cancel()
+        runningJobs.joinAll()
+        clearFailedQueries()
+        playlistFilter.value = ""
+        repository.deleteAll()
+        uiState.update {
+            it.copy(
+                processing = false,
+                errorMessage = null,
+                actions = mutableListOf()
+            )
+        }
+    }
+
     fun cancelParsingQueries(){
         parsingQueries?.cancel()
         synchronized(parsingQueriesJobList) {
