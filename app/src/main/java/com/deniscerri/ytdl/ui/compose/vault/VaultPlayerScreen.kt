@@ -81,6 +81,7 @@ fun VaultPlayerScreen(
         PlayerViewHost(
             player = player,
             modifier = Modifier.fillMaxSize(),
+            layoutRes = R.layout.player_view_host_vault,
             onReady = onPlayerReady,
             onRelease = onPlayerRelease,
         )

@@ -14,7 +14,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.LayoutInflater
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -280,10 +279,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         // Mount a viewport-bounded SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
         // so pinch-to-zoom never crops subtitles at the bottom or side edges.
         centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this)
-        if (playerView.findViewById<View>(R.id.vault_player_back) == null) {
-            val vaultControls = LayoutInflater.from(this).inflate(R.layout.exo_vault_player_control_view, playerView, false)
-            playerView.addView(vaultControls)
-        }
+        // The vault controller is the PlayerView's real controller (player_view_host_vault.xml),
+        // so there is exactly one control set and no leftover main-player controls.
         playerView.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
             setPlayedColor(accentArgb)
             setScrubberColor(accentArgb)

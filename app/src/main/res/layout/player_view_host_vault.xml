@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Host layout for the Private Vault video player (`PlayerViewHost` Compose interop).
+
+    Identical to `player_view_host.xml` except that the media3 controller IS the vault controller
+    (`exo_vault_player_control_view`). The vault player used to reuse the main player's controller
+    and then add the vault controls on top of it as an extra child, which left the main player's
+    back/title/subtitles/lock/prev/next/PiP controls (and duplicate ids) underneath. Inflating the
+    vault controller as the real `controller_layout_id` guarantees exactly one control set.
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/player_view_host"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:animation_enabled="false"
+    app:controller_layout_id="@layout/exo_vault_player_control_view"
+    app:keep_content_on_player_reset="true"
+    app:resize_mode="fit"
+    app:show_buffering="never"
+    app:show_timeout="3500"
+    app:shutter_background_color="@android:color/transparent"
+    app:surface_type="surface_view"
+    app:use_controller="true" />
