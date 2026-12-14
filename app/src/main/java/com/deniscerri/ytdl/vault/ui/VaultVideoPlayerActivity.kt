@@ -53,6 +53,7 @@ import androidx.media3.ui.SubtitleView
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.ui.compose.play.video.formatCompactBoostSpeed
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultPlayerScreen
 import com.deniscerri.ytdl.ui.compose.vault.VaultPlayerUiState
@@ -1099,7 +1100,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                             player?.volume = 1f
                             updateMuteIcon()
                         }
-                        showVolumeFeedback(targetPercent)
+                        showVolumeFeedback(streamVal, maxVolume)
                         return true
                     }
 
@@ -1191,21 +1192,29 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         )
     }
 
-    private fun showVolumeFeedback(percent: Int) {
+    private fun showVolumeFeedback(level: Int, maxLevel: Int) {
+        val safeMax = maxLevel.coerceAtLeast(1)
+        val clampedLevel = level.coerceIn(0, safeMax)
+        val percent = ((clampedLevel.toFloat() / safeMax) * 100f).roundToInt().coerceIn(0, 100)
         val iconRes = when {
-            percent == 0 -> R.drawable.ic_volume_mute
+            clampedLevel <= 0 -> R.drawable.ic_volume_mute
             percent <= 33 -> R.drawable.ic_volume_low
             percent <= 66 -> R.drawable.ic_volume_mid
             else -> R.drawable.ic_volume_high
         }
-        showUnifiedFeedback(iconRes = iconRes, text = "$percent", progress = percent)
+        showUnifiedFeedback(
+            iconRes = iconRes,
+            text = "$clampedLevel",
+            progress = clampedLevel,
+            maxProgress = safeMax
+        )
     }
 
     private fun showBrightnessFeedback(percent: Int) {
         if (isSpeedBoostActive || panicLocked) return
         val iconRes = when {
             percent <= 25 -> R.drawable.ic_brightness_low
-            percent <= 50 -> R.drawable.ic_brightness_medium
+            percent <= 50 -> R.drawable.ic_brightness_half
             percent <= 75 -> R.drawable.ic_brightness_high
             else -> R.drawable.ic_brightness_full
         }
@@ -1216,14 +1225,16 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         iconRes: Int?,
         text: String,
         progress: Int? = null,
+        maxProgress: Int = 100,
         timeoutMs: Long = 1500L
     ) {
         if (isSpeedBoostActive || panicLocked) return
         uiState = uiState.copy(
             levelVisible = true,
-            levelIconRes = iconRes ?: R.drawable.ic_volume_up,
+            levelIconRes = iconRes,
             levelText = text,
-            levelProgress = progress
+            levelProgress = progress,
+            levelMaxProgress = maxProgress
         )
         handler.removeCallbacks(hideLevelIndicatorRunnable)
         handler.postDelayed(hideLevelIndicatorRunnable, timeoutMs)
@@ -1242,7 +1253,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             speedBoostVisible = true,
             showBoostTicks = true,
             currentBoostIndex = currentBoostIndex,
-            speedBoostLabel = "${formatSpeedLabel(speed)} Speed Playing",
+            speedBoostLabel = formatCompactBoostSpeed(speed),
             levelVisible = false
         )
 
@@ -1270,7 +1281,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun updateSpeedBoostUi(speed: Float) {
         uiState = uiState.copy(
             currentBoostIndex = currentBoostIndex,
-            speedBoostLabel = "${formatSpeedLabel(speed)} Speed Playing"
+            speedBoostLabel = formatCompactBoostSpeed(speed)
         )
     }
 

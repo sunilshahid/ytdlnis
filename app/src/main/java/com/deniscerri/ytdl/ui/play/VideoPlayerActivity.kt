@@ -69,6 +69,7 @@ import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.ui.BaseActivity
 import com.deniscerri.ytdl.ui.compose.play.video.VideoPlayerScreen
 import com.deniscerri.ytdl.ui.compose.play.video.VideoPlayerUiState
+import com.deniscerri.ytdl.ui.compose.play.video.formatCompactBoostSpeed
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
@@ -1639,7 +1640,7 @@ class VideoPlayerActivity : BaseActivity() {
             speedBoostVisible = true,
             showBoostTicks = true,
             currentBoostIndex = currentBoostIndex,
-            speedBoostLabel = "${speed}x Speed Playing"
+            speedBoostLabel = formatCompactBoostSpeed(speed)
         )
 
         uiHandler.removeCallbacks(collapseSpeedBarRunnable)
@@ -1654,7 +1655,7 @@ class VideoPlayerActivity : BaseActivity() {
         uiState = uiState.copy(
             speedBoostVisible = true,
             currentBoostIndex = currentBoostIndex,
-            speedBoostLabel = "${speed}x Speed Playing"
+            speedBoostLabel = formatCompactBoostSpeed(speed)
         )
     }
 
@@ -1679,21 +1680,23 @@ class VideoPlayerActivity : BaseActivity() {
         uiHandler.postDelayed(hideLevelIndicatorRunnable, timeoutMs)
     }
 
-    // --- Volume & Brightness Indicator Bar at top-center (MX Player / Material 3 style) ---
+    // --- Volume & Brightness Indicator Bar at top-center ---
     private fun showLevelIndicator(isVolume: Boolean, level: Int, maxLevel: Int) {
-        val percent = ((level.toFloat() / maxLevel.coerceAtLeast(1)) * 100).roundToInt().coerceIn(0, 100)
+        val safeMax = maxLevel.coerceAtLeast(1)
+        val percent = ((level.toFloat() / safeMax) * 100f).roundToInt().coerceIn(0, 100)
         if (isVolume) {
+            val clampedLevel = level.coerceIn(0, safeMax)
             val iconRes = when {
-                percent == 0 -> R.drawable.ic_volume_mute
+                clampedLevel <= 0 -> R.drawable.ic_volume_mute
                 percent <= 33 -> R.drawable.ic_volume_low
                 percent <= 66 -> R.drawable.ic_volume_mid
                 else -> R.drawable.ic_volume_high
             }
             showUnifiedFeedback(
                 iconRes = iconRes,
-                text = "$percent",
-                progress = percent,
-                maxProgress = 100,
+                text = "$clampedLevel",
+                progress = clampedLevel,
+                maxProgress = safeMax,
                 timeoutMs = 1500L
             )
         } else {
@@ -1976,8 +1979,8 @@ class VideoPlayerActivity : BaseActivity() {
                         }
                         showLevelIndicator(
                             isVolume = true,
-                            level = targetPercent,
-                            maxLevel = 100
+                            level = streamVal,
+                            maxLevel = maxVolume
                         )
                         return true
                     }

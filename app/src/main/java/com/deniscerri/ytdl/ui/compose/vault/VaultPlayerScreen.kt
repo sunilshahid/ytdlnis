@@ -7,20 +7,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,7 +35,9 @@ import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.host.PlayerViewHost
+import com.deniscerri.ytdl.ui.compose.play.video.VideoHudFeedbackPill
 import com.deniscerri.ytdl.ui.compose.play.video.VideoResumeBanner
+import com.deniscerri.ytdl.ui.compose.play.video.VideoSpeedBoostPill
 import com.deniscerri.ytdl.ui.compose.play.video.VideoZoomControlOverlay
 
 data class VaultPlayerUiState(
@@ -47,14 +45,14 @@ data class VaultPlayerUiState(
     val isBlackout: Boolean = false,
     val isLocked: Boolean = false,
     val levelVisible: Boolean = false,
-    val levelIconRes: Int? = R.drawable.ic_volume_up,
-    val levelProgress: Int? = 50,
-    val levelMaxProgress: Int = 100,
-    val levelText: String = "100",
+    val levelIconRes: Int? = R.drawable.ic_volume_high,
+    val levelProgress: Int? = 15,
+    val levelMaxProgress: Int = 15,
+    val levelText: String = "15",
     val speedBoostVisible: Boolean = false,
     val showBoostTicks: Boolean = true,
     val currentBoostIndex: Int = 4, // 2.0x
-    val speedBoostLabel: String = "2.0x Speed Playing",
+    val speedBoostLabel: String = "2x",
     val boostSpeeds: List<Float> = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f),
     val controlsVisible: Boolean = false,
     val zoomScale: Float = 1.0f,
@@ -129,98 +127,23 @@ fun VaultPlayerScreen(
             }
         }
 
-        // Level Indicator Bar (Volume, Brightness, Seek, Feedback)
-        if (state.levelVisible) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 20.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xD916161C))
-                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                state.levelIconRes?.let { iconRes ->
-                    Icon(
-                        painter = painterResource(iconRes),
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = accent,
-                    )
-                }
-                state.levelProgress?.let { progress ->
-                    Spacer(Modifier.width(14.dp))
-                    LinearProgressIndicator(
-                        progress = {
-                            (progress.toFloat() / state.levelMaxProgress.coerceAtLeast(1))
-                                .coerceIn(0f, 1f)
-                        },
-                        modifier = Modifier
-                            .width(130.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = accent,
-                        trackColor = Color(0x4DFFFFFF),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                } ?: Spacer(Modifier.width(10.dp))
-                Text(
-                    text = state.levelText,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.defaultMinSize(minWidth = 34.dp),
-                )
-            }
-        }
+        // Level Indicator Bar (Volume, Brightness, ±10s Skip, Swipe Seek, Status Feedback)
+        VideoHudFeedbackPill(
+            visible = state.levelVisible,
+            iconRes = state.levelIconRes,
+            text = state.levelText,
+            progress = state.levelProgress,
+            maxProgress = state.levelMaxProgress,
+        )
 
-        // Tap-and-Hold Speed Boost Bar
-        if (state.speedBoostVisible) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 20.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xD916161C))
-                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (state.showBoostTicks) {
-                    Row(
-                        modifier = Modifier.padding(bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        state.boostSpeeds.forEachIndexed { index, spd ->
-                            val isSelected = index == state.currentBoostIndex
-                            Text(
-                                text = "${spd}x",
-                                color = if (isSelected) accent else Color(0xB3FFFFFF),
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_speed_play),
-                        contentDescription = stringResource(R.string.speed),
-                        modifier = Modifier.size(16.dp),
-                        tint = accent,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = state.speedBoostLabel,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
+        // Tap-and-Hold Speed Boost Bar (compact tick strip collapsing to small "2x" pill)
+        VideoSpeedBoostPill(
+            visible = state.speedBoostVisible,
+            showTicks = state.showBoostTicks,
+            currentIndex = state.currentBoostIndex,
+            speedLabel = state.speedBoostLabel,
+            speeds = state.boostSpeeds,
+        )
 
         // Floating Unlock Button (frosted glass circle with palette border)
         if (state.isLocked) {

@@ -27,11 +27,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,8 +51,6 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.host.PlayerViewHost
 import com.deniscerri.ytdl.util.HapticUtil
-
-private val BOOST_SPEEDS = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
 
 /**
  * Screen composable for fullscreen video playback.
@@ -133,100 +129,22 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Volume & Brightness HUD at top-center
-        if (state.levelVisible) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 20.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xCC1A1A1A))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.levelIconRes != null) {
-                    Icon(
-                        painter = painterResource(state.levelIconRes),
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = Color.White,
-                    )
-                }
-                if (state.levelProgress != null) {
-                    Spacer(Modifier.width(14.dp))
-                    LinearProgressIndicator(
-                        progress = {
-                            (state.levelProgress.toFloat() / state.levelMaxProgress.coerceAtLeast(1))
-                                .coerceIn(0f, 1f)
-                        },
-                        modifier = Modifier
-                            .width(130.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = Color(0xFF2196F3),
-                        trackColor = Color(0x4DFFFFFF),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                } else {
-                    Spacer(Modifier.width(10.dp))
-                }
-                Text(
-                    text = state.levelText,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.defaultMinSize(minWidth = 34.dp),
-                )
-            }
-        }
+        // Volume, Brightness, ±10s Skip, Swipe Seek & Compact Status HUD at top-center
+        VideoHudFeedbackPill(
+            visible = state.levelVisible,
+            iconRes = state.levelIconRes,
+            text = state.levelText,
+            progress = state.levelProgress,
+            maxProgress = state.levelMaxProgress,
+        )
 
-        // Tap-and-hold speed boost overlay at top-center
-        if (state.speedBoostVisible) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 20.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xD91E1E1E))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (state.showBoostTicks) {
-                    Row(
-                        modifier = Modifier.padding(bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BOOST_SPEEDS.forEachIndexed { index, spd ->
-                            val isSelected = index == state.currentBoostIndex
-                            Text(
-                                text = "${spd}x",
-                                color = if (isSelected) Color(0xFF2196F3) else Color(0xB3FFFFFF),
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_speed_play),
-                        contentDescription = stringResource(R.string.speed),
-                        modifier = Modifier.size(16.dp),
-                        tint = Color.White,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = state.speedBoostLabel,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
+        // Tap-and-hold speed boost pill (compact tick strip collapsing to small "2x" pill)
+        VideoSpeedBoostPill(
+            visible = state.speedBoostVisible,
+            showTicks = state.showBoostTicks,
+            currentIndex = state.currentBoostIndex,
+            speedLabel = state.speedBoostLabel,
+        )
 
         // Floating unlock button when screen is locked
         if (state.isLocked) {
@@ -258,17 +176,16 @@ fun VideoPlayerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 72.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xD91E1E1E))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(top = 20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xA6000000))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
                 Text(
                     text = state.seekPreviewText,
                     color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }

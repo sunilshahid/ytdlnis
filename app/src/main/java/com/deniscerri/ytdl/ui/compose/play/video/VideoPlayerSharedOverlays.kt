@@ -1,6 +1,9 @@
 package com.deniscerri.ytdl.ui.compose.play.video
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -11,13 +14,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -26,13 +36,191 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.util.HapticUtil
 import java.util.Locale
+import kotlin.math.round
+
+private val HudPillBackground = Color(0xA6000000)
+private val HudTrackBackground = Color(0x47FFFFFF)
+private val DefaultBoostSpeeds = listOf(0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f)
+
+fun formatCompactBoostSpeed(speed: Float): String {
+    val rounded = round(speed * 100f) / 100f
+    return when {
+        rounded % 1f == 0f -> "${rounded.toInt()}x"
+        (rounded * 10f) % 1f == 0f -> String.format(Locale.US, "%.1fx", rounded)
+        else -> String.format(Locale.US, "%.2fx", rounded)
+    }
+}
+
+/**
+ * Sleek borderless translucent dark capsule HUD shared by External and Vault video players
+ * for volume, brightness, ±10s skip, swipe seek, and compact status feedback.
+ */
+@Composable
+fun BoxScope.VideoHudFeedbackPill(
+    visible: Boolean,
+    @DrawableRes iconRes: Int?,
+    text: String,
+    progress: Int?,
+    maxProgress: Int = 100,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 90)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 150)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 20.dp, start = 16.dp, end = 16.dp),
+    ) {
+        val hasBar = progress != null
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(HudPillBackground)
+                .padding(
+                    horizontal = if (hasBar) 15.dp else 13.dp,
+                    vertical = if (hasBar) 9.dp else 7.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(if (hasBar) 20.dp else 17.dp),
+                    tint = Color.White,
+                )
+            }
+            if (progress != null) {
+                val fraction = (progress.toFloat() / maxProgress.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val barWidth = if (text.length > 6) 84.dp else 112.dp
+                if (iconRes != null) Spacer(Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .width(barWidth)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(HudTrackBackground),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fraction)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+            } else if (iconRes != null) {
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = if (hasBar) 14.sp else 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = if (hasBar) TextAlign.Center else TextAlign.Start,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                modifier = if (hasBar && text.length <= 5) {
+                    Modifier.defaultMinSize(minWidth = 24.dp)
+                } else {
+                    Modifier
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Compact dark translucent speed-boost capsule shared by External and Vault video players.
+ * Shows a tidy speed-tick bar while starting/sliding, then smoothly morphs into a compact
+ * small "2x" pill matching the audio & brightness HUD style.
+ */
+@Composable
+fun BoxScope.VideoSpeedBoostPill(
+    visible: Boolean,
+    showTicks: Boolean,
+    currentIndex: Int,
+    speedLabel: String,
+    speeds: List<Float> = DefaultBoostSpeeds,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 90)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 150)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 20.dp, start = 12.dp, end = 12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(HudPillBackground)
+                .animateContentSize(animationSpec = tween(durationMillis = 160))
+                .padding(
+                    horizontal = if (showTicks) 10.dp else 13.dp,
+                    vertical = 7.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (showTicks) {
+                Row(
+                    modifier = Modifier.padding(bottom = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    speeds.forEachIndexed { index, spd ->
+                        val isSelected = index == currentIndex
+                        Text(
+                            text = formatCompactBoostSpeed(spd),
+                            color = if (isSelected) Color.White else Color(0x8CFFFFFF),
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isSelected) Color(0x30FFFFFF) else Color.Transparent)
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_speed_play),
+                    contentDescription = stringResource(R.string.speed),
+                    modifier = Modifier.size(if (showTicks) 14.dp else 15.dp),
+                    tint = Color.White,
+                )
+                Text(
+                    text = speedLabel,
+                    color = Color.White,
+                    fontSize = if (showTicks) 12.sp else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+    }
+}
 
 /**
  * Compact auto-hiding frosted zoom control pill shared by both the regular Video Player and
