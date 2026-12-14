@@ -156,15 +156,22 @@ fun LyricsSheetContent(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        event.changes.forEach { it.consume() }
+    ) {
+        // Sibling backdrop touch-blocker behind lyrics content so empty areas (including
+        // NoLyricsStage) absorb taps without ever cancelling child button clicks on Final pass.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
-            }
-    ) {
+        )
+
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier

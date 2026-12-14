@@ -411,15 +411,23 @@ fun AudioPlayerScreen(
                 scaleY = 1f - dismissFrac * 0.35f
             }
             .background(screenBg)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        event.changes.forEach { it.consume() }
+    ) {
+        // Sibling touch-blocker BEHIND all buttons/content inside AudioPlayerScreen so empty-space
+        // touches never bleed through to the underlying shell tabs/MiniPlayer, while interactive
+        // children above it receive completely untouched pointer events (no Final-pass click cancel).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
-            }
-    ) {
+        )
+
         // Atmospheric ambient vignette glow at top of screen
         val ambientColor = glowPrimary.copy(alpha = 0.32f)
         Box(
@@ -443,30 +451,14 @@ fun AudioPlayerScreen(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist (supports swipe-down to collapse)
+            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist (title area supports swipe-down to collapse)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(onBackClick) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (dragDismissY > 140f) {
-                                    dragDismissY = 0f
-                                    onBackClick()
-                                } else {
-                                    dragDismissY = 0f
-                                }
-                            },
-                            onDragCancel = { dragDismissY = 0f },
-                            onVerticalDrag = { _, dragAmount ->
-                                dragDismissY = (dragDismissY + dragAmount).coerceAtLeast(0f)
-                            }
-                        )
-                    }
                     .padding(top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Collapse button (glass circle pill matching player style)
+                // Collapse button (isolated from vertical-drag gesture so taps never get stolen by slight thumb drift)
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -489,11 +481,27 @@ fun AudioPlayerScreen(
 
                 Spacer(Modifier.width(14.dp))
 
-                // Track Title and Artist (tap to open rich audio info sheet)
+                // Track Title and Artist (tap to open rich audio info sheet; swipe down to collapse)
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
+                        .pointerInput(onBackClick) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (dragDismissY > 140f) {
+                                        dragDismissY = 0f
+                                        onBackClick()
+                                    } else {
+                                        dragDismissY = 0f
+                                    }
+                                },
+                                onDragCancel = { dragDismissY = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragDismissY = (dragDismissY + dragAmount).coerceAtLeast(0f)
+                                }
+                            )
+                        }
                         .clickable {
                             HapticUtil.performTabSelect(context, view)
                             showAudioInfoSheet = true

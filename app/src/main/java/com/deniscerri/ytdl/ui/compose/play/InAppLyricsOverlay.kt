@@ -234,18 +234,30 @@ fun InAppLyricsOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        event.changes.forEach { it.consume() }
+    ) {
+        // Full-bleed sibling backdrop blocker behind lyrics content so touches on empty space or
+        // inset margins never pass through to AudioPlayerScreen underneath, without intercepting
+        // PointerEventPass.Final on buttons above it.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
                     }
                 }
-            }
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        LyricsSheetContent(
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            LyricsSheetContent(
             uiState = uiState,
             renderedDocument = renderedDocument,
             isPlaying = trackMeta.playing,
@@ -282,6 +294,7 @@ fun InAppLyricsOverlay(
             onSettingsClick = { onOpenSettings(renderedDocument) },
             animationsActive = effectiveAnimationsActive,
         )
+        }
 
         if (showSearchDialog) {
             LyricsSearchDialog(
