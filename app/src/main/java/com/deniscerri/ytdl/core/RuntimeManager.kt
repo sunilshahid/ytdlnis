@@ -497,6 +497,28 @@ object RuntimeManager {
         return executeImpl(fullCommand, processId, true, executeDirectory = executeDirectory, callback = callback)
     }
 
+    /**
+     * Starts [processBuilder] while temporarily lowering this thread's kernel scheduling priority
+     * to [android.os.Process.THREAD_PRIORITY_BACKGROUND] (nice +10). Linux child processes
+     * (`python` -> `yt-dlp` -> `ffmpeg`) inherit that nice value automatically, keeping the
+     * Android UI thread and compositor responsive during heavy merges/post-processing.
+     */
+    private fun startProcessWithBackgroundPriority(processBuilder: ProcessBuilder): Process {
+        val prevPriority = runCatching {
+            android.os.Process.getThreadPriority(android.os.Process.myTid())
+        }.getOrNull()
+        runCatching {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        }
+        return try {
+            processBuilder.start()
+        } finally {
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
+        }
+    }
+
     fun executeImpl(
         fullCommand: List<String>,
         processId: String? = null,
@@ -526,7 +548,7 @@ object RuntimeManager {
         }
 
         val process = try {
-            processBuilder.start()
+            startProcessWithBackgroundPriority(processBuilder)
         } catch (e: IOException) {
             throw ExecuteException(e)
         }
@@ -578,7 +600,7 @@ object RuntimeManager {
         }
 
         val process = try {
-            processBuilder.start()
+            startProcessWithBackgroundPriority(processBuilder)
         } catch (e: IOException) {
             throw ExecuteException(e)
         }

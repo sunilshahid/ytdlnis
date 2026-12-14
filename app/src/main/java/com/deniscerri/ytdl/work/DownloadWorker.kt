@@ -346,35 +346,72 @@ class DownloadWorker(
                                 }
 
                                 RuntimeManager.getInstance().destroyProcessById(downloadItem.id.toString())
-                                RuntimeManager.getInstance().execute(
-                                    request = activeRequest,
-                                    processId = downloadItem.id.toString(),
-                                    redirectErrorStream = true,
-                                    usingCacheDir = !isVault,
-                                    envOverrides = if (isVault) mapOf("TMPDIR" to tempFileDir.absolutePath) else emptyMap()
-                                ) { progress, _, line ->
-                                    if (!isVault) {
-                                        WorkerEventBus.post(
-                                            WorkerProgress(
-                                                progress.toInt(),
-                                                line,
-                                                downloadItem.id,
-                                                downloadItem.logID
-                                            )
-                                        )
-                                        val title: String = downloadItem.title.ifEmpty { downloadItem.url }
-                                        notificationUtil.updateDownloadNotification(
-                                            downloadItem.id.toInt(),
-                                            line, progress.toInt(), 0, title,
-                                            NotificationUtil.Companion.DOWNLOAD_SERVICE_CHANNEL_ID
-                                        )
-                                        CoroutineScope(Dispatchers.IO).launch {
-                                            if (logDownloads) {
-                                                logRepo.update(line, logItem.id)
-                                            }
-                                            logString.append("$line\n")
+                                val logLock = Any()
+                                val pendingLogBatch = StringBuilder()
+                                var lastUiPostMs = 0L
+                                var lastLogFlushMs = 0L
+                                val flushPendingLogs: () -> Unit = {
+                                    val chunk = synchronized(logLock) {
+                                        if (pendingLogBatch.isEmpty()) null else {
+                                            val s = pendingLogBatch.toString()
+                                            pendingLogBatch.setLength(0)
+                                            s
                                         }
                                     }
+                                    if (chunk != null && logDownloads) {
+                                        workerScope.launch {
+                                            runCatching { logRepo.update(chunk, logItem.id) }
+                                        }
+                                    }
+                                }
+                                try {
+                                    RuntimeManager.getInstance().execute(
+                                        request = activeRequest,
+                                        processId = downloadItem.id.toString(),
+                                        redirectErrorStream = true,
+                                        usingCacheDir = !isVault,
+                                        envOverrides = if (isVault) mapOf("TMPDIR" to tempFileDir.absolutePath) else emptyMap()
+                                    ) { progress, _, line ->
+                                        if (!isVault) {
+                                            val now = android.os.SystemClock.elapsedRealtime()
+                                            val progressInt = progress.toInt()
+                                            val isImportantLine = progressInt >= 99 ||
+                                                line.startsWith("[Merger]") ||
+                                                line.startsWith("[Fixup") ||
+                                                line.startsWith("[ExtractAudio]") ||
+                                                line.startsWith("[Embed") ||
+                                                line.startsWith("ERROR:")
+                                            if (isImportantLine || now - lastUiPostMs >= 120L) {
+                                                lastUiPostMs = now
+                                                WorkerEventBus.post(
+                                                    WorkerProgress(
+                                                        progressInt,
+                                                        line,
+                                                        downloadItem.id,
+                                                        downloadItem.logID
+                                                    )
+                                                )
+                                                val title: String = downloadItem.title.ifEmpty { downloadItem.url }
+                                                notificationUtil.updateDownloadNotification(
+                                                    downloadItem.id.toInt(),
+                                                    line, progressInt, 0, title,
+                                                    NotificationUtil.Companion.DOWNLOAD_SERVICE_CHANNEL_ID
+                                                )
+                                            }
+                                            synchronized(logLock) {
+                                                logString.append(line).append('\n')
+                                                if (logDownloads) {
+                                                    pendingLogBatch.append(line).append('\n')
+                                                }
+                                            }
+                                            if (logDownloads && now - lastLogFlushMs >= 500L) {
+                                                lastLogFlushMs = now
+                                                flushPendingLogs()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    flushPendingLogs()
                                 }
                             }
                         }.onSuccess {

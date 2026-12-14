@@ -704,7 +704,7 @@ private fun ProcessingSettingsRoute() {
                     "audio_language", "audio_codec", "prefer_container_over_codec_audio",
                     "audio_format", "format_id_audio", "prefer_drc_audio", "embed_subtitles",
                     "write_subtitles", "write_auto_subtitles", "no_keep_subs", "subs_lang",
-                    "sub_format", "write_thumbnail", "video_embed_thumbnail", "thumbnail_format",
+                    "sub_format", "sleep_subtitles", "write_thumbnail", "video_embed_thumbnail", "thumbnail_format",
                     "add_chapters", "video_format", "recode_video", "compatible_video",
                     "video_codec", "video_quality", "format_id", "internal_plugin_ffmpeg_preset",
                     "remove_audio", "also_download_audio", "preferred_format_size",

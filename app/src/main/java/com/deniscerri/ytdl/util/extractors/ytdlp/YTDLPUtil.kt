@@ -1,6 +1,7 @@
 package com.deniscerri.ytdl.util.extractors.ytdlp
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
@@ -522,12 +523,12 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         } else null
 
         try {
-            val request = YTDLRequest(listOf())
             val effectiveTarget = if (isWatchLater && url.trim().equals(":ytwatchlater", ignoreCase = true)) {
                 ":ytwatchlater"
             } else {
                 url.trim()
             }
+            val request = YTDLRequest(effectiveTarget)
             if (isWatchLater || effectiveTarget.isYoutubeURL()) {
                 val poBundle = PoTokenCoordinator.getOrMintForYtDlp(
                     context,
@@ -544,7 +545,6 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 url = if (effectiveTarget.isURL()) effectiveTarget else null,
                 additionalCookieFile = cookieFile,
             )
-            request.addOption(effectiveTarget)
 
             val callerJob = currentCoroutineContext().job
             val finalResults = mutableListOf<ResultItem>()
@@ -555,6 +555,18 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     runCatching {
                         val parsed = parseYTDLPListResults(listOf(line))
                         if (parsed.isNotEmpty()) {
+                            parsed.forEach { entry ->
+                                val rawUrl = entry.url.trim()
+                                if (rawUrl.isNotBlank() &&
+                                    !rawUrl.startsWith("http://", ignoreCase = true) &&
+                                    !rawUrl.startsWith("https://", ignoreCase = true) &&
+                                    (isWatchLater || effectiveTarget.isYoutubeURL() ||
+                                        entry.website.equals("Youtube", ignoreCase = true)) &&
+                                    rawUrl.matches(Regex("^[A-Za-z0-9_-]{11}$"))
+                                ) {
+                                    entry.url = "https://www.youtube.com/watch?v=$rawUrl"
+                                }
+                            }
                             finalResults.addAll(parsed)
                         }
                     }
@@ -1723,6 +1735,11 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
 
         val internalPluginFFmpegPreset = sharedPreferences.getString("internal_plugin_ffmpeg_preset", "")
+        val ffmpegThreads = recommendedFfmpegThreads()
+        val userSpecifiedFfmpegThreads = downloadItem.extraCommands.contains("-threads", ignoreCase = true)
+        if (type != DownloadType.command && !userSpecifiedFfmpegThreads) {
+            request.addOption("--ppa", "ffmpeg:-threads $ffmpegThreads")
+        }
 
         val preferredAudioCodec = sharedPreferences.getString("audio_codec", "")!!
         val aCodecPrefIndex = context.getStringArray(R.array.audio_codec_values).indexOf(preferredAudioCodec)
@@ -1958,7 +1975,22 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                         request.addOption("--sub-format", "${subFormat}/best")
                         request.addOption("--convert-subtitles", subFormat)
                     }
-                    request.addOption("--sub-langs", downloadItem.videoPreferences.subsLanguages.ifEmpty { ".*-orig" })
+                    val effectiveSubLangs = downloadItem.videoPreferences.subsLanguages.ifEmpty { ".*-orig" }
+                    request.addOption("--sub-langs", effectiveSubLangs)
+
+                    if (!downloadItem.extraCommands.contains("--sleep-subtitles", ignoreCase = true)) {
+                        val subSleepSec = resolveSubtitleSleepSeconds(
+                            subsLanguages = effectiveSubLangs,
+                            writeSubs = downloadItem.videoPreferences.writeSubs || downloadItem.videoPreferences.embedSubs,
+                            writeAutoSubs = downloadItem.videoPreferences.writeAutoSubs,
+                        )
+                        if (subSleepSec > 0) {
+                            request.addOption("--sleep-subtitles", subSleepSec)
+                            if (subSleepSec >= 5 && !downloadItem.extraCommands.contains("--sleep-requests", ignoreCase = true)) {
+                                request.addOption("--sleep-requests", 1)
+                            }
+                        }
+                    }
                 }
 
                 if (downloadItem.videoPreferences.burnSubs) {
@@ -2050,6 +2082,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
                 if (isMultiAudio) {
                     val dispositionArgs = buildList {
+                        if (!userSpecifiedFfmpegThreads) {
+                            add("-threads $ffmpegThreads")
+                        }
                         add("-disposition:a:0 default")
                         for (idx in 1 until downloadItem.videoPreferences.audioFormatIDs.size) {
                             add("-disposition:a:$idx 0")
@@ -2339,5 +2374,49 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             ytDlRequest.addOption("--cache-dir", ytdlpCache.absolutePath)
         }
         return ytDlRequest
+    }
+
+    /**
+     * Caps FFmpeg worker threads based on device RAM & CPU count so muxing/post-processing
+     * leaves cores and memory headroom free for Android's UI thread (especially on 4 GB devices
+     * such as the Snapdragon 835 LG V30).
+     */
+    private fun recommendedFfmpegThreads(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        val halfCores = (cores / 2).coerceAtLeast(1)
+        val totalMemGb = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        }.getOrDefault(4.0)
+        val ramCap = when {
+            totalMemGb <= 4.5 -> 2
+            totalMemGb <= 8.5 -> 3
+            else -> 4
+        }
+        return minOf(halfCores, ramCap).coerceAtLeast(1)
+    }
+
+    /**
+     * Resolves `--sleep-subtitles` delay (seconds) so downloading multiple subtitle tracks does
+     * not hammer YouTube and trigger HTTP 429 rate limits.
+     */
+    private fun resolveSubtitleSleepSeconds(
+        subsLanguages: String,
+        writeSubs: Boolean,
+        writeAutoSubs: Boolean,
+    ): Int {
+        val pref = sharedPreferences.getString("sleep_subtitles", "auto").orEmpty().trim()
+        if (pref.isEmpty() || pref.equals("auto", ignoreCase = true)) {
+            val normalized = subsLanguages.trim().lowercase(Locale.ROOT)
+            val requestsManySubs = normalized.contains(",") ||
+                normalized == "all" ||
+                normalized.startsWith("all") ||
+                (normalized.contains(".*") && normalized != ".*-orig") ||
+                (writeSubs && writeAutoSubs)
+            return if (requestsManySubs) 5 else 0
+        }
+        return pref.toIntOrNull()?.coerceIn(0, 60) ?: 0
     }
 }

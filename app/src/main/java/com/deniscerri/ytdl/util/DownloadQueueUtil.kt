@@ -31,18 +31,27 @@ class DownloadQueueUtil(private val context: Context) {
     data class Result(
         val queued: List<DownloadItem>,
         val duplicates: List<DownloadViewModel.AlreadyExistsIDs>,
-        val message: String
+        val message: String,
+        val vaultQueued: List<DownloadItem> = emptyList(),
     )
 
     suspend fun enqueue(items: List<DownloadItem>, ignoreDuplicates: Boolean = false): Result {
         // Route Private Vault items straight to the dedicated, completely isolated VaultDownloadQueue
         // so Vault jobs never touch Room `downloads`, `DownloadWorker`, or public Pause/Cancel controls (V-01, V-02).
         val (vaultItems, normalItems) = items.partition { it.vaultMode }
-        if (vaultItems.isNotEmpty()) {
-            com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(context, vaultItems)
+        val vaultQueuedList = if (vaultItems.isNotEmpty()) {
+            val count = com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(context, vaultItems)
+            if (count > 0) vaultItems.filter { it.url.isNotBlank() } else emptyList()
+        } else {
+            emptyList()
         }
         if (normalItems.isEmpty()) {
-            return Result(queued = emptyList(), duplicates = emptyList(), message = "")
+            return Result(
+                queued = emptyList(),
+                duplicates = emptyList(),
+                message = "",
+                vaultQueued = vaultQueuedList,
+            )
         }
 
         val alarmScheduler = AlarmScheduler(context)
@@ -200,7 +209,7 @@ class DownloadQueueUtil(private val context: Context) {
         val useScheduler = sharedPreferences.getBoolean("use_scheduler", false)
         if (useScheduler && !alarmScheduler.isDuringTheScheduledTime()){
             if (alarmScheduler.canSchedule()){
-                repository.updateAll(queuedItems)
+                queued = repository.updateAll(queuedItems)
                 alarmScheduler.schedule()
             }else{
                 sharedPreferences.edit().putBoolean("use_scheduler", false).apply()
@@ -211,6 +220,11 @@ class DownloadQueueUtil(private val context: Context) {
             resultMessage = repository.startDownloadWorker(queued, context).getOrElse { "" }
         }
 
-        return Result(queued = queued, duplicates = existingItemIDs, message = resultMessage)
+        return Result(
+            queued = queued,
+            duplicates = existingItemIDs,
+            message = resultMessage,
+            vaultQueued = vaultQueuedList,
+        )
     }
 }

@@ -67,6 +67,16 @@ class ObserveSourceWorker(
         }
 
         ObserveNetworkGuard.setLastSkipReason(context, sourceID, null)
+        if (ObserveNetworkGuard.isWatchLaterUrl(item.url) && !ObserveNetworkGuard.hasCookiesConfigured(context)) {
+            Log.w("observe", "Skipping Watch Later observe run for ${item.name}: no cookies configured")
+            ObserveNetworkGuard.setLastSkipReason(context, sourceID, "Sign in or import YouTube cookies for Watch Later")
+            if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
+                !item.hasReachedEnd(System.currentTimeMillis())
+            ) {
+                ObserveAlarmScheduler(context).schedule(item)
+            }
+            return false
+        }
         preparedItem = item
         return true
     }
@@ -177,6 +187,22 @@ class ObserveSourceWorker(
                 }
                 return Result.success()
             }
+            if (fetchedList.isEmpty() && item.getOnlyNewUploads && item.runCount == 0) {
+                // Never advance runCount from 0 on an empty first scan (e.g. expired cookies / transient error),
+                // otherwise the next successful scan would download the entire pre-existing backlog.
+                Log.w("observe", "Empty initial scan for ${item.name}; keeping baseline uninitialized")
+                ObserveNetworkGuard.setLastSkipReason(
+                    context,
+                    sourceID,
+                    if (isWatchLater) "No Watch Later videos read · check YouTube cookies" else "No videos found on initial scan"
+                )
+                if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
+                    !item.hasReachedEnd(System.currentTimeMillis())
+                ) {
+                    ObserveAlarmScheduler(context).schedule(item)
+                }
+                return Result.success()
+            }
             val list = fetchedList.reversed()
 
             // Delete downloaded items not present in source if sync is enabled (never touch public history for Vault targets)
@@ -252,14 +278,18 @@ class ObserveSourceWorker(
                 val string = Gson().toJson(item.downloadItemTemplate, DownloadItem::class.java)
                 val downloadItem = Gson().fromJson(string, DownloadItem::class.java)
                 downloadItem.title = it.title
+                downloadItem.author = it.author
                 downloadItem.duration = it.duration
                 downloadItem.website = it.website
                 downloadItem.url = it.url
                 downloadItem.thumb = it.thumb
                 downloadItem.status = DownloadRepository.Status.Queued.toString()
+                // Download each discovered item directly by its own video URL instead of re-scanning
+                // playlistURL (e.g. Watch Later list=WL) via --match-filter inside DownloadWorker.
                 downloadItem.playlistTitle = it.playlistTitle
-                downloadItem.playlistURL = it.playlistURL
-                downloadItem.playlistIndex = it.playlistIndex
+                downloadItem.playlistURL = null
+                downloadItem.playlistIndex = null
+                downloadItem.downloadStartTime = 0L
                 downloadItem.id = 0L
                 if (isVaultTarget) {
                     downloadItem.vaultMode = true
@@ -271,15 +301,27 @@ class ObserveSourceWorker(
             }
 
             if (downloadItems.isNotEmpty()) {
-                DownloadQueueUtil(context).enqueue(downloadItems)
-                val enqueuedUrls = downloadItems.map { it.url }
-                item.alreadyProcessedLinks.addAll(enqueuedUrls)
-                ObserveNetworkGuard.markSynced(
-                    context = context,
-                    sourceId = sourceID,
-                    urls = enqueuedUrls,
-                    isWatchLater = isWatchLater,
-                )
+                val enqueueResult = DownloadQueueUtil(context).enqueue(downloadItems)
+                val duplicateIds = enqueueResult.duplicates.mapTo(HashSet()) { it.downloadItemID }
+                val duplicateUrls = if (duplicateIds.isNotEmpty()) {
+                    downloadItems.filter { it.id in duplicateIds }.map { it.url }
+                } else {
+                    emptyList()
+                }
+                val confirmedUrls = (
+                    enqueueResult.queued.map { it.url } +
+                        enqueueResult.vaultQueued.map { it.url } +
+                        duplicateUrls
+                    ).distinct()
+                if (confirmedUrls.isNotEmpty()) {
+                    item.alreadyProcessedLinks.addAll(confirmedUrls)
+                    ObserveNetworkGuard.markSynced(
+                        context = context,
+                        sourceId = sourceID,
+                        urls = confirmedUrls,
+                        isWatchLater = isWatchLater,
+                    )
+                }
             }
 
             item.runCount += 1

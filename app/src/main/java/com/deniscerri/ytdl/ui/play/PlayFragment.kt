@@ -448,9 +448,9 @@ class PlayFragment : ComposeFragment() {
                                 if (!File(path).exists()) fileDeletedCount++
                             }
                         }
-                        if (dlId != null) {
-                            db.historyDao.delete(dlId)
-                        }
+                        // Keep the Downloads (historyDao) row intact so Downloads greys it out
+                        // as missing on disk (matching Device Files), while Play Home hides it
+                        // because downloadQueue filters on FileUtil.exists(path).
                         db.playbackHistoryDao.delete(item.mediaId)
                         LikedStore.remove(item.mediaId)
                     }

@@ -1100,6 +1100,14 @@ object SettingsIndex {
             destinationId = R.id.processingSettingsFragment,
         ),
         SearchSettingsItem(
+            title = "Subtitle request delay",
+            summary = "Pause between subtitle requests (--sleep-subtitles) to avoid 429 rate limits",
+            key = "sleep_subtitles",
+            route = "processing",
+            groupTitle = context.getString(R.string.video),
+            destinationId = R.id.processingSettingsFragment,
+        ),
+        SearchSettingsItem(
             title = context.getString(R.string.save_thumb),
             summary = context.getString(R.string.save_thumb_summary),
             key = "write_thumbnail",
@@ -1694,6 +1702,7 @@ object SettingsIndex {
         "no_keep_subs" to "delete subtitle files after embedding cleanup space",
         "subs_lang" to "subtitle captions languages en hi es auto",
         "sub_format" to "subtitle format srt vtt ass lrc",
+        "sleep_subtitles" to "subtitle delay sleep throttle rate limit 429 too many requests yt-dlp captions",
         "write_thumbnail" to "save thumbnail image cover jpg png webp file",
         "video_embed_thumbnail" to "embed video cover thumbnail artwork mp4 mkv",
         "thumbnail_format" to "thumbnail image format jpg png webp",

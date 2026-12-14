@@ -38,6 +38,18 @@ fun ProcessingSettingsScreen(
 
     val subFormats = stringArrayResource(R.array.sub_formats).toList()
     val subFormatValues = stringArrayResource(R.array.sub_formats_values).toList()
+    val subSleepEntries = remember {
+        listOf(
+            "Auto (5s when multiple subtitles)",
+            "Off",
+            "2 seconds",
+            "5 seconds",
+            "10 seconds",
+            "15 seconds",
+            "30 seconds",
+        )
+    }
+    val subSleepValues = remember { listOf("auto", "0", "2", "5", "10", "15", "30") }
 
     val thumbContainers = stringArrayResource(R.array.thumbnail_containers).toList()
     val thumbContainerValues = stringArrayResource(R.array.thumbnail_containers_values).toList()
@@ -314,6 +326,16 @@ fun ProcessingSettingsScreen(
             entries = subFormats,
             entryValues = subFormatValues,
             iconRes = R.drawable.baseline_format_quote_24,
+        )
+
+        SettingsListPreference(
+            title = "Subtitle request delay",
+            dialogTitle = "Subtitle request delay (--sleep-subtitles)",
+            key = "sleep_subtitles",
+            defaultValue = "auto",
+            entries = subSleepEntries,
+            entryValues = subSleepValues,
+            iconRes = R.drawable.ic_clock,
         )
 
         SettingsSwitchPreference(

@@ -193,6 +193,33 @@ object FileUtil {
         results
     }
 
+    private fun copyFileBuffered(source: File, dest: File, onProgress: (Int) -> Unit) {
+        val total = source.length().coerceAtLeast(1L)
+        var copied = 0L
+        var lastPct = -1
+        try {
+            source.inputStream().use { input ->
+                dest.outputStream().use { output ->
+                    val buf = ByteArray(256 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } >= 0) {
+                        output.write(buf, 0, read)
+                        copied += read
+                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { dest.delete() }
+            throw e
+        }
+    }
+
     @Throws(Exception::class)
      suspend fun moveFile(originDir: File, context: Context, destDir: String, keepCache: Boolean, progress: (p: Int) -> Unit) : List<String> {
         if (destDir.isBlank()) {
@@ -201,7 +228,7 @@ object FileUtil {
         if (isForeignProvider(destDir)) {
             return moveToProvider(originDir, context, destDir, keepCache, progress)
         }
-        return withContext(Dispatchers.Main){
+        return withContext(Dispatchers.IO){
             val fileList = mutableListOf<String>()
             val dir = File(formatPath(destDir))
             if (!dir.exists()) dir.mkdirs()
@@ -240,7 +267,7 @@ object FileUtil {
                                             StandardCopyOption.REPLACE_EXISTING
                                         ).absolutePathString()
                                     } catch (_: Exception) {
-                                        ff.copyTo(File(newFileName), overwrite = true)
+                                        copyFileBuffered(ff, File(newFileName), progress)
                                         ff.delete()
                                         newFileName
                                     }
@@ -254,7 +281,7 @@ object FileUtil {
                                         counter++
                                     }
 
-                                    ff.copyTo(File(newFileName),false)
+                                    copyFileBuffered(ff, File(newFileName), progress)
                                     ff.delete()
                                     fileList.add(newFileName)
                                 }
