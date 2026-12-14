@@ -1,193 +1,217 @@
-<h1 align="center">
-	<img src="fastlane/metadata/android/en-US/images/icon.png" width="120" /> <br>
-	YTDLnis Extended
-</h1>
-
 <div align="center">
-	<strong>The Privacy-First Media Suite & Powerful Video/Audio Downloader for Android (7.0+)</strong>
-	<br>
-	<em>Forked and extended from the renowned <a href="https://github.com/deniscerri/ytdlnis">YTDLnis</a> by Denis Çerri</em>
+  <img src=".github/assets/banner.svg" width="100%" alt="YTDLnis Extended (YTDL.Ex) — Material 3 Expressive" />
 </div>
 
 <br>
 
 <div align="center">
-
-[![Package](https://img.shields.io/badge/Package-com.deniscerri.ytdl.extended-brightgreen?style=flat-square&logo=android)](https://github.com/deniscerri/ytdlnis)
-[![License](https://img.shields.io/badge/License-GPL%20v3.0-blue?style=flat-square)](https://github.com/deniscerri/ytdlnis/blob/main/LICENSE)
-[![Android](https://img.shields.io/badge/Android-7.0%2B-green?style=flat-square&logo=android)](https://developer.android.com)
-[![Engine](https://img.shields.io/badge/Engine-yt--dlp-red?style=flat-square&logo=youtube)](https://github.com/yt-dlp/yt-dlp)
-[![ExoPlayer](https://img.shields.io/badge/Decoder-dav1d%20AV1%20Native-orange?style=flat-square)](https://code.videolan.org/videolan/dav1d)
-
+  <a href="https://github.com/sunilshahid/ytdlnis/releases/latest">
+    <img src="https://img.shields.io/github/v/release/sunilshahid/ytdlnis?style=for-the-badge&color=22C55E&labelColor=1E2229&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/sunilshahid/ytdlnis/stargazers">
+    <img src="https://img.shields.io/github/stars/sunilshahid/ytdlnis?style=for-the-badge&color=818CF8&labelColor=1E2229" alt="GitHub Stars" />
+  </a>
+  <a href="https://github.com/sunilshahid/ytdlnis/network/members">
+    <img src="https://img.shields.io/github/forks/sunilshahid/ytdlnis?style=for-the-badge&color=38BDF8&labelColor=1E2229" alt="GitHub Forks" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-7.0%2B-34D399?style=for-the-badge&logo=android&logoColor=white&labelColor=1E2229" alt="Android 7.0+" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL%20v3-A78BFA?style=for-the-badge&labelColor=1E2229" alt="GPL v3 License" />
+  </a>
 </div>
 
+<br>
+
 <div align="center">
-	<a href="#-co-existence--standalone-package">Co-Existence Package</a> &nbsp;•&nbsp;
-	<a href="#-key-extended-features">Extended Features</a> &nbsp;•&nbsp;
-	<a href="#-gallery--screenshots">Gallery</a> &nbsp;•&nbsp;
-	<a href="#-installation">Installation</a> &nbsp;•&nbsp;
-	<a href="#-credits--acknowledgements">Credits</a> &nbsp;•&nbsp;
-	<a href="#-license">License</a>
+  <strong>A privacy-first yt-dlp media downloader, gesture-first video &amp; audio player, karaoke Lyrics Studio, and zero-knowledge encrypted vault for Android.</strong>
+  <br>
+  <em>Reimagined in Jetpack Compose &amp; Material 3 Expressive — forked and extended from <a href="https://github.com/deniscerri/ytdlnis">YTDLnis</a> by Denis Çerri.</em>
+</div>
+
+<br>
+
+<div align="center">
+  <img src=".github/assets/pills/pill-kotlin.svg" alt="Native Kotlin" />&nbsp;
+  <img src=".github/assets/pills/pill-compose.svg" alt="Jetpack Compose" />&nbsp;
+  <img src=".github/assets/pills/pill-m3e.svg" alt="Material 3 Expressive" />&nbsp;
+  <img src=".github/assets/pills/pill-privacy.svg" alt="Zero Trackers" />&nbsp;
+  <img src=".github/assets/pills/pill-oss.svg" alt="GPL-3.0 Open Source" />
+</div>
+
+<br>
+
+<div align="center">
+  <a href="#highlights">Highlights</a> &nbsp;·&nbsp;
+  <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
+  <a href="#material-3-expressive--jetpack-compose">Design</a> &nbsp;·&nbsp;
+  <a href="#downloader--smart-watch-later-sync">Downloader</a> &nbsp;·&nbsp;
+  <a href="#gesture-first-video-player">Video Player</a> &nbsp;·&nbsp;
+  <a href="#immersive-audio--lyrics-studio">Lyrics Studio</a> &nbsp;·&nbsp;
+  <a href="#zero-knowledge-private-vault">Private Vault</a> &nbsp;·&nbsp;
+  <a href="#installation">Install</a> &nbsp;·&nbsp;
+  <a href="#tech-stack">Tech Stack</a>
 </div>
 
 ---
 
-## 🚀 Standalone Co-Existence Package
+<a id="highlights"></a>
+<h2><img src=".github/assets/icons/ic-highlights.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Highlights</h2>
 
-**YTDLnis Extended** is packaged under `com.deniscerri.ytdl.extended`.
+| Pillar | What YTDLnis Extended (`YTDL.Ex`) brings |
+| --- | --- |
+| **Material 3 Expressive** | Full Jetpack Compose redesign with expressive iconography, segmented settings cards, dynamic color palettes, and searchable settings. |
+| **yt-dlp + Smart Sync** | 1,000+ sites, Trusted Home Wi-Fi Watch Later auto-sync, low-lag RAM-aware FFmpeg merging, and automatic subtitle request throttling. |
+| **Gesture Video Player** | Translucent floating HUD pills, fingers-only pinch-to-zoom & spot pan, translucent chapter cuts, SponsorBlock, PiP, and native `dav1d` AV1. |
+| **Audio & Lyrics Studio** | Dynamic artwork `GlowView`, word-by-word karaoke (LTR, RTL Urdu/Arabic, Devanagari/Hindi), 28+ font gallery, and 60 FPS GPU visualizers. |
+| **Zero-Knowledge Vault** | AES-256-GCM + RSA-2048 OAEP direct-to-vault encrypted downloads, biometric unlock, Decoy Vault, panic lock, and foreground-only Vault player. |
+| **Side-by-Side Package** | Distinct package ID (`com.deniscerri.ytdl.extended`) installs cleanly alongside official YTDLnis (`com.deniscerri.ytdl`) with zero conflicts. |
+
+---
+
+<a id="screenshots"></a>
+<h2><img src=".github/assets/icons/ic-screenshots.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Screenshots</h2>
 
 > [!NOTE]
-> **Install Alongside Official YTDLnis:**
-> Because it utilizes its own distinct package identifier (`com.deniscerri.ytdl.extended`), you can install and run YTDLnis Extended **side-by-side** with the official YTDLnis app (`com.deniscerri.ytdl`) without any package collision, data loss, or overwriting of your existing configurations.
+> **Updated Material 3 Expressive v2.0.0 screenshots coming soon.**  
+> Drop your captures into `screenshots/` and uncomment the showcase grids below when ready.
 
----
-
-## 🌟 Key Extended Features
-
-### 1. 🔐 Zero-Knowledge Encrypted Private Vault & Direct-to-Vault
-* **Hybrid Cryptographic Architecture:** Bulk media payloads are protected with **AES-256-GCM** in 64 KiB authenticated chunks. Background downloads while the vault is locked are sealed using **RSA-2048 OAEP (SHA-256 / MGF1-SHA256)** public-key encryption so no master keys ever touch RAM.
-* **Direct-to-Vault Downloading:** Download videos and audio streams straight into encrypted vault storage on-the-fly (`.vault` container, `.meta.enc`, `.thumb.enc`). Plaintext never touches disk.
-* **In-Memory Streaming Decryption:** Decrypts audio/video on-demand during playback with zero plaintext disk caching or temporary file leaks.
-* **Biometric Authentication:** Unlock seamlessly with fingerprint or face unlock backed by Android Keystore hardware-bound `CryptoObject`.
-* **Anti-Forensics & Duress Defense:**
-  * **Decoy Vault:** A secondary PIN unlocks a separate, believable decoy vault.
-  * **Auto-Wipe & Panic Lock:** Configurable threshold of failed attempts permanently obliterates encrypted keys; background or screen-off triggers immediately flush cryptographic keys from memory.
-  * **Anti-Screen Capture:** `FLAG_SECURE` blocks screenshots, screen recording, and system app switcher thumbnails.
-
+<!--
 <div align="center">
-  <img src="screenshots/Private_Vault.png" width="23%" alt="Private Vault" />
-  <img src="screenshots/Direct_To_Vault.png" width="23%" alt="Direct To Vault Dialog" />
-  <img src="screenshots/Direct_To_Vault_Button_Highlighted.jpg" width="23%" alt="Direct To Vault Option" />
-  <img src="screenshots/Save_To_Vault_Enabled.png" width="23%" alt="Save to Vault Toggle" />
-</div>
-
----
-
-### 2. 🎵 Immersive Next-Gen Audio Player & Mini Player
-* **Dynamic Artwork Glow (`GlowView`):** Real-time dominant color extraction from album artwork with contrast-balanced ambient lighting.
-* **Springy Swipe-to-Skip Gestures:** Natural physics-based spring swipe transitions between previous and next tracks.
-* **Persistent Audio Queue & Mini Player:** Seamless floating mini player dockable across all tabs, backed by an Android `MediaSessionService`.
-* **Native AV1 Decoder (dav1d):** Ultra-efficient software AV1 video and opus audio rendering built with native NDK C++ optimizations.
-* **Background Audio Toggle:** Switch between full video playback and background-only audio playback with a single tap.
-
-<div align="center">
-  <img src="screenshots/Audio_Player.png" width="23%" alt="Audio Player" />
-  <img src="screenshots/Audio_Player2.png" width="23%" alt="Audio Player Queue" />
-  <img src="screenshots/Mini_Player.png" width="23%" alt="Floating Mini Player" />
-  <img src="screenshots/Background_Player_ON.png" width="23%" alt="Background Player Mode" />
-</div>
-
----
-
-### 3. 🎤 Time-Synced & Word-by-Word Karaoke Lyrics Engine
-* **Synchronized & Word-by-Word Karaoke:** Interactive lyrics sheet with real-time word highlighting, active row glowing, tap-to-seek, and fluid directional auto-hiding headers.
-* **Urdu & Arabic RTL Support:** Native right-to-left layout and right-alignment for Urdu, Arabic, Persian, and Hebrew text with inverted gradient wipe animation for synchronized syllables.
-* **Multi-Provider Online Lyrics Search:** Search and download word-synced and line-synced lyrics with automatic fallback and customizable provider priority across:
-  * **BetterLyrics** (rich word-by-word synced TTML karaoke lyrics)
-  * **LyricsPlus** (synced line-by-line & word-level lyrics across resilient mirror endpoints)
-  * **LRCLIB** (high-quality open synchronized LRC lyrics)
-  * **YouTube Subtitles / Tags** (automatic track-aligned subtitle caption streams)
-* **Universal Embedded Tag Extraction:** Reads ID3 (`USLT` & `SYLT`), MP4 (`©lyr`), FLAC (`LYRICS` / `UNSYNCEDLYRICS`), and raw Ogg/Opus vorbis comment page demuxing.
-* **Full-Screen Romanization:** Automatic transliteration of Japanese (Romaji), Korean, and Chinese (Pinyin) characters into Latin script.
-
-<div align="center">
-  <img src="screenshots/Lyrics_Screen.png" width="19%" alt="Lyrics Screen" />
-  <img src="screenshots/Online_Lyrics_Search.png" width="19%" alt="Online Lyrics Search" />
-  <img src="screenshots/Searching_Lyrics.png" width="19%" alt="Searching Lyrics" />
-  <img src="screenshots/Search_Result_Lyrics.png" width="19%" alt="Lyrics Search Results" />
-  <img src="screenshots/Lyrics_Search_Details.png" width="19%" alt="Lyrics Details" />
+  <img src="screenshots/home.png" width="23%" alt="Home & Search" />
+  <img src="screenshots/downloads.png" width="23%" alt="Downloads Queue" />
+  <img src="screenshots/settings.png" width="23%" alt="Material 3 Expressive Settings" />
+  <img src="screenshots/observe.png" width="23%" alt="Observe Sources & Watch Later" />
 </div>
 
 <br>
 
 <div align="center">
-  <img src="screenshots/Lyrcis_Providers.png" width="23%" alt="Lyrics Providers" />
-  <img src="screenshots/Lyrics_Settings.png" width="23%" alt="Lyrics Settings" />
-  <img src="screenshots/Lyrics_Settings_Provider_Priority.png" width="23%" alt="Provider Priority" />
-  <img src="screenshots/Romanization_Full_Screen.png" width="23%" alt="Romanization Full Screen" />
+  <img src="screenshots/video_player.png" width="23%" alt="Video Player" />
+  <img src="screenshots/audio_player.png" width="23%" alt="Audio Player & GlowView" />
+  <img src="screenshots/lyrics_studio.png" width="23%" alt="Lyrics Studio & Visualizer" />
+  <img src="screenshots/private_vault.png" width="23%" alt="Encrypted Private Vault" />
 </div>
+-->
 
 ---
 
-### 4. 🎬 Intuitive Gesture Controls & In-App Video Player
-* **Vertical Slide Gestures:** Left edge adjusts screen brightness; right edge adjusts media volume smoothly.
-* **Quick 2x Speed & Hold-to-Boost:** Long-press anywhere on the video screen to temporarily boost playback speed to 2x (YouTube style); release to resume normal speed.
-* **Double-Tap / Swipe Seeking:** Smooth forward and rewind skip animations.
-* **PiP & Background Play:** Seamless Picture-in-Picture mode and background audio playback with lockscreen media controls.
+<a id="material-3-expressive--jetpack-compose"></a>
+<h2><img src=".github/assets/icons/ic-design.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Material 3 Expressive &amp; Jetpack Compose</h2>
 
-<div align="center">
-  <img src="screenshots/Video_Player.png" width="31%" alt="Video Player" />
-  <img src="screenshots/Left_Swipe_Brightness_Up_Down.png" width="31%" alt="Brightness Swipe Gesture" />
-  <img src="screenshots/Right_Swipe_Up_Down_Volume.png" width="31%" alt="Volume Swipe Gesture" />
-</div>
-
-<br>
-
-<div align="center">
-  <img src="screenshots/Hold_For_Speed_Option.png" width="31%" alt="Hold for Speed Option" />
-  <img src="screenshots/2x_Speed.png" width="31%" alt="2x Speed Indicator" />
-  <img src="screenshots/Forward.png" width="31%" alt="Forward Seeking Gesture" />
-</div>
+- **Modern Compose Architecture:** Rebuilt screens across Home, Downloads, Observe Sources, Play Hub, Lyrics Studio, Private Vault, and Settings using Jetpack Compose and Material 3 Expressive surfaces.
+- **Segmented M3E Settings with Search:** Every settings section uses grouped expressive cards with dedicated icons and full-text Settings Search indexing for instant access to any preference.
+- **Dynamic Color & Custom Palettes:** Supports Material You dynamic wallpaper theming, OLED dark surfaces, and expressive tonal accents.
+- **Enhanced Incognito Mode:** Masks app previews in Android Recents (`FLAG_SECURE`) while active, and automatically clears home search URLs and results the moment Incognito is turned off.
 
 ---
 
-### 5. 📁 Device Files & Centralized Media Hub
-* **Deep Device Media Scanner:** Fast MediaStore indexing coupled with recursive filesystem scanning for audio and video formats not indexed by standard Android galleries (including `.opus`, `.ogg`, and `.mkv`).
-* **Folder Filter & Tree Browser:** Browse media organized by directories or unified across all storage locations.
-* **Multi-Select Batch Operations:** Select multiple device media files at once to play, enqueue, add to favorites, move into the encrypted Private Vault, or safely delete.
-* **Universal Dynamic Sorting:** Sort by Date, Title, Artist, File Size, Duration, or Format with intelligent adaptive labels (`Newest first`, `Oldest first`, `A → Z`, `Largest first`).
+<a id="downloader--smart-watch-later-sync"></a>
+<h2><img src=".github/assets/icons/ic-downloader.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Downloader &amp; Smart Watch Later Sync</h2>
 
-<div align="center">
-  <img src="screenshots/Device_Files.png" width="23%" alt="Device Files Library" />
-  <img src="screenshots/Device_Folder.png" width="23%" alt="Device Folder Tree" />
-  <img src="screenshots/Side_bar.png" width="23%" alt="Navigation Sidebar" />
-  <img src="screenshots/Player_Settings_Tab.png" width="23%" alt="Player Settings Tab" />
-</div>
-
----
-
-### 6. 🍪 Persistent YouTube Session Auto-Healing & PO Token Coordination
-* **Background Session Engine:** Off-screen WebView engine rotates short-lived Google authentication tokens (`__Secure-1PSIDTS`, `__Secure-3PSIDTS`) before expiration, preventing login dropouts.
-* **Zero MicroG / GMS Dependency:** Fully self-contained without Google Play Services or account managers.
-* **Automated PO Token Coordination:** Synchronizes visitor data and Proof-of-Origin (PO) tokens with `yt-dlp` and `NewPipe` extractor to prevent 403 Forbidden errors and bot checks.
+- **Full `yt-dlp` Engine (1,000+ Sites):** Format selection, playlists, multi-audio tracks, embedded metadata/thumbnails, SponsorBlock segment handling, video trimming, chapter splitting, custom command templates, and a built-in Linux terminal.
+- **Smart Observe Sources &amp; Watch Later Auto-Sync:**
+  - Lightweight `yt-dlp --flat-playlist` Watch Later diffing using your YouTube cookies — remembers your existing backlog and downloads only newly added videos without re-downloading items you later remove.
+  - **Trusted Home Wi-Fi &amp; Unmetered Guards:** Schedule via Android `WorkManager` (`NetworkType.UNMETERED`) and optionally lock sync to your saved Home Wi-Fi SSID/BSSID, routing new downloads straight to **Downloads** or **Private Vault**.
+- **Smooth, Device-Friendly Merging:** Runs `yt-dlp`/FFmpeg at background priority (`nice +10`) with RAM-aware thread capping (`--ppa ffmpeg:-threads`), off-main-thread buffered file moves, and throttled progress/database updates so older phones stay responsive during heavy muxing.
+- **Automatic Subtitle Throttling:** Configurable **Subtitle request delay** (`--sleep-subtitles` &amp; `--sleep-requests`) under *Settings → Processing → Video* to avoid YouTube `429 Too Many Requests` errors when grabbing multiple subtitle languages.
+- **Persistent YouTube Session Auto-Healing &amp; PO Tokens:** Off-screen session maintenance rotates short-lived cookies (`__Secure-1PSIDTS` / `__Secure-3PSIDTS`) and coordinates PO tokens with zero GMS or MicroG dependency.
+- **In-App GitHub Updater:** Check and update directly from this repository's [Releases](https://github.com/sunilshahid/ytdlnis/releases).
 
 ---
 
-### 7. 📥 Full yt-dlp Power & Comprehensive Downloader Suite
-* **1000+ Supported Sites:** Powered by `yt-dlp` with automatic updates and custom CLI command templates.
-* **Batch & Playlist Processing:** Download full playlists or pick specific formats, audio tracks, and subtitles.
-* **SponsorBlock Integration:** Skip or mark sponsored segments automatically.
-* **Video Trimming & Chapter Splitting:** Cut videos by timestamps or chapters prior to saving.
-* **Built-in Linux Terminal:** Full interactive terminal for running direct yt-dlp, ffmpeg, and python commands.
+<a id="gesture-first-video-player"></a>
+<h2><img src=".github/assets/icons/ic-video.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Gesture-First Video Player</h2>
+
+- **Sleek Translucent HUD Pills:** Minimal, borderless dark-glass capsules at top-center for **Volume** (exact hardware volume steps), **Brightness** (`1%–100%`), **±10s Double-Tap Skip**, **Swipe Seek**, and **Hold-to-Speed** (`0.25x–4x` compact tick strip that smoothly collapses into a tidy `2x` pill).
+- **Fingers-Only Pinch-to-Zoom &amp; Spot Pan:** Pinch anywhere to zoom up to `5x` and pan freely, with an auto-hiding top zoom pill (`− / + / Center / Reset`), one-tap **Fit / Zoom / Fill** resize toggle, and system-edge exclusion so status-bar swipes never trigger accidental brightness/volume changes.
+- **Viewport-Mounted Subtitles:** Captions stay cleanly centered inside the visible viewport with customizable presets, colors, opacity, and font scaling — never cropped even when zoomed in.
+- **Chapters &amp; SponsorBlock:** Soft translucent chapter cuts on the scrubber bar, live or thumbnail scrub previews, automatic SponsorBlock skipping with an **Undo** pill, and a stationary ReVanced-style manual skip button.
+- **Smart Resume, Persistent Timer &amp; Quiet Background Play:**
+  - Automatically remembers playback position with a 2-second **Resume** banner on reopen.
+  - Tap the duration pill to toggle persistent remaining time (`-MM:SS`) across videos.
+  - Picture-in-Picture support, native **dav1d AV1** software decoding, and gated video notifications (stays completely silent unless Background Play is turned on and you leave the player).
 
 ---
 
-## 📦 Installation
+<a id="immersive-audio--lyrics-studio"></a>
+<h2><img src=".github/assets/icons/ic-lyrics.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Immersive Audio &amp; Lyrics Studio</h2>
 
-1. Navigate to the [Releases](https://github.com/deniscerri/ytdlnis/releases) page.
-2. Download the latest `YTDLnis-Extended-*-universal-release-github.apk` (or arm64-v8a).
-3. Open the APK on your Android device (Android 7.0 / API 24 or newer).
-4. Tap **Install** (or enable *Install unknown apps* if prompted).
-5. Enjoy YTDLnis Extended alongside your existing apps!
-
----
-
-## 🙏 Credits & Acknowledgements
-
-YTDLnis Extended stands on the shoulders of giants. We express our deepest gratitude to:
-
-* **[Denis Çerri](https://github.com/deniscerri)** — The visionary creator and lead maintainer of [YTDLnis](https://github.com/deniscerri/ytdlnis). This project would not exist without his incredible architecture and dedication to open source.
-* **[yt-dlp Team & Contributors](https://github.com/yt-dlp/yt-dlp)** — The world-class media extraction engine powering video and audio downloads.
-* **[youtubedl-android](https://github.com/yausername/youtubedl-android)** — Providing the Android port of yt-dlp and companion binaries.
-* **[JunkFood02 / Seal](https://github.com/JunkFood02/Seal)** — Inspiration for Material You UI aesthetics and workflows.
-* **[Team NewPipe](https://github.com/TeamNewPipe/NewPipeExtractor)** — The NewPipe Extractor and stream parsing engine.
-* **[decipher3114](https://github.com/decipher3114)** — Original application icon designer.
-* **[VideoLAN / dav1d](https://code.videolan.org/videolan/dav1d)** — High-performance AV1 software decoder library.
-* **[LRCLIB](https://lrclib.net)** & open lyrics providers for making synchronized music lyrics accessible worldwide.
+- **Now Playing Experience:** Real-time dominant artwork lighting (`GlowView`), springy swipe-to-skip track gestures, dockable floating mini player backed by `MediaSessionService`, and a detailed **Track Info** sheet displaying container, codec, bitrate, sample rate, file size, and path.
+- **Accurate Word-Synced &amp; Karaoke Lyrics:**
+  - True multi-word timing detection across TTML, LRC (inline angle &amp; bracket timestamps), WebVTT, and ASS karaoke files, plus intelligent estimated sync.
+  - **Multilingual Craft:** Native right-to-left layout and inverted gradient wipe for **Urdu, Arabic, Persian, and Hebrew**; refined syllable timing and matra-safe wave animation for **Hindi (Devanagari)**; and full-screen **Romanization** for Japanese, Korean, and Chinese.
+- **Multi-Provider Search &amp; Embedded Tag Reader:** Searches **BetterLyrics**, **LyricsPlus**, **LRCLIB**, and **YouTube captions** with customizable priority, alongside universal embedded tag extraction (`ID3 USLT/SYLT`, `MP4 ©lyr`, `FLAC`, and raw `Ogg/Opus` demuxing).
+- **Lyrics Studio Theming &amp; 60 FPS GPU Visualizers:**
+  - **Visual Font Gallery:** Browse 28+ curated fonts (including Devanagari-ready families) previewed in their real typefaces.
+  - **Custom Placement &amp; Motion:** Choose active lyric vertical placement (*Near Top*, *Upper-Mid*, *Center*, *Lower-Mid*), display modes, and next-line transitions.
+  - **Live Audio Visualizers:** Lightweight Canvas-rendered 60 FPS modes including **Starlight** (3-layer parallax sky + shooting stars), **Liquid Beads / Tide Pearls** (layered translucent water waves with glowing crest beads), **Nebula Mist**, and more.
 
 ---
 
-## 📄 License
+<a id="zero-knowledge-private-vault"></a>
+<h2><img src=".github/assets/icons/ic-vault.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Zero-Knowledge Private Vault</h2>
 
-This project is licensed under the **GNU General Public License v3.0 (GPLv3)**.  
-See the [LICENSE](LICENSE) file for more details.
+- **Hybrid Cryptographic Storage:** Encrypts media chunks on-the-fly with **AES-256-GCM** (64 KiB authenticated chunks) and seals locked background Direct-to-Vault downloads using **RSA-2048 OAEP (SHA-256 / MGF1-SHA256)** so master keys never touch RAM while locked and plaintext never touches disk.
+- **In-Memory Streaming Decryption:** Plays encrypted videos and audio straight from memory with zero temporary plaintext files.
+- **Hardware-Backed Defense:** Biometric unlock bound to Android Keystore `CryptoObject`, believable **Decoy Vault** on secondary PIN, configurable failed-attempt **Auto-Wipe**, `FLAG_SECURE` screen-capture blocking, and instant panic lock + blackout veil on screen-off or Recents.
+- **Dedicated Foreground-Only Vault Player:** Shares the same gesture engine, sleek translucent HUD pills, fingers-only pinch zoom, resize toggle, resume banner, persistent timer, and gallery prev/next playlist navigation — with zero `MediaSession`, zero notifications, and zero background leaks.
+
+---
+
+<a id="device-files--media-hub"></a>
+<h2><img src=".github/assets/icons/ic-files.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Device Files &amp; Media Hub</h2>
+
+- **Deep Media Scanner:** Combines fast `MediaStore` queries with recursive filesystem scanning so formats often skipped by Android galleries (`.mkv`, `.opus`, `.ogg`) always appear.
+- **Folder Tree &amp; Batch Controls:** Browse by directory or unified library; multi-select items to play, enqueue, favorite, move into the encrypted Private Vault, or delete.
+- **Smart Deleted-File Awareness:** Files removed from storage or Play Home stay visibly greyed out in Downloads history (with vault-move disabled) so your download log stays accurate without dead items cluttering the player.
+
+---
+
+<a id="installation"></a>
+<h2><img src=".github/assets/icons/ic-install.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Co-Existence &amp; Installation</h2>
+
+> [!TIP]
+> **Install Side-by-Side with Official YTDLnis**  
+> YTDLnis Extended uses the standalone package ID `com.deniscerri.ytdl.extended`, so it co-exists cleanly alongside official YTDLnis (`com.deniscerri.ytdl`) without overwriting settings or downloads.
+
+1. Open the latest release on the [**Releases**](https://github.com/sunilshahid/ytdlnis/releases/latest) page.
+2. Download `YTDLnis-Extended-*-universal-release-github.apk`.
+3. Tap the APK on your Android device (**Android 7.0 / API 24+**), allow *Install unknown apps* if prompted, and install.
+
+---
+
+<a id="tech-stack"></a>
+<h2><img src=".github/assets/icons/ic-tech.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Tech Stack</h2>
+
+- **Language:** Kotlin &amp; C++ (JNI)
+- **UI:** Jetpack Compose + Material 3 Expressive (`material3`)
+- **Media Engine:** AndroidX Media3 / ExoPlayer + vendored native [VideoLAN dav1d](https://code.videolan.org/videolan/dav1d) AV1 decoder
+- **Extraction &amp; Muxing:** [yt-dlp](https://github.com/yt-dlp/yt-dlp), [youtubedl-android](https://github.com/yausername/youtubedl-android), FFmpeg, &amp; [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)
+- **Storage &amp; Background Work:** Room (SQLite), AndroidX WorkManager, &amp; SharedPreferences
+- **Vault Security:** Android Keystore, BiometricPrompt `CryptoObject`, AES-256-GCM, &amp; RSA-2048 OAEP
+
+---
+
+<a id="contributing"></a>
+<h2><img src=".github/assets/icons/ic-contributing.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Contributing</h2>
+
+Contributions, bug reports, and feature ideas are always welcome.
+
+- **Issues:** Open an [Issue](https://github.com/sunilshahid/ytdlnis/issues) with steps to reproduce, Android version, and logs if you hit a bug.
+- **Pull Requests:** Fork the repository, create a focused branch, follow the existing Material 3 Expressive &amp; Jetpack Compose style, and open a PR.
+
+---
+
+<a id="credits--license"></a>
+<h2><img src=".github/assets/icons/ic-credits.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Credits &amp; License</h2>
+
+YTDLnis Extended stands on the shoulders of an extraordinary open-source community:
+
+- **[Denis Çerri](https://github.com/deniscerri)** — Creator and lead maintainer of the original [YTDLnis](https://github.com/deniscerri/ytdlnis).
+- **[yt-dlp Team](https://github.com/yt-dlp/yt-dlp)** &amp; **[youtubedl-android](https://github.com/yausername/youtubedl-android)** — Core media extraction and Android binary packaging.
+- **[Team NewPipe](https://github.com/TeamNewPipe/NewPipeExtractor)** — Fast stream extraction and metadata parsing.
+- **[VideoLAN / dav1d](https://code.videolan.org/videolan/dav1d)** — High-efficiency native AV1 video decoding.
+- **[JunkFood02 / Seal](https://github.com/JunkFood02/Seal)** &amp; **[decipher3114](https://github.com/decipher3114)** — Material You inspiration and original application icon design.
+- **[LRCLIB](https://lrclib.net)**, **BetterLyrics**, &amp; **LyricsPlus** — Open synchronized music lyrics ecosystems.
+
+Licensed under the **GNU General Public License v3.0 (GPLv3)** — see [LICENSE](LICENSE) for full details.
