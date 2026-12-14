@@ -1420,8 +1420,25 @@ class VaultActivity : AppCompatActivity() {
 
     private fun openVaultPlayer(item: VaultUiItem) {
         if (!VaultSessionManager.isUnlocked.value) return
+        val orderedList = visibleItems.ifEmpty { allItems }
+        val uuids = ArrayList<String>(orderedList.size)
+        val titles = ArrayList<String>(orderedList.size)
+        orderedList.forEach { entry ->
+            uuids.add(entry.meta.id)
+            titles.add(entry.meta.title)
+        }
+        val startIndex = uuids.indexOf(item.meta.id).coerceAtLeast(0)
         internalChildInFlight = true
-        startActivity(VaultVideoPlayerActivity.createIntent(this, item.meta.id, item.meta.title))
+        startActivity(
+            VaultVideoPlayerActivity.createIntent(
+                context = this,
+                uuid = item.meta.id,
+                title = item.meta.title,
+                playlistUuids = uuids,
+                playlistTitles = titles,
+                startIndex = startIndex,
+            )
+        )
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
     }

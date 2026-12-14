@@ -49,6 +49,7 @@ fun PlayerViewHost(
     player: Player? = null,
     modifier: Modifier = Modifier,
     @LayoutRes layoutRes: Int = R.layout.player_view_host,
+    managePlayerBinding: Boolean = true,
     onReady: (PlayerView) -> Unit = {},
     onRelease: (PlayerView) -> Unit = {},
 ) {
@@ -59,13 +60,15 @@ fun PlayerViewHost(
                 "PlayerViewHost layout must have a PlayerView root, got ${view.javaClass.name}"
             }
             view.apply {
-                this.player = player
+                if (managePlayerBinding && player != null) {
+                    this.player = player
+                }
                 onReady(this)
             }
         },
         modifier = modifier,
         update = { view ->
-            if (view.player !== player) {
+            if (managePlayerBinding && view.player !== player) {
                 view.player = player
             }
         },

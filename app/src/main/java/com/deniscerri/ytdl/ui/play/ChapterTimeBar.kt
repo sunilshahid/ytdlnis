@@ -5,8 +5,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.util.AttributeSet
-import android.view.View
 import android.view.animation.DecelerateInterpolator
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -37,16 +38,19 @@ class ChapterTimeBar @JvmOverloads constructor(
     )
 
     private val density = resources.displayMetrics.density
-    private val notchWidthPx = 2.5f * density
-    private val notchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val notchWidthPx = 2.0f * density
+    private val notchCutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(235, 0, 0, 0)
+        // Soft translucent carve (removes ~76% track opacity so the video softly shines through)
+        color = Color.argb(195, 0, 0, 0)
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     }
 
     private val barHeightPx: Float
     private val barGravity: Int
     private val playedColorValue: Int
-    private val unplayedColorValue: Int
+    private val scrubberRadiusPx: Float
+    private val scrubberDraggedRadiusPx: Float
 
     private val segmentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -57,6 +61,8 @@ class ChapterTimeBar @JvmOverloads constructor(
 
     private var chapterFractions = FloatArray(0)
     private var sponsorRanges: List<SponsorRange> = emptyList()
+    private var trackedPositionMs = 0L
+    private var trackedDurationMs = 0L
     private var scrubActive = false
     private var scrubFraction = -1f
     private var expandFraction = 0f
@@ -81,11 +87,25 @@ class ChapterTimeBar @JvmOverloads constructor(
             androidx.media3.ui.R.styleable.DefaultTimeBar_played_color,
             Color.parseColor("#2196F3")
         )
-        unplayedColorValue = styled.getColor(
-            androidx.media3.ui.R.styleable.DefaultTimeBar_unplayed_color,
-            Color.parseColor("#40FFFFFF")
-        )
+        scrubberRadiusPx = styled.getDimension(
+            androidx.media3.ui.R.styleable.DefaultTimeBar_scrubber_enabled_size,
+            12f * density
+        ) / 2f
+        scrubberDraggedRadiusPx = styled.getDimension(
+            androidx.media3.ui.R.styleable.DefaultTimeBar_scrubber_dragged_size,
+            16f * density
+        ) / 2f
         styled.recycle()
+    }
+
+    override fun setPosition(position: Long) {
+        trackedPositionMs = position.coerceAtLeast(0L)
+        super.setPosition(position)
+    }
+
+    override fun setDuration(duration: Long) {
+        trackedDurationMs = duration.coerceAtLeast(0L)
+        super.setDuration(duration)
     }
 
     /** Updates chapter start boundary notches. Cheap no-op when unchanged. */
@@ -178,8 +198,20 @@ class ChapterTimeBar @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val hasChapters = chapterFractions.isNotEmpty()
+        val hasSponsors = sponsorRanges.isNotEmpty()
+        if (!hasChapters && !hasSponsors) {
+            super.onDraw(canvas)
+            return
+        }
+
+        val layerSaveCount = if (hasChapters) {
+            canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+        } else {
+            -1
+        }
+
         super.onDraw(canvas)
-        if (chapterFractions.isEmpty() && sponsorRanges.isEmpty()) return
 
         val left = paddingLeft.toFloat()
         val right = (width - paddingRight).toFloat()
@@ -190,11 +222,12 @@ class ChapterTimeBar @JvmOverloads constructor(
             height / 2f
         }
         val baseHalfHeight = barHeightPx / 2f
+        val expandedHalf = baseHalfHeight * (1f + 1.35f * expandFraction)
 
         // 1. Expand the chapter currently under the scrubbing thumb (YouTube-style scrub focus).
         var activeChapterStart = -1f
         var activeChapterEnd = -1f
-        if (expandFraction > 0.01f && scrubFraction >= 0f && chapterFractions.isNotEmpty()) {
+        if (expandFraction > 0.01f && scrubFraction >= 0f && hasChapters) {
             var prev = 0f
             for (boundary in chapterFractions) {
                 if (scrubFraction < boundary) {
@@ -208,7 +241,6 @@ class ChapterTimeBar @JvmOverloads constructor(
                 activeChapterStart = chapterFractions.last()
                 activeChapterEnd = 1f
             }
-            val expandedHalf = baseHalfHeight * (1f + 1.35f * expandFraction)
             val segLeft = left + usableWidth * activeChapterStart
             val segRight = left + usableWidth * activeChapterEnd
             val thumbX = left + usableWidth * scrubFraction
@@ -243,7 +275,7 @@ class ChapterTimeBar @JvmOverloads constructor(
                 activeChapterStart >= 0f &&
                 range.endFrac >= activeChapterStart &&
                 range.startFrac <= activeChapterEnd
-            val halfH = if (overlapsExpanded) baseHalfHeight * (1f + 1.35f * expandFraction) else baseHalfHeight
+            val halfH = if (overlapsExpanded) expandedHalf else baseHalfHeight
             sponsorPaint.color = range.color
             if (range.isPointMarker) {
                 val radius = (halfH + 2.2f * density).coerceAtLeast(3.5f * density)
@@ -254,20 +286,33 @@ class ChapterTimeBar @JvmOverloads constructor(
             }
         }
 
-        // 3. Draw physical chapter notches last so expanded bars & sponsor segments stay crisply split.
-        if (chapterFractions.isNotEmpty()) {
-            val notchHalfHeight = (barHeightPx * (1f + 1.5f * expandFraction) + 2f * density) / 2f
+        // 3. Carve soft translucent cuts strictly inside the seekbar height (never bleeding black above/below
+        //    and leaving the scrubber thumb intact when it crosses a chapter boundary).
+        if (hasChapters) {
             val halfWidth = notchWidthPx / 2f
+            val activeFrac = when {
+                scrubActive && scrubFraction >= 0f -> scrubFraction
+                trackedDurationMs > 0L -> (trackedPositionMs.toFloat() / trackedDurationMs.toFloat()).coerceIn(0f, 1f)
+                else -> -1f
+            }
+            val thumbX = if (activeFrac >= 0f) left + usableWidth * activeFrac else Float.NEGATIVE_INFINITY
+            val thumbGuardPx = (if (scrubActive) scrubberDraggedRadiusPx else scrubberRadiusPx) + halfWidth + 0.5f * density
+
             chapterFractions.forEach { fraction ->
                 val centerX = left + usableWidth * fraction
+                if (abs(centerX - thumbX) < thumbGuardPx) return@forEach
+                val touchesExpanded = expandFraction > 0.01f &&
+                    (abs(fraction - activeChapterStart) < 0.0001f || abs(fraction - activeChapterEnd) < 0.0001f)
+                val cutHalfHeight = if (touchesExpanded) expandedHalf else baseHalfHeight
                 canvas.drawRect(
                     (centerX - halfWidth).roundToInt().toFloat(),
-                    (centerY - notchHalfHeight).roundToInt().toFloat(),
+                    centerY - cutHalfHeight,
                     (centerX + halfWidth).roundToInt().toFloat(),
-                    (centerY + notchHalfHeight).roundToInt().toFloat(),
-                    notchPaint
+                    centerY + cutHalfHeight,
+                    notchCutPaint
                 )
             }
+            canvas.restoreToCount(layerSaveCount)
         }
     }
 }

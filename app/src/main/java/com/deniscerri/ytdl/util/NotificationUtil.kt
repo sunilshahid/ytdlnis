@@ -157,7 +157,8 @@ class NotificationUtil(var context: Context) {
         return notificationBuilder
             .setContentTitle(resources.getString(R.string.observe_sources))
             .setContentText(title)
-            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
             .setSmallIcon(R.drawable.ic_launcher_foreground_large)
             .setLargeIcon(
                 BitmapFactory.decodeResource(

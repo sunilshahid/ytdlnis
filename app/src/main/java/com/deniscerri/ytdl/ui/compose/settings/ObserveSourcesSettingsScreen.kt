@@ -86,6 +86,7 @@ fun ObserveSourcesSettingsScreen(
                 savedSsid = ssid
                 savedBssid = bssid
                 networkMode = ObserveNetworkMode.HOME_WIFI
+                ObserveNetworkGuard.reconcilePendingObserveWork(context)
                 refreshTick++
                 val detail = if (bssid.isNotBlank()) "$ssid ($bssid)" else ssid
                 Toast.makeText(context, "Home Wi-Fi saved: $detail", Toast.LENGTH_SHORT).show()
@@ -157,6 +158,7 @@ fun ObserveSourcesSettingsScreen(
                 iconRes = R.drawable.metered_networks,
                 onValueChange = { newVal ->
                     networkMode = ObserveNetworkMode.fromPref(newVal)
+                    ObserveNetworkGuard.reconcilePendingObserveWork(context)
                     refreshTick++
                 },
             )
@@ -176,6 +178,7 @@ fun ObserveSourcesSettingsScreen(
                         IconButton(
                             onClick = {
                                 ObserveNetworkGuard.clearSavedHomeWifi(context)
+                                ObserveNetworkGuard.reconcilePendingObserveWork(context)
                                 savedSsid = ""
                                 savedBssid = ""
                                 refreshTick++
@@ -272,6 +275,7 @@ fun ObserveSourcesSettingsScreen(
                 key = ObserveNetworkGuard.KEY_FALLBACK_ANY_UNMETERED,
                 defaultValue = false,
                 iconRes = R.drawable.metered_networks,
+                onCheckedChange = { ObserveNetworkGuard.reconcilePendingObserveWork(context) },
             )
 
             // Require battery not low
@@ -282,6 +286,7 @@ fun ObserveSourcesSettingsScreen(
                 defaultValue = true,
                 showDivider = false,
                 iconRes = R.drawable.ic_battery,
+                onCheckedChange = { ObserveNetworkGuard.reconcilePendingObserveWork(context) },
             )
         }
 
@@ -380,6 +385,7 @@ fun ObserveSourcesSettingsScreen(
         ResetPreferencesPreference(
             onReset = {
                 onReset()
+                ObserveNetworkGuard.reconcilePendingObserveWork(context)
                 refreshTick++
             }
         )

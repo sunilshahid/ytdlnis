@@ -10,17 +10,24 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.location.LocationManagerCompat
 import androidx.preference.PreferenceManager
 import androidx.work.Constraints
 import androidx.work.NetworkType
+import androidx.work.WorkManager
 import com.deniscerri.ytdl.auth.YouTubeSessionEngine
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.repository.ObserveSourcesRepository
 import com.deniscerri.ytdl.util.Extensions.getIDFromYoutubeURL
+import com.deniscerri.ytdl.util.Extensions.hasReachedEnd
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -80,6 +87,35 @@ object ObserveNetworkGuard {
     private const val KEY_WATCH_LATER_IDS = "synced_watch_later_ids"
     private const val INVALID_BSSID_ZERO = "00:00:00:00:00:00"
     private const val INVALID_BSSID_PLACEHOLDER = "02:00:00:00:00:00"
+    private const val OBSERVE_NOTIFICATION_ID_BASE = 410_000
+    private val reconcileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Deterministic notification ID per Observe source so notifications never orphan across runs. */
+    fun notificationIdForSource(sourceId: Long): Int =
+        OBSERVE_NOTIFICATION_ID_BASE + (sourceId.toInt() and 0x7FFF)
+
+    /**
+     * Cancels any queued Observe WorkManager jobs holding stale network constraints and
+     * re-arms alarms for active sources so policy changes take effect immediately.
+     */
+    fun reconcilePendingObserveWork(context: Context) {
+        val appCtx = context.applicationContext
+        reconcileScope.launch {
+            runCatching {
+                val wm = WorkManager.getInstance(appCtx)
+                val scheduler = ObserveAlarmScheduler(appCtx)
+                val nm = NotificationManagerCompat.from(appCtx)
+                val sources = DBManager.getInstance(appCtx).observeSourcesDao.getAllSources()
+                sources.forEach { src ->
+                    wm.cancelUniqueWork("OBSERVE${src.id}")
+                    runCatching { nm.cancel(notificationIdForSource(src.id)) }
+                    if (src.status == ObserveSourcesRepository.SourceStatus.ACTIVE && !src.hasReachedEnd()) {
+                        scheduler.schedule(src)
+                    }
+                }
+            }
+        }
+    }
 
     private fun defaultPrefs(context: Context): SharedPreferences =
         PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
@@ -185,11 +221,7 @@ object ObserveNetworkGuard {
         val prefs = defaultPrefs(context)
         val saved = prefs.getString(KEY_NETWORK_MODE, null)
         if (!saved.isNullOrBlank()) return ObserveNetworkMode.fromPref(saved)
-        return if (prefs.getBoolean("metered_networks", true)) {
-            ObserveNetworkMode.UNMETERED_WIFI
-        } else {
-            ObserveNetworkMode.UNMETERED_WIFI
-        }
+        return ObserveNetworkMode.UNMETERED_WIFI
     }
 
     fun getHomeWifiSsid(context: Context): String =
@@ -392,7 +424,8 @@ object ObserveNetworkGuard {
         val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val activeNetwork = cm?.activeNetwork
         val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         val isUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true ||
             (cm != null && !cm.isActiveNetworkMetered && isWifi)

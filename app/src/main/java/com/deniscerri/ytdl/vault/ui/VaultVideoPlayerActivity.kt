@@ -98,12 +98,27 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var renderedFirstFrame = false
     private var showRemainingTime = false
     private var currentVaultUuid: String? = null
+    private var playlistUuids: List<String> = emptyList()
+    private var playlistTitles: List<String> = emptyList()
+    private var currentPlaylistIndex: Int = 0
     private var lastPanX = 0f
     private var lastPanY = 0f
     private var controllerVisible = false
     private var pendingResumePositionMs = 0L
     private var showedResumeBanner = false
     private var needsSurfaceRebind = false
+
+    private val vaultSurfaceRefreshRunnable = Runnable {
+        refreshVaultSurfaceAfterResume(forceRebind = true)
+    }
+
+    private val vaultPausedFrameNudgeRunnable = Runnable {
+        if (!::playerView.isInitialized || panicLocked || smoothExitInFlight) return@Runnable
+        val p = player ?: return@Runnable
+        if (!p.isPlaying && p.playbackState == Player.STATE_READY) {
+            p.seekTo(p.currentPosition.coerceAtLeast(0L))
+        }
+    }
 
     private val zoomController by lazy {
         VideoZoomController { scale, _ ->
@@ -247,15 +262,32 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         val uuid = intent.getStringExtra(EXTRA_VAULT_UUID)?.takeIf { it.isNotBlank() }
         val title = intent.getStringExtra(EXTRA_VAULT_TITLE).orEmpty().ifBlank { "Private Video" }
+        val rawPlaylistUuids = intent.getStringArrayListExtra(EXTRA_VAULT_PLAYLIST_UUIDS)
+        val rawPlaylistTitles = intent.getStringArrayListExtra(EXTRA_VAULT_PLAYLIST_TITLES)
+        val rawStartIndex = intent.getIntExtra(EXTRA_VAULT_PLAYLIST_INDEX, 0)
         // Immediately scrub sensitive extras from ActivityRecord so dumpsys activity retains nothing.
         intent.removeExtra(EXTRA_VAULT_UUID)
         intent.removeExtra(EXTRA_VAULT_TITLE)
+        intent.removeExtra(EXTRA_VAULT_PLAYLIST_UUIDS)
+        intent.removeExtra(EXTRA_VAULT_PLAYLIST_TITLES)
+        intent.removeExtra(EXTRA_VAULT_PLAYLIST_INDEX)
 
         if (uuid == null || !VaultSessionManager.isUnlocked.value) {
             triggerPanicLockAndExit()
             return
         }
         currentVaultUuid = uuid
+        if (!rawPlaylistUuids.isNullOrEmpty() && rawPlaylistTitles != null && rawPlaylistUuids.size == rawPlaylistTitles.size) {
+            playlistUuids = rawPlaylistUuids.toList()
+            playlistTitles = rawPlaylistTitles.toList()
+            currentPlaylistIndex = rawStartIndex
+                .takeIf { it in playlistUuids.indices && playlistUuids[it] == uuid }
+                ?: playlistUuids.indexOf(uuid).coerceAtLeast(0)
+        } else {
+            playlistUuids = listOf(uuid)
+            playlistTitles = listOf(title)
+            currentPlaylistIndex = 0
+        }
         showRemainingTime = PreferenceManager.getDefaultSharedPreferences(this)
             .getBoolean(PREF_SHOW_REMAINING_TIME, false)
 
@@ -441,20 +473,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             setLocked(!screenControlsLocked)
         }
 
-        playerView.findViewById<ImageButton>(R.id.vault_player_rewind)?.setOnClickListener {
-            seekRelative(-SEEK_STEP_MS)
-            val duration = currentDuration().coerceAtLeast(1L)
-            val pos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-            val pct = ((pos.toFloat() / duration) * 100f).roundToInt().coerceIn(0, 100)
-            showUnifiedFeedback(R.drawable.ic_lyrics_rewind, "-10s", progress = pct)
+        playerView.findViewById<ImageButton>(R.id.vault_player_prev)?.setOnClickListener {
+            runCatching { playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+            playPreviousVaultItem()
         }
 
-        playerView.findViewById<ImageButton>(R.id.vault_player_forward)?.setOnClickListener {
-            seekRelative(SEEK_STEP_MS)
-            val duration = currentDuration().coerceAtLeast(1L)
-            val pos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-            val pct = ((pos.toFloat() / duration) * 100f).roundToInt().coerceIn(0, 100)
-            showUnifiedFeedback(R.drawable.ic_lyrics_forward, "+10s", progress = pct)
+        playerView.findViewById<ImageButton>(R.id.vault_player_next)?.setOnClickListener {
+            runCatching { playerView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+            playNextVaultItem()
         }
 
         playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause)?.setOnClickListener {
@@ -507,7 +533,83 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         syncVaultSubtitleVisibility()
         updateMuteIcon()
         updatePlayPauseIcon()
+        updatePrevNextButtons()
         updateDurationDisplay()
+    }
+
+    private fun updatePrevNextButtons() {
+        if (!::playerView.isInitialized) return
+        val hasNext = currentPlaylistIndex < playlistUuids.lastIndex
+        playerView.findViewById<ImageButton>(R.id.vault_player_next)?.apply {
+            isEnabled = hasNext
+            alpha = if (hasNext) 1f else 0.45f
+        }
+    }
+
+    private fun playPreviousVaultItem() {
+        val p = player ?: return
+        if (p.currentPosition > 3_000L || currentPlaylistIndex <= 0) {
+            p.seekTo(0L)
+            updateDurationDisplay()
+            return
+        }
+        switchToVaultItem(currentPlaylistIndex - 1)
+    }
+
+    private fun playNextVaultItem() {
+        if (currentPlaylistIndex >= playlistUuids.lastIndex) return
+        switchToVaultItem(currentPlaylistIndex + 1)
+    }
+
+    private fun switchToVaultItem(targetIndex: Int) {
+        if (targetIndex !in playlistUuids.indices || panicLocked || smoothExitInFlight) return
+        val p = player ?: return
+        saveVaultPositionAsync()
+
+        currentPlaylistIndex = targetIndex
+        val nextUuid = playlistUuids[targetIndex]
+        val nextTitle = playlistTitles.getOrNull(targetIndex).orEmpty().ifBlank { "Private Video" }
+        currentVaultUuid = nextUuid
+        renderedFirstFrame = false
+        pendingResumePositionMs = 0L
+        showedResumeBanner = false
+        handler.removeCallbacks(hideResumeBannerRunnable)
+        uiState = uiState.copy(isLoading = true, resumeBannerText = null)
+
+        if (::playerView.isInitialized) {
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = resizeMode
+            playerView.findViewById<TextView>(R.id.vault_player_title)?.text = nextTitle
+            updatePrevNextButtons()
+        }
+
+        val mediaItem = MediaItem.Builder()
+            .setMediaId("vault:$nextUuid")
+            .setUri("vault://$nextUuid")
+            .build()
+        p.setMediaItem(mediaItem)
+        p.prepare()
+        p.playWhenReady = true
+        loadSavedResumePositionAsync(nextUuid)
+    }
+
+    private fun loadSavedResumePositionAsync(uuid: String) {
+        val resumeEnabled = PreferenceManager.getDefaultSharedPreferences(this)
+            .getBoolean("resume_video_playback", true)
+        if (!resumeEnabled) return
+        lifecycleScope.launch {
+            val meta = VaultRepository.loadItemMeta(this@VaultVideoPlayerActivity, uuid)
+            if (currentVaultUuid != uuid || panicLocked || smoothExitInFlight) return@launch
+            val savedPos = meta?.lastPositionMs ?: 0L
+            val savedDur = (meta?.durationMs ?: 0L).takeIf { it > 0L } ?: currentDuration()
+            if (savedPos >= 5_000L &&
+                (savedDur <= 0L || (savedPos < (savedDur * 0.96).toLong() && savedDur - savedPos > 5_000L))
+            ) {
+                pendingResumePositionMs = savedPos
+                maybeApplyPendingVaultResume()
+            }
+        }
     }
 
     private fun updateDurationDisplay() {
@@ -652,22 +754,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         built.prepare()
         built.playWhenReady = true
 
-        val resumeEnabled = PreferenceManager.getDefaultSharedPreferences(this)
-            .getBoolean("resume_video_playback", true)
-        if (resumeEnabled) {
-            lifecycleScope.launch {
-                val meta = VaultRepository.loadItemMeta(this@VaultVideoPlayerActivity, uuid)
-                val savedPos = meta?.lastPositionMs ?: 0L
-                val savedDur = (meta?.durationMs ?: 0L).takeIf { it > 0L } ?: currentDuration()
-                if (!panicLocked && !smoothExitInFlight &&
-                    savedPos >= 5_000L &&
-                    (savedDur <= 0L || (savedPos < (savedDur * 0.96).toLong() && savedDur - savedPos > 5_000L))
-                ) {
-                    pendingResumePositionMs = savedPos
-                    maybeApplyPendingVaultResume()
-                }
-            }
-        }
+        loadSavedResumePositionAsync(uuid)
         handler.removeCallbacks(periodicPositionSaveRunnable)
         handler.postDelayed(periodicPositionSaveRunnable, POSITION_SAVE_INTERVAL_MS)
     }
@@ -1089,13 +1176,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun seekRelative(deltaMs: Long) {
-        val p = player ?: return
-        val dur = currentDuration().coerceAtLeast(0L)
-        val target = (p.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-        p.seekTo(target)
-    }
-
     private fun showSeekPreview() {
         val duration = currentDuration().coerceAtLeast(1L)
         val pct = ((pendingSeekMs.toFloat() / duration) * 100f).roundToInt().coerceIn(0, 100)
@@ -1273,10 +1353,23 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         setupImmersiveMode()
     }
 
+    private fun scheduleVaultPausedFrameNudge() {
+        if (!::playerView.isInitialized || panicLocked || smoothExitInFlight) return
+        playerView.removeCallbacks(vaultPausedFrameNudgeRunnable)
+        val p = player ?: return
+        if (!p.isPlaying && p.playbackState == Player.STATE_READY) {
+            playerView.post(vaultPausedFrameNudgeRunnable)
+        }
+    }
+
     private fun refreshVaultSurfaceAfterResume(forceRebind: Boolean = false) {
         if (!::playerView.isInitialized || panicLocked || smoothExitInFlight) return
+        playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
+        playerView.removeCallbacks(vaultPausedFrameNudgeRunnable)
         val p = player ?: return
-        if (forceRebind || playerView.player !== p) {
+        if (playerView.player !== p) {
+            playerView.player = p
+        } else if (forceRebind) {
             playerView.player = null
             playerView.player = p
         }
@@ -1285,13 +1378,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         playerView.resizeMode = resizeMode
         zoomController.syncAspectRatio(p.videoSize)
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
-        if (!p.isPlaying && p.playbackState == Player.STATE_READY) {
-            val pos = p.currentPosition.coerceAtLeast(0L)
-            if (pos > 0L) {
-                p.seekTo(pos - 1L)
-            }
-            p.seekTo(pos)
-        }
+        scheduleVaultPausedFrameNudge()
         playerView.post {
             zoomController.reclamp()
             updateDurationDisplay()
@@ -1301,7 +1388,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!panicLocked && VaultSessionManager.isUnlocked.value) {
-            refreshVaultSurfaceAfterResume(forceRebind = needsSurfaceRebind)
+            if (needsSurfaceRebind || (::playerView.isInitialized && playerView.player !== player)) {
+                refreshVaultSurfaceAfterResume(forceRebind = needsSurfaceRebind)
+            }
             if (::theftDetector.isInitialized) theftDetector.start(theftSensitivity)
             if (::inactivityWatchdog.isInitialized && player?.isPlaying != true) {
                 inactivityWatchdog.arm(inactivityLockSeconds)
@@ -1315,9 +1404,13 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (!smoothExitInFlight && !exitingToGallery) {
             uiState = uiState.copy(isBlackout = true)
         }
-        if (::playerView.isInitialized && !smoothExitInFlight) {
-            playerView.onPause()
-            playerView.player = null
+        if (::playerView.isInitialized) {
+            playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
+            playerView.removeCallbacks(vaultPausedFrameNudgeRunnable)
+            if (!smoothExitInFlight) {
+                playerView.onPause()
+                playerView.player = null
+            }
         }
         handler.removeCallbacksAndMessages(null)
         super.onPause()
@@ -1329,6 +1422,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
+        if (::playerView.isInitialized) {
+            playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
+            playerView.removeCallbacks(vaultPausedFrameNudgeRunnable)
+        }
         handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(securityReceiver) }
         releasePlayerOnly()
@@ -1380,8 +1477,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (hasFocus) {
             if (!panicLocked && !smoothExitInFlight && VaultSessionManager.isUnlocked.value) {
                 uiState = uiState.copy(isBlackout = false)
-                if (::playerView.isInitialized) {
-                    playerView.postDelayed({ refreshVaultSurfaceAfterResume(forceRebind = true) }, 60L)
+                if (needsSurfaceRebind && ::playerView.isInitialized) {
+                    playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
+                    playerView.postDelayed(vaultSurfaceRefreshRunnable, 60L)
                 }
             }
             setupImmersiveMode()
@@ -1397,6 +1495,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_VAULT_UUID = "vault_uuid"
         private const val EXTRA_VAULT_TITLE = "vault_title"
+        private const val EXTRA_VAULT_PLAYLIST_UUIDS = "vault_playlist_uuids"
+        private const val EXTRA_VAULT_PLAYLIST_TITLES = "vault_playlist_titles"
+        private const val EXTRA_VAULT_PLAYLIST_INDEX = "vault_playlist_index"
         private const val PREF_SHOW_REMAINING_TIME = "video_show_remaining_time"
         private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
@@ -1405,10 +1506,22 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         private const val SEEK_STEP_MS = 10_000L
         private const val DOUBLE_TAP_TIMEOUT_MS = 300L
 
-        fun createIntent(context: Context, uuid: String, title: String): Intent =
+        fun createIntent(
+            context: Context,
+            uuid: String,
+            title: String,
+            playlistUuids: ArrayList<String>? = null,
+            playlistTitles: ArrayList<String>? = null,
+            startIndex: Int = 0,
+        ): Intent =
             Intent(context, VaultVideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_VAULT_UUID, uuid)
                 putExtra(EXTRA_VAULT_TITLE, title)
+                if (!playlistUuids.isNullOrEmpty() && playlistTitles != null && playlistUuids.size == playlistTitles.size) {
+                    putStringArrayListExtra(EXTRA_VAULT_PLAYLIST_UUIDS, playlistUuids)
+                    putStringArrayListExtra(EXTRA_VAULT_PLAYLIST_TITLES, playlistTitles)
+                    putExtra(EXTRA_VAULT_PLAYLIST_INDEX, startIndex)
+                }
             }
     }
 

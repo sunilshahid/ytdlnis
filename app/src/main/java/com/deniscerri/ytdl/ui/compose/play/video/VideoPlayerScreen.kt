@@ -91,6 +91,7 @@ fun VideoPlayerScreen(
         PlayerViewHost(
             player = player,
             modifier = Modifier.fillMaxSize(),
+            managePlayerBinding = false,
             onReady = onPlayerReady,
             onRelease = onPlayerRelease,
         )

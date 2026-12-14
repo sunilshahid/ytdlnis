@@ -113,6 +113,44 @@ object PlaybackController {
     private var resolver: PlaybackStreamResolver? = null
     private var initialized = false
     private var restoring = false
+    @Volatile
+    private var sessionEpoch = 0L
+    @Volatile
+    private var videoPlayerInForeground = false
+    @Volatile
+    private var videoBackgroundPlayEnabled = false
+
+    fun currentSessionEpoch(): Long = sessionEpoch
+
+    fun isVideoBackgroundPlayEnabled(): Boolean = videoBackgroundPlayEnabled
+
+    /**
+     * Video playback only shows a media notification once the user turns Background Play ON
+     * AND leaves the foreground video player screen.
+     */
+    fun shouldShowVideoNotification(): Boolean =
+        videoBackgroundPlayEnabled && !videoPlayerInForeground
+
+    fun setVideoPlayerForeground(inForeground: Boolean, backgroundPlayEnabled: Boolean) {
+        val changed = videoPlayerInForeground != inForeground ||
+            videoBackgroundPlayEnabled != backgroundPlayEnabled
+        videoPlayerInForeground = inForeground
+        videoBackgroundPlayEnabled = backgroundPlayEnabled
+        if (changed) {
+            syncVideoNotificationWithService()
+        }
+    }
+
+    private fun syncVideoNotificationWithService() {
+        val mediaController = controller ?: return
+        if (!mediaController.isConnected) return
+        runCatching {
+            mediaController.sendCustomCommand(
+                SessionCommand(PlaybackService.ACTION_SYNC_VIDEO_NOTIFICATION, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+        }
+    }
 
     private var restoreJob: Job? = null
     private var nextResolveJob: Job? = null
@@ -261,11 +299,12 @@ object PlaybackController {
                 }
                 publishPlayerState()
                 handler.post(ticker)
-                tryRestoreQueue()
                 val pending = pendingStart
                 if (pending != null) {
                     pendingStart = null
                     startAt(pending.index, pending.autoPlay, pending.positionMs)
+                } else {
+                    tryRestoreQueue()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Could not connect to PlaybackService", e)
@@ -323,6 +362,11 @@ object PlaybackController {
         retriedMediaId = null
         lastResolveError = null
         val index = startIndex.coerceIn(safeItems.indices)
+        sessionEpoch++
+        videoBackgroundPlayEnabled = false
+        if (safeItems[index].type != com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO) {
+            videoPlayerInForeground = false
+        }
         _state.update {
             it.copy(
                 queue = safeItems,
@@ -341,6 +385,7 @@ object PlaybackController {
     fun playAt(index: Int, autoPlay: Boolean = true) {
         ensureConnected()
         if (index !in _state.value.queue.indices) return
+        sessionEpoch++
         retriedMediaId = null
         lastResolveError = null
         startAt(index, autoPlay, resumePositionMs = 0L)
@@ -349,6 +394,7 @@ object PlaybackController {
     /** Continues the restored/current queue, or starts from the beginning. */
     fun resume(autoPlay: Boolean = true) {
         ensureConnected()
+        sessionEpoch++
         val state = _state.value
         if (state.queue.isEmpty()) {
             // Nothing in memory (e.g. playback was stopped earlier): replay the persisted queue
@@ -736,9 +782,14 @@ object PlaybackController {
      * Stops playback. [dismissed] must only be true when the user closed playback from the
      * notification's dismiss action — every other stop (miniplayer close, video player swap)
      * must keep the persisted queue eligible for auto-restore on the next app open.
+     *
+     * Pass [disconnectController] = true when `PlaybackService` is stopping itself so the old
+     * bound [MediaController] is released and the next playback creates a fresh service/ExoPlayer.
      */
-    fun stop(dismissed: Boolean = false) {
+    fun stop(dismissed: Boolean = false, disconnectController: Boolean = false) {
         persistProgress()
+        sessionEpoch++
+        videoBackgroundPlayEnabled = false
         currentResolveJob?.cancel()
         nextResolveJob?.cancel()
         pendingStart = null
@@ -756,16 +807,65 @@ object PlaybackController {
             androidx.preference.PreferenceManager.getDefaultSharedPreferences(it)
                 .edit().putBoolean("playback_dismissed", dismissed).apply()
         }
+        if (disconnectController) {
+            disconnectControllerInternal()
+        }
         // Keep the persisted queue intact: the next play/resume tap replays it through
         // tryRestoreQueue(). Wiping it here made the play button dead after the notification
         // close button (PlaybackService.onCustomCommand -> stop()).
         _state.update {
             UiState(
-                connected = controller != null,
+                connected = controller?.isConnected == true,
                 repeatMode = it.repeatMode,
                 shuffle = it.shuffle
             )
         }
+    }
+
+    /**
+     * Exits foreground-only video playback cleanly: stops playback immediately, suppresses
+     * notifications, and asks [PlaybackService] to release the idle video ExoPlayer/MediaCodec
+     * pipeline so a fresh decoder is created on the next video (preventing stale black surfaces).
+     */
+    fun stopVideoAndResetPipeline() {
+        val activeController = controller?.takeIf { it.isConnected }
+        videoPlayerInForeground = false
+        videoBackgroundPlayEnabled = false
+        stop(dismissed = false, disconnectController = activeController == null)
+        if (activeController != null) {
+            val epochAtStop = sessionEpoch
+            val args = Bundle().apply {
+                putLong(PlaybackService.EXTRA_STOP_EPOCH, epochAtStop)
+            }
+            runCatching {
+                activeController.sendCustomCommand(
+                    SessionCommand(PlaybackService.ACTION_RELEASE_IDLE_VIDEO, Bundle.EMPTY),
+                    args
+                )
+            }.onFailure {
+                disconnectIfIdle(epochAtStop)
+            }
+        }
+    }
+
+    /**
+     * Releases the bound [MediaController] only if no newer playback session started since
+     * [expectedEpoch], allowing [PlaybackService.stopSelf] to destroy cleanly.
+     */
+    fun disconnectIfIdle(expectedEpoch: Long) {
+        if (sessionEpoch != expectedEpoch) return
+        if (_state.value.queue.isNotEmpty() || pendingStart != null) return
+        disconnectControllerInternal()
+        _state.update { it.copy(connected = false, playing = false, buffering = false) }
+    }
+
+    private fun disconnectControllerInternal() {
+        handler.removeCallbacks(ticker)
+        runCatching { controller?.removeListener(playerListener) }
+        controllerFuture?.let { future -> runCatching { MediaController.releaseFuture(future) } }
+        controllerFuture = null
+        controller = null
+        initialized = false
     }
 
     /** Stops playback and also forgets the persisted queue so resume() can't replay it. */
@@ -847,6 +947,7 @@ object PlaybackController {
             player.prepare()
             if (resumePositionMs > 0L) player.seekTo(resumePositionMs)
             player.playWhenReady = autoPlay
+            syncVideoNotificationWithService()
             _state.update { it.copy(buffering = false) }
             if (resumePromptPositionMs >= 5_000L) {
                 _videoResumeEvent.value = VideoResumeEvent(item.mediaId, resumePromptPositionMs, ++videoResumeSeq)

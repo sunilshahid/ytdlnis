@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -259,6 +260,8 @@ class PlaybackService : MediaSessionService() {
             val availableSessionCommands = connectionResult.availableSessionCommands.buildUpon()
                 .add(SessionCommand(ACTION_STOP_PLAYER, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SET_SEEK_PARAMETERS, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_SYNC_VIDEO_NOTIFICATION, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_RELEASE_IDLE_VIDEO, Bundle.EMPTY))
                 .build()
             val allCommands = Player.Commands.Builder().addAllCommands().build()
             val availablePlayerCommands = connectionResult.availablePlayerCommands.buildUpon()
@@ -278,11 +281,34 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == ACTION_STOP_PLAYER) {
                 // This is the notification's close action — the only true "dismissed" stop.
-                PlaybackController.stop(dismissed = true)
+                // Disconnect the bound MediaController so stopSelf() tears down ExoPlayer cleanly.
+                PlaybackController.stop(dismissed = true, disconnectController = true)
                 session.player.stop()
                 session.player.clearMediaItems()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                dismissMediaNotification()
                 stopSelf()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            if (customCommand.customAction == ACTION_SYNC_VIDEO_NOTIFICATION) {
+                if (!shouldShowMediaNotification(session)) {
+                    dismissMediaNotification()
+                } else {
+                    triggerNotificationUpdate()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            if (customCommand.customAction == ACTION_RELEASE_IDLE_VIDEO) {
+                val expectedEpoch = args.getLong(EXTRA_STOP_EPOCH, -1L)
+                if (expectedEpoch < 0L || PlaybackController.currentSessionEpoch() == expectedEpoch) {
+                    player?.setSeekParameters(SeekParameters.EXACT)
+                    session.player.stop()
+                    session.player.clearMediaItems()
+                    dismissMediaNotification()
+                    if (expectedEpoch >= 0L) {
+                        PlaybackController.disconnectIfIdle(expectedEpoch)
+                    }
+                    stopSelf()
+                }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction == ACTION_SET_SEEK_PARAMETERS) {
@@ -409,6 +435,31 @@ class PlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (!shouldShowMediaNotification(session)) {
+            dismissMediaNotification()
+            return
+        }
+        super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    private fun shouldShowMediaNotification(session: MediaSession): Boolean {
+        val currentType = session.player.currentMediaItem?.let { PlaybackItem.fromMediaItem(it)?.type }
+            ?: PlaybackController.state.value.currentItem?.type
+        if (currentType == PlaybackType.VIDEO) {
+            return PlaybackController.shouldShowVideoNotification()
+        }
+        return true
+    }
+
+    private fun dismissMediaNotification() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            NotificationManagerCompat.from(this)
+                .cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val exoPlayer = player
         if (exoPlayer == null || !exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0) {
@@ -476,7 +527,10 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val ACTION_STOP_PLAYER = "com.deniscerri.ytdl.playback.ACTION_STOP_PLAYER"
         const val ACTION_SET_SEEK_PARAMETERS = "com.deniscerri.ytdl.playback.ACTION_SET_SEEK_PARAMETERS"
+        const val ACTION_SYNC_VIDEO_NOTIFICATION = "com.deniscerri.ytdl.playback.ACTION_SYNC_VIDEO_NOTIFICATION"
+        const val ACTION_RELEASE_IDLE_VIDEO = "com.deniscerri.ytdl.playback.ACTION_RELEASE_IDLE_VIDEO"
         const val EXTRA_CLOSEST_SYNC = "closest_sync"
+        const val EXTRA_STOP_EPOCH = "stop_epoch"
         private const val TAG = "PlaybackService"
     }
 }

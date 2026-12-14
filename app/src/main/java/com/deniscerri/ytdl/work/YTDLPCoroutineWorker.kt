@@ -1,12 +1,11 @@
 package com.deniscerri.ytdl.work
 
-import android.app.ActivityManager
 import android.content.Context
 import androidx.preference.PreferenceManager
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.deniscerri.ytdl.services.BgUtilsPoTokenGeneratorService
 import com.deniscerri.ytdl.util.BgUtilsPoTokenGeneratorUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -18,34 +17,52 @@ abstract class YTDLPCoroutineWorker(
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
+    /**
+     * Optional pre-flight check invoked BEFORE any auxiliary service (such as the BgUtils PO token
+     * server) is started. Return false to exit early with [Result.success] and zero notifications.
+     */
+    open suspend fun shouldRunBeforeServerSetup(): Boolean = true
+
+    /**
+     * When true, any BgUtils PO token server acquired for this worker is released once the worker
+     * finishes or cancels so its foreground notification does not linger after background checks.
+     */
+    open fun shouldReleaseServerOnFinish(): Boolean = false
+
     abstract suspend fun runWork(): Result
 
     override suspend fun doWork(): Result {
+        if (!shouldRunBeforeServerSetup()) {
+            return Result.success()
+        }
+
         val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
         val useBgUtilPoTokenServer = sharedPreferences.getBoolean("use_bgutils_potoken_generator", false)
         val bgUtilsMethod = sharedPreferences.getString("bgutils_potoken_method", "server")
 
         val requiresServer = useBgUtilPoTokenServer && bgUtilsMethod == "server"
+        var serverAcquired = false
 
         return try {
             if (requiresServer) {
                 // Increment job count & start server if count was 0
                 BgUtilsPoTokenGeneratorUtil.acquireServer(context)
+                serverAcquired = true
 
                 if (!waitForServerReady(timeoutMs = 10000)) {
                     return Result.retry()
                 }
             }
             runWork()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure()
+        } finally {
+            if (serverAcquired && shouldReleaseServerOnFinish()) {
+                BgUtilsPoTokenGeneratorUtil.releaseServer(context)
+            }
         }
-//        finally {
-//            if (requiresServer) {
-//                // Decrement job count & auto-stop service when 0 active jobs remain
-//                BgUtilsPoTokenGeneratorUtil.releaseServer(context)
-//            }
-//        }
     }
 
     private suspend fun isBgUtilsServerAlive(): Boolean = withContext(Dispatchers.IO) {

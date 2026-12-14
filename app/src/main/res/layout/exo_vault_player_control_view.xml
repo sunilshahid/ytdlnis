@@ -166,14 +166,14 @@
                 android:orientation="horizontal">
 
                 <ImageButton
-                    android:id="@+id/vault_player_rewind"
+                    android:id="@+id/vault_player_prev"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
-                    android:contentDescription="@null"
-                    android:padding="9dp"
+                    android:contentDescription="@string/previous"
+                    android:padding="10dp"
                     android:scaleType="centerInside"
-                    android:src="@drawable/ic_lyrics_rewind"
+                    android:src="@drawable/ic_skip_previous"
                     app:tint="@android:color/white" />
 
                 <ImageButton
@@ -190,14 +190,14 @@
                     app:tint="@android:color/white" />
 
                 <ImageButton
-                    android:id="@+id/vault_player_forward"
+                    android:id="@+id/vault_player_next"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:background="@drawable/bg_glass_circle_btn"
-                    android:contentDescription="@null"
-                    android:padding="9dp"
+                    android:contentDescription="@string/play_next"
+                    android:padding="10dp"
                     android:scaleType="centerInside"
-                    android:src="@drawable/ic_lyrics_forward"
+                    android:src="@drawable/ic_skip_next"
                     app:tint="@android:color/white" />
             </LinearLayout>
 

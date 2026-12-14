@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import androidx.work.WorkManager
 import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
 import com.deniscerri.ytdl.receiver.ObserveSourceAlarmReceiver
@@ -34,6 +35,10 @@ class ObserveAlarmScheduler(private val context: Context) {
     fun cancel(id: Long) {
         runCatching { alarmManager?.cancel(pendingIntent(id)) }
         WorkManager.getInstance(context).cancelUniqueWork("OBSERVE$id")
+        runCatching {
+            NotificationManagerCompat.from(context)
+                .cancel(ObserveNetworkGuard.notificationIdForSource(id))
+        }
     }
 
     private fun canScheduleExact() =
