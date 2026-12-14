@@ -71,37 +71,36 @@
 <a id="screenshots"></a>
 <h2><img src=".github/assets/icons/ic-screenshots.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Screenshots</h2>
 
-> [!NOTE]
-> **Updated Material 3 Expressive v2.0.0 screenshots coming soon.**  
-> Drop your captures into `screenshots/` and uncomment the showcase grids below when ready.
-
-<!--
 <div align="center">
-  <img src="screenshots/home.png" width="23%" alt="Home & Search" />
-  <img src="screenshots/downloads.png" width="23%" alt="Downloads Queue" />
-  <img src="screenshots/settings.png" width="23%" alt="Material 3 Expressive Settings" />
-  <img src="screenshots/observe.png" width="23%" alt="Observe Sources & Watch Later" />
+  <img src="screenshots/m3e_home_mini_player.png" width="23%" alt="Home & Floating Mini Player" />&nbsp;
+  <img src="screenshots/m3e_home_result.png" width="23%" alt="Quick Video & Audio Fetch" />&nbsp;
+  <img src="screenshots/m3e_download_sheet.png" width="23%" alt="Expressive Download Sheet" />&nbsp;
+  <img src="screenshots/m3e_more_bento.png" width="23%" alt="Material 3 Expressive More Hub" />
 </div>
 
 <br>
 
 <div align="center">
-  <img src="screenshots/video_player.png" width="23%" alt="Video Player" />
-  <img src="screenshots/audio_player.png" width="23%" alt="Audio Player & GlowView" />
-  <img src="screenshots/lyrics_studio.png" width="23%" alt="Lyrics Studio & Visualizer" />
-  <img src="screenshots/private_vault.png" width="23%" alt="Encrypted Private Vault" />
+  <img src="screenshots/m3e_settings_bento.png" width="23%" alt="Material 3 Expressive Settings Hub" />&nbsp;
+  <img src="screenshots/m3e_audio_player.png" width="23%" alt="Audio Player with Dynamic Glow" />&nbsp;
+  <img src="screenshots/m3e_lyrics_studio.png" width="23%" alt="Lyrics Studio, Visualizers & AOD" />&nbsp;
+  <img src="screenshots/m3e_device_files.png" width="23%" alt="Device Files Folder Browser" />
 </div>
--->
 
 ---
 
 <a id="material-3-expressive--jetpack-compose"></a>
 <h2><img src=".github/assets/icons/ic-design.svg" width="28" height="28" align="absmiddle" alt="" />&nbsp; Material 3 Expressive &amp; Jetpack Compose</h2>
 
-- **Modern Compose Architecture:** Rebuilt screens across Home, Downloads, Observe Sources, Play Hub, Lyrics Studio, Private Vault, and Settings using Jetpack Compose and Material 3 Expressive surfaces.
-- **Segmented M3E Settings with Search:** Every settings section uses grouped expressive cards with dedicated icons and full-text Settings Search indexing for instant access to any preference.
-- **Dynamic Color & Custom Palettes:** Supports Material You dynamic wallpaper theming, OLED dark surfaces, and expressive tonal accents.
+- **Expressive Bento Hubs &amp; Floating Glass Navigation:** Rebuilt Home, Downloads, Observe Sources, Play Hub, More, Lyrics Studio, Private Vault, and Settings in Jetpack Compose with organic Material 3 Expressive Bento tiles and a floating translucent navigation pill.
+- **Segmented M3E Settings with Search:** Grouped expressive cards with dedicated iconography and instant full-text Settings Search indexing across every preference.
+- **Dynamic Color &amp; Custom Palettes:** Supports Material You dynamic wallpaper theming, OLED dark surfaces, and expressive tonal accents.
 - **Enhanced Incognito Mode:** Masks app previews in Android Recents (`FLAG_SECURE`) while active, and automatically clears home search URLs and results the moment Incognito is turned off.
+
+<div align="center">
+  <img src="screenshots/m3e_more_bento.png" width="28%" alt="More Bento Hub" />&nbsp;&nbsp;
+  <img src="screenshots/m3e_settings_bento.png" width="28%" alt="Settings Bento Hub" />
+</div>
 
 ---
 
@@ -116,6 +115,11 @@
 - **Automatic Subtitle Throttling:** Configurable **Subtitle request delay** (`--sleep-subtitles` &amp; `--sleep-requests`) under *Settings → Processing → Video* to avoid YouTube `429 Too Many Requests` errors when grabbing multiple subtitle languages.
 - **Persistent YouTube Session Auto-Healing &amp; PO Tokens:** Off-screen session maintenance rotates short-lived cookies (`__Secure-1PSIDTS` / `__Secure-3PSIDTS`) and coordinates PO tokens with zero GMS or MicroG dependency.
 - **In-App GitHub Updater:** Check and update directly from this repository's [Releases](https://github.com/sunilshahid/ytdlnis/releases).
+
+<div align="center">
+  <img src="screenshots/m3e_home_result.png" width="28%" alt="Home Link Preview" />&nbsp;&nbsp;
+  <img src="screenshots/m3e_download_sheet.png" width="28%" alt="Download Configuration Sheet" />
+</div>
 
 ---
 
@@ -141,10 +145,16 @@
   - True multi-word timing detection across TTML, LRC (inline angle &amp; bracket timestamps), WebVTT, and ASS karaoke files, plus intelligent estimated sync.
   - **Multilingual Craft:** Native right-to-left layout and inverted gradient wipe for **Urdu, Arabic, Persian, and Hebrew**; refined syllable timing and matra-safe wave animation for **Hindi (Devanagari)**; and full-screen **Romanization** for Japanese, Korean, and Chinese.
 - **Multi-Provider Search &amp; Embedded Tag Reader:** Searches **BetterLyrics**, **LyricsPlus**, **LRCLIB**, and **YouTube captions** with customizable priority, alongside universal embedded tag extraction (`ID3 USLT/SYLT`, `MP4 ©lyr`, `FLAC`, and raw `Ogg/Opus` demuxing).
-- **Lyrics Studio Theming &amp; 60 FPS GPU Visualizers:**
-  - **Visual Font Gallery:** Browse 28+ curated fonts (including Devanagari-ready families) previewed in their real typefaces.
-  - **Custom Placement &amp; Motion:** Choose active lyric vertical placement (*Near Top*, *Upper-Mid*, *Center*, *Lower-Mid*), display modes, and next-line transitions.
-  - **Live Audio Visualizers:** Lightweight Canvas-rendered 60 FPS modes including **Starlight** (3-layer parallax sky + shooting stars), **Liquid Beads / Tide Pearls** (layered translucent water waves with glowing crest beads), **Nebula Mist**, and more.
+- **Lyrics Studio, Floating Overlay &amp; OLED AOD:**
+  - **Visual Font Gallery &amp; Theming:** Browse curated fonts (including Devanagari-ready families), color gradients, active lyric vertical placement (*Near Top*, *Upper-Mid*, *Center*, *Lower-Mid*), display modes, and word transitions.
+  - **Floating Lyric Card &amp; OLED Lockscreen AOD:** Launch a floating lyric overlay over any app or turn on OLED Always-On Display lyrics with a drag-and-resize **AOD Layout Editor** (clock, weather, and lyrics).
+  - **Live 60 FPS GPU Visualizers:** Lightweight Canvas-rendered modes including **Starlight** (3-layer parallax sky + shooting stars), **Liquid Beads / Tide Pearls** (layered translucent water waves with glowing crest beads), **Nebula Mist**, and more.
+
+<div align="center">
+  <img src="screenshots/m3e_audio_player.png" width="28%" alt="Audio Player" />&nbsp;&nbsp;
+  <img src="screenshots/m3e_home_mini_player.png" width="28%" alt="Floating Mini Player" />&nbsp;&nbsp;
+  <img src="screenshots/m3e_lyrics_studio.png" width="28%" alt="Lyrics Studio Hub" />
+</div>
 
 ---
 
@@ -164,6 +174,10 @@
 - **Deep Media Scanner:** Combines fast `MediaStore` queries with recursive filesystem scanning so formats often skipped by Android galleries (`.mkv`, `.opus`, `.ogg`) always appear.
 - **Folder Tree &amp; Batch Controls:** Browse by directory or unified library; multi-select items to play, enqueue, favorite, move into the encrypted Private Vault, or delete.
 - **Smart Deleted-File Awareness:** Files removed from storage or Play Home stay visibly greyed out in Downloads history (with vault-move disabled) so your download log stays accurate without dead items cluttering the player.
+
+<div align="center">
+  <img src="screenshots/m3e_device_files.png" width="28%" alt="Device Files Folder Browser" />
+</div>
 
 ---
 
