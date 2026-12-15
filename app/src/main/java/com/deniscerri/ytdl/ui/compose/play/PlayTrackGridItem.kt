@@ -167,10 +167,9 @@ fun PlayTrackGridItem(
                             .background(Color.Black.copy(alpha = 0.35f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_equalizer),
+                        PlayingEqualizerBars(
+                            color = Color.White,
                             contentDescription = stringResource(R.string.now_playing),
-                            tint = Color.White,
                             modifier = Modifier.size(32.dp),
                         )
                     }

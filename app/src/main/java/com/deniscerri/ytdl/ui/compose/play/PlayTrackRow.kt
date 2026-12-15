@@ -262,10 +262,9 @@ fun PlayTrackRow(
             // Playing equalizer indicator
             if (isPlaying) {
                 Spacer(Modifier.width(8.dp))
-                Icon(
-                    painter = painterResource(R.drawable.ic_equalizer),
+                PlayingEqualizerBars(
+                    color = MaterialTheme.colorScheme.primary,
                     contentDescription = stringResource(R.string.now_playing),
-                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
             }
