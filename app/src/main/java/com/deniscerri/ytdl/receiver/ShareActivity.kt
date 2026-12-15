@@ -71,39 +71,26 @@ class ShareActivity : BaseActivity() {
             insets
         }
 
-        if (Settings.canDrawOverlays(this)){
+        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        setContentView(View(this))
+
+        if (Settings.canDrawOverlays(this)) {
             val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 } else {
                     @Suppress("DEPRECATION")
                     WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
                 },
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                 PixelFormat.TRANSLUCENT
             )
             wm = getSystemService(WINDOW_SERVICE) as WindowManager
-
             myView = View(this)
-            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            wm.addView(myView, params)
-            setContentView(myView)
-
-        }else{
-            window.run {
-                setBackgroundDrawable(ColorDrawable(0))
-                setLayout(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                } else {
-                    @Suppress("DEPRECATION")
-                    setType(WindowManager.LayoutParams.TYPE_SYSTEM_ALERT)
-                }
-            }
-
-            setContentView(View(this))
+            runCatching { wm.addView(myView, params) }
         }
 
         context = baseContext
