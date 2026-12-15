@@ -293,6 +293,7 @@ class PlaybackService : MediaSessionService() {
                 if (!shouldShowMediaNotification(session)) {
                     dismissMediaNotification()
                 } else {
+                    updateSessionActivity(session.player.currentMediaItem)
                     triggerNotificationUpdate()
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -415,8 +416,11 @@ class PlaybackService : MediaSessionService() {
     /** Opens the matching full player (audio or video) from the notification/lockscreen. */
     private fun updateSessionActivity(mediaItem: MediaItem?) {
         val type = mediaItem?.let { PlaybackItem.fromMediaItem(it)?.type }
+            ?: PlaybackController.state.value.currentItem?.type
         val intent = if (type == PlaybackType.VIDEO) {
-            Intent(this, VideoPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            Intent(this, VideoPlayerActivity::class.java)
+                .putExtra(VideoPlayerActivity.EXTRA_FROM_NOTIFICATION, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         } else {
             Intent(this, com.deniscerri.ytdl.MainActivity::class.java)
                 .putExtra(com.deniscerri.ytdl.MainActivity.EXTRA_OPEN_AUDIO_PLAYER, true)

@@ -214,25 +214,52 @@ struct JniContext {
   ~JniContext() {
     if (native_window) {
       ANativeWindow_release(native_window);
+      native_window = nullptr;
     }
   }
 
-  bool MaybeAcquireNativeWindow(JNIEnv* env, jobject new_surface) {
-    if (surface == new_surface) {
-      return true;
-    }
+  void ReleaseNativeWindow(JNIEnv* env) {
     if (native_window) {
       ANativeWindow_release(native_window);
+      native_window = nullptr;
+    }
+    if (surface && env) {
+      env->DeleteGlobalRef(surface);
+      surface = nullptr;
     }
     native_window_width = 0;
     native_window_height = 0;
+  }
+
+  bool MaybeAcquireNativeWindow(JNIEnv* env, jobject new_surface) {
+    if (new_surface == nullptr) {
+      ReleaseNativeWindow(env);
+      jni_status_code = kJniStatusANativeWindowError;
+      return false;
+    }
+    // Compare via JNI IsSameObject against a retained global ref. Storing a raw
+    // local ref pointer breaks when ART reuses the same local-ref slot across
+    // calls after a Surface/Activity swap (e.g. returning from background play).
+    if (surface != nullptr && native_window != nullptr &&
+        env->IsSameObject(surface, new_surface)) {
+      return true;
+    }
+    ReleaseNativeWindow(env);
     native_window = ANativeWindow_fromSurface(env, new_surface);
     if (native_window == nullptr) {
       jni_status_code = kJniStatusANativeWindowError;
-      surface = nullptr;
       return false;
     }
-    surface = new_surface;
+    surface = env->NewGlobalRef(new_surface);
+    if (surface == nullptr || env->ExceptionCheck()) {
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+      }
+      ANativeWindow_release(native_window);
+      native_window = nullptr;
+      jni_status_code = kJniStatusANativeWindowError;
+      return false;
+    }
     return true;
   }
 
@@ -629,7 +656,8 @@ DECODER_FUNC(void, dav1dClose, jlong jContext) {
     dav1d_close(&context->decoder);
   }
 
-  // Clean up JNI global references
+  // Clean up JNI global references and cached ANativeWindow
+  context->ReleaseNativeWindow(env);
   if (context->input_buffer_class)
     env->DeleteGlobalRef(context->input_buffer_class);
   if (context->output_buffer_class)
@@ -832,6 +860,7 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
       context->native_window_height != height) {
     if (ANativeWindow_setBuffersGeometry(context->native_window, width, height,
                                          kImageFormatYV12)) {
+      context->ReleaseNativeWindow(env);
       context->jni_status_code = kJniStatusBufferResizeError;
       LOGE("Failed to set buffers geometry.");
       return kStatusError;
@@ -844,6 +873,7 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
   if (ANativeWindow_lock(context->native_window, &native_window_buffer,
                          /*inOutDirtyBounds=*/nullptr) ||
       native_window_buffer.bits == nullptr) {
+    context->ReleaseNativeWindow(env);
     context->jni_status_code = kJniStatusANativeWindowError;
     LOGE("Failed to lock native window.");
     return kStatusError;
@@ -890,6 +920,7 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
             native_window_buffer_uv_stride, width / 2, uv_plane_height);
 
   if (ANativeWindow_unlockAndPost(context->native_window)) {
+    context->ReleaseNativeWindow(env);
     context->jni_status_code = kJniStatusANativeWindowError;
     LOGE("Failed to unlock and post native window.");
     return kStatusError;
