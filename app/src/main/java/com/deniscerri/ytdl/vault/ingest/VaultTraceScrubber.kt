@@ -4,19 +4,22 @@ import android.content.Context
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
+import com.deniscerri.ytdl.util.Extensions.getIDFromYoutubeURL
+import com.deniscerri.ytdl.util.Extensions.isYoutubeURL
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.vault.VaultStorage
 import com.squareup.picasso.Picasso
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.MessageDigest
+import java.util.zip.CRC32
 
 /**
- * Scrubs pre-download plaintext traces whenever one or more items are routed into the Private
+ * Scrubs pre-download and post-move plaintext traces whenever items are routed into the Private
  * Vault (V-02):
- * - Deletes matching URLs from Room `results`, `searchHistory`, and `Processing` download rows.
- * - Overwrites and deletes matching MD5 `info.json` files from `cacheDir/infojsons`.
+ * - Deletes matching URLs from Room `results`, `searchHistory` (exact + video-ID substring match),
+ *   and `Processing` download rows.
+ * - Overwrites and deletes matching CRC32-prefixed `info.json` files from `cacheDir/infojsons`.
  * - Evicts cached thumbnails from Picasso memory/HTTP disk cache and [PlaybackArtworkLoader].
  * - Truncates SQLite WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) so zeroed pages from
  *   `PRAGMA secure_delete = FAST` are flushed out of the WAL file immediately.
@@ -31,6 +34,7 @@ object VaultTraceScrubber {
 
             val urlsToScrub = LinkedHashSet<String>()
             val queriesToScrub = LinkedHashSet<String>()
+            val videoIdsToScrub = LinkedHashSet<String>()
             val thumbsToEvict = LinkedHashSet<String>()
             val processingIdsToDelete = LinkedHashSet<Long>()
 
@@ -39,6 +43,9 @@ object VaultTraceScrubber {
                 if (url.isNotEmpty() && !url.startsWith("vault://")) {
                     urlsToScrub.add(url)
                     queriesToScrub.add(url)
+                    if (url.isYoutubeURL()) {
+                        url.getIDFromYoutubeURL()?.takeIf { it.length >= 6 }?.let { videoIdsToScrub.add(it) }
+                    }
                 }
                 val plUrl = item.playlistURL?.trim().orEmpty()
                 if (plUrl.isNotEmpty()) {
@@ -66,25 +73,15 @@ object VaultTraceScrubber {
             for (q in queriesToScrub) {
                 runCatching { db.searchHistoryDao.delete(q) }
             }
+            for (vid in videoIdsToScrub) {
+                runCatching { db.searchHistoryDao.deleteMatchingSubstring(vid) }
+            }
             for (id in processingIdsToDelete) {
                 runCatching { db.downloadDao.deleteSingleProcessing(id) }
             }
 
-            // 2. Shred matching cached info.json files
-            val infoJsonDir = File(FileUtil.getInfoJsonPath(appCtx))
-            if (infoJsonDir.exists()) {
-                val md5 = MessageDigest.getInstance("MD5")
-                for (url in urlsToScrub) {
-                    runCatching {
-                        val hex = md5.digest(url.toByteArray(Charsets.UTF_8))
-                            .joinToString("") { "%02x".format(it) }
-                        val infoFile = File(infoJsonDir, "$hex.info.json")
-                        if (infoFile.exists()) {
-                            VaultStorage.overwriteAndDelete(infoFile)
-                        }
-                    }
-                }
-            }
+            // 2. Shred matching cached info.json files (matches YTDLPUtil CRC32 prefix convention)
+            shredMatchingInfoJsons(appCtx, urlsToScrub)
 
             // 3. Evict thumbnails from Picasso memory/HTTP cache + PlaybackArtworkLoader
             for (thumbUrl in thumbsToEvict) {
@@ -100,6 +97,70 @@ object VaultTraceScrubber {
                 db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
             }
         }
+
+    /**
+     * Scrubs Room/cache traces for a previously downloaded History item moved into the Vault.
+     */
+    suspend fun scrubForHistoryItem(
+        context: Context,
+        url: String?,
+        thumbUrl: String?,
+        title: String?
+    ) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val db = DBManager.getInstance(appCtx)
+
+        val urlsToScrub = LinkedHashSet<String>()
+        val cleanUrl = url?.trim().orEmpty()
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("vault://")) {
+            urlsToScrub.add(cleanUrl)
+            runCatching { db.resultDao.deleteByUrl(cleanUrl) }
+            runCatching { db.searchHistoryDao.delete(cleanUrl) }
+            if (cleanUrl.isYoutubeURL()) {
+                cleanUrl.getIDFromYoutubeURL()?.takeIf { it.length >= 6 }?.let { vid ->
+                    runCatching { db.searchHistoryDao.deleteMatchingSubstring(vid) }
+                }
+            }
+        }
+        val cleanTitle = title?.trim().orEmpty()
+        if (cleanTitle.isNotEmpty()) {
+            runCatching { db.searchHistoryDao.delete(cleanTitle) }
+        }
+        if (urlsToScrub.isNotEmpty()) {
+            shredMatchingInfoJsons(appCtx, urlsToScrub)
+        }
+        val cleanThumb = thumbUrl?.trim().orEmpty()
+        if (cleanThumb.isNotEmpty()) {
+            runCatching { Picasso.get().invalidate(cleanThumb) }
+            runCatching { PlaybackArtworkLoader.evict(appCtx, cleanThumb) }
+            scrubPicassoDiskCache(appCtx, setOf(cleanThumb))
+        }
+    }
+
+    private fun shredMatchingInfoJsons(context: Context, urls: Set<String>) {
+        val infoJsonDir = File(FileUtil.getInfoJsonPath(context))
+        if (!infoJsonDir.exists() || !infoJsonDir.isDirectory) return
+        val prefixes = HashSet<String>()
+        for (url in urls) {
+            prefixes.add(crc32Hex(url))
+            if (url.isYoutubeURL()) {
+                url.getIDFromYoutubeURL()?.let { prefixes.add(crc32Hex(it)) }
+            }
+        }
+        if (prefixes.isEmpty()) return
+        infoJsonDir.listFiles()?.forEach { file ->
+            if (!file.isFile || !file.name.endsWith(".info.json")) return@forEach
+            if (prefixes.any { prefix -> file.name.startsWith(prefix) }) {
+                VaultStorage.overwriteAndDelete(file)
+            }
+        }
+    }
+
+    private fun crc32Hex(text: String): String {
+        val crc = CRC32()
+        crc.update(text.toByteArray(Charsets.UTF_8))
+        return crc.value.toString(16)
+    }
 
     /**
      * Scans `cacheDir/picasso-cache` (OkHttp DiskLruCache) and shreds entries whose metadata header

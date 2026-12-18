@@ -472,12 +472,17 @@ object FileUtil {
                 if (it != null) remove(File(it))
             }
             request.getArguments("--cookies")?.forEach { path ->
-                if (path != null && File(path).name.startsWith("cookies_job_")) {
+                if (path != null && (File(path).name.startsWith("cookies_job_") || path.contains("vault_tmp"))) {
                     remove(File(path))
                 }
             }
             request.getArguments("--config-locations")?.forEach {
                 if (it != null) remove(File(it))
+            }
+            request.getArguments("-a")?.forEach { path ->
+                if (path != null && path.contains("vault_tmp")) {
+                    remove(File(path))
+                }
             }
             request.getArguments("-o")?.firstOrNull { it?.startsWith("infojson:") == true }?.apply {
                 remove(File(this.removePrefix("infojson:")))

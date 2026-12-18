@@ -18,7 +18,12 @@ import java.io.FilenameFilter
 object EphemeralCookieExporter {
     private const val TAG = "EphemeralCookieExporter"
 
-    fun createEphemeralCookieFile(context: Context, jobId: String): File? {
+    fun createEphemeralCookieFile(
+        context: Context,
+        jobId: String,
+        targetDir: File? = null,
+        secureOverwrite: Boolean = false
+    ): File? {
         try {
             val cacheDir = context.cacheDir
             if (!cacheDir.exists()) cacheDir.mkdirs()
@@ -27,14 +32,35 @@ object EphemeralCookieExporter {
             val youtubeAccountCookies =
                 preferences.getBoolean(YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES, false)
 
+            val ephemeralFile = if (targetDir != null) {
+                targetDir.mkdirs()
+                File(targetDir, "cookies.txt")
+            } else {
+                File(cacheDir, "cookies_job_${sanitizeJobId(jobId)}.txt")
+            }
+
             // Preferred path: export the live persistent WebView session.
             if (youtubeAccountCookies && YouTubeSessionEngine.hasValidSession()) {
                 val liveFile = YouTubeSessionEngine.exportEphemeralCookieFile(context, jobId)
-                if (hasCookieLines(liveFile)) return liveFile
-                runCatching { liveFile.delete() }
+                if (targetDir != null) {
+                    try {
+                        if (hasCookieLines(liveFile)) {
+                            liveFile.copyTo(ephemeralFile, overwrite = true)
+                            if (hasCookieLines(ephemeralFile)) return ephemeralFile
+                        }
+                    } finally {
+                        if (secureOverwrite) {
+                            com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(liveFile)
+                        } else {
+                            runCatching { liveFile.delete() }
+                        }
+                    }
+                } else {
+                    if (hasCookieLines(liveFile)) return liveFile
+                    runCatching { liveFile.delete() }
+                }
             }
 
-            val ephemeralFile = File(cacheDir, "cookies_job_${sanitizeJobId(jobId)}.txt")
             val masterCookieFile = File(cacheDir, "cookies.txt")
 
             // Fallback 1: fast copy of the master file.
@@ -55,14 +81,16 @@ object EphemeralCookieExporter {
                 }
                 ephemeralFile.writeText(content.toString())
 
-                if (!masterCookieFile.exists() || masterCookieFile.length() == 0L) {
+                if (!secureOverwrite && (!masterCookieFile.exists() || masterCookieFile.length() == 0L)) {
                     runCatching { masterCookieFile.writeText(content.toString()) }
                 }
 
                 if (hasCookieLines(ephemeralFile)) return ephemeralFile
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to create ephemeral cookie file for job $jobId", e)
+            if (!secureOverwrite) {
+                Log.e(TAG, "Failed to create ephemeral cookie file for job $jobId", e)
+            }
         }
 
         return null
@@ -83,13 +111,19 @@ object EphemeralCookieExporter {
         }.getOrDefault(false)
     }
 
-    fun deleteEphemeralCookieFile(file: File?) {
+    fun deleteEphemeralCookieFile(file: File?, secureOverwrite: Boolean = false) {
         try {
             if (file != null && file.exists()) {
-                file.delete()
+                if (secureOverwrite) {
+                    com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(file)
+                } else {
+                    file.delete()
+                }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to delete ephemeral cookie file: ${file?.absolutePath}", e)
+            if (!secureOverwrite) {
+                Log.w(TAG, "Failed to delete ephemeral cookie file: ${file?.absolutePath}", e)
+            }
         }
     }
 

@@ -154,7 +154,10 @@ object VaultMediaExtractor {
                 "-vf", "scale=$THUMB_MAX_DIM:$THUMB_MAX_DIM:force_original_aspect_ratio=decrease",
                 tempThumb.absolutePath
             )
-            val ran = runCatching { RuntimeManager.getInstance().executeImpl(primaryCmd) }.isSuccess
+            val env = mapOf("TMPDIR" to jobTempDir.absolutePath)
+            val ran = runCatching {
+                RuntimeManager.getInstance().executeImpl(primaryCmd, envOverrides = env)
+            }.isSuccess
             if (!ran || !tempThumb.exists() || tempThumb.length() <= 0L) {
                 VaultStorage.overwriteAndDelete(tempThumb)
                 val fallbackCmd = listOf(
@@ -164,7 +167,7 @@ object VaultMediaExtractor {
                     "-vf", "scale=$THUMB_MAX_DIM:$THUMB_MAX_DIM:force_original_aspect_ratio=decrease",
                     tempThumb.absolutePath
                 )
-                runCatching { RuntimeManager.getInstance().executeImpl(fallbackCmd) }
+                runCatching { RuntimeManager.getInstance().executeImpl(fallbackCmd, envOverrides = env) }
             }
             if (tempThumb.exists() && tempThumb.length() > 0L) {
                 BitmapFactory.decodeFile(tempThumb.absolutePath)

@@ -77,6 +77,11 @@ object BackupSettingsUtil {
             prefs.remove("use_alarm_for_scheduling")
             prefs.remove("use_bgutils_potoken_generator")
             prefs.remove("ytdlnis_icon")
+            prefs.remove("observe_default_vault_target")
+            prefs.remove("observe_synced_ids")
+            prefs.remove("observe_home_wifi_ssid")
+            prefs.remove("observe_home_wifi_bssid")
+            prefs.keys.filter { it.startsWith("vault_") }.forEach { prefs.remove(it) }
 
             val res = prefs.map { BackupSettingsItem(
                 key = it.key,
@@ -255,9 +260,12 @@ object BackupSettingsUtil {
                 observeSourcesRepository.getAll()
             }
             val arr = JsonArray()
-            observeSourcesItems.reversed().forEach {
-                arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
-            }
+            observeSourcesItems
+                .filterNot { it.downloadItemTemplate.vaultMode }
+                .reversed()
+                .forEach {
+                    arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
+                }
             return arr
         }
         return JsonArray()

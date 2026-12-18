@@ -29,6 +29,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 class ObserveSourceWorker(
     private val context: Context,
@@ -50,9 +52,11 @@ class ObserveSourceWorker(
 
         // Step 1: Check network & Trusted Home Wi-Fi policy BEFORE starting any foreground service
         // or auxiliary PO-token server.
+        val isVaultTarget = item.downloadItemTemplate.vaultMode
+        val logLabel = if (isVaultTarget) "source #$sourceID" else item.name
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
-            Log.i("observe", "Skipping observe run for ${item.name}: ${gate.reason}")
+            Log.i("observe", "Skipping observe run for $logLabel: ${gate.reason}")
             ObserveNetworkGuard.setLastSkipReason(context, sourceID, gate.reason)
             runCatching {
                 NotificationManagerCompat.from(context)
@@ -68,7 +72,7 @@ class ObserveSourceWorker(
 
         ObserveNetworkGuard.setLastSkipReason(context, sourceID, null)
         if (ObserveNetworkGuard.isWatchLaterUrl(item.url) && !ObserveNetworkGuard.hasCookiesConfigured(context)) {
-            Log.w("observe", "Skipping Watch Later observe run for ${item.name}: no cookies configured")
+            Log.w("observe", "Skipping Watch Later observe run for $logLabel: no cookies configured")
             ObserveNetworkGuard.setLastSkipReason(context, sourceID, "Sign in or import YouTube cookies for Watch Later")
             if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
                 !item.hasReachedEnd(System.currentTimeMillis())
@@ -131,9 +135,11 @@ class ObserveSourceWorker(
 
         // Re-verify network right before showing any foreground notification (in case Wi-Fi changed
         // while waiting for auxiliary services).
+        val isVaultTarget = item.downloadItemTemplate.vaultMode
+        val logLabel = if (isVaultTarget) "source #$sourceID" else item.name
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
-            Log.i("observe", "Skipping observe run for ${item.name}: ${gate.reason}")
+            Log.i("observe", "Skipping observe run for $logLabel: ${gate.reason}")
             ObserveNetworkGuard.setLastSkipReason(context, sourceID, gate.reason)
             if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
                 !item.hasReachedEnd(System.currentTimeMillis())
@@ -144,7 +150,6 @@ class ObserveSourceWorker(
         }
         ObserveNetworkGuard.setLastSkipReason(context, sourceID, null)
 
-        val isVaultTarget = item.downloadItemTemplate.vaultMode
         val notificationId = ObserveNetworkGuard.notificationIdForSource(sourceID)
         try {
             setForeground(buildForegroundInfo(sourceID, item.name, isVaultTarget))
@@ -162,11 +167,12 @@ class ObserveSourceWorker(
             val ytdlpUtil = YTDLPUtil(context, commandTemplateDao)
 
             val fetchedList = withTimeoutOrNull(OBSERVE_FETCH_TIMEOUT_MS) {
-                if (isWatchLater || useCookies || flatPlaylist) {
+                if (isVaultTarget || isWatchLater || useCookies || flatPlaylist) {
                     ytdlpUtil.getObserveSourceResults(
                         url = item.url,
                         useCookies = useCookies,
                         forceFlatPlaylist = flatPlaylist || isWatchLater,
+                        isVaultTarget = isVaultTarget,
                     )
                 } else {
                     resultRepository.getResultsFromSource(
@@ -178,7 +184,7 @@ class ObserveSourceWorker(
                 }
             }
             if (fetchedList == null) {
-                Log.w("observe", "Observe fetch timed out for ${item.name}")
+                Log.w("observe", "Observe fetch timed out for $logLabel")
                 ObserveNetworkGuard.setLastSkipReason(context, sourceID, "Check timed out · will retry next cycle")
                 if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
                     !item.hasReachedEnd(System.currentTimeMillis())
@@ -190,7 +196,7 @@ class ObserveSourceWorker(
             if (fetchedList.isEmpty() && item.getOnlyNewUploads && item.runCount == 0) {
                 // Never advance runCount from 0 on an empty first scan (e.g. expired cookies / transient error),
                 // otherwise the next successful scan would download the entire pre-existing backlog.
-                Log.w("observe", "Empty initial scan for ${item.name}; keeping baseline uninitialized")
+                Log.w("observe", "Empty initial scan for $logLabel; keeping baseline uninitialized")
                 ObserveNetworkGuard.setLastSkipReason(
                     context,
                     sourceID,
@@ -223,11 +229,11 @@ class ObserveSourceWorker(
                 }
             }
 
-            val ignoredKeys = item.ignoredLinks.mapTo(HashSet()) {
-                ObserveNetworkGuard.canonicalVideoKey(it)
+            val ignoredKeys = item.ignoredLinks.mapTo(HashSet()) { entry ->
+                if (entry.startsWith(VAULT_HASH_PREFIX)) entry else ObserveNetworkGuard.canonicalVideoKey(entry)
             }
-            val processedKeys = item.alreadyProcessedLinks.mapTo(HashSet()) {
-                ObserveNetworkGuard.canonicalVideoKey(it)
+            val processedKeys = item.alreadyProcessedLinks.mapTo(HashSet()) { entry ->
+                if (entry.startsWith(VAULT_HASH_PREFIX)) entry else ObserveNetworkGuard.canonicalVideoKey(entry)
             }
             val toProcess = mutableListOf<ResultItem>()
             val newlyIgnoredUrls = mutableListOf<String>()
@@ -236,8 +242,13 @@ class ObserveSourceWorker(
             for (result in list) {
                 val url = result.url
                 val canonicalKey = ObserveNetworkGuard.canonicalVideoKey(url)
+                val vaultToken = if (isVaultTarget) vaultDedupToken(canonicalKey) else null
+                val storedLink = vaultToken ?: url
 
-                if (item.ignoredLinks.contains(url) || canonicalKey in ignoredKeys) {
+                if (item.ignoredLinks.contains(url) ||
+                    canonicalKey in ignoredKeys ||
+                    (vaultToken != null && vaultToken in ignoredKeys)
+                ) {
                     continue
                 }
 
@@ -247,8 +258,8 @@ class ObserveSourceWorker(
 
                 // First-run "only new uploads" — ONLY if truly new (no history exists)
                 if (item.getOnlyNewUploads && item.runCount == 0 && !hasHistory) {
-                    item.ignoredLinks.add(url)
-                    ignoredKeys.add(canonicalKey)
+                    item.ignoredLinks.add(storedLink)
+                    ignoredKeys.add(vaultToken ?: canonicalKey)
                     newlyIgnoredUrls.add(url)
                     continue
                 }
@@ -261,7 +272,8 @@ class ObserveSourceWorker(
 
                 if (item.alreadyProcessedLinks.contains(url) ||
                     canonicalKey in processedKeys ||
-                    ObserveNetworkGuard.isAlreadySynced(context, sourceID, url, isWatchLater)
+                    (vaultToken != null && vaultToken in processedKeys) ||
+                    (!isVaultTarget && ObserveNetworkGuard.isAlreadySynced(context, sourceID, url, isWatchLater))
                 ) {
                     continue
                 }
@@ -269,7 +281,7 @@ class ObserveSourceWorker(
                 toProcess.add(result)
             }
 
-            if (newlyIgnoredUrls.isNotEmpty() && isWatchLater) {
+            if (!isVaultTarget && newlyIgnoredUrls.isNotEmpty() && isWatchLater) {
                 ObserveNetworkGuard.markSynced(context, sourceID, newlyIgnoredUrls, isWatchLater = true)
             }
 
@@ -314,13 +326,21 @@ class ObserveSourceWorker(
                         duplicateUrls
                     ).distinct()
                 if (confirmedUrls.isNotEmpty()) {
-                    item.alreadyProcessedLinks.addAll(confirmedUrls)
-                    ObserveNetworkGuard.markSynced(
-                        context = context,
-                        sourceId = sourceID,
-                        urls = confirmedUrls,
-                        isWatchLater = isWatchLater,
-                    )
+                    if (isVaultTarget) {
+                        // Store one-way SHA-256 tokens instead of plaintext URLs, and never write
+                        // Vault video IDs to global SharedPreferences (`observe_synced_ids`).
+                        item.alreadyProcessedLinks.addAll(
+                            confirmedUrls.map { vaultDedupToken(ObserveNetworkGuard.canonicalVideoKey(it)) }
+                        )
+                    } else {
+                        item.alreadyProcessedLinks.addAll(confirmedUrls)
+                        ObserveNetworkGuard.markSynced(
+                            context = context,
+                            sourceId = sourceID,
+                            urls = confirmedUrls,
+                            isWatchLater = isWatchLater,
+                        )
+                    }
                 }
             }
 
@@ -333,7 +353,11 @@ class ObserveSourceWorker(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.e("observe", "Observe run failed for ${item.name}", e)
+            if (isVaultTarget) {
+                Log.e("observe", "Observe run failed for $logLabel (${e.javaClass.simpleName})")
+            } else {
+                Log.e("observe", "Observe run failed for $logLabel", e)
+            }
         } finally {
             runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
         }
@@ -347,6 +371,13 @@ class ObserveSourceWorker(
 
     companion object {
         private const val OBSERVE_FETCH_TIMEOUT_MS = 90_000L
+        private const val VAULT_HASH_PREFIX = "vh:"
+
+        private fun vaultDedupToken(canonicalKey: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(canonicalKey.toByteArray(StandardCharsets.UTF_8))
+            return VAULT_HASH_PREFIX + digest.joinToString("") { "%02x".format(it) }
+        }
     }
 
 }

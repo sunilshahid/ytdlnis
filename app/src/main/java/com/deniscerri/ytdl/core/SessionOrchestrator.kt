@@ -214,6 +214,8 @@ object SessionOrchestrator {
         jobId: String,
         isYoutube: Boolean,
         useCookies: Boolean = true,
+        cookieTargetDir: File? = null,
+        secureCookieOverwrite: Boolean = false,
         block: suspend (ephemeralCookieFile: File?) -> T
     ): T {
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
@@ -227,32 +229,49 @@ object SessionOrchestrator {
         }
 
         var ephemeralCookieFile: File? = if (useCookies) {
-            EphemeralCookieExporter.createEphemeralCookieFile(context, jobId)
+            EphemeralCookieExporter.createEphemeralCookieFile(
+                context = context,
+                jobId = jobId,
+                targetDir = cookieTargetDir,
+                secureOverwrite = secureCookieOverwrite
+            )
         } else null
 
         return try {
             block(ephemeralCookieFile)
         } catch (e: Exception) {
             if (isYoutube && useCookies && youtubeAccountCookies && isAuthOrCookieError(e.message)) {
-                Log.w(
-                    TAG,
-                    "Auth/cookie error for job $jobId: ${e.message}. Attempting session healing..."
-                )
+                if (!secureCookieOverwrite) {
+                    Log.w(
+                        TAG,
+                        "Auth/cookie error for job $jobId: ${e.message}. Attempting session healing..."
+                    )
+                }
                 val outcome = refreshYoutubeSession(context)
                 if (outcome == RefreshOutcome.SUCCESS) {
                     // Re-export the freshly rotated session into this job's isolated file.
-                    EphemeralCookieExporter.deleteEphemeralCookieFile(ephemeralCookieFile)
-                    ephemeralCookieFile = EphemeralCookieExporter.createEphemeralCookieFile(
-                        context,
-                        jobId
+                    EphemeralCookieExporter.deleteEphemeralCookieFile(
+                        ephemeralCookieFile,
+                        secureOverwrite = secureCookieOverwrite
                     )
-                    Log.i(TAG, "Session healed; retrying job $jobId once")
+                    ephemeralCookieFile = EphemeralCookieExporter.createEphemeralCookieFile(
+                        context = context,
+                        jobId = jobId,
+                        targetDir = cookieTargetDir,
+                        secureOverwrite = secureCookieOverwrite
+                    )
+                    if (!secureCookieOverwrite) {
+                        Log.i(TAG, "Session healed; retrying job $jobId once")
+                    }
                     return block(ephemeralCookieFile)
                 }
             }
             throw e
         } finally {
-            EphemeralCookieExporter.deleteEphemeralCookieFile(ephemeralCookieFile)
+            EphemeralCookieExporter.deleteEphemeralCookieFile(
+                ephemeralCookieFile,
+                secureOverwrite = secureCookieOverwrite
+            )
         }
     }
 }

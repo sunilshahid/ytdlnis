@@ -181,25 +181,50 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         }
     }
 
+    private fun looksLikeStealthPin(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("*") || trimmed.startsWith("#")) return true
+        return trimmed.all { it.isDigit() || it == '*' || it == '#' }
+    }
+
+    private fun looksLikeUrlQuery(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        return trimmed.contains("://") ||
+            trimmed.isURL() ||
+            Patterns.WEB_URL.matcher(trimmed).matches()
+    }
+
     private fun updateSearchSuggestions(query: String) {
-        if (query.isBlank()) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
             uiState = uiState.copy(suggestions = emptyList())
             return
         }
 
+        val isIncognito = sharedPreferences?.getBoolean("incognito", false) == true
+        val allowNetworkSuggestions =
+            sharedPreferences?.getBoolean("search_suggestions", false) == true &&
+                !isIncognito &&
+                !looksLikeStealthPin(trimmed) &&
+                !looksLikeUrlQuery(trimmed)
+
         lifecycleScope.launch(Dispatchers.IO) {
             val suggestions = mutableListOf<SearchSuggestionItem>()
 
-            // History
-            val history = resultViewModel.getSearchHistory()
-                .filter { it.query.contains(query, ignoreCase = true) }
-                .map { SearchSuggestionItem(it.query, SearchSuggestionType.HISTORY) }
-            suggestions.addAll(history)
+            // History (never surface history suggestions while typing a Stealth PIN)
+            if (!looksLikeStealthPin(trimmed)) {
+                val history = resultViewModel.getSearchHistory()
+                    .filter { it.query.contains(query, ignoreCase = true) }
+                    .map { SearchSuggestionItem(it.query, SearchSuggestionType.HISTORY) }
+                suggestions.addAll(history)
+            }
 
-            // Network Suggestions
-            val network = resultViewModel.getSearchSuggestions(query)
-                .map { SearchSuggestionItem(it, SearchSuggestionType.SUGGESTION) }
-            suggestions.addAll(network)
+            // Network Suggestions (strictly opt-in, never in incognito, never for URLs or Stealth PINs)
+            if (allowNetworkSuggestions) {
+                val network = resultViewModel.getSearchSuggestions(query)
+                    .map { SearchSuggestionItem(it, SearchSuggestionType.SUGGESTION) }
+                suggestions.addAll(network)
+            }
 
             withContext(Dispatchers.Main) {
                 uiState = uiState.copy(suggestions = suggestions)
@@ -209,8 +234,9 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
 
     private fun startSearch(query: String) {
         val trimmed = query.trim()
+        val pinLike = looksLikeStealthPin(trimmed)
         uiState = uiState.copy(
-            searchQuery = query,
+            searchQuery = if (pinLike) "" else query,
             isSearchActive = false,
             copiedUrl = if (trimmed.isNotEmpty() && trimmed == uiState.copiedUrl?.trim()) null else uiState.copiedUrl,
         )
@@ -229,7 +255,7 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
                 return@launch
             }
 
-            if (sharedPreferences?.getBoolean("incognito", false) != true) {
+            if (sharedPreferences?.getBoolean("incognito", false) != true && !pinLike) {
                 resultViewModel.addSearchQueryToHistory(query)
             }
 

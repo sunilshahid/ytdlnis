@@ -95,6 +95,17 @@ class NotificationUtil(var context: Context) {
             channel = NotificationChannel(DOWNLOAD_MISC_CHANNEL_ID, name, NotificationManager.IMPORTANCE_HIGH)
             channel.description = description
             notificationManager.createNotificationChannel(channel)
+
+            //neutral background sync
+            channel = NotificationChannel(
+                NEUTRAL_SYNC_CHANNEL_ID,
+                "Background sync",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            channel.description = "Background synchronization tasks"
+            channel.setSound(null, null)
+            channel.setShowBadge(false)
+            notificationManager.createNotificationChannel(channel)
         }
     }
 
@@ -134,20 +145,19 @@ class NotificationUtil(var context: Context) {
 
     /**
      * Neutral OS-compliant foreground service notification for vault-isolated worker runs.
-     * Exposes zero download/vault titles, URLs, counts, or private labels.
+     * Allocates a fresh builder on the dedicated silent sync channel so it never shares mutable
+     * state with public download builders and exposes zero private labels.
      */
     fun createNeutralWorkerNotification() : Notification {
-        val notificationBuilder = getBuilder(DOWNLOAD_WORKER_CHANNEL_ID)
-
-        return notificationBuilder
+        return NotificationCompat.Builder(context, NEUTRAL_SYNC_CHANNEL_ID)
             .setContentTitle(resources.getString(R.string.app_name))
             .setContentText(resources.getString(R.string.vault_neutral_worker_text))
             .setOngoing(true)
+            .setSilent(true)
             .setSmallIcon(R.drawable.ic_launcher_foreground_large)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .clearActions()
             .build()
     }
 
@@ -954,6 +964,7 @@ class NotificationUtil(var context: Context) {
         const val DOWNLOAD_WORKER_CHANNEL_ID = "5"
         const val DOWNLOAD_MISC_CHANNEL_ID = "4"
         const val DOWNLOAD_ERRORED_CHANNEL_ID = "6"
+        const val NEUTRAL_SYNC_CHANNEL_ID = "7"
 
         const val DOWNLOAD_FINISHED_NOTIFICATION_ID =           30000
         const val DOWNLOAD_RESUME_NOTIFICATION_ID =             40000

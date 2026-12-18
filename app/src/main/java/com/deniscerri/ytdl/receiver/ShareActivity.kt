@@ -12,7 +12,6 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
@@ -135,7 +134,6 @@ class ShareActivity : BaseActivity() {
         }, false)
 
         val action = intent.action
-        Log.e("aa", intent.toString())
         if (Intent.ACTION_SEND == action || Intent.ACTION_VIEW == action) {
             if (intent.getStringExtra(Intent.EXTRA_TEXT) == null && Intent.ACTION_SEND == action){
                 intent.setClass(this, MainActivity::class.java)

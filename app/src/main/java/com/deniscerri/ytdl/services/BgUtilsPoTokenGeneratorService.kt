@@ -10,7 +10,6 @@ import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.deniscerri.ytdl.App
@@ -91,20 +90,20 @@ class BgUtilsPoTokenGeneratorService : Service() {
 //
 //                } else
                 if (runtimeManager.denoLocation.isAvailable) {
+                    val runningNotification = createNotification("Running")
+                    notificationManager.notify(notificationCode, runningNotification)
                     runtimeManager.executeDeno(
                         command = "run -A src/main.ts",
                         processId = currentRunningProcess,
                         executeDirectory = File(serverFolder, "server")
-                    ) { _, _, line ->
-                        Log.e("BGUTILS_POT", line)
-                        val notification = createNotification(line)
-                        notificationManager.notify(notificationCode, notification)
+                    ) { _, _, _ ->
+                        // Intentionally suppress raw server stdout from Logcat & public notifications
+                        // so video IDs requested by background / Vault workers are never leaked.
                     }
                 }
 
 
-            }.onFailure { err ->
-                Log.e("BGUTILS_POT", err.message ?: "")
+            }.onFailure {
                 stopSelf()
             }
         }

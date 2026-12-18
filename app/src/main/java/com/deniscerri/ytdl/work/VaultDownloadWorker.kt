@@ -5,6 +5,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.preference.PreferenceManager
 import androidx.work.ForegroundInfo
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.deniscerri.ytdl.App
 import com.deniscerri.ytdl.core.RuntimeManager
@@ -36,7 +37,7 @@ import java.io.IOException
  * Dedicated background worker for the separate Private Vault download queue.
  *
  * Completely isolated from public [DownloadWorker]:
- * - Uses its own WorkManager tag (`"vault_download"`) and unique work name (`"vault_download_queue"`).
+ * - Uses a neutral WorkManager tag (`"media_sync"`) and unique work name (`"media_sync_queue"`).
  * - Uses its own neutral `VISIBILITY_SECRET` foreground notification ID (`1000000001`).
  * - Honors Vault Settings (`concurrentDownloads` 1..5 and `concurrentFragments` 1..16) dynamically.
  * - Never writes to `downloads`, `history`, `logs`, `WorkerEventBus`, or public notifications.
@@ -47,6 +48,8 @@ class VaultDownloadWorker(
     private val context: Context,
     workerParams: WorkerParameters
 ) : YTDLPCoroutineWorker(context, workerParams) {
+
+    override fun shouldReleaseServerOnFinish(): Boolean = true
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val notifUtil = NotificationUtil(App.instance)
@@ -106,6 +109,7 @@ class VaultDownloadWorker(
         if (!isStopped) {
             activeCoroutines.forEach { runCatching { it.join() } }
         }
+        runCatching { WorkManager.getInstance(context.applicationContext).pruneWork() }
         return Result.success()
     }
 
@@ -140,6 +144,8 @@ class VaultDownloadWorker(
                 jobId = processId,
                 isYoutube = isYoutube,
                 useCookies = useCookies,
+                cookieTargetDir = tempFileDir,
+                secureCookieOverwrite = true,
             ) {
                 if (isYoutube) {
                     com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenCoordinator
@@ -157,7 +163,7 @@ class VaultDownloadWorker(
                 RuntimeManager.getInstance().execute(
                     request = activeRequest,
                     processId = processId,
-                    redirectErrorStream = true,
+                    redirectErrorStream = false,
                     usingCacheDir = false,
                     envOverrides = mapOf("TMPDIR" to tempFileDir.absolutePath),
                 ) { progress, _, line ->

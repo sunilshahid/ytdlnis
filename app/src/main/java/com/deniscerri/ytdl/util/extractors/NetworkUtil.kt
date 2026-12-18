@@ -11,7 +11,6 @@ import java.net.URL
 object NetworkUtil {
 
     fun genericRequest(url: String): JSONObject {
-        Log.e(NetworkUtil.toString(), url)
         val reader: BufferedReader
         var line: String?
         val responseContent = StringBuilder()
@@ -42,7 +41,6 @@ object NetworkUtil {
     }
 
     fun genericArrayRequest(url: String): JSONArray {
-        Log.e(NetworkUtil.toString(), url)
         val reader: BufferedReader
         var line: String?
         val responseContent = StringBuilder()

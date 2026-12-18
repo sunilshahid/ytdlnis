@@ -22,4 +22,7 @@ interface SearchHistoryDao {
 
     @Query("DELETE FROM searchHistory WHERE `query`=:query")
     suspend fun delete(query: String)
+
+    @Query("DELETE FROM searchHistory WHERE `query` LIKE '%' || :needle || '%'")
+    suspend fun deleteMatchingSubstring(needle: String)
 }

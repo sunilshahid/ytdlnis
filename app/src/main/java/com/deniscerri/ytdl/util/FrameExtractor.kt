@@ -83,11 +83,20 @@ object FrameExtractor {
     const val AUDIO_VARIANT = "cover"
 
     /** Deletes any cached video/cover thumbnails associated with [sourcePath]. */
-    fun deleteCachedFor(context: Context, sourcePath: String) {
+    fun deleteCachedFor(context: Context, sourcePath: String, secureOverwrite: Boolean = false) {
         knownMissing.remove(missingKey(VIDEO_VARIANT, sourcePath))
         knownMissing.remove(missingKey(AUDIO_VARIANT, sourcePath))
-        runCatching { outputFile(context, "$VIDEO_VARIANT\u0000$sourcePath")?.delete() }
-        runCatching { outputFile(context, "$AUDIO_VARIANT\u0000$sourcePath")?.delete() }
+        val remove: (File?) -> Unit = { f ->
+            if (f != null && f.exists()) {
+                if (secureOverwrite) {
+                    com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(f)
+                } else {
+                    f.delete()
+                }
+            }
+        }
+        runCatching { remove(outputFile(context, "$VIDEO_VARIANT\u0000$sourcePath")) }
+        runCatching { remove(outputFile(context, "$AUDIO_VARIANT\u0000$sourcePath")) }
     }
 
     private fun artworkFor(

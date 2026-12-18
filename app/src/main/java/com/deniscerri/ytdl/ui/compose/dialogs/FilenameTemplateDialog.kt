@@ -98,7 +98,7 @@ fun FilenameTemplateDialog(
     var templateToDelete by remember { mutableStateOf<String?>(null) }
 
     fun fetchPreview(template: String) {
-        if (itemContext != null && ytdlpViewModel != null) {
+        if (itemContext != null && !itemContext.vaultMode && ytdlpViewModel != null) {
             isPreviewLoading = true
             coroutineScope.launch {
                 val preview = withContext(Dispatchers.IO) {
@@ -111,7 +111,7 @@ fun FilenameTemplateDialog(
     }
 
     LaunchedEffect(Unit) {
-        if (initialFilename.isNotBlank() && itemContext != null && ytdlpViewModel != null) {
+        if (initialFilename.isNotBlank() && itemContext != null && !itemContext.vaultMode && ytdlpViewModel != null) {
             fetchPreview(initialFilename)
         }
     }

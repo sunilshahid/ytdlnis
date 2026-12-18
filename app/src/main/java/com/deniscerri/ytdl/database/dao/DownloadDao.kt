@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface DownloadDao {
 
-    @Query("SELECT * FROM downloads ORDER BY status")
+    @Query("SELECT * FROM downloads WHERE vaultMode = 0 ORDER BY status")
     fun getAllDownloads() : PagingSource<Int, DownloadItem>
 
     @Query("SELECT * FROM downloads WHERE status='Active' AND vaultMode = 0")
@@ -59,16 +59,16 @@ interface DownloadDao {
 
 
     @Query("""
-        SELECT DISTINCT type from downloads where status = 'Processing'
+        SELECT DISTINCT type from downloads where status = 'Processing' AND vaultMode = 0
     """)
     fun getProcessingDownloadTypes() : List<String>
 
 
-    @Query("SELECT DISTINCT type from downloads where status = 'Processing' and id in (:ids)")
+    @Query("SELECT DISTINCT type from downloads where status = 'Processing' AND vaultMode = 0 and id in (:ids)")
     fun getProcessingDownloadTypesByIDs(ids: List<Long>) : List<String>
 
     @Query("""
-        SELECT DISTINCT container from downloads where status = 'Processing'
+        SELECT DISTINCT container from downloads where status = 'Processing' AND vaultMode = 0
         """)
     fun getProcessingDownloadContainers() : List<String>
 
@@ -80,11 +80,11 @@ interface DownloadDao {
     suspend fun updateItemsToProcessing(ids: List<Long>)
 
 
-    @Query("SELECT * FROM downloads WHERE status = 'Processing' ORDER BY id LIMIT 1")
+    @Query("SELECT * FROM downloads WHERE status = 'Processing' AND vaultMode = 0 ORDER BY id LIMIT 1")
     fun getFirstProcessingDownloadFlow() : Flow<DownloadItem?>
 
 
-    @Query("SELECT * FROM downloads WHERE status = 'Processing' ORDER BY queueOrder, id")
+    @Query("SELECT * FROM downloads WHERE status = 'Processing' AND vaultMode = 0 ORDER BY queueOrder, id")
     fun getProcessingDownloadsList() : List<DownloadItem>
 
     @Query("UPDATE downloads set downloadPath=:path WHERE status ='Processing'")
@@ -102,7 +102,7 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE status='Active' AND vaultMode = 0")
     fun getActiveDownloadsList() : List<DownloadItem>
 
-    @Query("SELECT * FROM downloads WHERE url=:url AND status='Processing'")
+    @Query("SELECT * FROM downloads WHERE url=:url AND status='Processing' AND vaultMode = 0")
     fun getProcessingDownloadsByUrl(url: String) : List<DownloadItem>
 
     @Query("DELETE from downloads where status = 'Processing' AND url=:url")
@@ -297,17 +297,17 @@ interface DownloadDao {
     @Upsert
     fun updateMultiple(items :List<DownloadItem>)
 
-    @Query("SELECT * FROM downloads ORDER BY id DESC LIMIT 1")
+    @Query("SELECT * FROM downloads WHERE vaultMode = 0 ORDER BY id DESC LIMIT 1")
     fun getLatest() : DownloadItem
 
-    @Query("UPDATE downloads SET status='Queued' WHERE status='Processing'")
+    @Query("UPDATE downloads SET status='Queued' WHERE status='Processing' AND vaultMode = 0")
     suspend fun queueAllProcessing()
 
 
-    @Query("SELECT * FROM downloads WHERE url=:url AND (status='Error' OR status='Cancelled') LIMIT 1")
+    @Query("SELECT * FROM downloads WHERE url=:url AND (status='Error' OR status='Cancelled') AND vaultMode = 0 LIMIT 1")
     fun checkIfErrorOrCancelled(url: String) : DownloadItem
 
-    @Query("SELECT * FROM downloads WHERE url=:url AND format=:format AND (status='Error' OR status='Cancelled') LIMIT 1")
+    @Query("SELECT * FROM downloads WHERE url=:url AND format=:format AND (status='Error' OR status='Cancelled') AND vaultMode = 0 LIMIT 1")
     fun getUnfinishedByURLAndFormat(url: String, format: String) : DownloadItem
 
 
@@ -318,13 +318,13 @@ interface DownloadDao {
     fun checkAllQueuedItemsAreScheduledAfterNow(items: List<Long>, inverted: String, currentStartTime: Long) : Boolean
 
 
-    @Query("Select id from downloads where id not in (:list) and status in (:status)")
+    @Query("Select id from downloads where id not in (:list) and status in (:status) AND vaultMode = 0")
     fun getDownloadIDsNotPresentInList(list: List<Long>, status: List<String>) : List<Long>
 
-    @Query("Select url from downloads where status in (:status)")
+    @Query("Select url from downloads where status in (:status) AND vaultMode = 0")
     fun getURLsByStatus(status: List<String>) : List<String>
 
-    @Query("Select id from downloads where status in (:status)")
+    @Query("Select id from downloads where status in (:status) AND vaultMode = 0")
     fun getIDsByStatus(status: List<String>) : List<Long>
 
     @Query("Select url from downloads where id in (:ids)")
@@ -448,10 +448,10 @@ interface DownloadDao {
     @Query("Update downloads set rowNumber=:newNr where id=:id")
     suspend fun updateDownloadRowNumber(id: Long, newNr: Int)
 
-    @Query("SELECT id from downloads WHERE id > :item1 AND id < :item2 AND status in (:statuses) ORDER BY id DESC")
+    @Query("SELECT id from downloads WHERE id > :item1 AND id < :item2 AND status in (:statuses) AND vaultMode = 0 ORDER BY id DESC")
     fun getIDsBetweenTwoItems(item1: Long, item2: Long, statuses: List<String>) : List<Long>
 
-    @Query("SELECT id from downloads WHERE id > :item1 AND id < :item2 AND status in('Scheduled') ORDER BY downloadStartTime, id")
+    @Query("SELECT id from downloads WHERE id > :item1 AND id < :item2 AND status in('Scheduled') AND vaultMode = 0 ORDER BY downloadStartTime, id")
     fun getScheduledIDsBetweenTwoItems(item1: Long, item2: Long) : List<Long>
 
 

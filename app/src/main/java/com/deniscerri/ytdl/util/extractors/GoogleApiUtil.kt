@@ -1,8 +1,11 @@
 package com.deniscerri.ytdl.util.extractors
 
+import java.net.URLEncoder
+
 object GoogleApiUtil {
     fun getSearchSuggestions(query: String): ArrayList<String> {
-        val url = "https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&client=firefox&q=$query"
+        val encoded = runCatching { URLEncoder.encode(query, "UTF-8") }.getOrDefault(query)
+        val url = "https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&client=firefox&q=$encoded"
         val res = NetworkUtil.genericArrayRequest(url)
         if (res.length() == 0) return ArrayList()
         val suggestionList = ArrayList<String>()

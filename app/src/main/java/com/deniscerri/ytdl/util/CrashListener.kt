@@ -49,13 +49,12 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
 
         // Always lock & zeroize Vault first, guarded so nothing blocks crash persistence
         runCatching { com.deniscerri.ytdl.vault.VaultSessionManager.lockAndZeroize() }
+        runCatching { com.deniscerri.ytdl.vault.download.VaultDownloadQueue.clearInMemoryState() }
         runCatching { com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.clearAll() }
 
         val fullTrace = runCatching { throwable.stackTraceToString() }
             .getOrElse { "${throwable.javaClass.name}: ${throwable.message.orEmpty()}" }
-        val isVaultRelated = fullTrace.contains(".vault.", ignoreCase = true) ||
-            fullTrace.contains("vault://", ignoreCase = true) ||
-            fullTrace.contains("vault_tmp", ignoreCase = true)
+        val isVaultRelated = isVaultSensitiveText(fullTrace)
 
         if (!isVaultRelated) {
             runCatching {
@@ -128,9 +127,7 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
             val app = cachedAppContext ?: return
             val fullTrace = runCatching { throwable.stackTraceToString() }
                 .getOrElse { "${throwable.javaClass.name}: ${throwable.message.orEmpty()}" }
-            if (fullTrace.contains(".vault.", ignoreCase = true) ||
-                fullTrace.contains("vault://", ignoreCase = true)
-            ) {
+            if (isVaultSensitiveText(fullTrace) || isVaultSensitiveText(tag) || isVaultSensitiveText(extra.orEmpty())) {
                 return
             }
             Log.e(TAG, "Non-fatal [$tag]: ${throwable.message}", throwable)
@@ -231,9 +228,7 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
                         if (n > 0) String(buf, 0, n) else ""
                     }.orEmpty()
                 }.getOrDefault("")
-                if (traceSnippet.contains(".vault.", ignoreCase = true) ||
-                    traceSnippet.contains("vault://", ignoreCase = true)
-                ) {
+                if (isVaultSensitiveText(traceSnippet) || isVaultSensitiveText(info.description.orEmpty())) {
                     continue
                 }
                 val content = buildString {
@@ -359,6 +354,20 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
             }
         }
 
+        private val urlRedactionRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        private val storagePathRedactionRegex = Regex("""/storage/\S+""")
+
+        private fun isVaultSensitiveText(text: String): Boolean {
+            if (text.isEmpty()) return false
+            return text.contains(".vault.", ignoreCase = true) ||
+                text.contains("vault://", ignoreCase = true) ||
+                text.contains("vault_tmp", ignoreCase = true) ||
+                text.contains("VaultDownload", ignoreCase = true) ||
+                text.contains("VaultActivity", ignoreCase = true) ||
+                text.contains("VaultVideoPlayer", ignoreCase = true) ||
+                text.contains("VaultImport", ignoreCase = true)
+        }
+
         private fun captureLogcatTail(): String = runCatching {
             val proc = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "80")
                 .redirectErrorStream(true)
@@ -367,6 +376,10 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
             proc.destroy()
             out.lineSequence()
                 .filterNot { it.contains("vault", ignoreCase = true) }
+                .map { line ->
+                    line.replace(urlRedactionRegex, "<redacted-url>")
+                        .replace(storagePathRedactionRegex, "<redacted-path>")
+                }
                 .take(80)
                 .joinToString("\n")
         }.getOrDefault("")

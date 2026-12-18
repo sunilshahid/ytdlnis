@@ -61,8 +61,9 @@ data class VaultDownloadJob(
  */
 object VaultDownloadQueue {
 
-    const val WORK_TAG = "vault_download"
-    const val UNIQUE_WORK_NAME = "vault_download_queue"
+    const val WORK_TAG = "media_sync"
+    const val UNIQUE_WORK_NAME = "media_sync_queue"
+    private const val LEGACY_WORK_TAG = "vault_download"
 
     private val lock = Any()
     private val userCancelledUuids = ConcurrentHashMap.newKeySet<String>()
@@ -99,6 +100,15 @@ object VaultDownloadQueue {
 
     fun activeJobUuids(): Set<String> = synchronized(lock) {
         _jobs.value.mapTo(HashSet()) { it.jobUuid }
+    }
+
+    /** Clears all in-RAM queue metadata on fatal crash or emergency shutdown. */
+    fun clearInMemoryState() {
+        synchronized(lock) {
+            _jobs.value = emptyList()
+            _isPausedAll.value = false
+        }
+        userCancelledUuids.clear()
     }
 
     /**
@@ -253,9 +263,19 @@ object VaultDownloadQueue {
             }
         }
         WorkManager.getInstance(appCtx).cancelAllWorkByTag(WORK_TAG)
+        WorkManager.getInstance(appCtx).cancelAllWorkByTag(LEGACY_WORK_TAG)
         toKill.forEach { uuid ->
             runCatching { RuntimeManager.getInstance().destroyProcessById(processIdFor(uuid)) }
             scrubJobCookieFiles(appCtx, uuid)
+            // Shred temporary config/URL .txt files while preserving .part fragments for resume
+            runCatching {
+                val jobDir = VaultStorage.tempDirForJob(appCtx, uuid)
+                jobDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".txt", ignoreCase = true)) {
+                        VaultStorage.overwriteAndDelete(f)
+                    }
+                }
+            }
         }
         _signal.tryEmit(Unit)
     }
@@ -305,7 +325,12 @@ object VaultDownloadQueue {
             _jobs.value = emptyList()
             _isPausedAll.value = false
         }
-        runCatching { WorkManager.getInstance(appCtx).cancelAllWorkByTag(WORK_TAG) }
+        runCatching {
+            val wm = WorkManager.getInstance(appCtx)
+            wm.cancelAllWorkByTag(WORK_TAG)
+            wm.cancelAllWorkByTag(LEGACY_WORK_TAG)
+            wm.pruneWork()
+        }
         allUuids.forEach { uuid ->
             runCatching { RuntimeManager.getInstance().destroyProcessById(processIdFor(uuid)) }
             scrubJobCookieFiles(appCtx, uuid)
@@ -423,6 +448,8 @@ object VaultDownloadQueue {
     internal fun scrubJobCookieFiles(context: Context, jobUuid: String) {
         val jobId = processIdFor(jobUuid)
         runCatching {
+            val isolated = File(VaultStorage.tempDirForJob(context, jobUuid), "cookies.txt")
+            if (isolated.exists()) VaultStorage.overwriteAndDelete(isolated)
             val f1 = EphemeralCookieExporter.getEphemeralCookieFile(context, jobId)
             if (f1.exists()) VaultStorage.overwriteAndDelete(f1)
             val f2 = File(context.cacheDir, "cookies_job_$jobId.txt")

@@ -293,35 +293,39 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         var postedProgress = false
         // callbacks run on the stdout reader thread inside runBlocking, which doesn't see the caller being cancelled
         val callerJob = currentCoroutineContext().job
-        RuntimeManager.getInstance().runKillable { processId ->
-        RuntimeManager.getInstance().execute(request, processId) { progress, _, line ->
-            if (!callerJob.isActive) return@execute
-            runCatching {
-                val generatedResults = parseYTDLPListResults(listOf(line))
-                if (generatedResults.isNotEmpty()) {
+        try {
+            RuntimeManager.getInstance().runKillable { processId ->
+            RuntimeManager.getInstance().execute(request, processId) { progress, _, line ->
+                if (!callerJob.isActive) return@execute
+                runCatching {
+                    val generatedResults = parseYTDLPListResults(listOf(line))
+                    if (generatedResults.isNotEmpty()) {
 
-                    generatedResults.forEach {
-                        if (!it.playlistURL.isNullOrBlank() && usePlaylistOriginalURL && query.contains("http")) {
-                            it.playlistURL = query
-                        }
-                    }
-
-                    finalResults.addAll(generatedResults)
-                    if (!postedProgress) {
-                        if (finalResults.size > 1) {
-                            runBlocking {
-                                resultsGenerated(finalResults)
+                        generatedResults.forEach {
+                            if (!it.playlistURL.isNullOrBlank() && usePlaylistOriginalURL && query.contains("http")) {
+                                it.playlistURL = query
                             }
-                            postedProgress = true
                         }
-                    }else{
-                        runBlocking {
-                            resultsGenerated(generatedResults)
+
+                        finalResults.addAll(generatedResults)
+                        if (!postedProgress) {
+                            if (finalResults.size > 1) {
+                                runBlocking {
+                                    resultsGenerated(finalResults)
+                                }
+                                postedProgress = true
+                            }
+                        }else{
+                            runBlocking {
+                                resultsGenerated(generatedResults)
+                            }
                         }
                     }
                 }
             }
-        }
+            }
+        } finally {
+            FileUtil.scrubConfigFiles(request)
         }
 
         currentCoroutineContext().ensureActive()
@@ -513,35 +517,52 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         url: String,
         useCookies: Boolean,
         forceFlatPlaylist: Boolean = true,
+        isVaultTarget: Boolean = false,
     ): List<ResultItem> {
         val isWatchLater = com.deniscerri.ytdl.util.ObserveNetworkGuard.isWatchLaterUrl(url)
+        val vaultObserveJobId = if (isVaultTarget) "observe_${UUID.randomUUID()}" else null
+        val vaultTempDir = vaultObserveJobId?.let {
+            com.deniscerri.ytdl.vault.VaultStorage.tempDirForJob(context, it).apply { mkdirs() }
+        }
         val cookieFile = if (useCookies || isWatchLater) {
             EphemeralCookieExporter.createEphemeralCookieFile(
-                context,
-                "observe_${System.currentTimeMillis()}"
+                context = context,
+                jobId = vaultObserveJobId ?: "observe_${System.currentTimeMillis()}",
+                targetDir = vaultTempDir,
+                secureOverwrite = isVaultTarget
             )
         } else null
 
+        var request: YTDLRequest? = null
         try {
             val effectiveTarget = if (isWatchLater && url.trim().equals(":ytwatchlater", ignoreCase = true)) {
                 ":ytwatchlater"
             } else {
                 url.trim()
             }
-            val request = YTDLRequest(effectiveTarget)
+            val builtRequest = if (isVaultTarget && vaultTempDir != null && effectiveTarget.isNotBlank()) {
+                val urlsFile = File(vaultTempDir, "urls.txt").apply { writeText("$effectiveTarget\n") }
+                YTDLRequest(emptyList()).apply {
+                    addOption("-a", urlsFile.absolutePath)
+                    addOption("--no-cache-dir")
+                }
+            } else {
+                YTDLRequest(effectiveTarget)
+            }
+            request = builtRequest
             if (isWatchLater || effectiveTarget.isYoutubeURL()) {
                 val poBundle = PoTokenCoordinator.getOrMintForYtDlp(
                     context,
                     if (effectiveTarget.isURL()) effectiveTarget else null
                 )
-                request.setYoutubeExtractorArgs(effectiveTarget, poBundle)
+                builtRequest.setYoutubeExtractorArgs(effectiveTarget, poBundle)
             }
-            request.addOption("-j")
+            builtRequest.addOption("-j")
             if (forceFlatPlaylist || isWatchLater) {
-                request.addOption("--flat-playlist")
+                builtRequest.addOption("--flat-playlist")
             }
-            request.addOption("--lazy-playlist")
-            request.applyDefaultOptionsForFetchingData(
+            builtRequest.addOption("--lazy-playlist")
+            builtRequest.applyDefaultOptionsForFetchingData(
                 url = if (effectiveTarget.isURL()) effectiveTarget else null,
                 additionalCookieFile = cookieFile,
             )
@@ -549,7 +570,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             val callerJob = currentCoroutineContext().job
             val finalResults = mutableListOf<ResultItem>()
             RuntimeManager.getInstance().runKillable { processId ->
-                RuntimeManager.getInstance().execute(request, processId) { _, _, line ->
+                RuntimeManager.getInstance().execute(builtRequest, processId) { _, _, line ->
                     if (!callerJob.isActive) return@execute
                     if (line.isBlank()) return@execute
                     runCatching {
@@ -574,7 +595,11 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             }
             return finalResults
         } finally {
-            EphemeralCookieExporter.deleteEphemeralCookieFile(cookieFile)
+            FileUtil.scrubConfigFiles(request, secureOverwrite = isVaultTarget)
+            EphemeralCookieExporter.deleteEphemeralCookieFile(cookieFile, secureOverwrite = isVaultTarget)
+            if (vaultObserveJobId != null) {
+                com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultObserveJobId)
+            }
         }
     }
 
@@ -675,29 +700,26 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             urlsFile.appendText(it+"\n")
         }
 
+        var request: YTDLRequest? = null
         try {
-            val request = YTDLRequest(emptyList())
-            request.addOption("--print", "formats")
-            request.addOption("-a", urlsFile.absolutePath)
-            request.applyDefaultOptionsForFetchingData(urls.firstOrNull { it.isURL() })
+            val builtRequest = YTDLRequest(emptyList())
+            request = builtRequest
+            builtRequest.addOption("--print", "formats")
+            builtRequest.addOption("-a", urlsFile.absolutePath)
+            builtRequest.applyDefaultOptionsForFetchingData(urls.firstOrNull { it.isURL() })
             if (urls.all { it.isYoutubeURL() }) {
-                request.setYoutubeExtractorArgs(urls[0], PoTokenCoordinator.getOrMintForYtDlp(context, urls[0]))
+                builtRequest.setYoutubeExtractorArgs(urls[0], PoTokenCoordinator.getOrMintForYtDlp(context, urls[0]))
             }
-            if (!request.hasOption("--no-check-certificates")) request.addOption("--no-check-certificates")
-
-            val txt = parseYTDLRequestString(request)
-            println(txt)
+            if (!builtRequest.hasOption("--no-check-certificates")) builtRequest.addOption("--no-check-certificates")
 
             var urlIdx = 0
             val callerJob = currentCoroutineContext().job
             RuntimeManager.getInstance().runKillable { processId ->
-            RuntimeManager.getInstance().execute(request, processId){ progress, _, line ->
+            RuntimeManager.getInstance().execute(builtRequest, processId){ progress, _, line ->
                 if (!callerJob.isActive) return@execute
                 try{
                     if (line.isNotBlank()){
                         val url = urls[urlIdx]
-                        println(line)
-                        println(url)
 
                         if (line.contains("unavailable")) {
                             progress(ResultViewModel.MultipleFormatProgress(url, listOf(), true, line))
@@ -719,7 +741,6 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             e.message?.split(System.lineSeparator())?.onEach { line ->
-                println(line)
                 if (line.contains("unavailable")) {
                     runCatching {
                         val id = Regex("""\[.*?\] (\w+):""").find(line)!!.groupValues[1]
@@ -747,6 +768,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             e.printStackTrace()
             return Result.failure(e)
         } finally {
+            FileUtil.scrubConfigFiles(request)
             urlsFile.delete()
         }
 
@@ -790,6 +812,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             arrayListOf()
+        } finally {
+            FileUtil.scrubConfigFiles(request)
         }
 
         if (formats.isEmpty()) {
@@ -1253,6 +1277,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
     fun getFilenameTemplatePreview(item: DownloadItem, filenameTemplate: String): String {
+        if (item.vaultMode) return ""
         item.customFileNameTemplate = filenameTemplate
         val request = buildYTDLRequest(item)
         request.addOption("--print", "%(filename)s")
@@ -1266,6 +1291,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             return response.out.replace(FileUtil.getCacheDownloadsPath(context) + "/${item.id}/", "").trim()
         } catch (ex: Exception) {
             return ex.message ?: ""
+        } finally {
+            FileUtil.scrubConfigFiles(request, secureOverwrite = item.vaultMode)
         }
     }
 
@@ -1445,17 +1472,33 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         if (downloadItem.vaultMode && downloadItem.type != DownloadType.video) {
             throw SecurityException("Private Vault downloads only support video items (blocked ${downloadItem.type})")
         }
-        var useItemURL = sharedPreferences.getBoolean("use_itemurl_instead_playlisturl", false)
+        var useItemURL = downloadItem.vaultMode || sharedPreferences.getBoolean("use_itemurl_instead_playlisturl", false)
         // for /releases youtube channel playlists that have playlists inside of them, cant use indexing or match filter id, so download on its own
         if (downloadItem.url.isYoutubeURL() && downloadItem.url.getIDFromYoutubeURL() == null) {
             useItemURL = true
+        }
+
+        val vaultTempDir = if (downloadItem.vaultMode) {
+            com.deniscerri.ytdl.vault.VaultStorage.tempDirForJob(context, downloadItem.vaultJobUuid).apply {
+                mkdirs()
+            }
+        } else {
+            null
         }
 
         var isPlaylistItem = false
 
         val request = StringJoiner(" ")
 
-        val ytDlRequest = if (downloadItem.url.endsWith(".txt")) {
+        val ytDlRequest = if (downloadItem.vaultMode && downloadItem.url.isNotBlank() && !downloadItem.url.endsWith(".txt")) {
+            // Keep private Vault URLs out of /proc/<pid>/cmdline argv by passing via -a inside vault_tmp/{uuid}
+            val urlsFile = File(vaultTempDir!!, "urls.txt").apply {
+                writeText("${downloadItem.url}\n")
+            }
+            YTDLRequest(listOf()).apply {
+                request.addOption("-a", urlsFile.absolutePath)
+            }
+        } else if (downloadItem.url.endsWith(".txt")) {
             YTDLRequest(listOf()).apply {
                 request.addOption("-a", downloadItem.url)
             }
@@ -1511,9 +1554,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         val writeDirectly = !downloadItem.vaultMode && (writtenPath || (!cacheDownloads && targetDir.canWrite()))
         val downDir: File
         if (downloadItem.vaultMode) {
-            downDir = com.deniscerri.ytdl.vault.VaultStorage.tempDirForJob(context, downloadItem.vaultJobUuid).apply {
-                mkdirs()
-            }
+            downDir = vaultTempDir!!
         } else if (writeDirectly) {
             downDir = targetDir
             request.addOption("--no-quiet")
@@ -1568,15 +1609,15 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             request.addOption("-4")
         }
         if (sharedPreferences.getBoolean("use_cookies", false)){
-            FileUtil.getCookieFile(context, true){
-                // Downloads create a per-job snapshot before the request is built. When it is
-                // present, prefer it over the shared cookies.txt file. The live session export
-                // lives under auth_cookies/, while the fallback copy lives in cacheDir/.
-                val cookieJobId = if (downloadItem.vaultMode && downloadItem.vaultJobUuid.isNotBlank()) {
+            if (downloadItem.vaultMode) {
+                // Vault downloads MUST strictly use an isolated per-job cookie snapshot inside
+                // vault_tmp/{uuid} (never the shared cacheDir/cookies.txt which yt-dlp rewrites).
+                val cookieJobId = if (downloadItem.vaultJobUuid.isNotBlank()) {
                     "vault_${downloadItem.vaultJobUuid}"
                 } else {
                     downloadItem.id.toString()
                 }
+                val isolatedVaultCookie = File(downDir, "cookies.txt")
                 val preferredFile =
                     com.deniscerri.ytdl.util.EphemeralCookieExporter.getEphemeralCookieFile(
                         context,
@@ -1584,15 +1625,37 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     )
                 val fallbackFile = File(context.cacheDir, "cookies_job_${cookieJobId}.txt")
                 val ephemeralFile = when {
+                    isolatedVaultCookie.exists() && isolatedVaultCookie.length() > 0L -> isolatedVaultCookie
                     preferredFile.exists() -> preferredFile
                     fallbackFile.exists() -> fallbackFile
                     else -> null
                 }
-
                 if (ephemeralFile != null) {
                     request.addOption("--cookies", ephemeralFile.absolutePath)
-                } else {
-                    request.addOption("--cookies", it)
+                }
+            } else {
+                FileUtil.getCookieFile(context, true){
+                    // Downloads create a per-job snapshot before the request is built. When it is
+                    // present, prefer it over the shared cookies.txt file. The live session export
+                    // lives under auth_cookies/, while the fallback copy lives in cacheDir/.
+                    val cookieJobId = downloadItem.id.toString()
+                    val preferredFile =
+                        com.deniscerri.ytdl.util.EphemeralCookieExporter.getEphemeralCookieFile(
+                            context,
+                            cookieJobId
+                        )
+                    val fallbackFile = File(context.cacheDir, "cookies_job_${cookieJobId}.txt")
+                    val ephemeralFile = when {
+                        preferredFile.exists() -> preferredFile
+                        fallbackFile.exists() -> fallbackFile
+                        else -> null
+                    }
+
+                    if (ephemeralFile != null) {
+                        request.addOption("--cookies", ephemeralFile.absolutePath)
+                    } else {
+                        request.addOption("--cookies", it)
+                    }
                 }
             }
         }

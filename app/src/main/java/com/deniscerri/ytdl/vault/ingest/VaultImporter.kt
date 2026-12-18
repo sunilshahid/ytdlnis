@@ -15,6 +15,7 @@ import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.models.HistoryItem
 import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.FrameExtractor
 import com.deniscerri.ytdl.vault.VaultItemMeta
 import com.deniscerri.ytdl.vault.VaultRepository
@@ -32,6 +33,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -64,7 +67,12 @@ object VaultImporter {
         val filePath: String?,
         val contentUri: Uri?,
         val playbackMediaId: String?,
-        val historyId: Long?
+        val historyId: Long?,
+        val fileLength: Long = -1L,
+        val fileLastModified: Long = -1L,
+        val historyUrl: String? = null,
+        val historyThumbUrl: String? = null,
+        val historyTitle: String? = null
     )
 
     sealed class MoveOutcome {
@@ -105,6 +113,7 @@ object VaultImporter {
         formatJson: String = "",
         downloadId: Long = 0L
     ): String = withContext(Dispatchers.IO) {
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         val envelope = VaultRepository.loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
         if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
@@ -130,7 +139,8 @@ object VaultImporter {
                     outputFile = videoFile,
                     rootKey = itemSeed,
                     uuid = uuid,
-                    cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5
+                    cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
+                    isCancelled = { VaultStorage.wipeGeneration.get() != startWipeGen }
                 )
             }
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
@@ -176,24 +186,45 @@ object VaultImporter {
                 metaBytes.fill(0)
             }
 
-            extracted.thumbnailWebp?.let { webp ->
+            val thumbWebp = extracted.thumbnailWebp
+            if (thumbWebp != null) {
                 VaultSidecarCrypto.writeEncryptedFile(
                     targetFile = thumbFile,
                     rootKey = itemSeed,
                     itemId = uuid,
                     purpose = VaultSidecarCrypto.PURPOSE_THUMB,
-                    plaintext = webp
+                    plaintext = thumbWebp
                 )
+            } else {
+                VaultStorage.writeChaffThumb(itemsDir, uuid)
+            }
+
+            if (VaultStorage.wipeGeneration.get() != startWipeGen) {
+                throw IOException("Vault wiped during ingest")
             }
 
             val publicKeyDer = VaultCryptoPrimitives.decodeBase64(envelope.ingestPublicKeyB64)
-            val sealed = VaultIngestSeal.sealSecret(publicKeyDer, itemSeed)
-            val tmpWrap = File(itemsDir, "${wrapFile.name}.writing")
-            tmpWrap.writeBytes(sealed)
-            if (wrapFile.exists()) VaultStorage.overwriteAndDelete(wrapFile)
-            if (!tmpWrap.renameTo(wrapFile)) {
+            val sealed = VaultIngestSeal.sealSecret(
+                publicKeyDer = publicKeyDer,
+                secret = itemSeed,
+                contextLabel = VaultIngestSeal.contextLabel("wrap", uuid)
+            )
+            val tmpWrap = File(itemsDir, "${wrapFile.name}.${UUID.randomUUID()}.writing")
+            try {
+                FileOutputStream(tmpWrap).use { fos ->
+                    fos.write(sealed)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
+                if (VaultStorage.wipeGeneration.get() != startWipeGen) {
+                    throw IOException("Vault wiped during ingest")
+                }
+                if (!tmpWrap.renameTo(wrapFile)) {
+                    throw IOException("Failed to write sealed vault item key")
+                }
+            } catch (t: Throwable) {
                 VaultStorage.overwriteAndDelete(tmpWrap)
-                throw IOException("Failed to write sealed vault item key")
+                throw t
             }
             VaultStorage.normalizeTimestamp(wrapFile)
             VaultStorage.normalizeTimestamp(itemsDir)
@@ -221,8 +252,10 @@ object VaultImporter {
         request: MoveSourceRequest,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): MoveOutcome = withContext(Dispatchers.IO) {
-        val dek = VaultSessionManager.requireKeyCopy()
-        val decoy = VaultSessionManager.isDecoySession
+        val session = VaultSessionManager.snapshotOrNull()
+            ?: throw IllegalStateException("Vault is locked")
+        val dek = session.dek
+        val decoy = session.isDecoy
         val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
         val uuid = UUID.randomUUID().toString()
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
@@ -232,18 +265,20 @@ object VaultImporter {
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
         val thumbFile = VaultStorage.thumbFile(itemsDir, uuid)
         val itemKeyFile = VaultStorage.itemKeyFile(itemsDir, uuid)
+        var extracted: VaultMediaExtractor.ExtractedMetadata? = null
 
         try {
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
                 ?: request.contentUri?.let { resolveLocalFilePath(context, it) }
             val localFile = resolvedFilePath?.let(::File)?.takeIf { it.exists() && it.isFile && it.canRead() }
+            val sourceLengthBeforeDelete = localFile?.length() ?: -1L
+            val sourceLastModifiedBeforeDelete = localFile?.lastModified() ?: -1L
             val sourceUri = request.contentUri
 
             val matchedHistory = lookupHistoryItem(context, request.historyId, resolvedFilePath)
 
             var tempCopy: File? = null
             var effectiveFile: File?
-            var extracted: VaultMediaExtractor.ExtractedMetadata
             val displayName: String
             var plaintextLength: Long
 
@@ -282,6 +317,7 @@ object VaultImporter {
                 throw IOException("Selected video file is empty")
             }
 
+            val isLockedCancel = { !VaultSessionManager.isUnlocked.value }
             if (effectiveFile != null) {
                 effectiveFile.inputStream().buffered(64 * 1024).use { input ->
                     VaultFileCipher.encryptStream(
@@ -291,7 +327,8 @@ object VaultImporter {
                         rootKey = itemSeed,
                         uuid = uuid,
                         cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                        onProgress = onProgress
+                        onProgress = onProgress,
+                        isCancelled = isLockedCancel
                     )
                 }
             } else {
@@ -305,10 +342,14 @@ object VaultImporter {
                             rootKey = itemSeed,
                             uuid = uuid,
                             cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                            onProgress = onProgress
+                            onProgress = onProgress,
+                            isCancelled = isLockedCancel
                         )
                     } ?: throw IOException("Unable to read selected video")
                 } catch (_: IOException) {
+                    if (!VaultSessionManager.isUnlocked.value) {
+                        throw IOException("Vault locked during import")
+                    }
                     // Fallback if provider's reported OpenableColumns.SIZE differed from actual stream EOF.
                     VaultStorage.shredHeadAndDelete(videoFile)
                     val staged = stageUriToTempFile(context, uriToRead, jobTempDir, onProgress)
@@ -316,7 +357,9 @@ object VaultImporter {
                     effectiveFile = staged
                     plaintextLength = staged.length()
                     if (plaintextLength <= 0L) throw IOException("Selected video file is empty")
-                    if (extracted.thumbnailWebp == null || extracted.durationMs <= 0L) {
+                    val prevExtracted = extracted
+                    if (prevExtracted == null || prevExtracted.thumbnailWebp == null || prevExtracted.durationMs <= 0L) {
+                        prevExtracted?.thumbnailWebp?.fill(0)
                         extracted = VaultMediaExtractor.extractFromFile(context, staged, jobTempDir)
                     }
                     staged.inputStream().buffered(64 * 1024).use { input ->
@@ -327,17 +370,19 @@ object VaultImporter {
                             rootKey = itemSeed,
                             uuid = uuid,
                             cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                            onProgress = onProgress
+                            onProgress = onProgress,
+                            isCancelled = isLockedCancel
                         )
                     }
                 }
             }
 
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
+            val metaExtracted = extracted!!
 
             val resolvedTitle = request.title.trim()
                 .ifEmpty { matchedHistory?.title?.trim().orEmpty() }
-                .ifEmpty { extracted.embeddedTitle.orEmpty().trim() }
+                .ifEmpty { metaExtracted.embeddedTitle.orEmpty().trim() }
                 .ifEmpty { File(displayName).nameWithoutExtension.ifEmpty { "Private Video" } }
 
             val originalPathValue = resolvedFilePath.orEmpty()
@@ -351,15 +396,15 @@ object VaultImporter {
                 title = resolvedTitle,
                 originalFileName = displayName,
                 durationMs = when {
-                    extracted.durationMs > 0L -> extracted.durationMs
+                    metaExtracted.durationMs > 0L -> metaExtracted.durationMs
                     request.durationMs > 0L -> request.durationMs
                     else -> 0L
                 },
                 filesizeBytes = plaintextLength,
-                width = if (extracted.width > 0) extracted.width else request.width,
-                height = if (extracted.height > 0) extracted.height else request.height,
+                width = if (metaExtracted.width > 0) metaExtracted.width else request.width,
+                height = if (metaExtracted.height > 0) metaExtracted.height else request.height,
                 mimeType = request.mimeType?.takeIf { it.isNotBlank() }
-                    ?: extracted.mimeType
+                    ?: metaExtracted.mimeType
                     ?: inferMimeType(displayName),
                 dateAddedMs = System.currentTimeMillis(),
                 sourceUrl = matchedHistory?.url.orEmpty(),
@@ -399,18 +444,17 @@ object VaultImporter {
                 metaBytes.fill(0)
             }
 
-            extracted.thumbnailWebp?.let { webp ->
-                try {
-                    VaultSidecarCrypto.writeEncryptedFile(
-                        targetFile = thumbFile,
-                        rootKey = itemSeed,
-                        itemId = uuid,
-                        purpose = VaultSidecarCrypto.PURPOSE_THUMB,
-                        plaintext = webp
-                    )
-                } finally {
-                    webp.fill(0)
-                }
+            val thumbWebp = metaExtracted.thumbnailWebp
+            if (thumbWebp != null) {
+                VaultSidecarCrypto.writeEncryptedFile(
+                    targetFile = thumbFile,
+                    rootKey = itemSeed,
+                    itemId = uuid,
+                    purpose = VaultSidecarCrypto.PURPOSE_THUMB,
+                    plaintext = thumbWebp
+                )
+            } else {
+                VaultStorage.writeChaffThumb(itemsDir, uuid)
             }
 
             // Scrub the staged plaintext copy from vault_tmp before removing it.
@@ -421,7 +465,12 @@ object VaultImporter {
                 filePath = resolvedFilePath,
                 contentUri = request.contentUri,
                 playbackMediaId = request.playbackMediaId,
-                historyId = request.historyId ?: matchedHistory?.id
+                historyId = request.historyId ?: matchedHistory?.id,
+                fileLength = sourceLengthBeforeDelete,
+                fileLastModified = sourceLastModifiedBeforeDelete,
+                historyUrl = matchedHistory?.url,
+                historyThumbUrl = matchedHistory?.thumb,
+                historyTitle = matchedHistory?.title
             )
 
             when (val deleteResult = attemptSourceDeletion(context, resolvedFilePath, request.contentUri)) {
@@ -453,6 +502,7 @@ object VaultImporter {
             VaultStorage.overwriteAndDelete(itemKeyFile)
             throw t
         } finally {
+            extracted?.thumbnailWebp?.fill(0)
             itemSeed.fill(0)
             dek.fill(0)
             VaultStorage.releaseTempDirForJob(context, "import_$uuid")
@@ -461,8 +511,9 @@ object VaultImporter {
 
     /**
      * Purges YTDLnis's History row, PlaybackHistory row, LikedStore entry, active PlaybackController
-     * queue items, FrameExtractor cache thumbnail, and refreshes MediaStore after the plaintext
-     * source file has been deleted.
+     * queue items, FTS media search index, scrub thumbnail strips, artwork caches, FrameExtractor
+     * cache thumbnail, pre-download traces, and refreshes MediaStore after the plaintext source
+     * file has been deleted.
      */
     suspend fun cleanupTraces(context: Context, token: PendingTraceCleanup) = withContext(Dispatchers.IO) {
         val db = DBManager.getInstance(context)
@@ -470,8 +521,15 @@ object VaultImporter {
         val uriString = token.contentUri?.toString()
 
         if (path != null) {
-            FrameExtractor.deleteCachedFor(context, path)
+            FrameExtractor.deleteCachedFor(context, path, secureOverwrite = true)
+            if (token.fileLength >= 0L && token.fileLastModified >= 0L) {
+                shredScrubThumbsFor(context, path, token.fileLength, token.fileLastModified)
+            }
+            runCatching { PlaybackArtworkLoader.evict(context, path) }
             runCatching { MediaScannerConnection.scanFile(context, arrayOf(path), null, null) }
+        }
+        if (uriString != null) {
+            runCatching { PlaybackArtworkLoader.evict(context, uriString) }
         }
 
         val mediaIds = buildSet {
@@ -491,6 +549,9 @@ object VaultImporter {
             if (uriString != null) add(uriString)
         }
 
+        // Shred any DeviceThumbnailLoader / PlaybackArtworkLoader WebP files in cacheDir/art_thumbs/
+        shredArtThumbs(context, mediaIds, pathsOrUris, token.historyThumbUrl)
+
         PlaybackController.removeByMediaIdsOrPaths(mediaIds, pathsOrUris)
 
         LikedStore.init(context)
@@ -500,6 +561,17 @@ object VaultImporter {
 
         mediaIds.forEach { db.playbackHistoryDao.delete(it) }
         pathsOrUris.forEach { db.playbackHistoryDao.deleteByLocalUri(it) }
+
+        // Purge media_search_index (and FTS triggers) so moved titles/paths vanish from Play search
+        if (token.historyId != null) {
+            runCatching { db.mediaSearchDao.deleteByHistoryId(token.historyId) }
+        }
+        runCatching {
+            db.mediaSearchDao.deleteByMediaIdsOrPath(
+                mediaIds = if (mediaIds.isEmpty()) listOf("") else mediaIds.toList(),
+                filePath = path.orEmpty()
+            )
+        }
 
         if (token.historyId != null) {
             val h = db.historyDao.getHistoryItem(token.historyId)
@@ -511,6 +583,70 @@ object VaultImporter {
             db.historyDao.getAllHistoryList()
                 .filter { item -> item.downloadPath.any { it == path } }
                 .forEach { item -> removePathFromHistoryItem(db, item, path) }
+        }
+
+        if (!token.historyUrl.isNullOrBlank() || !token.historyThumbUrl.isNullOrBlank() || !token.historyTitle.isNullOrBlank()) {
+            VaultTraceScrubber.scrubForHistoryItem(
+                context = context,
+                url = token.historyUrl,
+                thumbUrl = token.historyThumbUrl,
+                title = token.historyTitle
+            )
+        }
+
+        runCatching {
+            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+        }
+    }
+
+    private fun shredScrubThumbsFor(
+        context: Context,
+        path: String,
+        length: Long,
+        lastModified: Long
+    ) {
+        runCatching {
+            val absPath = File(path).absolutePath
+            val raw = "$absPath|$length|$lastModified|480-kf"
+            val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
+            val hex = digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+            val dir = File(File(context.cacheDir, "scrub_thumbs"), hex)
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { child ->
+                    if (child.isFile) VaultStorage.overwriteAndDelete(child)
+                }
+                dir.delete()
+            }
+        }
+    }
+
+    private fun shredArtThumbs(
+        context: Context,
+        mediaIds: Set<String>,
+        pathsOrUris: Set<String>,
+        historyThumbUrl: String?
+    ) {
+        runCatching {
+            val artDir = File(context.cacheDir, "art_thumbs")
+            if (!artDir.exists() || !artDir.isDirectory) return
+            // DeviceThumbnailLoader keys: sanitized mediaId -> "<safe>.webp"
+            for (id in mediaIds) {
+                val safe = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val f = File(artDir, "$safe.webp")
+                if (f.exists()) VaultStorage.overwriteAndDelete(f)
+            }
+            // PlaybackArtworkLoader keys: MD5(sourceKey) -> "<hex>.webp"
+            val md5 = MessageDigest.getInstance("MD5")
+            val artKeys = buildSet {
+                addAll(pathsOrUris)
+                historyThumbUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            for (key in artKeys) {
+                val hex = md5.digest(key.toByteArray(StandardCharsets.UTF_8))
+                    .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+                val f = File(artDir, "$hex.webp")
+                if (f.exists()) VaultStorage.overwriteAndDelete(f)
+            }
         }
     }
 

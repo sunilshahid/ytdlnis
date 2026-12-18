@@ -124,4 +124,13 @@ interface MediaSearchDao {
 
     @Query("DELETE FROM media_search_index WHERE mediaKey = :mediaKey")
     suspend fun deleteByMediaKey(mediaKey: String)
+
+    @Query(
+        """
+        DELETE FROM media_search_index
+        WHERE mediaId IN (:mediaIds)
+           OR (:filePath != '' AND LOWER(filePath) = LOWER(:filePath))
+        """
+    )
+    suspend fun deleteByMediaIdsOrPath(mediaIds: List<String>, filePath: String)
 }
