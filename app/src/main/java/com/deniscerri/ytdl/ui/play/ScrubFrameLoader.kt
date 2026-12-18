@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.ui.play
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -18,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Instant frame provider for Mini Scrubber mode.
@@ -33,6 +36,8 @@ class ScrubFrameLoader(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val retrieverLock = Mutex()
     private val requestChannel = Channel<PendingRequest>(Channel.CONFLATED)
+    private val thumbnailStore = ScrubThumbnailStore(appContext)
+    private val retrieverUnsupportedUris = ConcurrentHashMap.newKeySet<String>()
 
     private var retriever: MediaMetadataRetriever? = null
     private var retrieverSource: String? = null
@@ -64,16 +69,14 @@ class ScrubFrameLoader(context: Context) {
         scope.launch(Dispatchers.IO) {
             for (request in requestChannel) {
                 if (released) break
-                val bitmap = retrieverLock.withLock {
-                    extract(request.localUri, request.positionMs)
-                }
+                val bitmap = extractWithFallback(request.localUri, request.positionMs)
                 if (bitmap != null) {
                     val bucket = request.positionMs.coerceAtLeast(0L) / BUCKET_MS
                     cache.put(bucketKey(request.localUri, bucket), bitmap)
-                    withContext(Dispatchers.Main.immediate) {
-                        if (!released && request.localUri == activeUri) {
-                            request.onFrame(bitmap)
-                        }
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (!released && request.localUri == activeUri) {
+                        request.onFrame(bitmap)
                     }
                 }
             }
@@ -100,10 +103,32 @@ class ScrubFrameLoader(context: Context) {
         prewarmIntervalMs = intervalMs
 
         prewarmJob?.cancel()
+        if (localUri in retrieverUnsupportedUris) {
+            thumbnailStore.prepare(localUri)
+            return
+        }
         prewarmJob = scope.launch(Dispatchers.IO) {
-            val prewarmRetriever = createRetriever(localUri) ?: return@launch
+            val prewarmRetriever = createRetriever(localUri)
+            if (prewarmRetriever == null) {
+                retrieverUnsupportedUris.add(localUri)
+                thumbnailStore.prepare(localUri)
+                return@launch
+            }
             try {
-                for (slot in 0 until PREWARM_SLOTS) {
+                // Probe one early frame first; if platform MediaMetadataRetriever cannot decode
+                // the codec (e.g., AV1 WebM on Android 9), immediately hand off to ffmpeg strip.
+                val probePos = minOf(1_000L, durationMs / 2L)
+                val probe = extractWithRetriever(prewarmRetriever, probePos)
+                    ?: extractWithRetriever(prewarmRetriever, 0L)
+                if (probe == null) {
+                    retrieverUnsupportedUris.add(localUri)
+                    thumbnailStore.prepare(localUri)
+                    return@launch
+                }
+                cache.put(slotKey(localUri, 0), probe)
+                cache.put(bucketKey(localUri, probePos / BUCKET_MS), probe)
+
+                for (slot in 1 until PREWARM_SLOTS) {
                     if (released || activeUri != localUri) break
                     while (isUserScrubbing && !released) {
                         delay(80L)
@@ -164,8 +189,40 @@ class ScrubFrameLoader(context: Context) {
         requestChannel.close()
         scope.cancel()
         releaseRetriever()
+        thumbnailStore.release()
+        retrieverUnsupportedUris.clear()
         cache.evictAll()
     }
+
+    private suspend fun extractWithFallback(localUri: String, positionMs: Long): Bitmap? {
+        if (localUri !in retrieverUnsupportedUris) {
+            val fromRetriever = retrieverLock.withLock {
+                extract(localUri, positionMs)
+            }
+            if (fromRetriever != null) return fromRetriever
+
+            // Confirm whether the codec itself is unsupported (e.g. AV1 on Android 9).
+            val probeAtStart = retrieverLock.withLock {
+                if (positionMs > 0L) extract(localUri, 0L) else null
+            }
+            if (probeAtStart != null) return probeAtStart
+
+            retrieverUnsupportedUris.add(localUri)
+            retrieverLock.withLock {
+                if (retrieverSource == localUri) releaseRetriever()
+            }
+        }
+        thumbnailStore.prepare(localUri)
+        val thumb = thumbnailStore.thumbnailFor(localUri, positionMs) ?: return null
+        return decodeStripBitmap(thumb.file)
+    }
+
+    private fun decodeStripBitmap(file: File): Bitmap? = runCatching {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    }.getOrNull()
 
     private fun extract(localUri: String, positionMs: Long): Bitmap? {
         val source = retrieverFor(localUri) ?: return null

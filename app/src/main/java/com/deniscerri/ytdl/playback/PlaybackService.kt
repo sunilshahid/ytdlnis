@@ -262,6 +262,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(ACTION_SET_SEEK_PARAMETERS, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SYNC_VIDEO_NOTIFICATION, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_RELEASE_IDLE_VIDEO, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_RECOVER_VIDEO_PIPELINE, Bundle.EMPTY))
                 .build()
             val allCommands = Player.Commands.Builder().addAllCommands().build()
             val availablePlayerCommands = connectionResult.availablePlayerCommands.buildUpon()
@@ -317,6 +318,19 @@ class PlaybackService : MediaSessionService() {
                 player?.setSeekParameters(
                     if (closestSync) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
                 )
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            if (customCommand.customAction == ACTION_RECOVER_VIDEO_PIPELINE) {
+                val exo = player
+                if (exo != null && exo.mediaItemCount > 0) {
+                    val idx = exo.currentMediaItemIndex
+                    val pos = exo.currentPosition.coerceAtLeast(0L)
+                    val shouldPlay = exo.playWhenReady
+                    exo.stop()
+                    exo.prepare()
+                    exo.seekTo(idx, pos)
+                    exo.playWhenReady = shouldPlay
+                }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             return super.onCustomCommand(session, controller, customCommand, args)
@@ -533,6 +547,7 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_SET_SEEK_PARAMETERS = "com.deniscerri.ytdl.playback.ACTION_SET_SEEK_PARAMETERS"
         const val ACTION_SYNC_VIDEO_NOTIFICATION = "com.deniscerri.ytdl.playback.ACTION_SYNC_VIDEO_NOTIFICATION"
         const val ACTION_RELEASE_IDLE_VIDEO = "com.deniscerri.ytdl.playback.ACTION_RELEASE_IDLE_VIDEO"
+        const val ACTION_RECOVER_VIDEO_PIPELINE = "com.deniscerri.ytdl.playback.ACTION_RECOVER_VIDEO_PIPELINE"
         const val EXTRA_CLOSEST_SYNC = "closest_sync"
         const val EXTRA_STOP_EPOCH = "stop_epoch"
         private const val TAG = "PlaybackService"

@@ -21,6 +21,7 @@ import android.util.Rational
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -112,37 +113,80 @@ class VideoPlayerActivity : BaseActivity() {
     private var lastHandledResumeSeq = 0L
     private var pendingResumePositionMs = 0L
     private var needsSurfaceRebind = false
+    private var wasStoppedSinceLastSurfaceBind = false
     private var renderedFrameOnCurrentSurface = false
+    private var surfaceTimestampAtBind = 0L
     private var surfaceRecoveryAttempts = 0
     private var exitedViaHandleExit = false
     private var ownedSessionEpoch = 0L
+    private var hasScrubThumbForCurrentVideo = false
 
     private val surfaceRefreshRunnable = Runnable {
-        refreshVideoSurfaceAfterResume(forceRebind = true)
+        refreshVideoSurfaceAfterResume(forceRebind = false)
+    }
+
+    private val deferredSurfaceReattachRunnable = Runnable {
+        if (!::playerView.isInitialized || isInPictureInPictureMode) return@Runnable
+        val player = attachedPlayer ?: PlaybackController.player() ?: return@Runnable
+        if (!playerView.isAttachedToWindow) {
+            needsSurfaceRebind = true
+            return@Runnable
+        }
+        surfaceTimestampAtBind = currentTextureTimestamp()
+        playerView.player = player
+        needsSurfaceRebind = false
+        wasStoppedSinceLastSurfaceBind = false
+        playerView.onResume()
+        playerView.resizeMode = resizeMode
+        zoomController.syncAspectRatio(player.videoSize)
+        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+        if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+            schedulePausedFrameNudge()
+        } else if (player.isPlaying || player.playWhenReady) {
+            playerView.postDelayed({
+                if (!::playerView.isInitialized || isInPictureInPictureMode) return@postDelayed
+                if (!hasRenderedNewFrameOnTextureView()) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    player.seekTo(pos)
+                }
+            }, ASYNC_REATTACH_GAP_MS)
+            scheduleSurfaceRecoveryWatchdog()
+        }
     }
 
     private val pausedFrameNudgeRunnable = Runnable {
-        if (!::playerView.isInitialized) return@Runnable
+        if (!::playerView.isInitialized || isInPictureInPictureMode) return@Runnable
         val player = attachedPlayer ?: return@Runnable
-        if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+        if (!player.isPlaying &&
+            player.playbackState == Player.STATE_READY &&
+            !hasRenderedNewFrameOnTextureView()
+        ) {
             player.seekTo(player.currentPosition.coerceAtLeast(0L))
         }
     }
 
     /**
-     * Guards against black screens when re-attaching a TextureView to an already-running
-     * background ExoPlayer session (e.g. clicking the background-play notification on devices
-     * whose MediaCodec stalls after leaving PlaceholderSurface mid-GOP). If no frame renders
-     * on the new surface within [SURFACE_RECOVERY_DELAY_MS], cleanly rebinds the surface and
-     * nudges the decoder at the current position to emit an immediate keyframe.
+     * Guards against black or frozen screens when re-attaching a TextureView to an actively
+     * playing ExoPlayer session (e.g., returning from background-play notification or unlocking
+     * after screen-off on devices whose MediaCodec stalls after PlaceholderSurface).
+     *
+     * Never fires while paused (so returning from Recents on a paused video never thrashes the
+     * surface) and verifies via [TextureView.getSurfaceTexture] timestamp whether a real frame
+     * actually arrived before intervening.
      */
     private val surfaceRecoveryRunnable = object : Runnable {
         override fun run() {
-            if (!::playerView.isInitialized || renderedFrameOnCurrentSurface || isInPictureInPictureMode) {
+            if (!::playerView.isInitialized || isInPictureInPictureMode) {
+                return
+            }
+            if (hasRenderedNewFrameOnTextureView()) {
+                renderedFrameOnCurrentSurface = true
+                surfaceRecoveryAttempts = 0
                 return
             }
             val player = attachedPlayer ?: PlaybackController.player() ?: return
             if (player.playbackState != Player.STATE_READY) return
+            if (!player.isPlaying && !player.playWhenReady) return
             if (surfaceRecoveryAttempts >= MAX_SURFACE_RECOVERY_ATTEMPTS) return
             if (!playerView.isAttachedToWindow) {
                 needsSurfaceRebind = true
@@ -150,18 +194,39 @@ class VideoPlayerActivity : BaseActivity() {
             }
             surfaceRecoveryAttempts++
 
-            playerView.player = null
-            playerView.player = player
-            playerView.onResume()
-            playerView.resizeMode = resizeMode
-            zoomController.syncAspectRatio(player.videoSize)
-            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            player.seekTo(pos)
-            if (surfaceRecoveryAttempts < MAX_SURFACE_RECOVERY_ATTEMPTS) {
+            if (surfaceRecoveryAttempts == 1) {
+                // Step 1: Clean asynchronous two-phase detach -> wait 60ms -> reattach (never
+                // synchronous player = null; player = player in the same frame, which wedges
+                // Android 9 TextureView BufferQueue / Qualcomm MediaCodec).
+                playerView.removeCallbacks(deferredSurfaceReattachRunnable)
+                playerView.player = null
+                playerView.postDelayed(deferredSurfaceReattachRunnable, ASYNC_REATTACH_GAP_MS)
                 playerView.postDelayed(this, SURFACE_RECOVERY_RETRY_DELAY_MS)
+            } else {
+                // Step 2: Last-resort codec/pipeline reset at exact current position if hardware
+                // decoder stayed wedged despite clean surface reattach.
+                surfaceTimestampAtBind = currentTextureTimestamp()
+                PlaybackController.recoverVideoPipelineAtCurrentPosition()
+                playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
             }
         }
+    }
+
+    private fun currentTextureTimestamp(): Long {
+        if (!::playerView.isInitialized) return 0L
+        return (playerView.videoSurfaceView as? TextureView)?.surfaceTexture?.timestamp ?: 0L
+    }
+
+    private fun hasRenderedNewFrameOnTextureView(): Boolean {
+        if (renderedFrameOnCurrentSurface) return true
+        val nowTs = currentTextureTimestamp()
+        return nowTs != 0L && nowTs != surfaceTimestampAtBind
+    }
+
+    private fun ensureControllerBarsVisibleInsideRoot() {
+        if (!::playerView.isInitialized) return
+        playerView.findViewById<View>(R.id.video_top_bar)?.visibility = View.VISIBLE
+        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_bottom_bar)?.visibility = View.VISIBLE
     }
 
     private val zoomController by lazy {
@@ -184,6 +249,8 @@ class VideoPlayerActivity : BaseActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 needsSurfaceRebind = true
+                wasStoppedSinceLastSurfaceBind = true
+                renderedFrameOnCurrentSurface = false
                 if (!backgroundPlayEnabled) {
                     PlaybackController.saveProgressNow()
                     attachedPlayer?.pause()
@@ -248,7 +315,7 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private val liveSeekRunnable = Runnable {
-        if (isScrubbingSeekBar && !miniScrubPreview) {
+        if (isScrubbingSeekBar && (!miniScrubPreview || !hasScrubThumbForCurrentVideo)) {
             lastLiveSeekElapsedMs = SystemClock.elapsedRealtime()
             attachedPlayer?.seekTo(pendingLiveSeekPosMs.coerceAtLeast(0L))
         }
@@ -498,6 +565,9 @@ class VideoPlayerActivity : BaseActivity() {
             if (isPlaying) {
                 renderedFirstFrame = true
                 renderState(PlaybackController.state.value)
+                if (!hasRenderedNewFrameOnTextureView()) {
+                    scheduleSurfaceRecoveryWatchdog()
+                }
             }
             updatePipParams()
         }
@@ -548,7 +618,9 @@ class VideoPlayerActivity : BaseActivity() {
                     playerView.resizeMode = resizeMode
                     zoomController.syncAspectRatio(attachedPlayer?.videoSize)
                     playerView.post { updateDurationDisplay() }
-                    if (!renderedFrameOnCurrentSurface) {
+                    if (!hasRenderedNewFrameOnTextureView() &&
+                        (attachedPlayer?.isPlaying == true || attachedPlayer?.playWhenReady == true)
+                    ) {
                         scheduleSurfaceRecoveryWatchdog()
                     }
                 }
@@ -622,6 +694,7 @@ class VideoPlayerActivity : BaseActivity() {
         val fromBackground = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false) || backgroundPlayEnabled
         if (fromBackground) {
             needsSurfaceRebind = true
+            wasStoppedSinceLastSurfaceBind = true
             renderedFrameOnCurrentSurface = false
             surfaceRecoveryAttempts = 0
         }
@@ -643,6 +716,7 @@ class VideoPlayerActivity : BaseActivity() {
         setIntent(intent)
         exitedViaHandleExit = false
         needsSurfaceRebind = true
+        wasStoppedSinceLastSurfaceBind = true
         renderedFrameOnCurrentSurface = false
         surfaceRecoveryAttempts = 0
         ownedSessionEpoch = PlaybackController.currentSessionEpoch()
@@ -690,15 +764,17 @@ class VideoPlayerActivity : BaseActivity() {
         // Bind custom control buttons in exo_player_control_view
         bindCustomControls()
 
-        // Synchronize top and bottom controls visibility together
+        // Synchronize HUD state with PlayerControlView; keep video_top_bar and exo_bottom_bar
+        // VISIBLE inside exo_controller_root so Media3 owns showing/hiding the root cleanly and
+        // returning from PiP can never leave them stuck GONE.
+        ensureControllerBarsVisibleInsideRoot()
         controllerVisible = playerView.isControllerFullyVisible
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             val isVisible = visibility == View.VISIBLE
             controllerVisible = isVisible
             uiState = uiState.copy(controlsVisible = isVisible && !locked)
-            playerView.findViewById<View>(R.id.video_top_bar)?.visibility = if (isVisible) View.VISIBLE else View.GONE
-            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_bottom_bar)?.visibility = if (isVisible) View.VISIBLE else View.GONE
             if (isVisible) {
+                ensureControllerBarsVisibleInsideRoot()
                 updateDurationDisplay()
                 if (zoomController.isZoomed) {
                     showZoomPillTemporarily(autoHide = true)
@@ -714,14 +790,17 @@ class VideoPlayerActivity : BaseActivity() {
             override fun onViewAttachedToWindow(v: View) {
                 val activePlayer = attachedPlayer ?: PlaybackController.player() ?: return
                 if (needsSurfaceRebind || playerView.player !== activePlayer) {
-                    refreshVideoSurfaceAfterResume(forceRebind = true)
-                } else if (!renderedFrameOnCurrentSurface) {
+                    refreshVideoSurfaceAfterResume(forceRebind = false)
+                } else if (!hasRenderedNewFrameOnTextureView() &&
+                    (activePlayer.isPlaying || activePlayer.playWhenReady)
+                ) {
                     scheduleSurfaceRecoveryWatchdog()
                 }
             }
 
             override fun onViewDetachedFromWindow(v: View) {
                 playerView.removeCallbacks(surfaceRefreshRunnable)
+                playerView.removeCallbacks(deferredSurfaceReattachRunnable)
                 playerView.removeCallbacks(surfaceRecoveryRunnable)
                 playerView.removeCallbacks(pausedFrameNudgeRunnable)
             }
@@ -940,6 +1019,7 @@ class VideoPlayerActivity : BaseActivity() {
                 val item = state.currentItem
                 if (item?.mediaId != scrubMediaId) {
                     scrubMediaId = item?.mediaId
+                    hasScrubThumbForCurrentVideo = false
                     scrubPreviewThumb.setImageDrawable(null)
                 }
 
@@ -947,6 +1027,15 @@ class VideoPlayerActivity : BaseActivity() {
                     val durationMs = currentDuration()
                     if (!item?.localUri.isNullOrBlank() && durationMs > 0L) {
                         scrubFrameLoader.prewarm(item.localUri, durationMs)
+                    }
+                    if (!hasScrubThumbForCurrentVideo) {
+                        // Until the first mini-card bitmap lands (e.g. first drag on AV1 while ffmpeg
+                        // prepares batch 1), live-seek the video surface so dragging stays responsive.
+                        holdPlaybackForPreview()
+                        PlaybackController.setScrubSeekMode(closestSync = true)
+                        lastLiveSeekElapsedMs = SystemClock.elapsedRealtime()
+                        pendingLiveSeekPosMs = position
+                        attachedPlayer?.seekTo(position.coerceAtLeast(0L))
                     }
                 } else {
                     // Full-screen live video scrubbing: hide bitmap overlay & seek ExoPlayer keyframes live.
@@ -970,7 +1059,7 @@ class VideoPlayerActivity : BaseActivity() {
                 }
                 chapterTimeBar.setScrubState(true, position, currentDuration())
                 showScrubPreview(position)
-                if (!miniScrubPreview) {
+                if (!miniScrubPreview || !hasScrubThumbForCurrentVideo) {
                     scheduleLiveSeek(position, now)
                 }
             }
@@ -981,9 +1070,7 @@ class VideoPlayerActivity : BaseActivity() {
                 chapterTimeBar.setScrubState(false, position, currentDuration())
                 scrubFrameLoader.setUserScrubbing(false)
                 uiHandler.removeCallbacks(liveSeekRunnable)
-                if (!miniScrubPreview) {
-                    PlaybackController.setScrubSeekMode(closestSync = false)
-                }
+                PlaybackController.setScrubSeekMode(closestSync = false)
                 if (!canceled) {
                     markSponsorSegmentReentered(position, scrubOriginPositionMs)
                     attachedPlayer?.seekTo(position.coerceAtLeast(0L))
@@ -1045,8 +1132,8 @@ class VideoPlayerActivity : BaseActivity() {
         val fraction = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
 
         scrubPreview.visibility = View.VISIBLE
-        // Mini mode floats the thumbnail card above the thumb; OFF hides the card and shows live video.
-        scrubPreviewThumbCard.isVisible = miniScrubPreview
+        // Mini mode floats the thumbnail card once a decoded frame is available (never shows a blank black box).
+        scrubPreviewThumbCard.isVisible = miniScrubPreview && hasScrubThumbForCurrentVideo
         scrubPreviewFull.visibility = View.GONE
         scrubPreviewTime.text = PlaybackExtrasCodec.formatTimestampMs(positionMs)
 
@@ -1089,7 +1176,11 @@ class VideoPlayerActivity : BaseActivity() {
             ) { bitmap ->
                 // Retain the last decoded Bitmap until a newer frame arrives (never flash empty/black).
                 if (isScrubbingSeekBar && miniScrubPreview && bitmap != null && !bitmap.isRecycled) {
+                    hasScrubThumbForCurrentVideo = true
                     scrubPreviewThumb.setImageBitmap(bitmap)
+                    if (!scrubPreviewThumbCard.isVisible) {
+                        scrubPreviewThumbCard.isVisible = true
+                    }
                 }
             }
         }
@@ -1287,9 +1378,12 @@ class VideoPlayerActivity : BaseActivity() {
         if (::chapterTimeBar.isInitialized) {
             chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), currentDuration())
         }
+        hasScrubThumbForCurrentVideo = false
         scrubPreviewThumb.setImageDrawable(null)
-        val duration = currentDuration()
-        scrubFrameLoader.prewarm(item.localUri, duration)
+        if (prefs().getBoolean(PREF_SCRUB_PREVIEW_MINI, false)) {
+            val duration = currentDuration()
+            scrubFrameLoader.prewarm(item.localUri, duration)
+        }
 
         val localUri = item.localUri
         if (localUri.isNullOrBlank()) return
@@ -1468,18 +1562,26 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private fun schedulePausedFrameNudge() {
-        if (!::playerView.isInitialized) return
+        if (!::playerView.isInitialized || isInPictureInPictureMode) return
         playerView.removeCallbacks(pausedFrameNudgeRunnable)
         val player = attachedPlayer ?: return
         if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
-            playerView.post(pausedFrameNudgeRunnable)
+            // Delay slightly so MediaController's async setVideoTextureView IPC completes before seeking.
+            playerView.postDelayed(pausedFrameNudgeRunnable, PAUSED_NUDGE_DELAY_MS)
         }
     }
 
     private fun scheduleSurfaceRecoveryWatchdog() {
-        if (!::playerView.isInitialized || renderedFrameOnCurrentSurface || isInPictureInPictureMode) return
+        if (!::playerView.isInitialized || isInPictureInPictureMode) return
+        if (hasRenderedNewFrameOnTextureView()) {
+            renderedFrameOnCurrentSurface = true
+            return
+        }
         val player = attachedPlayer ?: return
         if (player.playbackState != Player.STATE_READY) return
+        // Only run active recovery when playback is running or requested to play;
+        // never thrash a paused player's surface when returning from Recents.
+        if (!player.isPlaying && !player.playWhenReady) return
         playerView.removeCallbacks(surfaceRecoveryRunnable)
         if (surfaceRecoveryAttempts < MAX_SURFACE_RECOVERY_ATTEMPTS) {
             playerView.postDelayed(surfaceRecoveryRunnable, SURFACE_RECOVERY_DELAY_MS)
@@ -1493,6 +1595,7 @@ class VideoPlayerActivity : BaseActivity() {
         player.addListener(playerListener)
         if (::playerView.isInitialized) {
             playerView.removeCallbacks(surfaceRefreshRunnable)
+            playerView.removeCallbacks(deferredSurfaceReattachRunnable)
             playerView.removeCallbacks(surfaceRecoveryRunnable)
             playerView.removeCallbacks(pausedFrameNudgeRunnable)
             VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
@@ -1506,21 +1609,28 @@ class VideoPlayerActivity : BaseActivity() {
                     surfaceRecoveryAttempts = 0
                 }
                 if (needsSurfaceRebind && playerView.player === player) {
+                    // Use an async detach -> delay -> reattach gap so MediaController finishes
+                    // clearing the previous BufferQueue producer before reconnecting.
                     playerView.player = null
-                }
-                if (playerView.player !== player) {
-                    playerView.player = player
-                }
-                needsSurfaceRebind = false
-                playerView.onResume()
-                playerView.resizeMode = resizeMode
-                zoomController.attach(playerView)
-                zoomController.syncAspectRatio(player.videoSize)
-                playerView.setShutterBackgroundColor(Color.TRANSPARENT)
-                playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
-                schedulePausedFrameNudge()
-                if (rebindingSurface && player.playbackState == Player.STATE_READY) {
-                    scheduleSurfaceRecoveryWatchdog()
+                    playerView.postDelayed(deferredSurfaceReattachRunnable, ASYNC_REATTACH_GAP_MS)
+                } else {
+                    if (playerView.player !== player) {
+                        surfaceTimestampAtBind = currentTextureTimestamp()
+                        playerView.player = player
+                    }
+                    needsSurfaceRebind = false
+                    wasStoppedSinceLastSurfaceBind = false
+                    playerView.onResume()
+                    playerView.resizeMode = resizeMode
+                    zoomController.attach(playerView)
+                    zoomController.syncAspectRatio(player.videoSize)
+                    playerView.setShutterBackgroundColor(Color.TRANSPARENT)
+                    playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+                    if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+                        schedulePausedFrameNudge()
+                    } else if (rebindingSurface && player.playbackState == Player.STATE_READY) {
+                        scheduleSurfaceRecoveryWatchdog()
+                    }
                 }
             } else {
                 needsSurfaceRebind = true
@@ -1538,6 +1648,7 @@ class VideoPlayerActivity : BaseActivity() {
     private fun refreshVideoSurfaceAfterResume(forceRebind: Boolean = false) {
         if (!::playerView.isInitialized) return
         playerView.removeCallbacks(surfaceRefreshRunnable)
+        playerView.removeCallbacks(deferredSurfaceReattachRunnable)
         playerView.removeCallbacks(surfaceRecoveryRunnable)
         playerView.removeCallbacks(pausedFrameNudgeRunnable)
         val player = attachedPlayer ?: PlaybackController.player()
@@ -1551,25 +1662,32 @@ class VideoPlayerActivity : BaseActivity() {
                 attachPlayer(player, bindSurfaceNow = true)
                 return
             }
-            val shouldRebind = forceRebind || playerView.player !== player
-            if (shouldRebind) {
+            val needsFreshAttach = playerView.player !== player
+            val shouldAsyncRebind = forceRebind && !needsFreshAttach
+            if (needsFreshAttach || shouldAsyncRebind) {
                 renderedFrameOnCurrentSurface = false
                 surfaceRecoveryAttempts = 0
             }
-            if (playerView.player !== player) {
-                playerView.player = player
-            } else if (forceRebind) {
-                // Single controlled detach + reattach only when the surface stayed bound across a visibility loss
+            if (shouldAsyncRebind) {
+                // Async two-phase detach -> reattach so the same TextureView SurfaceTexture is
+                // never detached and reconnected in the same frame.
                 playerView.player = null
+                playerView.postDelayed(deferredSurfaceReattachRunnable, ASYNC_REATTACH_GAP_MS)
+                return
+            }
+            if (needsFreshAttach) {
+                surfaceTimestampAtBind = currentTextureTimestamp()
                 playerView.player = player
             }
             needsSurfaceRebind = false
+            wasStoppedSinceLastSurfaceBind = false
             playerView.onResume()
             playerView.resizeMode = resizeMode
             zoomController.syncAspectRatio(player.videoSize)
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
-            schedulePausedFrameNudge()
-            if (shouldRebind && player.playbackState == Player.STATE_READY) {
+            if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+                schedulePausedFrameNudge()
+            } else if (needsFreshAttach && player.playbackState == Player.STATE_READY) {
                 scheduleSurfaceRecoveryWatchdog()
             }
             playerView.post {
@@ -1610,10 +1728,13 @@ class VideoPlayerActivity : BaseActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && !isInPictureInPictureMode && ::playerView.isInitialized) {
             setupImmersiveMode()
-            if (needsSurfaceRebind) {
+            if (needsSurfaceRebind || (attachedPlayer != null && playerView.player !== attachedPlayer)) {
                 playerView.removeCallbacks(surfaceRefreshRunnable)
-                playerView.postDelayed(surfaceRefreshRunnable, 60L)
-            } else if (!renderedFrameOnCurrentSurface && attachedPlayer?.playbackState == Player.STATE_READY) {
+                playerView.postDelayed(surfaceRefreshRunnable, 40L)
+            } else if (!hasRenderedNewFrameOnTextureView() &&
+                attachedPlayer?.playbackState == Player.STATE_READY &&
+                (attachedPlayer?.isPlaying == true || attachedPlayer?.playWhenReady == true)
+            ) {
                 scheduleSurfaceRecoveryWatchdog()
             }
         } else if (hasFocus && !isInPictureInPictureMode) {
@@ -1735,7 +1856,12 @@ class VideoPlayerActivity : BaseActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!::playerView.isInitialized) return
         if (isInPictureInPictureMode) {
+            playerView.removeCallbacks(surfaceRefreshRunnable)
+            playerView.removeCallbacks(deferredSurfaceReattachRunnable)
+            playerView.removeCallbacks(surfaceRecoveryRunnable)
+            playerView.removeCallbacks(pausedFrameNudgeRunnable)
             zoomController.reset()
             uiHandler.removeCallbacks(hideZoomPillRunnable)
             uiState = uiState.copy(
@@ -1746,15 +1872,60 @@ class VideoPlayerActivity : BaseActivity() {
                 resumeBannerText = null,
             )
             hideScrubPreview()
+            playerView.hideController()
             playerView.useController = false
         } else {
-            needsSurfaceRebind = true
-            renderedFrameOnCurrentSurface = false
-            surfaceRecoveryAttempts = 0
+            // Re-enable controller and keep child bars visible inside PlayerControlView.
             playerView.useController = !locked
+            ensureControllerBarsVisibleInsideRoot()
             setupImmersiveMode()
-            playerView.removeCallbacks(surfaceRefreshRunnable)
-            playerView.postDelayed(surfaceRefreshRunnable, 60L)
+
+            val activePlayer = attachedPlayer ?: PlaybackController.player()
+            val surfaceAlreadyLive = !wasStoppedSinceLastSurfaceBind &&
+                activePlayer != null &&
+                playerView.player === activePlayer
+
+            if (surfaceAlreadyLive) {
+                // Video was already rendering live in PiP — DO NOT detach/reattach playerView.player
+                // mid-resize (doing player = null; player = player stalls Android 9 MediaCodec & hides bars).
+                needsSurfaceRebind = false
+                playerView.onResume()
+                playerView.resizeMode = resizeMode
+                zoomController.syncAspectRatio(activePlayer.videoSize)
+                playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+                playerView.requestLayout()
+                playerView.postDelayed({
+                    if (!::playerView.isInitialized || this.isInPictureInPictureMode) return@postDelayed
+                    ensureControllerBarsVisibleInsideRoot()
+                    playerView.resizeMode = resizeMode
+                    zoomController.syncAspectRatio(attachedPlayer?.videoSize)
+                    zoomController.reclamp()
+                    updateDurationDisplay()
+                    renderState(PlaybackController.state.value)
+                    if (!locked) {
+                        playerView.showController()
+                    }
+                    if (attachedPlayer?.isPlaying == false &&
+                        attachedPlayer?.playbackState == Player.STATE_READY
+                    ) {
+                        schedulePausedFrameNudge()
+                    }
+                }, PIP_EXIT_LAYOUT_SETTLE_MS)
+            } else {
+                // Activity was stopped/detached while in PiP — bind once cleanly after resize settles.
+                needsSurfaceRebind = true
+                renderedFrameOnCurrentSurface = false
+                surfaceRecoveryAttempts = 0
+                playerView.removeCallbacks(surfaceRefreshRunnable)
+                playerView.postDelayed({
+                    if (!::playerView.isInitialized || this.isInPictureInPictureMode) return@postDelayed
+                    refreshVideoSurfaceAfterResume(forceRebind = false)
+                    ensureControllerBarsVisibleInsideRoot()
+                    if (!locked) {
+                        playerView.showController()
+                    }
+                }, PIP_EXIT_LAYOUT_SETTLE_MS)
+            }
         }
     }
 
@@ -2256,8 +2427,17 @@ class VideoPlayerActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         if (attachedPlayer == null || needsSurfaceRebind || (::playerView.isInitialized && playerView.player !== attachedPlayer)) {
-            refreshVideoSurfaceAfterResume(forceRebind = needsSurfaceRebind)
-        } else if (!renderedFrameOnCurrentSurface && attachedPlayer?.playbackState == Player.STATE_READY) {
+            // Only force an async detach+reattach if the surface stayed bound across a screen-off;
+            // returning from onStop() already detached playerView.player = null so a single bind suffices.
+            val forceAsyncRebind = needsSurfaceRebind &&
+                ::playerView.isInitialized &&
+                attachedPlayer != null &&
+                playerView.player === attachedPlayer
+            refreshVideoSurfaceAfterResume(forceRebind = forceAsyncRebind)
+        } else if (!hasRenderedNewFrameOnTextureView() &&
+            attachedPlayer?.playbackState == Player.STATE_READY &&
+            (attachedPlayer?.isPlaying == true || attachedPlayer?.playWhenReady == true)
+        ) {
             scheduleSurfaceRecoveryWatchdog()
         }
         if (!isInPictureInPictureMode) {
@@ -2276,6 +2456,7 @@ class VideoPlayerActivity : BaseActivity() {
     override fun onStop() {
         super.onStop()
         needsSurfaceRebind = true
+        wasStoppedSinceLastSurfaceBind = true
         renderedFrameOnCurrentSurface = false
         surfaceRecoveryAttempts = 0
         PlaybackController.saveProgressNow()
@@ -2294,6 +2475,7 @@ class VideoPlayerActivity : BaseActivity() {
         attachedPlayer?.removeListener(playerListener)
         if (::playerView.isInitialized) {
             playerView.removeCallbacks(surfaceRefreshRunnable)
+            playerView.removeCallbacks(deferredSurfaceReattachRunnable)
             playerView.removeCallbacks(surfaceRecoveryRunnable)
             playerView.removeCallbacks(pausedFrameNudgeRunnable)
             playerView.onPause()
@@ -2309,6 +2491,7 @@ class VideoPlayerActivity : BaseActivity() {
         uiHandler.removeCallbacks(sponsorSkipRunnable)
         if (::playerView.isInitialized) {
             playerView.removeCallbacks(surfaceRefreshRunnable)
+            playerView.removeCallbacks(deferredSurfaceReattachRunnable)
             playerView.removeCallbacks(surfaceRecoveryRunnable)
             playerView.removeCallbacks(pausedFrameNudgeRunnable)
         }
@@ -2331,8 +2514,11 @@ class VideoPlayerActivity : BaseActivity() {
         private const val SEEK_WINDOW_MS = 60_000L
         private const val SEEK_STEP_MS = 10_000L
         private const val DOUBLE_TAP_TIMEOUT_MS = 300L
-        private const val SURFACE_RECOVERY_DELAY_MS = 320L
-        private const val SURFACE_RECOVERY_RETRY_DELAY_MS = 650L
+        private const val SURFACE_RECOVERY_DELAY_MS = 380L
+        private const val SURFACE_RECOVERY_RETRY_DELAY_MS = 720L
+        private const val ASYNC_REATTACH_GAP_MS = 60L
+        private const val PAUSED_NUDGE_DELAY_MS = 110L
+        private const val PIP_EXIT_LAYOUT_SETTLE_MS = 80L
         private const val MAX_SURFACE_RECOVERY_ATTEMPTS = 2
         /** Off = MX Player-style live video scrubbing, on = floating mini preview card. */
         private const val PREF_SCRUB_PREVIEW_MINI = "scrub_preview_mini"
@@ -2340,7 +2526,7 @@ class VideoPlayerActivity : BaseActivity() {
         private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         /** Throttle interval for live ExoPlayer.seekTo() during full-screen scrubbing. */
-        private const val LIVE_SEEK_THROTTLE_MS = 45L
+        private const val LIVE_SEEK_THROTTLE_MS = 95L
         /** Leave a tail so the segment's last frame is not swallowed by the seek. */
         private const val SPONSOR_SKIP_TAIL_MS = 350L
         /** Debounce so a slow seek cannot retrigger inside the same segment. */

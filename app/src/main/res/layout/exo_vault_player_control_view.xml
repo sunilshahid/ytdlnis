@@ -238,4 +238,52 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Floating RAM-only seek-preview stack: optional thumbnail card + timestamp pill -->
+    <LinearLayout
+        android:id="@+id/video_scrub_preview"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:clickable="false"
+        android:focusable="false"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="invisible">
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/video_scrub_thumb_card"
+            android:layout_width="144dp"
+            android:layout_height="81dp"
+            android:visibility="gone"
+            app:cardBackgroundColor="#000000"
+            app:cardCornerRadius="10dp"
+            app:cardElevation="0dp"
+            app:strokeColor="#80FFFFFF"
+            app:strokeWidth="1dp">
+
+            <ImageView
+                android:id="@+id/video_scrub_thumb"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop" />
+
+        </com.google.android.material.card.MaterialCardView>
+
+        <TextView
+            android:id="@+id/video_scrub_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_scrub_pill"
+            android:paddingStart="12dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="3dp"
+            android:textColor="@android:color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
+
 </FrameLayout>

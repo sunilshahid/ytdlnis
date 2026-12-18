@@ -638,6 +638,21 @@ object PlaybackController {
         )
     }
 
+    /**
+     * Last-resort recovery for a wedged video codec/surface (e.g., Qualcomm MediaCodec on
+     * Android 9 after returning from Recents or background play): stops and re-prepares the
+     * active ExoPlayer at the exact current index/position/playWhenReady without leaving the player.
+     */
+    fun recoverVideoPipelineAtCurrentPosition() {
+        val mediaController = controller?.takeIf { it.isConnected } ?: return
+        runCatching {
+            mediaController.sendCustomCommand(
+                SessionCommand(PlaybackService.ACTION_RECOVER_VIDEO_PIPELINE, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+        }
+    }
+
     fun skipBy(deltaMs: Long) {
         val player = controller ?: return
         seekTo((player.currentPosition + deltaMs).coerceAtLeast(0L))
