@@ -76,6 +76,14 @@ add_library(vault_argon2
             SHARED
             vault_argon2/vault_argon2_jni.c)
 
-target_compile_options(vault_argon2 PRIVATE -O3)
-target_link_libraries(vault_argon2 PRIVATE ${android_log_lib})
-target_link_options(vault_argon2 PRIVATE "-Wl,-z,max-page-size=16384")
+target_compile_options(vault_argon2 PRIVATE
+    -O3
+    -Wall
+    -Wextra
+    -fvisibility=hidden
+    -fstack-protector-strong
+    -D_FORTIFY_SOURCE=2)
+target_link_options(vault_argon2 PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,relro"
+    "-Wl,-z,now")

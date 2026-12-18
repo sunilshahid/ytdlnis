@@ -24,13 +24,6 @@ static void secure_wipe(void *ptr, size_t len) {
     }
 }
 
-static inline uint32_t load32_le(const uint8_t *src) {
-    return ((uint32_t)src[0]) |
-           ((uint32_t)src[1] << 8) |
-           ((uint32_t)src[2] << 16) |
-           ((uint32_t)src[3] << 24);
-}
-
 static inline uint64_t load64_le(const uint8_t *src) {
     return ((uint64_t)src[0]) |
            ((uint64_t)src[1] << 8) |
@@ -136,6 +129,8 @@ static void blake2b_compress(blake2b_state *S, const uint8_t block[128]) {
     for (int i = 0; i < 8; ++i) {
         S->h[i] ^= v[i] ^ v[i + 8];
     }
+    secure_wipe(m, sizeof(m));
+    secure_wipe(v, sizeof(v));
 }
 
 static void blake2b_init(blake2b_state *S, size_t outlen) {
@@ -249,46 +244,58 @@ static inline uint64_t fBlaMka(uint64_t x, uint64_t y) {
     ARGON2_G(v2, v7, v8,  v13); ARGON2_G(v3, v4, v9,  v14); \
 } while (0)
 
-static void fill_block(const argon2_block *prev, const argon2_block *ref, argon2_block *next, int with_xor) {
-    argon2_block blockR, block_tmp;
+static void fill_block(
+    const argon2_block *prev,
+    const argon2_block *ref,
+    argon2_block *next,
+    int with_xor,
+    argon2_block *blockR,
+    argon2_block *block_tmp
+) {
     for (int i = 0; i < ARGON2_BLOCK_QWORDS; ++i) {
-        blockR.v[i] = ref->v[i] ^ prev->v[i];
-        block_tmp.v[i] = blockR.v[i];
+        blockR->v[i] = ref->v[i] ^ prev->v[i];
+        block_tmp->v[i] = blockR->v[i];
     }
     if (with_xor) {
         for (int i = 0; i < ARGON2_BLOCK_QWORDS; ++i) {
-            block_tmp.v[i] ^= next->v[i];
+            block_tmp->v[i] ^= next->v[i];
         }
     }
 
     /* Row-wise permutation */
     for (int i = 0; i < 8; ++i) {
         BLAKE2_ROUND_NOMSG(
-            blockR.v[16 * i + 0],  blockR.v[16 * i + 1],  blockR.v[16 * i + 2],  blockR.v[16 * i + 3],
-            blockR.v[16 * i + 4],  blockR.v[16 * i + 5],  blockR.v[16 * i + 6],  blockR.v[16 * i + 7],
-            blockR.v[16 * i + 8],  blockR.v[16 * i + 9],  blockR.v[16 * i + 10], blockR.v[16 * i + 11],
-            blockR.v[16 * i + 12], blockR.v[16 * i + 13], blockR.v[16 * i + 14], blockR.v[16 * i + 15]
+            blockR->v[16 * i + 0],  blockR->v[16 * i + 1],  blockR->v[16 * i + 2],  blockR->v[16 * i + 3],
+            blockR->v[16 * i + 4],  blockR->v[16 * i + 5],  blockR->v[16 * i + 6],  blockR->v[16 * i + 7],
+            blockR->v[16 * i + 8],  blockR->v[16 * i + 9],  blockR->v[16 * i + 10], blockR->v[16 * i + 11],
+            blockR->v[16 * i + 12], blockR->v[16 * i + 13], blockR->v[16 * i + 14], blockR->v[16 * i + 15]
         );
     }
     /* Column-wise permutation */
     for (int i = 0; i < 8; ++i) {
         BLAKE2_ROUND_NOMSG(
-            blockR.v[2 * i + 0],   blockR.v[2 * i + 1],   blockR.v[2 * i + 16],  blockR.v[2 * i + 17],
-            blockR.v[2 * i + 32],  blockR.v[2 * i + 33],  blockR.v[2 * i + 48],  blockR.v[2 * i + 49],
-            blockR.v[2 * i + 64],  blockR.v[2 * i + 65],  blockR.v[2 * i + 80],  blockR.v[2 * i + 81],
-            blockR.v[2 * i + 96],  blockR.v[2 * i + 97],  blockR.v[2 * i + 112], blockR.v[2 * i + 113]
+            blockR->v[2 * i + 0],   blockR->v[2 * i + 1],   blockR->v[2 * i + 16],  blockR->v[2 * i + 17],
+            blockR->v[2 * i + 32],  blockR->v[2 * i + 33],  blockR->v[2 * i + 48],  blockR->v[2 * i + 49],
+            blockR->v[2 * i + 64],  blockR->v[2 * i + 65],  blockR->v[2 * i + 80],  blockR->v[2 * i + 81],
+            blockR->v[2 * i + 96],  blockR->v[2 * i + 97],  blockR->v[2 * i + 112], blockR->v[2 * i + 113]
         );
     }
 
     for (int i = 0; i < ARGON2_BLOCK_QWORDS; ++i) {
-        next->v[i] = block_tmp.v[i] ^ blockR.v[i];
+        next->v[i] = block_tmp->v[i] ^ blockR->v[i];
     }
 }
 
-static void next_addresses(argon2_block *address_block, argon2_block *input_block, const argon2_block *zero_block) {
+static void next_addresses(
+    argon2_block *address_block,
+    argon2_block *input_block,
+    const argon2_block *zero_block,
+    argon2_block *blockR,
+    argon2_block *block_tmp
+) {
     input_block->v[6]++;
-    fill_block(zero_block, input_block, address_block, 0);
-    fill_block(zero_block, address_block, address_block, 0);
+    fill_block(zero_block, input_block, address_block, 0, blockR, block_tmp);
+    fill_block(zero_block, address_block, address_block, 0, blockR, block_tmp);
 }
 
 typedef struct {
@@ -353,7 +360,7 @@ static void *fill_segment_worker(void *arg) {
     uint32_t slice = job->slice;
 
     int data_independent = (pass == 0 && slice < ARGON2_SYNC_POINTS / 2);
-    argon2_block zero_block, input_block, address_block;
+    argon2_block zero_block, input_block, address_block, blockR, block_tmp;
     if (data_independent) {
         memset(&zero_block, 0, sizeof(zero_block));
         memset(&input_block, 0, sizeof(input_block));
@@ -369,7 +376,7 @@ static void *fill_segment_worker(void *arg) {
     if (pass == 0 && slice == 0) {
         starting_index = 2;
         if (data_independent) {
-            next_addresses(&address_block, &input_block, &zero_block);
+            next_addresses(&address_block, &input_block, &zero_block, &blockR, &block_tmp);
         }
     }
 
@@ -386,7 +393,7 @@ static void *fill_segment_worker(void *arg) {
         uint64_t pseudo_rand;
         if (data_independent) {
             if (i % ARGON2_BLOCK_QWORDS == 0) {
-                next_addresses(&address_block, &input_block, &zero_block);
+                next_addresses(&address_block, &input_block, &zero_block, &blockR, &block_tmp);
             }
             pseudo_rand = address_block.v[i % ARGON2_BLOCK_QWORDS];
         } else {
@@ -404,13 +411,15 @@ static void *fill_segment_worker(void *arg) {
         const argon2_block *prev_block = &inst->memory[prev_offset];
         const argon2_block *ref_block = &inst->memory[ref_lane * inst->lane_length + ref_index];
         argon2_block *curr_block = &inst->memory[curr_offset];
-        fill_block(prev_block, ref_block, curr_block, pass != 0);
+        fill_block(prev_block, ref_block, curr_block, pass != 0, &blockR, &block_tmp);
     }
 
     if (data_independent) {
         secure_wipe(&address_block, sizeof(address_block));
         secure_wipe(&input_block, sizeof(input_block));
     }
+    secure_wipe(&blockR, sizeof(blockR));
+    secure_wipe(&block_tmp, sizeof(block_tmp));
     return NULL;
 }
 
@@ -421,7 +430,7 @@ static int run_argon2id(
     uint32_t t_cost, uint32_t m_cost_kib, uint32_t parallelism,
     uint8_t *out, uint32_t outlen
 ) {
-    if (!out || outlen < 4 || outlen > 1024 ||
+    if (!out || !salt || saltlen < 8 || outlen < 4 || outlen > 1024 ||
         t_cost < 1 || t_cost > ARGON2_MAX_TIME_COST ||
         parallelism < 1 || parallelism > 16 ||
         m_cost_kib < 8 * parallelism || m_cost_kib > ARGON2_MAX_MEMORY_KIB) {
@@ -505,25 +514,24 @@ static int run_argon2id(
                 jobs[0].slice = slice;
                 fill_segment_worker(&jobs[0]);
             } else {
-                uint32_t spawned = 0;
+                uint8_t started[16];
+                memset(started, 0, sizeof(started));
                 for (uint32_t l = 0; l < parallelism; ++l) {
                     jobs[l].inst = &inst;
                     jobs[l].pass = pass;
                     jobs[l].lane = l;
                     jobs[l].slice = slice;
                     if (pthread_create(&threads[l], NULL, fill_segment_worker, &jobs[l]) == 0) {
-                        spawned++;
+                        started[l] = 1;
                     } else {
                         fill_segment_worker(&jobs[l]);
-                        threads[l] = 0;
                     }
                 }
                 for (uint32_t l = 0; l < parallelism; ++l) {
-                    if (threads[l] != 0) {
+                    if (started[l]) {
                         pthread_join(threads[l], NULL);
                     }
                 }
-                (void)spawned;
             }
         }
     }
@@ -564,7 +572,7 @@ Java_com_deniscerri_ytdl_vault_crypto_VaultArgon2_nativeArgon2id(
     jint outputBytes
 ) {
     (void)thiz;
-    if (!jPassword || !jSalt || outputBytes <= 0 || outputBytes > 1024 ||
+    if (!jPassword || !jSalt || outputBytes < 4 || outputBytes > 1024 ||
         iterations <= 0 || iterations > (jint)ARGON2_MAX_TIME_COST ||
         memoryKiB <= 0 || memoryKiB > (jint)ARGON2_MAX_MEMORY_KIB ||
         parallelism <= 0 || parallelism > 16) {
@@ -573,6 +581,9 @@ Java_com_deniscerri_ytdl_vault_crypto_VaultArgon2_nativeArgon2id(
 
     jsize pwdLen = (*env)->GetArrayLength(env, jPassword);
     jsize saltLen = (*env)->GetArrayLength(env, jSalt);
+    if (saltLen < 8) {
+        return NULL;
+    }
     jsize secLen = jSecret ? (*env)->GetArrayLength(env, jSecret) : 0;
 
     uint8_t *pwdBuf = pwdLen > 0 ? (uint8_t *)malloc((size_t)pwdLen) : NULL;

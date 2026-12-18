@@ -290,6 +290,14 @@ data class VaultSettings(
     val concurrentDownloads: Int = DEFAULT_CONCURRENT_DOWNLOADS,
     /** Dedicated Private Vault yt-dlp `-N` fragment concurrency (1..16). */
     val concurrentFragments: Int = DEFAULT_CONCURRENT_FRAGMENTS,
+    /** Encrypted Vault player seekbar scrub style: false = Live in-video, true = Mini preview card (RAM-only). */
+    val scrubPreviewMini: Boolean = false,
+    /** Encrypted Vault player remaining-time toggle (isolated from public SharedPreferences). */
+    val showRemainingTime: Boolean = false,
+    /** Encrypted Vault player subtitle toggle (isolated from public SharedPreferences). */
+    val subtitleEnabled: Boolean = false,
+    /** Encrypted Vault player preferred subtitle language (isolated from public SharedPreferences). */
+    val subtitleLang: String = "",
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -321,6 +329,10 @@ data class VaultSettings(
         addProperty("decoyConfigured", decoyConfigured)
         addProperty("concurrentDownloads", concurrentDownloads.coerceIn(1, MAX_CONCURRENT_DOWNLOADS))
         addProperty("concurrentFragments", concurrentFragments.coerceIn(1, MAX_CONCURRENT_FRAGMENTS))
+        addProperty("scrubPreviewMini", scrubPreviewMini)
+        addProperty("showRemainingTime", showRemainingTime)
+        addProperty("subtitleEnabled", subtitleEnabled)
+        addProperty("subtitleLang", subtitleLang)
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -405,6 +417,10 @@ data class VaultSettings(
                     .coerceIn(1, MAX_CONCURRENT_DOWNLOADS),
                 concurrentFragments = optInt("concurrentFragments", DEFAULT_CONCURRENT_FRAGMENTS)
                     .coerceIn(1, MAX_CONCURRENT_FRAGMENTS),
+                scrubPreviewMini = optBool("scrubPreviewMini", false),
+                showRemainingTime = optBool("showRemainingTime", false),
+                subtitleEnabled = optBool("subtitleEnabled", false),
+                subtitleLang = optStr("subtitleLang", ""),
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),
@@ -435,11 +451,22 @@ data class VaultKeySlot(
     val saltB64: String,
     val wrappedDekIvB64: String,
     val wrappedDekCtB64: String,
+    /** Optional per-slot KDF metadata so upgrading Primary KDF never breaks an existing Decoy slot. */
+    val kdfAlgorithm: String? = null,
+    val kdfIterations: Int? = null,
+    val argon2MemoryKiB: Int? = null,
+    val argon2Iterations: Int? = null,
+    val argon2Parallelism: Int? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("s", saltB64)
         put("i", wrappedDekIvB64)
         put("c", wrappedDekCtB64)
+        if (!kdfAlgorithm.isNullOrBlank()) put("ka", kdfAlgorithm)
+        if (kdfIterations != null) put("ki", kdfIterations)
+        if (argon2MemoryKiB != null) put("am", argon2MemoryKiB)
+        if (argon2Iterations != null) put("ai", argon2Iterations)
+        if (argon2Parallelism != null) put("ap", argon2Parallelism)
     }
 
     companion object {
@@ -447,14 +474,30 @@ data class VaultKeySlot(
             saltB64 = o.getString("s"),
             wrappedDekIvB64 = o.getString("i"),
             wrappedDekCtB64 = o.getString("c"),
+            kdfAlgorithm = if (o.has("ka") && !o.isNull("ka")) o.optString("ka").takeIf { it.isNotBlank() } else null,
+            kdfIterations = if (o.has("ki") && !o.isNull("ki")) o.optInt("ki") else null,
+            argon2MemoryKiB = if (o.has("am") && !o.isNull("am")) o.optInt("am") else null,
+            argon2Iterations = if (o.has("ai") && !o.isNull("ai")) o.optInt("ai") else null,
+            argon2Parallelism = if (o.has("ap") && !o.isNull("ap")) o.optInt("ap") else null,
         )
 
-        fun randomChaff(): VaultKeySlot = VaultKeySlot(
+        fun randomChaff(
+            kdfAlgorithm: String? = null,
+            kdfIterations: Int? = null,
+            argon2MemoryKiB: Int? = null,
+            argon2Iterations: Int? = null,
+            argon2Parallelism: Int? = null,
+        ): VaultKeySlot = VaultKeySlot(
             saltB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)),
             wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)),
             wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(
                 VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES + VaultCryptoPrimitives.GCM_TAG_BYTES)
             ),
+            kdfAlgorithm = kdfAlgorithm,
+            kdfIterations = kdfIterations,
+            argon2MemoryKiB = argon2MemoryKiB,
+            argon2Iterations = argon2Iterations,
+            argon2Parallelism = argon2Parallelism,
         )
     }
 }
@@ -639,10 +682,26 @@ data class VaultEnvelope(
             ) {
                 return (targetElapsedMs - nowElapsedMs).coerceAtLeast(0L)
             }
-            if (scheduledWallMs > 0L && nowWallMs < scheduledWallMs) {
-                return (targetWallMs - scheduledWallMs).coerceAtLeast(0L)
+            val scheduledDuration = if (scheduledWallMs > 0L && targetWallMs > scheduledWallMs) {
+                targetWallMs - scheduledWallMs
+            } else {
+                (targetWallMs - nowWallMs).coerceAtLeast(0L)
             }
-            return (targetWallMs - nowWallMs).coerceAtLeast(0L)
+            val wallRemaining = if (scheduledWallMs > 0L && nowWallMs < scheduledWallMs) {
+                scheduledDuration
+            } else {
+                (targetWallMs - nowWallMs).coerceAtLeast(0L)
+            }
+            // After a reboot, never allow a manual forward OS clock jump to clear a lockout or
+            // 24-hour reset cooldown: enforce at least the full scheduled duration of post-boot
+            // monotonic uptime whenever wall clock appears to have jumped past the deadline.
+            val postBootMonotonicRemaining =
+                if (nowElapsedMs >= 0L && savedBootCount >= 0 && currentBootCount != savedBootCount) {
+                    (scheduledDuration - nowElapsedMs).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+            return maxOf(wallRemaining, postBootMonotonicRemaining)
         }
 
         private fun JSONObject.optStringOrNull(key: String): String? =

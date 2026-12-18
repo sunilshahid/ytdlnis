@@ -129,7 +129,7 @@ object VaultSidecarCrypto {
                     throw SecurityException("Corrupt v2 vault sidecar ($purpose for $itemId)")
                 }
                 val realLen = ByteBuffer.wrap(padded, 0, 4).int
-                if (realLen < 0 || realLen + 4 > padded.size) {
+                if (realLen < 0 || realLen > padded.size - 4) {
                     throw SecurityException("Corrupt v2 vault sidecar length ($purpose for $itemId)")
                 }
                 padded.copyOfRange(4, 4 + realLen)
@@ -164,18 +164,26 @@ object VaultSidecarCrypto {
     ) {
         targetFile.parentFile?.mkdirs()
         val blob = encryptToBytes(rootKey, itemId, purpose, plaintext, targetFileSizeBytes)
-        val temp = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        FileOutputStream(temp).use { it.write(blob) }
-        if (targetFile.exists() && !targetFile.delete()) {
+        val temp = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(temp).use { fos ->
+                fos.write(blob)
+                fos.flush()
+                fos.fd.sync()
+            }
+            // Atomic POSIX rename replaces any existing sidecar without a delete-before-rename crash window.
+            if (!temp.renameTo(targetFile)) {
+                temp.delete()
+                throw IOException("Failed to finalize vault sidecar: ${targetFile.name}")
+            }
+            runCatching { targetFile.setLastModified(0L) }
+            targetFile.parentFile?.let { runCatching { it.setLastModified(0L) } }
+        } catch (t: Throwable) {
             temp.delete()
-            throw IOException("Failed to overwrite vault sidecar: ${targetFile.name}")
+            throw t
+        } finally {
+            blob.fill(0)
         }
-        if (!temp.renameTo(targetFile)) {
-            temp.delete()
-            throw IOException("Failed to finalize vault sidecar: ${targetFile.name}")
-        }
-        runCatching { targetFile.setLastModified(0L) }
-        targetFile.parentFile?.let { runCatching { it.setLastModified(0L) } }
     }
 
     fun readEncryptedFile(

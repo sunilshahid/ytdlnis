@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 
 /**
  * Hardware-backed Android Keystore (StrongBox preferred on API 28+, TEE fallback) non-exportable
@@ -36,6 +38,20 @@ object VaultDevicePepper {
     fun hasKey(): Boolean = runCatching {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         ks.containsAlias(KEY_ALIAS)
+    }.getOrDefault(false)
+
+    fun isHardwareBacked(): Boolean = runCatching {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val key = ks.getKey(KEY_ALIAS, null) as? SecretKey ?: return false
+        val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE_PROVIDER)
+        val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            @Suppress("DEPRECATION")
+            info.isInsideSecureHardware
+        }
     }.getOrDefault(false)
 
     fun deleteKey() {
@@ -82,8 +98,11 @@ object VaultDevicePepper {
         val builder = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setKeySize(256)
-        if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setUnlockedDeviceRequired(true)
+            if (useStrongBox) {
+                builder.setIsStrongBoxBacked(true)
+            }
         }
         gen.init(builder.build())
         return gen.generateKey()

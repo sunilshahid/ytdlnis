@@ -398,6 +398,12 @@ object PoTokenCoordinator {
         }
     }
 
+    fun clearPlayerTokenCache() {
+        synchronized(playerTokenCache) {
+            playerTokenCache.clear()
+        }
+    }
+
     private fun lookupPlayerTokenLocked(bundle: PoTokenBundle, videoId: String): String? {
         val now = System.currentTimeMillis()
         synchronized(playerTokenCache) {

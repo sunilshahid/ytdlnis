@@ -1,21 +1,26 @@
 package com.deniscerri.ytdl.vault
 
 import android.content.Context
+import android.os.Looper
+import androidx.preference.PreferenceManager
+import androidx.work.WorkManager
 import com.deniscerri.ytdl.database.DBManager
+import com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenCoordinator
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
-import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Manages the app-private, backup-excluded directory layout for the Private Vault:
@@ -41,6 +46,11 @@ object VaultStorage {
 
     private const val CHAFF_TARGET_COUNT = 3
     private const val VIDEO_HEAD_SHRED_BYTES = 65_536L
+    private const val SHRED_CHUNK_BYTES = 65_536
+    private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    /** Monotonic epoch incremented on every full wipe so racing Flow A workers abort before finalizing. */
+    val wipeGeneration = AtomicLong(0L)
 
     private val activeJobTempUuids = ConcurrentHashMap.newKeySet<String>()
 
@@ -52,10 +62,14 @@ object VaultStorage {
     @Volatile
     var onWipeCancelQueue: ((Context) -> Unit)? = null
 
-    fun vaultDir(context: Context): File =
+    fun isValidUuid(uuid: String?): Boolean = !uuid.isNullOrBlank() && UUID_REGEX.matches(uuid)
+
+    fun vaultDir(context: Context, createIfMissing: Boolean = true): File =
         File(context.noBackupFilesDir, VAULT_DIR_NAME).apply {
-            if (!exists()) mkdirs()
-            ensureNoMedia(this)
+            if (createIfMissing) {
+                if (!exists()) mkdirs()
+                ensureNoMedia(this)
+            }
         }
 
     /**
@@ -63,10 +77,16 @@ object VaultStorage {
      * so an examiner inspecting flash storage cannot detect a hidden primary vault when decoy
      * mode is unlocked.
      */
-    fun itemsDir(context: Context, @Suppress("UNUSED_PARAMETER") decoy: Boolean = false): File =
-        File(vaultDir(context), ITEMS_DIR_NAME).apply {
-            if (!exists()) mkdirs()
-            ensureNoMedia(this)
+    fun itemsDir(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") decoy: Boolean = false,
+        createIfMissing: Boolean = true
+    ): File =
+        File(vaultDir(context, createIfMissing = createIfMissing), ITEMS_DIR_NAME).apply {
+            if (createIfMissing) {
+                if (!exists()) mkdirs()
+                ensureNoMedia(this)
+            }
         }
 
     /** Legacy directory only checked during transparent one-time migration into unified `items/`. */
@@ -99,42 +119,53 @@ object VaultStorage {
         }
     }
 
-    /** Opaque fixed-size 4096-byte binary envelope (`vault_envelope.bin`). */
-    fun envelopeFile(context: Context): File =
-        File(vaultDir(context), ENVELOPE_OPAQUE_FILE_NAME)
+    /** Opaque fixed-size 4096-byte binary envelope (`vault_envelope.bin`). Side-effect-free on reads. */
+    fun envelopeFile(context: Context, createIfMissing: Boolean = false): File =
+        File(vaultDir(context, createIfMissing = createIfMissing), ENVELOPE_OPAQUE_FILE_NAME)
 
     /** Legacy plaintext JSON envelope kept solely for transparent one-time migration & shredding. */
-    fun legacyEnvelopeFile(context: Context): File =
-        File(vaultDir(context), ENVELOPE_LEGACY_FILE_NAME)
+    fun legacyEnvelopeFile(context: Context, createIfMissing: Boolean = false): File =
+        File(vaultDir(context, createIfMissing = createIfMissing), ENVELOPE_LEGACY_FILE_NAME)
 
     /** Fixed-size 4096-byte opaque settings slot file (`cfg_0.bin` or `cfg_1.bin`). */
-    fun settingsSlotFile(context: Context, slotIndex: Int): File =
+    fun settingsSlotFile(context: Context, slotIndex: Int, createIfMissing: Boolean = false): File =
         File(
-            vaultDir(context),
+            vaultDir(context, createIfMissing = createIfMissing),
             if (slotIndex == 1) SETTINGS_SLOT_1_FILE_NAME else SETTINGS_SLOT_0_FILE_NAME
         )
 
     /** Legacy settings filenames kept solely for transparent one-time migration & shredding. */
     fun legacySettingsFile(context: Context, decoy: Boolean = false): File =
-        File(vaultDir(context), if (decoy) LEGACY_DECOY_SETTINGS_FILE_NAME else LEGACY_SETTINGS_FILE_NAME)
+        File(
+            vaultDir(context, createIfMissing = false),
+            if (decoy) LEGACY_DECOY_SETTINGS_FILE_NAME else LEGACY_SETTINGS_FILE_NAME
+        )
 
     /**
      * Ensures both `cfg_0.bin` and `cfg_1.bin` exist on disk at identical 4096-byte length,
      * initializing any absent slot with uniform cryptographic random chaff.
      */
     fun ensureBothSettingsSlotsExist(context: Context) {
+        vaultDir(context, createIfMissing = true)
         for (slot in 0..1) {
-            val f = settingsSlotFile(context, slot)
+            val f = settingsSlotFile(context, slot, createIfMissing = true)
             if (!f.exists() || f.length() != VaultSidecarCrypto.TARGET_SETTINGS_BYTES.toLong()) {
                 runCatching {
                     val chaff = VaultCryptoPrimitives.randomBytes(VaultSidecarCrypto.TARGET_SETTINGS_BYTES)
-                    f.writeBytes(chaff)
-                    chaff.fill(0)
+                    try {
+                        FileOutputStream(f).use { fos ->
+                            fos.write(chaff)
+                            fos.flush()
+                            fos.fd.sync()
+                        }
+                    } finally {
+                        chaff.fill(0)
+                    }
                     normalizeTimestamp(f)
                 }
             }
         }
-        normalizeTimestamp(vaultDir(context))
+        normalizeTimestamp(vaultDir(context, createIfMissing = false))
     }
 
     /**
@@ -159,16 +190,24 @@ object VaultStorage {
         }
     }
 
+    /** Writes a random 64 KiB chaff thumbnail file (used when thumbnail extraction fails so bundle structure matches chaff). */
+    fun writeChaffThumb(itemsDir: File, uuid: String) {
+        runCatching {
+            writeRandomFile(thumbFile(itemsDir, uuid), VaultSidecarCrypto.TARGET_THUMB_BYTES)
+        }
+    }
+
     private fun writeRandomFile(file: File, totalBytes: Int) {
         FileOutputStream(file).use { out ->
             var remaining = totalBytes
             while (remaining > 0) {
-                val chunk = minOf(remaining, 65_536)
+                val chunk = minOf(remaining, SHRED_CHUNK_BYTES)
                 val rnd = VaultCryptoPrimitives.randomBytes(chunk)
                 out.write(rnd)
                 remaining -= chunk
             }
             out.flush()
+            out.fd.sync()
         }
         normalizeTimestamp(file)
     }
@@ -198,7 +237,7 @@ object VaultStorage {
             }
             secureDeleteRecursively(legacyDir)
             normalizeTimestamp(unified)
-            normalizeTimestamp(vaultDir(context))
+            normalizeTimestamp(vaultDir(context, createIfMissing = false))
         }
     }
 
@@ -233,24 +272,52 @@ object VaultStorage {
         }
     }
 
-    /** Completely destroys every vault file, key sidecar, staging temp dir, pending queue, and keystore handle. */
+    /** Completely destroys every vault file, key sidecar, staging temp dir, pending queue, observe vault traces, and keystore handle. */
     fun wipeEntireVault(context: Context) {
+        wipeGeneration.incrementAndGet()
         VaultSessionManager.lockAndZeroize()
         runCatching { onWipeCancelQueue?.invoke(context) }
         runCatching { VaultBiometrics.deleteKey(context) }
         runCatching { VaultDevicePepper.deleteKey() }
         runCatching { VaultEnvelopeCodec.deleteKey() }
-        runCatching { VaultPendingDownloadStore.clearAll() }
+        runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+
+        val appCtx = context.applicationContext
+        // Purge default prefs markers linking Observe Sources to the Private Vault.
         runCatching {
-            val appCtx = context.applicationContext
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching { DBManager.getInstance(appCtx).downloadDao.deleteAllVaultDownloads() }
+            PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
+                .remove("observe_default_vault_target")
+                .remove("observe_synced_ids")
+                .apply()
+        }
+
+        // Purge vault-related Room rows synchronously when off main thread, plus checkpoint WAL.
+        val dbPurge: suspend () -> Unit = {
+            val db = DBManager.getInstance(appCtx)
+            runCatching { db.downloadDao.deleteAllVaultDownloads() }
+            runCatching {
+                val vaultSources = db.observeSourcesDao.getAllSources()
+                    .filter { it.downloadItemTemplate.vaultMode }
+                for (src in vaultSources) {
+                    db.observeSourcesDao.delete(src.id)
+                }
+            }
+            runCatching {
+                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
             }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            CoroutineScope(Dispatchers.IO).launch { dbPurge() }
+        } else {
+            runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
+        }
+
+        runCatching { WorkManager.getInstance(appCtx).pruneWork() }
+
         // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
-        runCatching { secureDeleteVaultDirectory(File(context.noBackupFilesDir, VAULT_DIR_NAME)) }
+        runCatching { secureDeleteVaultDirectory(File(appCtx.noBackupFilesDir, VAULT_DIR_NAME)) }
         synchronized(tempDirLock) {
-            runCatching { secureDeleteRecursively(File(context.noBackupFilesDir, TMP_DIR_NAME)) }
+            runCatching { secureDeleteRecursively(File(appCtx.noBackupFilesDir, TMP_DIR_NAME)) }
             activeJobTempUuids.clear()
         }
     }
@@ -267,50 +334,73 @@ object VaultStorage {
 
     /**
      * Fast cryptographic head-shred (< 1 ms): overwrites the first [maxBytes] (64 KiB by default,
-     * covering the entire 84-byte header + chunk 0) of a large encrypted video file with zeros and
-     * syncs before deleting, so carved fragments cannot be decoded even if a vault key leaks later.
+     * covering the entire 84-byte header + chunk 0) of a large encrypted video file with zeros,
+     * truncates, syncs, renames to an opaque random filename, and deletes.
      */
-    fun shredHeadAndDelete(file: File, maxBytes: Long = VIDEO_HEAD_SHRED_BYTES) {
+    fun shredHeadAndDelete(file: File, maxBytes: Long = VIDEO_HEAD_SHRED_BYTES): Boolean {
+        if (!file.exists()) return true
+        val target = renameToRandomOpaque(file)
         runCatching {
-            if (!file.isFile) return
-            val size = file.length()
-            if (size > 0L) {
-                val toOverwrite = minOf(size, maxBytes).toInt()
-                RandomAccessFile(file, "rw").use { raf ->
+            if (!target.isFile) return target.delete()
+            val size = target.length()
+            if (size > 0L && maxBytes > 0L) {
+                var remaining = minOf(size, maxBytes)
+                val zeros = ByteArray(SHRED_CHUNK_BYTES)
+                RandomAccessFile(target, "rw").use { raf ->
                     raf.seek(0L)
-                    raf.write(ByteArray(toOverwrite))
+                    while (remaining > 0L) {
+                        val chunk = minOf(zeros.size.toLong(), remaining).toInt()
+                        raf.write(zeros, 0, chunk)
+                        remaining -= chunk
+                    }
+                    raf.setLength(0L)
                     raf.fd.sync()
                 }
             }
         }
-        runCatching {
-            if (!file.delete() && file.exists()) file.deleteOnExit()
-        }
+        return runCatching { target.delete() || !target.exists() }.getOrDefault(false)
     }
 
     /**
      * Best-effort secure removal of a plaintext temp file or small key/metadata artifact:
-     * overwrites its contents with zeros in 1 MiB chunks (flushed to storage) before deleting.
+     * renames to an opaque random filename, overwrites its contents with zeros in 64 KiB chunks,
+     * truncates and fsyncs, then unlinks.
+     *
+     * Note: On log-structured flash filesystems (F2FS + UFS/eMMC wear-leveling), in-place zeroing
+     * is defense-in-depth alongside Android FBE and per-item cryptographic key erasure.
      */
-    fun overwriteAndDelete(file: File) {
+    fun overwriteAndDelete(file: File): Boolean {
+        if (!file.exists()) return true
+        val target = renameToRandomOpaque(file)
         runCatching {
-            if (!file.isFile) return
-            val size = file.length()
+            if (!target.isFile) return target.delete()
+            val size = target.length()
             if (size > 0L) {
-                RandomAccessFile(file, "rw").use { raf ->
-                    val zeros = ByteArray(minOf(size, 1L shl 20).toInt())
+                val zeros = ByteArray(minOf(size, SHRED_CHUNK_BYTES.toLong()).toInt())
+                RandomAccessFile(target, "rw").use { raf ->
                     var written = 0L
                     while (written < size) {
                         val chunk = minOf(zeros.size.toLong(), size - written).toInt()
                         raf.write(zeros, 0, chunk)
                         written += chunk
                     }
+                    raf.setLength(0L)
                     raf.fd.sync()
                 }
             }
         }
-        runCatching {
-            if (!file.delete() && file.exists()) file.deleteOnExit()
+        return runCatching { target.delete() || !target.exists() }.getOrDefault(false)
+    }
+
+    private fun renameToRandomOpaque(file: File): File {
+        val parent = file.parentFile ?: return file
+        val randomName = VaultCryptoPrimitives.randomBytes(8)
+            .joinToString("") { "%02x".format(it) }
+        val renamed = File(parent, randomName)
+        return if (!renamed.exists() && runCatching { file.renameTo(renamed) }.getOrDefault(false)) {
+            renamed
+        } else {
+            file
         }
     }
 

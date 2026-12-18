@@ -4,11 +4,14 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.exoplayer.ExoPlayer
+import com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.Closeable
 import java.lang.ref.WeakReference
 import java.util.Collections
+import java.util.UUID
 
 /**
  * Volatile in-memory session state for the unlocked Private Vault.
@@ -18,6 +21,36 @@ import java.util.Collections
  * `Power/Screen-Off`, `onPause()`, `onTrimMemory`, and `CrashListener`).
  */
 object VaultSessionManager {
+
+    /** Atomic snapshot of the active session captured under [lock]. Always close/wipe [dek] in `use`. */
+    class SessionSnapshot(
+        val dek: ByteArray,
+        val isDecoy: Boolean,
+        val slotIndex: Int,
+    ) : Closeable {
+        override fun close() {
+            dek.fill(0)
+        }
+    }
+
+    /** In-process volatile playback handoff (avoids sending plaintext Vault titles over Binder Intent). */
+    data class PlaybackHandoff(
+        val uuid: String,
+        val title: String,
+        val playlistUuids: List<String>,
+        val playlistTitles: List<String>,
+        val startIndex: Int,
+    )
+
+    /** In-process volatile import handoff (avoids retaining source file paths/titles in ActivityRecord). */
+    data class ImportHandoffEntry(
+        val title: String,
+        val filePath: String?,
+        val contentUri: String?,
+        val fileName: String?,
+        val historyId: Long?,
+        val playbackMediaId: String?,
+    )
 
     private val lock = Any()
 
@@ -38,6 +71,10 @@ object VaultSessionManager {
     private val decryptedBitmaps =
         Collections.synchronizedList(mutableListOf<WeakReference<Bitmap>>())
 
+    private val activeResources = LinkedHashSet<Closeable>()
+    private val playbackHandoffs = LinkedHashMap<String, PlaybackHandoff>()
+    private val importHandoffs = LinkedHashMap<String, List<ImportHandoffEntry>>()
+
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
@@ -47,8 +84,21 @@ object VaultSessionManager {
             vaultKeyBytes = dek.copyOf()
             dek.fill(0)
             isDecoySession = decoy
-            activeSlotIndex = slotIndex
+            activeSlotIndex = slotIndex.coerceIn(0, 1)
             _isUnlocked.value = true
+        }
+    }
+
+    /** Atomically captures `(dekCopy, isDecoy, slotIndex)` under [lock], or returns `null` if locked. */
+    fun snapshotOrNull(): SessionSnapshot? {
+        synchronized(lock) {
+            val k = vaultKeyBytes ?: return null
+            if (!_isUnlocked.value) return null
+            return SessionSnapshot(
+                dek = k.copyOf(),
+                isDecoy = isDecoySession,
+                slotIndex = activeSlotIndex.coerceIn(0, 1),
+            )
         }
     }
 
@@ -68,18 +118,89 @@ object VaultSessionManager {
         decryptedBitmaps.add(WeakReference(bitmap))
     }
 
-    fun registerPlayer(player: ExoPlayer?) {
+    /**
+     * Registers an active decrypting resource (`VaultDataSource`, `VaultMediaDataSource`,
+     * `VaultScrubFrameLoader`) so [lockAndZeroize] synchronously closes & wipes its keys/buffers
+     * from any thread. Returns `false` (and closes [resource] immediately) if already locked.
+     */
+    fun registerActiveResource(resource: Closeable): Boolean {
+        val allowed = synchronized(lock) {
+            if (_isUnlocked.value) {
+                activeResources.add(resource)
+                true
+            } else {
+                false
+            }
+        }
+        if (!allowed) {
+            runCatching { resource.close() }
+        }
+        return allowed
+    }
+
+    fun unregisterActiveResource(resource: Closeable) {
         synchronized(lock) {
-            activePlayer = player
+            activeResources.remove(resource)
+        }
+    }
+
+    fun registerPlayer(player: ExoPlayer?) {
+        val releaseImmediately = synchronized(lock) {
+            if (player != null && !_isUnlocked.value) {
+                true
+            } else {
+                activePlayer = player
+                false
+            }
+        }
+        if (releaseImmediately && player != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                releasePlayer(player)
+            } else {
+                Handler(Looper.getMainLooper()).post { releasePlayer(player) }
+            }
+        }
+    }
+
+    fun stagePlaybackHandoff(handoff: PlaybackHandoff): String {
+        val token = UUID.randomUUID().toString()
+        synchronized(lock) {
+            playbackHandoffs.clear()
+            playbackHandoffs[token] = handoff
+        }
+        return token
+    }
+
+    fun consumePlaybackHandoff(token: String?): PlaybackHandoff? {
+        if (token.isNullOrBlank()) return null
+        return synchronized(lock) {
+            playbackHandoffs.remove(token)
+        }
+    }
+
+    fun stageImportHandoff(entries: List<ImportHandoffEntry>): String {
+        val token = UUID.randomUUID().toString()
+        synchronized(lock) {
+            importHandoffs[token] = entries.toList()
+        }
+        return token
+    }
+
+    fun consumeImportHandoff(token: String?): List<ImportHandoffEntry>? {
+        if (token.isNullOrBlank()) return null
+        return synchronized(lock) {
+            importHandoffs.remove(token)
         }
     }
 
     /**
-     * Synchronously stops any vault player, recycles decrypted bitmaps, zeroes all key bytes,
-     * and marks the vault locked. Safe to call from any thread or crash handler.
+     * Synchronously closes all active decrypting resources, stops any vault player, recycles
+     * decrypted bitmaps, zeroes all key bytes, clears handoffs, and marks the vault locked.
+     * Safe to call from any thread or crash handler.
      */
     fun lockAndZeroize() {
         val playerToRelease: ExoPlayer?
+        val resourcesToClose: List<Closeable>
         val isOnMainThread = Looper.myLooper() == Looper.getMainLooper()
         synchronized(lock) {
             _isUnlocked.value = false
@@ -88,34 +209,54 @@ object VaultSessionManager {
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = null
             playerToRelease = activePlayer
-            // Field is cleared synchronously so a racing registerPlayer() can never resurrect it.
             activePlayer = null
+            resourcesToClose = activeResources.toList()
+            activeResources.clear()
+            playbackHandoffs.clear()
+            importHandoffs.clear()
         }
+
+        // Synchronously close & wipe all active DataSources / MediaDataSources / ScrubFrameLoaders
+        // from ANY thread so no background loader can decrypt another chunk after lock.
+        for (res in resourcesToClose) {
+            runCatching { res.close() }
+        }
+
+        runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
 
         if (playerToRelease != null) {
             val player = playerToRelease
             if (isOnMainThread) {
                 releasePlayer(player)
             } else {
-                // ExoPlayer may only be touched on the main thread. Crash handlers and
-                // onTrimMemory can reach us from a background thread, so defer only the player
-                // release to the main looper; all key material above was zeroed synchronously.
                 Handler(Looper.getMainLooper()).post {
                     releasePlayer(player)
                 }
             }
         }
 
+        val bitmapsToRecycle = mutableListOf<Bitmap>()
         synchronized(decryptedBitmaps) {
             for (ref in decryptedBitmaps) {
-                runCatching {
-                    val bmp = ref.get()
-                    if (bmp != null && !bmp.isRecycled) {
-                        bmp.recycle()
-                    }
+                ref.get()?.let { bmp ->
+                    if (!bmp.isRecycled) bitmapsToRecycle.add(bmp)
                 }
             }
             decryptedBitmaps.clear()
+        }
+        if (bitmapsToRecycle.isNotEmpty()) {
+            val recycleAction = Runnable {
+                for (bmp in bitmapsToRecycle) {
+                    runCatching {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
+            }
+            if (isOnMainThread) {
+                recycleAction.run()
+            } else {
+                Handler(Looper.getMainLooper()).post(recycleAction)
+            }
         }
     }
 

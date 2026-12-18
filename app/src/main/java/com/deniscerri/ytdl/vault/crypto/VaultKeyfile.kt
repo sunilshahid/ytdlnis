@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.vault.crypto
 
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
@@ -137,22 +138,45 @@ object VaultKeyfile {
     private fun tokenizeChars(rawPhraseChars: CharArray): List<String> {
         val tokens = ArrayList<String>(RECOVERY_WORD_COUNT)
         val cur = StringBuilder()
-        for (ch in rawPhraseChars) {
-            val isSep = ch.isWhitespace() || ch == ',' || ch == '-' || ch == '_' || ch == ';' || ch == ':'
-            if (isSep) {
-                if (cur.isNotEmpty()) {
-                    tokens.add(cur.toString().lowercase(Locale.ROOT))
-                    cur.setLength(0)
+        try {
+            for (ch in rawPhraseChars) {
+                val isSep = ch.isWhitespace() || ch == ',' || ch == '-' || ch == '_' || ch == ';' || ch == ':'
+                if (isSep) {
+                    if (cur.isNotEmpty()) {
+                        tokens.add(cur.toString().lowercase(Locale.ROOT))
+                        wipeStringBuilder(cur)
+                    }
+                } else {
+                    cur.append(ch)
                 }
-            } else {
-                cur.append(ch)
             }
+            if (cur.isNotEmpty()) {
+                tokens.add(cur.toString().lowercase(Locale.ROOT))
+                wipeStringBuilder(cur)
+            }
+            return tokens
+        } finally {
+            wipeStringBuilder(cur)
         }
-        if (cur.isNotEmpty()) {
-            tokens.add(cur.toString().lowercase(Locale.ROOT))
-            cur.setLength(0)
+    }
+
+    private fun wipeStringBuilder(sb: StringBuilder) {
+        for (i in 0 until sb.length) {
+            sb.setCharAt(i, '\u0000')
         }
-        return tokens
+        sb.setLength(0)
+    }
+
+    /**
+     * Returns true iff [rawPhraseChars] parses as a syntactically valid 12-word BIP-39 phrase
+     * (12 wordlist words + valid 4-bit SHA-256 checksum) without counting a failed unlock attempt.
+     */
+    fun isValidBip39PhraseChars(rawPhraseChars: CharArray): Boolean {
+        val tokens = tokenizeChars(rawPhraseChars)
+        if (tokens.size != RECOVERY_WORD_COUNT) return false
+        val entropy = extractV2Bip39Entropy16(tokens) ?: return false
+        entropy.fill(0)
+        return true
     }
 
     private fun extractV2Bip39Entropy16(tokens: List<String>): ByteArray? {
@@ -219,6 +243,40 @@ object VaultKeyfile {
             rawBytes.copyOf()
         } else {
             MessageDigest.getInstance("SHA-256").digest(rawBytes)
+        }
+    }
+
+    /**
+     * Streams an arbitrary keyfile [InputStream] with constant 8 KiB RAM (never OOMing on large
+     * files and guaranteeing identical 32-byte derivation across all Vault activities):
+     * - If the stream is exactly 32 bytes (`.ytdlkey`), returns those exact 32 bytes.
+     * - Otherwise hashes the entire stream via SHA-256 (returns `null` if empty).
+     */
+    fun normalizeKeyfileStream(input: InputStream): ByteArray? {
+        val firstChunk = ByteArray(KEYFILE_BYTES + 1)
+        val streamBuf = ByteArray(8 * 1024)
+        try {
+            var initialRead = 0
+            while (initialRead < firstChunk.size) {
+                val n = input.read(firstChunk, initialRead, firstChunk.size - initialRead)
+                if (n < 0) break
+                initialRead += n
+            }
+            if (initialRead == 0) return null
+            if (initialRead == KEYFILE_BYTES) {
+                return firstChunk.copyOf(KEYFILE_BYTES)
+            }
+            val sha = MessageDigest.getInstance("SHA-256")
+            sha.update(firstChunk, 0, initialRead)
+            while (true) {
+                val n = input.read(streamBuf)
+                if (n < 0) break
+                if (n > 0) sha.update(streamBuf, 0, n)
+            }
+            return sha.digest()
+        } finally {
+            firstChunk.fill(0)
+            streamBuf.fill(0)
         }
     }
 

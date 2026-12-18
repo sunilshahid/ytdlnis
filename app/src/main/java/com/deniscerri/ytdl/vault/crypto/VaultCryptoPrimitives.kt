@@ -58,8 +58,13 @@ object VaultCryptoPrimitives {
 
         val passwordBytes = charsToUtf8Bytes(passwordChars)
         val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(passwordBytes, "HmacSHA256"))
-        passwordBytes.fill(0)
+        try {
+            // SecretKeySpec rejects an empty byte array; RFC 2104 pads a 0-length HMAC key to zeros.
+            val hmacKeyBytes = if (passwordBytes.isEmpty()) ByteArray(1) else passwordBytes
+            mac.init(SecretKeySpec(hmacKeyBytes, "HmacSHA256"))
+        } finally {
+            passwordBytes.fill(0)
+        }
 
         val hashLen = 32
         val blocks = (outputBytes + hashLen - 1) / hashLen
@@ -75,14 +80,14 @@ object VaultCryptoPrimitives {
                 blockSalt[salt.size + 2] = (blockIndex ushr 8).toByte()
                 blockSalt[salt.size + 3] = blockIndex.toByte()
 
-                var digest = mac.doFinal(blockSalt)
-                System.arraycopy(digest, 0, u, 0, hashLen)
+                mac.update(blockSalt)
+                mac.doFinal(u, 0)
                 val destOffset = (blockIndex - 1) * hashLen
                 System.arraycopy(u, 0, derived, destOffset, hashLen)
 
                 for (i in 2..iterations) {
-                    digest = mac.doFinal(u)
-                    System.arraycopy(digest, 0, u, 0, hashLen)
+                    mac.update(u)
+                    mac.doFinal(u, 0)
                     for (j in 0 until hashLen) {
                         derived[destOffset + j] = (derived[destOffset + j].toInt() xor u[j].toInt()).toByte()
                     }
@@ -108,29 +113,29 @@ object VaultCryptoPrimitives {
         val extractMac = Mac.getInstance("HmacSHA256")
         extractMac.init(SecretKeySpec(actualSalt, "HmacSHA256"))
         val prk = extractMac.doFinal(ikm)
-
-        val expandMac = Mac.getInstance("HmacSHA256")
-        expandMac.init(SecretKeySpec(prk, "HmacSHA256"))
-
         val out = ByteArray(outputBytes)
-        var t = ByteArray(0)
+        val tBuf = ByteArray(32)
+        var tLen = 0
         var pos = 0
         var counter = 1
         try {
+            val expandMac = Mac.getInstance("HmacSHA256")
+            expandMac.init(SecretKeySpec(prk, "HmacSHA256"))
             while (pos < outputBytes) {
-                expandMac.update(t)
+                if (tLen > 0) expandMac.update(tBuf, 0, tLen)
                 expandMac.update(info)
                 expandMac.update(counter.toByte())
-                t = expandMac.doFinal()
-                val copyLen = minOf(t.size, outputBytes - pos)
-                System.arraycopy(t, 0, out, pos, copyLen)
+                expandMac.doFinal(tBuf, 0)
+                tLen = tBuf.size
+                val copyLen = minOf(tLen, outputBytes - pos)
+                System.arraycopy(tBuf, 0, out, pos, copyLen)
                 pos += copyLen
                 counter++
             }
             return out
         } finally {
             prk.fill(0)
-            t.fill(0)
+            tBuf.fill(0)
         }
     }
 
@@ -253,25 +258,28 @@ object VaultCryptoPrimitives {
     }
 
     fun decodeBase64(input: String): ByteArray {
-        val clean = input.trim()
-        if (clean.isEmpty()) return ByteArray(0)
-        var validCount = 0
-        for (ch in clean) {
-            if (!ch.isWhitespace()) validCount++
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            if (!ch.isWhitespace()) sb.append(ch)
         }
-        require(validCount % 4 == 0) { "Invalid Base64 length" }
+        val clean = sb.toString()
+        if (clean.isEmpty()) return ByteArray(0)
+        require(clean.length % 4 == 0) { "Invalid Base64 length" }
         val padding = when {
             clean.endsWith("==") -> 2
             clean.endsWith("=") -> 1
             else -> 0
         }
-        val out = ByteArray((validCount / 4) * 3 - padding)
+        val dataEnd = clean.length - padding
+        require(dataEnd >= 2) { "Invalid Base64 padding" }
+        val expectedBytes = (clean.length / 4) * 3 - padding
+        val out = ByteArray(expectedBytes)
         var outIdx = 0
         var acc = 0
         var bits = 0
-        for (ch in clean) {
-            if (ch.isWhitespace()) continue
-            if (ch == '=') break
+        for (i in 0 until dataEnd) {
+            val ch = clean[i]
+            require(ch != '=') { "Unexpected Base64 padding character" }
             val code = ch.code
             val val6 = if (code in 0..127) B64_INV[code] else -1
             require(val6 >= 0) { "Invalid Base64 character" }
@@ -279,11 +287,10 @@ object VaultCryptoPrimitives {
             bits += 6
             if (bits >= 8) {
                 bits -= 8
-                if (outIdx < out.size) {
-                    out[outIdx++] = ((acc ushr bits) and 0xFF).toByte()
-                }
+                out[outIdx++] = ((acc ushr bits) and 0xFF).toByte()
             }
         }
+        require(outIdx == expectedBytes) { "Truncated Base64 payload" }
         return out
     }
 }

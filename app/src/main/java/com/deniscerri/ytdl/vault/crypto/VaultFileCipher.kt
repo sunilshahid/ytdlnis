@@ -27,12 +27,15 @@ object VaultFileCipher {
         rootKey: ByteArray,
         uuid: String,
         cipherVersion: Int = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
+        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
     ): VaultHeader {
-        require(plaintextLength >= 0L) { "Plaintext length must be known and >= 0" }
+        require(plaintextLength in 0L..VaultHeader.MAX_PAYLOAD_BYTES) {
+            "Plaintext length must be known and in range"
+        }
         outputFile.parentFile?.mkdirs()
 
-        val tempFile = File(outputFile.parentFile, "${outputFile.name}.writing")
+        val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.writing")
         tempFile.delete()
 
         val fileSalt = VaultCryptoPrimitives.randomBytes(16)
@@ -54,61 +57,71 @@ object VaultFileCipher {
         var totalWritten = 0L
 
         try {
-            BufferedOutputStream(FileOutputStream(tempFile), chunkSize * 2).use { out ->
-                out.write(headerBytes)
-                when (cipherVersion) {
-                    VaultHeader.VERSION_GCM_CHUNKS,
-                    VaultHeader.VERSION_GCM_CHUNKS_PADDED,
-                    VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
-                        val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
-                        var chunkIndex = 0L
-                        var rawBytesWritten = VaultHeader.HEADER_SIZE.toLong()
-                        while (totalWritten < plaintextLength) {
-                            val toRead = minOf(chunkSize.toLong(), plaintextLength - totalWritten).toInt()
-                            val filled = readFullyUpTo(input, plainBuf, toRead)
-                            if (filled != toRead) {
-                                throw IOException("Unexpected EOF while encrypting video: expected $plaintextLength, read ${totalWritten + filled}")
+            FileOutputStream(tempFile).use { fos ->
+                BufferedOutputStream(fos, chunkSize * 2).use { out ->
+                    out.write(headerBytes)
+                    when (cipherVersion) {
+                        VaultHeader.VERSION_GCM_CHUNKS,
+                        VaultHeader.VERSION_GCM_CHUNKS_PADDED,
+                        VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> {
+                            val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
+                            var chunkIndex = 0L
+                            var rawBytesWritten = VaultHeader.HEADER_SIZE.toLong()
+                            while (totalWritten < plaintextLength) {
+                                if (isCancelled?.invoke() == true) {
+                                    throw IOException("Vault encryption aborted")
+                                }
+                                val toRead = minOf(chunkSize.toLong(), plaintextLength - totalWritten).toInt()
+                                val filled = readFullyUpTo(input, plainBuf, toRead)
+                                if (filled != toRead) {
+                                    throw IOException("Unexpected EOF while encrypting video: expected $plaintextLength, read ${totalWritten + filled}")
+                                }
+                                val nonce = VaultCryptoPrimitives.gcmChunkNonce(baseNonce, chunkIndex)
+                                val aad = VaultCryptoPrimitives.gcmChunkAad(uuid, chunkIndex)
+                                gcmCipher.init(
+                                    Cipher.ENCRYPT_MODE,
+                                    keySpec,
+                                    GCMParameterSpec(VaultCryptoPrimitives.GCM_TAG_BITS, nonce)
+                                )
+                                gcmCipher.updateAAD(aad)
+                                val cipherChunk = gcmCipher.doFinal(plainBuf, 0, filled)
+                                out.write(cipherChunk)
+                                rawBytesWritten += cipherChunk.size
+                                totalWritten += filled
+                                chunkIndex++
+                                onProgress?.invoke(totalWritten, plaintextLength)
                             }
-                            val nonce = VaultCryptoPrimitives.gcmChunkNonce(baseNonce, chunkIndex)
-                            val aad = VaultCryptoPrimitives.gcmChunkAad(uuid, chunkIndex)
-                            gcmCipher.init(
-                                Cipher.ENCRYPT_MODE,
-                                keySpec,
-                                GCMParameterSpec(VaultCryptoPrimitives.GCM_TAG_BITS, nonce)
-                            )
-                            gcmCipher.updateAAD(aad)
-                            val cipherChunk = gcmCipher.doFinal(plainBuf, 0, filled)
-                            out.write(cipherChunk)
-                            rawBytesWritten += cipherChunk.size
-                            totalWritten += filled
-                            chunkIndex++
-                            onProgress?.invoke(totalWritten, plaintextLength)
-                        }
 
-                        // Pad tail to a 1 MiB boundary with random noise so exact original file
-                        // sizes / video durations cannot be fingerprinted from disk storage.
-                        if (VaultHeader.isPaddedGcmVersion(cipherVersion)) {
-                            val rem = rawBytesWritten % VaultHeader.PADDING_BOUNDARY_BYTES
-                            if (rem != 0L) {
-                                var padRemaining = VaultHeader.PADDING_BOUNDARY_BYTES - rem
-                                while (padRemaining > 0L) {
-                                    val blockLen = minOf(padRemaining, chunkSize.toLong()).toInt()
-                                    val padBytes = VaultCryptoPrimitives.randomBytes(blockLen)
-                                    out.write(padBytes)
-                                    padRemaining -= blockLen
+                            // Pad tail to a 1 MiB boundary with random noise so exact original file
+                            // sizes / video durations cannot be fingerprinted from disk storage.
+                            if (VaultHeader.isPaddedGcmVersion(cipherVersion)) {
+                                val rem = rawBytesWritten % VaultHeader.PADDING_BOUNDARY_BYTES
+                                if (rem != 0L) {
+                                    var padRemaining = VaultHeader.PADDING_BOUNDARY_BYTES - rem
+                                    while (padRemaining > 0L) {
+                                        if (isCancelled?.invoke() == true) {
+                                            throw IOException("Vault encryption aborted")
+                                        }
+                                        val blockLen = minOf(padRemaining, chunkSize.toLong()).toInt()
+                                        val padBytes = VaultCryptoPrimitives.randomBytes(blockLen)
+                                        out.write(padBytes)
+                                        padRemaining -= blockLen
+                                    }
                                 }
                             }
                         }
+
+                        else -> throw IllegalArgumentException("Unsupported cipher version: $cipherVersion")
                     }
-
-                    else -> throw IllegalArgumentException("Unsupported cipher version: $cipherVersion")
+                    out.flush()
+                    fos.fd.sync()
                 }
-                out.flush()
             }
 
-            if (outputFile.exists() && !outputFile.delete()) {
-                throw IOException("Failed to replace existing vault file: ${outputFile.name}")
+            if (isCancelled?.invoke() == true) {
+                throw IOException("Vault encryption aborted")
             }
+            // Atomic POSIX rename replaces any existing destination without a delete-before-rename window.
             if (!tempFile.renameTo(outputFile)) {
                 throw IOException("Failed to finalize vault file: ${outputFile.name}")
             }
@@ -158,6 +171,7 @@ object VaultFileCipher {
                         val plain = cipher.doFinal(enc)
                         plain.fill(0)
                     }
+                    else -> throw SecurityException("Unsupported vault container version: ${header.version}")
                 }
             }
         } finally {
@@ -175,7 +189,8 @@ object VaultFileCipher {
         rootKey: ByteArray,
         uuid: String,
         output: OutputStream,
-        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
+        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
     ) {
         val header = VaultHeader.readAndVerify(file, rootKey)
         if (header.payloadLength == 0L) return
@@ -193,6 +208,9 @@ object VaultFileCipher {
                         val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
                         var chunkIndex = 0L
                         while (totalRead < header.payloadLength) {
+                            if (isCancelled?.invoke() == true) {
+                                throw IOException("Vault decryption aborted (session locked)")
+                            }
                             val plainLen = minOf(header.chunkSize.toLong(), header.payloadLength - totalRead).toInt()
                             val enc = ByteArray(plainLen + VaultCryptoPrimitives.GCM_TAG_BYTES)
                             raf.readFully(enc)
@@ -205,7 +223,11 @@ object VaultFileCipher {
                                 )
                             )
                             gcmCipher.updateAAD(VaultCryptoPrimitives.gcmChunkAad(uuid, chunkIndex))
-                            val plain = gcmCipher.doFinal(enc)
+                            val plain = try {
+                                gcmCipher.doFinal(enc)
+                            } finally {
+                                enc.fill(0)
+                            }
                             try {
                                 output.write(plain)
                             } finally {
@@ -216,6 +238,7 @@ object VaultFileCipher {
                             onProgress?.invoke(totalRead, header.payloadLength)
                         }
                     }
+                    else -> throw SecurityException("Unsupported vault container version: ${header.version}")
                 }
             }
             output.flush()

@@ -28,7 +28,20 @@ object VaultEnvelopeEngine {
     private const val STEALTH_ARGON2_MEM_KIB = 16_384 // 16 MiB
     private const val STEALTH_ARGON2_ITER = 2
     private const val STEALTH_ARGON2_PAR = 2
-    private const val STEALTH_PBKDF2_ITER = 100_000
+    private const val STEALTH_PBKDF2_ITER = VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS
+
+    /** Thrown when an envelope mandates Argon2id but `libvault_argon2.so` is unavailable (fail closed). */
+    class KdfUnavailableException(message: String) : IllegalStateException(message)
+
+    private fun backoffMsForAttempts(attempts: Int): Long = when {
+        attempts < 3 -> 0L
+        attempts == 3 -> 5_000L
+        attempts == 4 -> 15_000L
+        attempts == 5 -> 60_000L
+        attempts == 6 -> 300_000L
+        attempts == 7 -> 900_000L
+        else -> 3_600_000L // 1 hour ceiling
+    }
 
     data class CreatedVault(
         val envelope: VaultEnvelope,
@@ -78,6 +91,7 @@ object VaultEnvelopeEngine {
         keyfileBytes: ByteArray? = null,
         primarySaltOverride: ByteArray? = null,
         recoverySecretBytes: ByteArray? = null,
+        autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     ): CreatedVault {
         val dek = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES)
         val salt = primarySaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
@@ -113,8 +127,19 @@ object VaultEnvelopeEngine {
             saltB64 = VaultCryptoPrimitives.encodeBase64(salt),
             wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(wrapIv),
             wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(wrappedDekCt),
+            kdfAlgorithm = kdfAlgo,
+            kdfIterations = iterations,
+            argon2MemoryKiB = VaultArgon2.DEFAULT_MEMORY_KIB,
+            argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
+            argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
         )
-        val chaffSlot = VaultKeySlot.randomChaff()
+        val chaffSlot = VaultKeySlot.randomChaff(
+            kdfAlgorithm = kdfAlgo,
+            kdfIterations = iterations,
+            argon2MemoryKiB = VaultArgon2.DEFAULT_MEMORY_KIB,
+            argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
+            argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
+        )
         val primaryIdx = if ((VaultCryptoPrimitives.randomBytes(1)[0].toInt() and 1) == 0) 0 else 1
         val orderedSlots = if (primaryIdx == 0) listOf(primarySlot, chaffSlot) else listOf(chaffSlot, primarySlot)
 
@@ -156,6 +181,7 @@ object VaultEnvelopeEngine {
             stealthPinVersion = VaultEnvelope.STEALTH_PIN_V2_ARGON2,
             stealthPinSaltB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)),
             stealthPinHmacB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)),
+            autoWipeThreshold = autoWipeThreshold.coerceAtLeast(0),
             deviceBoundEnabled = devicePepper != null,
             keyfileEnabled = keyfileBytes != null,
             screenshotProtectionEnabled = true,
@@ -213,13 +239,7 @@ object VaultEnvelopeEngine {
             )
         }
 
-        val backoffSec = if (attempts >= 3) {
-            val shift = (attempts - 3).coerceAtMost(5)
-            (1 shl shift).coerceAtMost(30)
-        } else {
-            0
-        }
-        val backoffMs = backoffSec * 1000L
+        val backoffMs = backoffMsForAttempts(attempts)
         val updated = envelope.copy(
             failedAttempts = attempts,
             lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
@@ -243,11 +263,20 @@ object VaultEnvelopeEngine {
         devicePepperForSalt: ((ByteArray) -> ByteArray?)?,
         keyfileBytes: ByteArray?,
     ): UnlockOutcome.Success? {
+        var matchedOutcome: UnlockOutcome.Success? = null
+
+        // Evaluate EVERY slot without early exit to eliminate slot-position timing side-channels.
         for (idx in envelope.slots.indices) {
             val slot = envelope.slots[idx]
             val salt = runCatching { VaultCryptoPrimitives.decodeBase64(slot.saltB64) }.getOrNull() ?: continue
             val iv = runCatching { VaultCryptoPrimitives.decodeBase64(slot.wrappedDekIvB64) }.getOrNull() ?: continue
             val ct = runCatching { VaultCryptoPrimitives.decodeBase64(slot.wrappedDekCtB64) }.getOrNull() ?: continue
+
+            val slotKdfAlgo = slot.kdfAlgorithm ?: envelope.kdfAlgorithm
+            val slotPbkdf2Iter = slot.kdfIterations ?: envelope.kdfIterations
+            val slotA2Mem = slot.argon2MemoryKiB ?: envelope.argon2MemoryKiB
+            val slotA2Iter = slot.argon2Iterations ?: envelope.argon2Iterations
+            val slotA2Par = slot.argon2Parallelism ?: envelope.argon2Parallelism
 
             val slotPepper = if (envelope.deviceBoundEnabled) {
                 devicePepperForSalt?.invoke(salt) ?: devicePepper
@@ -256,28 +285,27 @@ object VaultEnvelopeEngine {
             }
             val slotKeyfile = if (envelope.keyfileEnabled) keyfileBytes else null
             val primaryExtra = combineOptionalSecrets(slotPepper, slotKeyfile)
-
-            // Try with primary extra secret (device pepper / 2FA keyfile) if configured,
-            // then try bare password (allows decoy slot to unlock without primary 2FA keyfile/pepper).
-            val candidates = if (primaryExtra != null) {
-                listOf(primaryExtra, null)
-            } else if (envelope.deviceBoundEnabled || envelope.keyfileEnabled) {
-                // Primary extra secret missing (e.g., user omitted keyfile while entering decoy password)
-                listOf(null)
+            val pepperOnlyExtra = if (slotPepper != null && slotKeyfile != null) {
+                combineOptionalSecrets(slotPepper, null)
             } else {
-                listOf(null)
+                null
             }
+
+            val candidates = ArrayList<ByteArray?>(3)
+            if (primaryExtra != null) candidates.add(primaryExtra)
+            if (pepperOnlyExtra != null) candidates.add(pepperOnlyExtra)
+            candidates.add(null)
 
             try {
                 for (extra in candidates) {
                     val kek = deriveKek(
                         passwordChars = passwordChars,
                         salt = salt,
-                        kdfAlgorithm = envelope.kdfAlgorithm,
-                        pbkdf2Iterations = envelope.kdfIterations,
-                        argon2MemoryKiB = envelope.argon2MemoryKiB,
-                        argon2Iterations = envelope.argon2Iterations,
-                        argon2Parallelism = envelope.argon2Parallelism,
+                        kdfAlgorithm = slotKdfAlgo,
+                        pbkdf2Iterations = slotPbkdf2Iter,
+                        argon2MemoryKiB = slotA2Mem,
+                        argon2Iterations = slotA2Iter,
+                        argon2Parallelism = slotA2Par,
                         extraSecret = extra,
                     )
                     val dek = try {
@@ -290,27 +318,51 @@ object VaultEnvelopeEngine {
                     if (dek != null) {
                         val isPrimary = canDecryptIngestPrivateKey(envelope, dek)
                         val isDecoy = !isPrimary
-                        val reset = envelope.copy(
-                            failedAttempts = 0,
-                            lockoutUntilMs = 0L,
-                            lockoutScheduledAtMs = 0L,
-                            lockoutUntilElapsedMs = 0L,
-                            lockoutBootCount = -1,
-                        )
-                        return UnlockOutcome.Success(
-                            dek = dek,
-                            isDecoy = isDecoy,
-                            updatedEnvelope = reset,
-                            matchedSlotIndex = idx,
-                        )
+                        if (matchedOutcome == null) {
+                            val updatedEnv = if (!isDecoy) {
+                                envelope.copy(
+                                    failedAttempts = 0,
+                                    lockoutUntilMs = 0L,
+                                    lockoutScheduledAtMs = 0L,
+                                    lockoutUntilElapsedMs = 0L,
+                                    lockoutBootCount = -1,
+                                )
+                            } else {
+                                envelope
+                            }
+                            matchedOutcome = UnlockOutcome.Success(
+                                dek = dek,
+                                isDecoy = isDecoy,
+                                updatedEnvelope = updatedEnv,
+                                matchedSlotIndex = idx,
+                            )
+                        } else if (!isDecoy && matchedOutcome.isDecoy) {
+                            matchedOutcome.dek.fill(0)
+                            val reset = envelope.copy(
+                                failedAttempts = 0,
+                                lockoutUntilMs = 0L,
+                                lockoutScheduledAtMs = 0L,
+                                lockoutUntilElapsedMs = 0L,
+                                lockoutBootCount = -1,
+                            )
+                            matchedOutcome = UnlockOutcome.Success(
+                                dek = dek,
+                                isDecoy = false,
+                                updatedEnvelope = reset,
+                                matchedSlotIndex = idx,
+                            )
+                        } else {
+                            dek.fill(0)
+                        }
                     }
                 }
             } finally {
                 slotPepper?.let { if (it !== devicePepper) it.fill(0) }
                 primaryExtra?.fill(0)
+                pepperOnlyExtra?.fill(0)
             }
         }
-        return null
+        return matchedOutcome
     }
 
     private fun tryUnlockLegacyV1V2(
@@ -403,7 +455,7 @@ object VaultEnvelopeEngine {
         return null
     }
 
-    private fun canDecryptIngestPrivateKey(envelope: VaultEnvelope, candidateDek: ByteArray): Boolean {
+    internal fun canDecryptIngestPrivateKey(envelope: VaultEnvelope, candidateDek: ByteArray): Boolean {
         val priv = runCatching { decryptIngestPrivateKey(envelope, candidateDek) }.getOrNull() ?: return false
         priv.fill(0)
         return true
@@ -411,8 +463,9 @@ object VaultEnvelopeEngine {
 
     /**
      * Master password / KDF / Device-Bound / 2FA-Keyfile rotation without touching video payloads.
-     * Transparently upgrades legacy v1/v2 envelopes into v3 symmetric slots and preserves (or rotates)
-     * the Master Recovery slot.
+     * Transparently upgrades legacy v1/v2 envelopes into v3 symmetric slots, stamps per-slot KDF
+     * parameters on the untouched secondary slot so Decoy vaults are never broken by KDF upgrades,
+     * and preserves (or rotates) the Master Recovery slot.
      */
     fun rewrapPrimaryPassword(
         envelope: VaultEnvelope,
@@ -453,13 +506,35 @@ object VaultEnvelopeEngine {
                 saltB64 = VaultCryptoPrimitives.encodeBase64(newSalt),
                 wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
                 wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+                kdfAlgorithm = kdfAlgo,
+                kdfIterations = envelope.kdfIterations,
+                argon2MemoryKiB = VaultArgon2.DEFAULT_MEMORY_KIB,
+                argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
+                argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
             )
             val safePrimaryIdx = primarySlotIndex.coerceIn(0, 1)
             val otherIdx = 1 - safePrimaryIdx
             val preservedOtherSlot = if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
-                envelope.slots[otherIdx]
+                val existingOther = envelope.slots[otherIdx]
+                if (existingOther.kdfAlgorithm != null) {
+                    existingOther
+                } else {
+                    existingOther.copy(
+                        kdfAlgorithm = envelope.kdfAlgorithm,
+                        kdfIterations = envelope.kdfIterations,
+                        argon2MemoryKiB = envelope.argon2MemoryKiB,
+                        argon2Iterations = envelope.argon2Iterations,
+                        argon2Parallelism = envelope.argon2Parallelism,
+                    )
+                }
             } else {
-                VaultKeySlot.randomChaff()
+                VaultKeySlot.randomChaff(
+                    kdfAlgorithm = kdfAlgo,
+                    kdfIterations = envelope.kdfIterations,
+                    argon2MemoryKiB = VaultArgon2.DEFAULT_MEMORY_KIB,
+                    argon2Iterations = VaultArgon2.DEFAULT_ITERATIONS,
+                    argon2Parallelism = VaultArgon2.DEFAULT_PARALLELISM,
+                )
             }
             val updatedSlots = if (safePrimaryIdx == 0) {
                 listOf(newPrimarySlot, preservedOtherSlot)
@@ -501,23 +576,86 @@ object VaultEnvelopeEngine {
         }
     }
 
+    /** Rewraps an active Decoy slot's DEK under a new password (eliminating the Decoy Change-Password oracle). */
+    fun rewrapDecoyPassword(
+        envelope: VaultEnvelope,
+        currentDecoyDek: ByteArray,
+        newPasswordChars: CharArray,
+        decoySlotIndex: Int,
+        newSaltOverride: ByteArray? = null,
+        devicePepper: ByteArray? = null,
+    ): VaultEnvelope {
+        val newSalt = newSaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
+        val kdfAlgo = if (envelope.kdfAlgorithm == VaultEnvelope.KDF_ARGON2ID && VaultArgon2.isAvailable) {
+            VaultEnvelope.KDF_ARGON2ID
+        } else {
+            envelope.kdfAlgorithm
+        }
+        val extraSecret = combineOptionalSecrets(devicePepper, null)
+        val newKek = try {
+            deriveKek(
+                passwordChars = newPasswordChars,
+                salt = newSalt,
+                kdfAlgorithm = kdfAlgo,
+                pbkdf2Iterations = envelope.kdfIterations,
+                argon2MemoryKiB = envelope.argon2MemoryKiB,
+                argon2Iterations = envelope.argon2Iterations,
+                argon2Parallelism = envelope.argon2Parallelism,
+                extraSecret = extraSecret,
+            )
+        } finally {
+            extraSecret?.fill(0)
+        }
+        return try {
+            val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+            val ct = VaultCryptoPrimitives.encryptGcm(newKek, iv, currentDecoyDek, SLOT_WRAP_AAD_V3)
+            val newDecoySlot = VaultKeySlot(
+                saltB64 = VaultCryptoPrimitives.encodeBase64(newSalt),
+                wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
+                wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+                kdfAlgorithm = kdfAlgo,
+                kdfIterations = envelope.kdfIterations,
+                argon2MemoryKiB = envelope.argon2MemoryKiB,
+                argon2Iterations = envelope.argon2Iterations,
+                argon2Parallelism = envelope.argon2Parallelism,
+            )
+            if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
+                val safeIdx = decoySlotIndex.coerceIn(0, 1)
+                val updatedSlots = envelope.slots.toMutableList()
+                updatedSlots[safeIdx] = newDecoySlot
+                envelope.copy(slots = updatedSlots)
+            } else {
+                envelope
+            }
+        } finally {
+            newKek.fill(0)
+        }
+    }
+
     fun setDecoyPassword(
         envelope: VaultEnvelope,
         decoyPasswordChars: CharArray,
         primarySlotIndex: Int = 0,
+        decoySaltOverride: ByteArray? = null,
+        devicePepper: ByteArray? = null,
     ): VaultEnvelope {
         val decoyDek = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES)
-        val decoySalt = VaultCryptoPrimitives.randomBytes(16)
-        val decoyKek = deriveKek(
-            passwordChars = decoyPasswordChars,
-            salt = decoySalt,
-            kdfAlgorithm = envelope.kdfAlgorithm,
-            pbkdf2Iterations = envelope.kdfIterations,
-            argon2MemoryKiB = envelope.argon2MemoryKiB,
-            argon2Iterations = envelope.argon2Iterations,
-            argon2Parallelism = envelope.argon2Parallelism,
-            extraSecret = null,
-        )
+        val decoySalt = decoySaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
+        val extraSecret = combineOptionalSecrets(devicePepper, null)
+        val decoyKek = try {
+            deriveKek(
+                passwordChars = decoyPasswordChars,
+                salt = decoySalt,
+                kdfAlgorithm = envelope.kdfAlgorithm,
+                pbkdf2Iterations = envelope.kdfIterations,
+                argon2MemoryKiB = envelope.argon2MemoryKiB,
+                argon2Iterations = envelope.argon2Iterations,
+                argon2Parallelism = envelope.argon2Parallelism,
+                extraSecret = extraSecret,
+            )
+        } finally {
+            extraSecret?.fill(0)
+        }
         return try {
             if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
                 val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
@@ -526,13 +664,17 @@ object VaultEnvelopeEngine {
                     saltB64 = VaultCryptoPrimitives.encodeBase64(decoySalt),
                     wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
                     wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+                    kdfAlgorithm = envelope.kdfAlgorithm,
+                    kdfIterations = envelope.kdfIterations,
+                    argon2MemoryKiB = envelope.argon2MemoryKiB,
+                    argon2Iterations = envelope.argon2Iterations,
+                    argon2Parallelism = envelope.argon2Parallelism,
                 )
                 val safePrimaryIdx = primarySlotIndex.coerceIn(0, 1)
                 val updatedSlots = envelope.slots.toMutableList()
                 updatedSlots[1 - safePrimaryIdx] = decoySlot
                 envelope.copy(slots = updatedSlots)
             } else {
-                // Legacy v1/v2 envelope still active until next password rotation
                 val (decoyAuth, legacyKek) = deriveAuthAndKek(
                     passwordChars = decoyPasswordChars,
                     salt = decoySalt,
@@ -564,12 +706,32 @@ object VaultEnvelopeEngine {
         }
     }
 
-    /** Replaces the secondary slot with indistinguishable random chaff bytes to preserve plausible deniability. */
+    /** Replaces the secondary slot (opposite [primarySlotIndex]) with indistinguishable random chaff bytes. */
     fun clearDecoyWithChaff(envelope: VaultEnvelope, primarySlotIndex: Int = 0): VaultEnvelope {
         if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
-            val safePrimaryIdx = primarySlotIndex.coerceIn(0, 1)
+            return clearSpecificSlotWithChaff(envelope, 1 - primarySlotIndex.coerceIn(0, 1))
+        }
+        return envelope.copy(
+            decoyConfigured = false,
+            decoySaltB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)),
+            decoyPasswordHashB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)),
+            decoyWrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)),
+            decoyWrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES + VaultCryptoPrimitives.GCM_TAG_BYTES)),
+        )
+    }
+
+    /** Replaces the exact [slotIndexToClear] with indistinguishable random chaff bytes (used when deleting Decoy only). */
+    fun clearSpecificSlotWithChaff(envelope: VaultEnvelope, slotIndexToClear: Int): VaultEnvelope {
+        if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
+            val safeIdx = slotIndexToClear.coerceIn(0, 1)
             val updatedSlots = envelope.slots.toMutableList()
-            updatedSlots[1 - safePrimaryIdx] = VaultKeySlot.randomChaff()
+            updatedSlots[safeIdx] = VaultKeySlot.randomChaff(
+                kdfAlgorithm = envelope.kdfAlgorithm,
+                kdfIterations = envelope.kdfIterations,
+                argon2MemoryKiB = envelope.argon2MemoryKiB,
+                argon2Iterations = envelope.argon2Iterations,
+                argon2Parallelism = envelope.argon2Parallelism,
+            )
             return envelope.copy(slots = updatedSlots)
         }
         return envelope.copy(
@@ -626,27 +788,32 @@ object VaultEnvelopeEngine {
     }
 
     fun matchesStealthPin(envelope: VaultEnvelope, candidate: String): Boolean {
-        if (!envelope.stealthEnabled || !envelope.hasStealthPin()) return false
         val trimmed = candidate.trim()
         if (trimmed.isEmpty()) return false
-        val salt = VaultCryptoPrimitives.decodeBase64(envelope.stealthPinSaltB64!!)
-        val expected = VaultCryptoPrimitives.decodeBase64(envelope.stealthPinHmacB64!!)
+        val chars = trimmed.toCharArray()
+        return try {
+            matchesStealthPinChars(envelope, chars)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+
+    fun matchesStealthPinChars(envelope: VaultEnvelope, candidateChars: CharArray): Boolean {
+        if (!envelope.stealthEnabled || !envelope.hasStealthPin()) return false
+        if (candidateChars.isEmpty()) return false
+        val salt = runCatching { VaultCryptoPrimitives.decodeBase64(envelope.stealthPinSaltB64!!) }.getOrNull() ?: return false
+        val expected = runCatching { VaultCryptoPrimitives.decodeBase64(envelope.stealthPinHmacB64!!) }.getOrNull() ?: return false
         return when (envelope.stealthPinVersion) {
             VaultEnvelope.STEALTH_PIN_V2_ARGON2 -> {
                 if (!VaultArgon2.isAvailable) return false
-                val chars = trimmed.toCharArray()
-                val derived = try {
-                    VaultArgon2.deriveKey(
-                        passwordChars = chars,
-                        salt = salt,
-                        secret = null,
-                        iterations = STEALTH_ARGON2_ITER,
-                        memoryKiB = STEALTH_ARGON2_MEM_KIB,
-                        parallelism = STEALTH_ARGON2_PAR,
-                    )
-                } finally {
-                    chars.fill('\u0000')
-                }
+                val derived = VaultArgon2.deriveKey(
+                    passwordChars = candidateChars,
+                    salt = salt,
+                    secret = null,
+                    iterations = STEALTH_ARGON2_ITER,
+                    memoryKiB = STEALTH_ARGON2_MEM_KIB,
+                    parallelism = STEALTH_ARGON2_PAR,
+                )
                 try {
                     VaultCryptoPrimitives.constantTimeEquals(expected, derived)
                 } finally {
@@ -654,25 +821,33 @@ object VaultEnvelopeEngine {
                 }
             }
             VaultEnvelope.STEALTH_PIN_V2_PBKDF2 -> {
-                val chars = trimmed.toCharArray()
-                val derived = try {
-                    VaultCryptoPrimitives.pbkdf2HmacSha256(chars, salt, STEALTH_PBKDF2_ITER)
-                } finally {
-                    chars.fill('\u0000')
-                }
+                val derived = VaultCryptoPrimitives.pbkdf2HmacSha256(candidateChars, salt, STEALTH_PBKDF2_ITER)
                 try {
-                    VaultCryptoPrimitives.constantTimeEquals(expected, derived)
+                    if (VaultCryptoPrimitives.constantTimeEquals(expected, derived)) {
+                        true
+                    } else {
+                        val legacyDerived = VaultCryptoPrimitives.pbkdf2HmacSha256(candidateChars, salt, 100_000)
+                        try {
+                            VaultCryptoPrimitives.constantTimeEquals(expected, legacyDerived)
+                        } finally {
+                            legacyDerived.fill(0)
+                        }
+                    }
                 } finally {
                     derived.fill(0)
                 }
             }
             else -> {
-                val candBytes = trimmed.toByteArray(StandardCharsets.UTF_8)
-                try {
-                    val mac = VaultCryptoPrimitives.hmacSha256(salt, candBytes)
-                    VaultCryptoPrimitives.constantTimeEquals(expected, mac)
+                val candBytes = VaultCryptoPrimitives.charsToUtf8Bytes(candidateChars)
+                val mac = try {
+                    VaultCryptoPrimitives.hmacSha256(salt, candBytes)
                 } finally {
                     candBytes.fill(0)
+                }
+                try {
+                    VaultCryptoPrimitives.constantTimeEquals(expected, mac)
+                } finally {
+                    mac.fill(0)
                 }
             }
         }
@@ -769,13 +944,7 @@ object VaultEnvelopeEngine {
                 remainingBeforeWipe = 0,
             )
         }
-        val backoffSec = if (attempts >= 3) {
-            val shift = (attempts - 3).coerceAtMost(5)
-            (1 shl shift).coerceAtMost(30)
-        } else {
-            0
-        }
-        val backoffMs = backoffSec * 1000L
+        val backoffMs = backoffMsForAttempts(attempts)
         val updated = envelope.copy(
             failedAttempts = attempts,
             lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
@@ -854,30 +1023,41 @@ object VaultEnvelopeEngine {
         argon2Parallelism: Int,
         extraSecret: ByteArray?,
     ): Pair<ByteArray, ByteArray> {
-        val rawMaster = if (kdfAlgorithm == VaultEnvelope.KDF_ARGON2ID && VaultArgon2.isAvailable) {
-            VaultArgon2.deriveKey(
-                passwordChars = passwordChars,
-                salt = salt,
-                secret = extraSecret,
-                iterations = argon2Iterations,
-                memoryKiB = argon2MemoryKiB,
-                parallelism = argon2Parallelism,
-            )
-        } else {
-            val pbkdf = VaultCryptoPrimitives.pbkdf2HmacSha256(passwordChars, salt, pbkdf2Iterations)
-            if (extraSecret != null) {
-                try {
-                    VaultCryptoPrimitives.hkdfSha256(
-                        ikm = pbkdf + extraSecret,
-                        salt = salt,
-                        info = "ytdlnis-vault-extra-secret-v1"
-                    )
-                } finally {
-                    pbkdf.fill(0)
+        val rawMaster = when (kdfAlgorithm) {
+            VaultEnvelope.KDF_ARGON2ID -> {
+                if (!VaultArgon2.isAvailable) {
+                    throw KdfUnavailableException("Native Argon2id KDF library is unavailable")
                 }
-            } else {
-                pbkdf
+                VaultArgon2.deriveKey(
+                    passwordChars = passwordChars,
+                    salt = salt,
+                    secret = extraSecret,
+                    iterations = argon2Iterations,
+                    memoryKiB = argon2MemoryKiB,
+                    parallelism = argon2Parallelism,
+                )
             }
+            VaultEnvelope.KDF_PBKDF2 -> {
+                val pbkdf = VaultCryptoPrimitives.pbkdf2HmacSha256(passwordChars, salt, pbkdf2Iterations)
+                if (extraSecret != null) {
+                    val ikm = ByteArray(pbkdf.size + extraSecret.size)
+                    try {
+                        System.arraycopy(pbkdf, 0, ikm, 0, pbkdf.size)
+                        System.arraycopy(extraSecret, 0, ikm, pbkdf.size, extraSecret.size)
+                        VaultCryptoPrimitives.hkdfSha256(
+                            ikm = ikm,
+                            salt = salt,
+                            info = "ytdlnis-vault-extra-secret-v1"
+                        )
+                    } finally {
+                        pbkdf.fill(0)
+                        ikm.fill(0)
+                    }
+                } else {
+                    pbkdf
+                }
+            }
+            else -> throw IllegalArgumentException("Unsupported Vault KDF algorithm: $kdfAlgorithm")
         }
         return try {
             val authHash = VaultCryptoPrimitives.hkdfSha256(

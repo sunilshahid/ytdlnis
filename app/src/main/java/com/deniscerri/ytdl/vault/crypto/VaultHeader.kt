@@ -75,6 +75,8 @@ data class VaultHeader(
 
         private val V5_HEADER_AAD_PREFIX = "ytdlnis-vault-hdr-v5".toByteArray(StandardCharsets.UTF_8)
         private const val V5_INNER_PLAIN_BYTES = 40
+        /** Cap payload length well below Long.MAX_VALUE so chunk/tag/padding arithmetic can never wrap. */
+        const val MAX_PAYLOAD_BYTES = 1L shl 50 // 1 PiB
 
         /**
          * Legacy AES-256-CTR marker. Kept only for reference by older documentation; no code path
@@ -94,14 +96,17 @@ data class VaultHeader(
             version == VERSION_GCM_CHUNKS_PADDED || version == VERSION_GCM_CHUNKS_OPAQUE_V5
 
         fun expectedFileLength(version: Int, chunkSize: Int, payloadLength: Long): Long {
-            require(payloadLength >= 0L)
+            require(payloadLength in 0L..MAX_PAYLOAD_BYTES) {
+                "Invalid vault payload length: $payloadLength"
+            }
+            require(chunkSize > 0) { "Invalid vault chunk size: $chunkSize" }
             require(isAuthenticatedGcmVersion(version)) {
                 "Unsupported vault container version: $version"
             }
             val chunks = if (payloadLength == 0L) {
                 0L
             } else {
-                (payloadLength + chunkSize - 1L) / chunkSize.toLong()
+                ((payloadLength - 1L) / chunkSize.toLong()) + 1L
             }
             val rawLength = HEADER_SIZE + payloadLength + (chunks * VaultCryptoPrimitives.GCM_TAG_BYTES)
             return if (isPaddedGcmVersion(version)) {

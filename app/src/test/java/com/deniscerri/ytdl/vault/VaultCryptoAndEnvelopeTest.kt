@@ -373,7 +373,7 @@ class VaultCryptoAndEnvelopeTest {
 
         val r3 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 12_000L, nowElapsedMs = 12_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
-        assertEquals(1_000L, r3.backoffMs)
+        assertEquals(5_000L, r3.backoffMs)
         assertFalse(r3.autoWiped)
         env = r3.updatedEnvelope
 
@@ -388,13 +388,23 @@ class VaultCryptoAndEnvelopeTest {
         )
         assertTrue(lockedWallJump is VaultEnvelopeEngine.UnlockOutcome.LockedOut)
 
-        val r4 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 14_000L, nowElapsedMs = 14_000L, bootCount = 1)
+        // Reboot + forward clock jump must ALSO stay locked until monotonic post-boot uptime elapses.
+        val lockedRebootJump = VaultEnvelopeEngine.unlockWithPassword(
+            env,
+            "Rotated#9999".toCharArray(),
+            nowMs = 12_000L + 3_600_000L,
+            nowElapsedMs = 1_000L,
+            bootCount = 2
+        )
+        assertTrue(lockedRebootJump is VaultEnvelopeEngine.UnlockOutcome.LockedOut)
+
+        val r4 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 18_000L, nowElapsedMs = 18_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
-        assertEquals(2_000L, r4.backoffMs)
+        assertEquals(15_000L, r4.backoffMs)
         assertEquals(1, r4.remainingBeforeWipe)
         env = r4.updatedEnvelope
 
-        val r5 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 20_000L, nowElapsedMs = 20_000L, bootCount = 1)
+        val r5 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 35_000L, nowElapsedMs = 35_000L, bootCount = 1)
         assertTrue(r5 is VaultEnvelopeEngine.UnlockOutcome.WrongPassword)
         assertTrue((r5 as VaultEnvelopeEngine.UnlockOutcome.WrongPassword).autoWiped)
     }
