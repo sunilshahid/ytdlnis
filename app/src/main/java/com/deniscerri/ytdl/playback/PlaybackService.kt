@@ -327,8 +327,8 @@ class PlaybackService : MediaSessionService() {
                     val pos = exo.currentPosition.coerceAtLeast(0L)
                     val shouldPlay = exo.playWhenReady
                     exo.stop()
-                    exo.prepare()
                     exo.seekTo(idx, pos)
+                    exo.prepare()
                     exo.playWhenReady = shouldPlay
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
