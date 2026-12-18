@@ -214,24 +214,6 @@ object VaultCryptoPrimitives {
         return out
     }
 
-    /**
-     * 128-bit big-endian addition: `(baseNonce16 + floor(position / 16)) mod 2^128`.
-     * Used exclusively by CTR fallback streams.
-     */
-    fun counterBlockAt(baseNonce16: ByteArray, position: Long): ByteArray {
-        require(baseNonce16.size == 16)
-        require(position >= 0L)
-        val out = baseNonce16.copyOf()
-        var carry = position ushr 4 // position / 16
-        for (i in 15 downTo 0) {
-            if (carry == 0L) break
-            val sum = (out[i].toLong() and 0xFFL) + (carry and 0xFFL)
-            out[i] = sum.toByte()
-            carry = (carry ushr 8) + (sum ushr 8)
-        }
-        return out
-    }
-
     private const val B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     private val B64_INV = IntArray(128) { -1 }.apply {
         for (i in B64_ALPHABET.indices) this[B64_ALPHABET[i].code] = i

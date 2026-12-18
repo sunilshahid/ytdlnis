@@ -11,17 +11,19 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * Strictly RAM-only Android [MediaDataSource] for feeding [android.media.MediaMetadataRetriever]
- * directly from an encrypted Vault `.video.enc` container with O(1) random-access decryption.
+ * directly from an encrypted Vault `.video.enc` container with O(1) authenticated random-access
+ * decryption.
  *
  * Security invariants:
  * - Zero plaintext bytes are ever written to disk (`cacheDir`, temp files, or MediaStore).
- * - Immediately refuses reads and zeroes key/plaintext buffers if [VaultSessionManager] locks.
- * - [close] wipes the derived item key and reusable 64 KiB plaintext chunk buffer in place.
+ * - Registered with [VaultSessionManager] so emergency lock synchronously closes and zeroes
+ *   keys & chunk buffers from any thread.
+ * - Immediately refuses reads, zeroes partial caller buffers, and wipes key/plaintext buffers if
+ *   [VaultSessionManager] locks.
  */
 class VaultMediaDataSource private constructor(
     private val uuid: String,
@@ -33,52 +35,47 @@ class VaultMediaDataSource private constructor(
     private var closed = false
 
     // GCM chunk cache (single 64 KiB chunk max, zeroized on close)
-    private var gcmCipher: Cipher? = when (header.version) {
-        VaultHeader.VERSION_GCM_CHUNKS,
-        VaultHeader.VERSION_GCM_CHUNKS_PADDED,
-        VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> Cipher.getInstance("AES/GCM/NoPadding")
-        else -> null
-    }
+    private var gcmCipher: Cipher? = Cipher.getInstance("AES/GCM/NoPadding")
     private var cachedChunkIndex: Long = -1L
-    private var cachedChunkPlain: ByteArray? = when (header.version) {
-        VaultHeader.VERSION_GCM_CHUNKS,
-        VaultHeader.VERSION_GCM_CHUNKS_PADDED,
-        VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> ByteArray(header.chunkSize)
-        else -> null
-    }
+    private var cachedChunkPlain: ByteArray? = ByteArray(header.chunkSize)
     private var cachedChunkValidLen: Int = 0
-
-    // Legacy CTR scratch (zeroized on close)
-    private var ctrReadScratch: ByteArray? = null
 
     @Synchronized
     @Throws(IOException::class)
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (closed || !VaultSessionManager.isUnlocked.value) {
-            close()
+            closeLocked()
             throw IOException("Vault locked or source closed")
         }
-        if (size <= 0) return 0
+        if (offset < 0 || size < 0 || offset > buffer.size || size > buffer.size - offset) {
+            throw IOException("Invalid readAt bounds")
+        }
+        if (size == 0) return 0
         if (position < 0L || position >= header.payloadLength) return -1
 
         val clampedSize = minOf(size.toLong(), header.payloadLength - position).toInt()
         if (clampedSize <= 0) return -1
 
-        return when (header.version) {
-            VaultHeader.VERSION_GCM_CHUNKS,
-            VaultHeader.VERSION_GCM_CHUNKS_PADDED,
-            VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5 -> readGcmAt(position, buffer, offset, clampedSize)
-            @Suppress("DEPRECATION")
-            VaultHeader.VERSION_CTR -> readCtrAt(position, buffer, offset, clampedSize)
-            else -> throw IOException("Unsupported vault format version: ${header.version}")
-        }
+        return readGcmAt(position, buffer, offset, clampedSize)
     }
 
     @Synchronized
-    override fun getSize(): Long = if (closed) -1L else header.payloadLength
+    override fun getSize(): Long {
+        if (closed || !VaultSessionManager.isUnlocked.value) {
+            closeLocked()
+            return -1L
+        }
+        return header.payloadLength
+    }
 
-    @Synchronized
     override fun close() {
+        synchronized(this) {
+            closeLocked()
+        }
+        VaultSessionManager.unregisterActiveResource(this)
+    }
+
+    private fun closeLocked() {
         if (closed) return
         closed = true
         itemKey.fill(0)
@@ -86,8 +83,6 @@ class VaultMediaDataSource private constructor(
         cachedChunkPlain = null
         cachedChunkIndex = -1L
         cachedChunkValidLen = 0
-        ctrReadScratch?.fill(0)
-        ctrReadScratch = null
         gcmCipher = null
         runCatching { raf.close() }
     }
@@ -100,26 +95,34 @@ class VaultMediaDataSource private constructor(
         var dstOffset = offset
         var totalCopied = 0
 
-        while (remaining > 0) {
-            if (closed || !VaultSessionManager.isUnlocked.value) {
-                close()
-                throw IOException("Vault locked")
-            }
-            val chunkIndex = curPos / chunkSize
-            val offsetInChunk = (curPos % chunkSize).toInt()
-            if (cachedChunkIndex != chunkIndex) {
-                loadAndVerifyChunk(chunkIndex)
-            }
-            val plain = cachedChunkPlain ?: throw IOException("Chunk buffer cleared")
-            val available = cachedChunkValidLen - offsetInChunk
-            if (available <= 0) break
+        try {
+            while (remaining > 0) {
+                if (closed || !VaultSessionManager.isUnlocked.value) {
+                    closeLocked()
+                    throw IOException("Vault locked")
+                }
+                val chunkIndex = curPos / chunkSize
+                val offsetInChunk = (curPos % chunkSize).toInt()
+                if (cachedChunkIndex != chunkIndex) {
+                    loadAndVerifyChunk(chunkIndex)
+                }
+                val plain = cachedChunkPlain ?: throw IOException("Chunk buffer cleared")
+                val available = cachedChunkValidLen - offsetInChunk
+                if (available <= 0) break
 
-            val toCopy = minOf(remaining, available)
-            System.arraycopy(plain, offsetInChunk, buffer, dstOffset, toCopy)
-            curPos += toCopy
-            dstOffset += toCopy
-            remaining -= toCopy
-            totalCopied += toCopy
+                val toCopy = minOf(remaining, available)
+                System.arraycopy(plain, offsetInChunk, buffer, dstOffset, toCopy)
+                curPos += toCopy
+                dstOffset += toCopy
+                remaining -= toCopy
+                totalCopied += toCopy
+            }
+        } catch (t: Throwable) {
+            if (totalCopied > 0) {
+                buffer.fill(0, offset, offset + totalCopied)
+            }
+            if (t is IOException) throw t
+            throw IOException("Failed to read vault chunk", t)
         }
 
         return if (totalCopied > 0) totalCopied else -1
@@ -130,7 +133,11 @@ class VaultMediaDataSource private constructor(
         val cipher = gcmCipher ?: throw IOException("Cipher uninitialized")
         val chunkSizeLong = header.chunkSize.toLong()
         val chunkStartPlain = chunkIndex * chunkSizeLong
-        val expectedPlainLen = minOf(chunkSizeLong, header.payloadLength - chunkStartPlain).toInt()
+        val expectedPlainLenLong = minOf(chunkSizeLong, header.payloadLength - chunkStartPlain)
+        if (expectedPlainLenLong <= 0L || expectedPlainLenLong > header.chunkSize.toLong()) {
+            throw IOException("Invalid chunk length at chunk $chunkIndex")
+        }
+        val expectedPlainLen = expectedPlainLenLong.toInt()
         val encChunkStride = chunkSizeLong + VaultCryptoPrimitives.GCM_TAG_BYTES.toLong()
         val fileOffset = VaultHeader.HEADER_SIZE.toLong() + (chunkIndex * encChunkStride)
 
@@ -151,45 +158,20 @@ class VaultMediaDataSource private constructor(
             val decryptedLen = cipher.doFinal(encBuf, 0, encBuf.size, plainOut, 0)
             if (decryptedLen != expectedPlainLen) {
                 plainOut.fill(0)
+                cachedChunkIndex = -1L
+                cachedChunkValidLen = 0
                 throw IOException("Decrypted chunk length mismatch at chunk $chunkIndex")
             }
             cachedChunkIndex = chunkIndex
             cachedChunkValidLen = decryptedLen
-        } catch (e: IOException) {
-            throw e
-        } catch (e: Exception) {
-            throw IOException("Failed to decrypt vault chunk $chunkIndex", e)
+        } catch (t: Throwable) {
+            cachedChunkPlain?.fill(0)
+            cachedChunkIndex = -1L
+            cachedChunkValidLen = 0
+            if (t is IOException) throw t
+            throw IOException("Failed to decrypt vault chunk $chunkIndex", t)
         } finally {
             encBuf.fill(0)
-        }
-    }
-
-    @Throws(IOException::class)
-    private fun readCtrAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
-        val scratch = ctrReadScratch?.takeIf { it.size >= length }
-            ?: ByteArray(maxOf(length, 8192)).also { ctrReadScratch = it }
-        try {
-            raf.seek(VaultHeader.HEADER_SIZE.toLong() + position)
-            val readCount = raf.read(scratch, 0, length)
-            if (readCount <= 0) return -1
-
-            val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                SecretKeySpec(itemKey, "AES"),
-                IvParameterSpec(VaultCryptoPrimitives.counterBlockAt(header.baseNonce, position))
-            )
-            val skipBytes = (position % 16L).toInt()
-            if (skipBytes > 0) {
-                cipher.update(ByteArray(skipBytes))
-            }
-            return cipher.update(scratch, 0, readCount, buffer, offset)
-        } catch (e: IOException) {
-            throw e
-        } catch (e: Exception) {
-            throw IOException("Failed to decrypt vault CTR range", e)
-        } finally {
-            scratch.fill(0, 0, minOf(length, scratch.size))
         }
     }
 
@@ -200,6 +182,7 @@ class VaultMediaDataSource private constructor(
             vaultKeyProvider: () -> ByteArray?,
         ): VaultMediaDataSource? {
             if (!VaultSessionManager.isUnlocked.value) return null
+            if (!VaultStorage.isValidUuid(uuid)) return null
             val vaultKey = vaultKeyProvider() ?: return null
             val itemRootKey = try {
                 VaultRepository.resolveItemRootKey(itemsDir, uuid, vaultKey)
@@ -219,9 +202,20 @@ class VaultMediaDataSource private constructor(
             var raf: RandomAccessFile? = null
             return try {
                 val verifiedHeader = VaultHeader.readAndVerify(videoFile, itemRootKey)
+                if (verifiedHeader.version != VaultHeader.VERSION_GCM_CHUNKS &&
+                    verifiedHeader.version != VaultHeader.VERSION_GCM_CHUNKS_PADDED &&
+                    verifiedHeader.version != VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5
+                ) {
+                    return null
+                }
                 derivedKey = verifiedHeader.deriveItemKey(itemRootKey, uuid)
                 raf = RandomAccessFile(videoFile, "r")
-                VaultMediaDataSource(uuid, verifiedHeader, derivedKey, raf)
+                val ds = VaultMediaDataSource(uuid, verifiedHeader, derivedKey, raf)
+                if (!VaultSessionManager.registerActiveResource(ds)) {
+                    null
+                } else {
+                    ds
+                }
             } catch (_: Throwable) {
                 derivedKey?.fill(0)
                 runCatching { raf?.close() }

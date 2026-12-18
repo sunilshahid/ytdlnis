@@ -45,11 +45,19 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.Allocation
+import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
@@ -105,6 +113,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private var renderedFirstFrame = false
     private var showRemainingTime = false
+    private var vaultScrubPreviewMini = false
+    private var vaultSubtitleEnabled = false
+    private var vaultSubtitleLang = ""
+    private var vaultItemsDir: java.io.File? = null
+    private var zeroingAllocator: VaultZeroingAllocator? = null
     private var currentVaultUuid: String? = null
     private var playlistUuids: List<String> = emptyList()
     private var playlistTitles: List<String> = emptyList()
@@ -308,36 +321,31 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         window.navigationBarColor = Color.BLACK
         super.onCreate(savedInstanceState)
 
-        val uuid = intent.getStringExtra(EXTRA_VAULT_UUID)?.takeIf { it.isNotBlank() }
-        val title = intent.getStringExtra(EXTRA_VAULT_TITLE).orEmpty().ifBlank { "Private Video" }
-        val rawPlaylistUuids = intent.getStringArrayListExtra(EXTRA_VAULT_PLAYLIST_UUIDS)
-        val rawPlaylistTitles = intent.getStringArrayListExtra(EXTRA_VAULT_PLAYLIST_TITLES)
-        val rawStartIndex = intent.getIntExtra(EXTRA_VAULT_PLAYLIST_INDEX, 0)
-        // Immediately scrub sensitive extras from ActivityRecord so dumpsys activity retains nothing.
-        intent.removeExtra(EXTRA_VAULT_UUID)
-        intent.removeExtra(EXTRA_VAULT_TITLE)
-        intent.removeExtra(EXTRA_VAULT_PLAYLIST_UUIDS)
-        intent.removeExtra(EXTRA_VAULT_PLAYLIST_TITLES)
-        intent.removeExtra(EXTRA_VAULT_PLAYLIST_INDEX)
-
-        if (uuid == null || !VaultSessionManager.isUnlocked.value) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode) {
             triggerPanicLockAndExit()
             return
         }
-        currentVaultUuid = uuid
-        if (!rawPlaylistUuids.isNullOrEmpty() && rawPlaylistTitles != null && rawPlaylistUuids.size == rawPlaylistTitles.size) {
-            playlistUuids = rawPlaylistUuids.toList()
-            playlistTitles = rawPlaylistTitles.toList()
-            currentPlaylistIndex = rawStartIndex
-                .takeIf { it in playlistUuids.indices && playlistUuids[it] == uuid }
-                ?: playlistUuids.indexOf(uuid).coerceAtLeast(0)
-        } else {
-            playlistUuids = listOf(uuid)
-            playlistTitles = listOf(title)
-            currentPlaylistIndex = 0
+
+        val handoffToken = intent.getStringExtra(EXTRA_HANDOFF_TOKEN)
+        intent.removeExtra(EXTRA_HANDOFF_TOKEN)
+        val handoff = VaultSessionManager.consumePlaybackHandoff(handoffToken)
+        val sessionSnapshot = VaultSessionManager.snapshotOrNull()
+        val isDecoy = sessionSnapshot?.isDecoy ?: false
+        sessionSnapshot?.close()
+
+        if (handoff == null || sessionSnapshot == null || !VaultSessionManager.isUnlocked.value) {
+            triggerPanicLockAndExit()
+            return
         }
-        showRemainingTime = PreferenceManager.getDefaultSharedPreferences(this)
-            .getBoolean(PREF_SHOW_REMAINING_TIME, false)
+        val uuid = handoff.uuid
+        val title = handoff.title.ifBlank { "Private Video" }
+        currentVaultUuid = uuid
+        vaultItemsDir = VaultStorage.itemsDir(this, isDecoy)
+        playlistUuids = handoff.playlistUuids.ifEmpty { listOf(uuid) }
+        playlistTitles = handoff.playlistTitles.ifEmpty { listOf(title) }
+        currentPlaylistIndex = handoff.startIndex
+            .takeIf { it in playlistUuids.indices && playlistUuids[it] == uuid }
+            ?: playlistUuids.indexOf(uuid).coerceAtLeast(0)
 
         // Pause normal app audio silently without registering auto-resume on exit.
         PlaybackController.pause()
@@ -346,6 +354,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         keepOpenOnBack = vaultSettings?.keepOpenOnPlayerBack ?: false
         inactivityLockSeconds = vaultSettings?.inactivityLockSeconds ?: 120
         theftSensitivity = vaultSettings?.theftLockSensitivity ?: VaultTheftSensitivity.BALANCED
+        vaultScrubPreviewMini = vaultSettings?.scrubPreviewMini ?: false
+        showRemainingTime = vaultSettings?.showRemainingTime ?: false
+        vaultSubtitleEnabled = vaultSettings?.subtitleEnabled ?: false
+        vaultSubtitleLang = vaultSettings?.subtitleLang.orEmpty()
 
         theftDetector = VaultTheftDetector(this) {
             triggerPanicLockAndExit()
@@ -435,8 +447,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             if (isScrubbingSeekBar) positionScrubPreview(pendingPreviewFraction)
         }
         if (vaultScrubFrameLoader == null) {
+            val itemsDir = vaultItemsDir ?: VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession)
             vaultScrubFrameLoader = VaultScrubFrameLoader(
-                itemsDir = VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession),
+                itemsDir = itemsDir,
                 vaultKeyProvider = { VaultSessionManager.getKeyCopyOrNull() }
             )
         }
@@ -479,9 +492,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     // --- RAM-only Vault seekbar scrubbing preview (zero disk plaintext) ----------------------
 
-    private fun miniScrubPreviewEnabled(): Boolean =
-        PreferenceManager.getDefaultSharedPreferences(this)
-            .getBoolean(PREF_SCRUB_PREVIEW_MINI, false)
+    private fun miniScrubPreviewEnabled(): Boolean = vaultScrubPreviewMini
 
     private fun bindSeekPreview() {
         val bar = vaultTimeBar ?: return
@@ -722,6 +733,20 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 showSponsorBlock = false,
                 useGlobalPlaybackState = false,
                 secureWindow = secure,
+                isVaultSession = true,
+                onSubtitlePreferenceChanged = { enabled, lang ->
+                    vaultSubtitleEnabled = enabled
+                    vaultSubtitleLang = lang.orEmpty()
+                    lifecycleScope.launch {
+                        runCatching {
+                            VaultRepository.updateEncryptedPlaybackPrefs(
+                                this@VaultVideoPlayerActivity,
+                                subtitleEnabled = enabled,
+                                subtitleLang = lang.orEmpty(),
+                            )
+                        }
+                    }
+                },
                 onDialogVisibilityChange = { visible ->
                     onInternalOverlayChanged(visible)
                 },
@@ -767,11 +792,16 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         durationView?.isFocusable = true
         durationView?.setOnClickListener {
             showRemainingTime = !showRemainingTime
-            PreferenceManager.getDefaultSharedPreferences(this)
-                .edit()
-                .putBoolean(PREF_SHOW_REMAINING_TIME, showRemainingTime)
-                .apply()
             updateDurationDisplay()
+            val updatedRemaining = showRemainingTime
+            lifecycleScope.launch {
+                runCatching {
+                    VaultRepository.updateEncryptedPlaybackPrefs(
+                        this@VaultVideoPlayerActivity,
+                        showRemainingTime = updatedRemaining,
+                    )
+                }
+            }
         }
 
         val controllerView = playerView.findViewById<androidx.media3.ui.PlayerControlView>(androidx.media3.ui.R.id.exo_controller)
@@ -913,20 +943,28 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun initPlayer(uuid: String) {
-        val itemsDir = VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession)
+        val itemsDir = vaultItemsDir ?: VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession)
         val dataSourceFactory = VaultDataSourceFactory(
             itemsDir = itemsDir,
             vaultKeyProvider = { VaultSessionManager.getKeyCopyOrNull() }
         )
+        val rawAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+        val vaultAllocator = VaultZeroingAllocator(rawAllocator)
+        zeroingAllocator = vaultAllocator
+        val innerLoadControl = DefaultLoadControl.Builder()
+            .setAllocator(rawAllocator)
+            .setBackBuffer(0, false)
+            .setBufferDurationsMs(2_500, 5_000, 1_500, 2_000)
+            .build()
+        val vaultLoadControl = VaultZeroingLoadControl(innerLoadControl, vaultAllocator)
+
         val built = VideoPlayerUtil.buildPlayer(
             context = this,
             mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory),
-            extensionsEnabled = true
+            extensionsEnabled = true,
+            loadControlOverride = vaultLoadControl,
         )
-        built.trackSelectionParameters = built.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            .build()
+        applyEncryptedVaultSubtitlePreference(built)
         player = built
         VaultSessionManager.registerPlayer(built)
 
@@ -940,6 +978,13 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         built.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(cueGroup.cues))
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (vaultSubtitleEnabled) {
+                    applyEncryptedVaultSubtitlePreference(built)
+                }
+                syncVaultSubtitleVisibility()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1031,6 +1076,31 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         loadSavedResumePositionAsync(uuid)
         handler.removeCallbacks(periodicPositionSaveRunnable)
         handler.postDelayed(periodicPositionSaveRunnable, POSITION_SAVE_INTERVAL_MS)
+    }
+
+    private fun applyEncryptedVaultSubtitlePreference(p: ExoPlayer) {
+        val builder = p.trackSelectionParameters.buildUpon()
+        if (!vaultSubtitleEnabled) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            p.trackSelectionParameters = builder.build()
+            return
+        }
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        val lang = vaultSubtitleLang.takeIf { it.isNotBlank() }
+        if (lang != null) builder.setPreferredTextLanguage(lang)
+        val textGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+        val anySelected = textGroups.any { g -> (0 until g.length).any { g.isTrackSelected(it) } }
+        if (!anySelected && textGroups.isNotEmpty()) {
+            val targetGroup = textGroups.firstOrNull { g ->
+                lang != null && (0 until g.length).any { g.getTrackFormat(it).language == lang }
+            } ?: textGroups.first()
+            val targetIdx = (0 until targetGroup.length).firstOrNull {
+                lang != null && targetGroup.getTrackFormat(it).language == lang
+            } ?: 0
+            builder.setOverrideForType(TrackSelectionOverride(targetGroup.mediaTrackGroup, targetIdx))
+        }
+        p.trackSelectionParameters = builder.build()
     }
 
     private fun maybeApplyPendingVaultResume() {
@@ -1672,8 +1742,23 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (isInMultiWindowMode) {
+            triggerPanicLockAndExit()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode) {
+            triggerPanicLockAndExit()
+            return
+        }
+        if (!VaultSessionManager.isUnlocked.value && !panicLocked && !smoothExitInFlight) {
+            triggerPanicLockAndExit()
+            return
+        }
         if (!panicLocked && VaultSessionManager.isUnlocked.value) {
             if (needsSurfaceRebind || (::playerView.isInitialized && playerView.player !== player)) {
                 val forceAsync = needsSurfaceRebind &&
@@ -1743,6 +1828,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             }
         }
         player = null
+        zeroingAllocator?.wipeAllTracked()
+        zeroingAllocator = null
         VaultSessionManager.registerPlayer(null)
     }
 
@@ -1790,13 +1877,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_VAULT_UUID = "vault_uuid"
-        private const val EXTRA_VAULT_TITLE = "vault_title"
-        private const val EXTRA_VAULT_PLAYLIST_UUIDS = "vault_playlist_uuids"
-        private const val EXTRA_VAULT_PLAYLIST_TITLES = "vault_playlist_titles"
-        private const val EXTRA_VAULT_PLAYLIST_INDEX = "vault_playlist_index"
-        private const val PREF_SHOW_REMAINING_TIME = "video_show_remaining_time"
-        private const val PREF_SCRUB_PREVIEW_MINI = "scrub_preview_mini"
+        private const val EXTRA_HANDOFF_TOKEN = "vault_handoff_token"
         private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         private const val POSITION_SAVE_INTERVAL_MS = 10_000L
@@ -1814,16 +1895,87 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             playlistUuids: ArrayList<String>? = null,
             playlistTitles: ArrayList<String>? = null,
             startIndex: Int = 0,
-        ): Intent =
-            Intent(context, VaultVideoPlayerActivity::class.java).apply {
-                putExtra(EXTRA_VAULT_UUID, uuid)
-                putExtra(EXTRA_VAULT_TITLE, title)
-                if (!playlistUuids.isNullOrEmpty() && playlistTitles != null && playlistUuids.size == playlistTitles.size) {
-                    putStringArrayListExtra(EXTRA_VAULT_PLAYLIST_UUIDS, playlistUuids)
-                    putStringArrayListExtra(EXTRA_VAULT_PLAYLIST_TITLES, playlistTitles)
-                    putExtra(EXTRA_VAULT_PLAYLIST_INDEX, startIndex)
-                }
+        ): Intent {
+            val uuids = if (!playlistUuids.isNullOrEmpty() && playlistTitles != null && playlistUuids.size == playlistTitles.size) {
+                playlistUuids.toList()
+            } else {
+                listOf(uuid)
             }
+            val titles = if (!playlistUuids.isNullOrEmpty() && playlistTitles != null && playlistUuids.size == playlistTitles.size) {
+                playlistTitles.toList()
+            } else {
+                listOf(title)
+            }
+            val resolvedIndex = startIndex
+                .takeIf { it in uuids.indices && uuids[it] == uuid }
+                ?: uuids.indexOf(uuid).coerceAtLeast(0)
+            val token = VaultSessionManager.stagePlaybackHandoff(
+                VaultSessionManager.PlaybackHandoff(
+                    uuid = uuid,
+                    title = title,
+                    playlistUuids = uuids,
+                    playlistTitles = titles,
+                    startIndex = resolvedIndex,
+                )
+            )
+            return Intent(context, VaultVideoPlayerActivity::class.java).apply {
+                putExtra(EXTRA_HANDOFF_TOKEN, token)
+            }
+        }
+    }
+
+    /**
+     * Wraps ExoPlayer's [DefaultAllocator] to zeroize every 64 KiB decrypted media segment
+     * when released, trimmed, or torn down on emergency Vault lock.
+     */
+    private class VaultZeroingAllocator(
+        private val delegate: DefaultAllocator,
+    ) : Allocator by delegate {
+        private val trackedLock = Any()
+        private val trackedBuffers = java.util.IdentityHashMap<ByteArray, Boolean>()
+
+        override fun allocate(): Allocation {
+            val alloc = delegate.allocate()
+            synchronized(trackedLock) {
+                trackedBuffers[alloc.data] = java.lang.Boolean.TRUE
+            }
+            return alloc
+        }
+
+        override fun release(allocation: Allocation) {
+            allocation.data.fill(0)
+            delegate.release(allocation)
+        }
+
+        override fun release(allocationNode: Allocator.AllocationNode) {
+            var node: Allocator.AllocationNode? = allocationNode
+            while (node != null) {
+                node.allocation.data.fill(0)
+                node = node.next()
+            }
+            delegate.release(allocationNode)
+        }
+
+        fun wipeAllTracked() {
+            val buffers = synchronized(trackedLock) {
+                val copy = trackedBuffers.keys.toList()
+                trackedBuffers.clear()
+                copy
+            }
+            buffers.forEach { it.fill(0) }
+        }
+    }
+
+    private class VaultZeroingLoadControl(
+        private val inner: DefaultLoadControl,
+        private val zeroingAllocator: VaultZeroingAllocator,
+    ) : LoadControl by inner {
+        override fun getAllocator(playerId: PlayerId): Allocator = zeroingAllocator
+
+        override fun onReleased(playerId: PlayerId) {
+            inner.onReleased(playerId)
+            zeroingAllocator.wipeAllTracked()
+        }
     }
 
     private enum class GestureMode {

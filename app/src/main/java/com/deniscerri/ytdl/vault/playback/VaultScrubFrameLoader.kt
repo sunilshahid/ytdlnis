@@ -3,6 +3,8 @@ package com.deniscerri.ytdl.vault.playback
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,19 +26,23 @@ import java.util.concurrent.ConcurrentHashMap
  * Strictly RAM-only seekbar frame loader for Private Vault videos.
  *
  * - Reads encrypted `.video.enc` containers via [VaultMediaDataSource] (zero temp files, zero disk cache).
- * - Holds at most ~4 MiB of 256x144 RGB_565 bitmaps in volatile RAM.
+ * - Holds at most ~4 MiB of 256x144 RGB_565 bitmaps in volatile RAM (single canonical entry per bitmap).
+ * - Registered with [VaultSessionManager] so emergency lock synchronously closes/wipes all
+ *   [VaultMediaDataSource] handles without concurrently calling `MediaMetadataRetriever.release()`
+ *   against an in-flight JNI extraction call.
  * - Immediately detects codecs unsupported by platform [MediaMetadataRetriever] (e.g., AV1 on Android 9)
  *   so [com.deniscerri.ytdl.vault.ui.VaultVideoPlayerActivity] falls back seamlessly to RAM-only
  *   live keyframe scrubbing on its `libdav1d`-enabled ExoPlayer.
- * - [clearSourceAndZeroizeCache] / [releaseAndZeroize] wipe all bitmaps and cryptographic keys immediately.
  */
 class VaultScrubFrameLoader(
     private val itemsDir: File,
     private val vaultKeyProvider: () -> ByteArray?,
-) {
+) : Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val retrieverLock = Mutex()
-    private val retrieverCloseLock = Any()
+    private val retrieverStateLock = Any()
+    private val sourcesLock = Any()
+    private val openSources = LinkedHashSet<VaultMediaDataSource>()
     private val requestChannel = Channel<PendingRequest>(Channel.CONFLATED)
     private val unsupportedUuids = ConcurrentHashMap.newKeySet<String>()
 
@@ -45,9 +52,6 @@ class VaultScrubFrameLoader(
     private var retrieverDataSource: VaultMediaDataSource? = null
     @Volatile
     private var retrieverUuid: String? = null
-
-    @Volatile
-    private var prewarmDataSource: VaultMediaDataSource? = null
 
     @Volatile
     private var released = false
@@ -65,6 +69,8 @@ class VaultScrubFrameLoader(
     private var prewarmedKey: String? = null
 
     private val cacheLock = Any()
+    private val slotToBucket = HashMap<String, String>()
+    private val trackedBitmaps = LinkedHashSet<Bitmap>()
     private val cache = object : LruCache<String, Bitmap>(CACHE_SIZE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
@@ -76,67 +82,90 @@ class VaultScrubFrameLoader(
     )
 
     init {
-        scope.launch(Dispatchers.IO) {
-            for (request in requestChannel) {
-                if (released || !VaultSessionManager.isUnlocked.value) break
-                if (request.uuid != activeUuid) continue
+        if (!VaultSessionManager.registerActiveResource(this)) {
+            released = true
+        } else {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    for (request in requestChannel) {
+                        if (released || !VaultSessionManager.isUnlocked.value) break
+                        if (request.uuid != activeUuid) continue
 
-                if (request.uuid in unsupportedUuids) {
-                    withContext(Dispatchers.Main.immediate) {
-                        if (!released && request.uuid == activeUuid) {
-                            request.onResult(null, true)
-                        }
-                    }
-                    continue
-                }
-
-                var markedUnsupported = false
-                val bitmap = retrieverLock.withLock {
-                    if (released || !VaultSessionManager.isUnlocked.value || request.uuid != activeUuid) {
-                        null
-                    } else {
-                        val extracted = extractLocked(request.uuid, request.positionMs)
-                        if (extracted != null) {
-                            extracted
-                        } else {
-                            val probeStart = if (request.positionMs > 0L) {
-                                extractLocked(request.uuid, 0L)
-                            } else {
-                                null
+                        if (request.uuid in unsupportedUuids) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (!released && request.uuid == activeUuid) {
+                                    request.onResult(null, true)
+                                }
                             }
-                            if (probeStart != null) {
-                                probeStart
-                            } else {
-                                unsupportedUuids.add(request.uuid)
-                                markedUnsupported = true
-                                releaseRetrieverLocked()
-                                null
+                            continue
+                        }
+
+                        var markedUnsupported = false
+                        val bitmap = retrieverLock.withLock {
+                            try {
+                                if (released || !VaultSessionManager.isUnlocked.value || request.uuid != activeUuid) {
+                                    null
+                                } else {
+                                    val extracted = extractLocked(request.uuid, request.positionMs)
+                                    if (extracted != null) {
+                                        extracted
+                                    } else {
+                                        val probeStart = if (request.positionMs > 0L) {
+                                            extractLocked(request.uuid, 0L)
+                                        } else {
+                                            null
+                                        }
+                                        if (probeStart != null) {
+                                            probeStart
+                                        } else if (!released && VaultSessionManager.isUnlocked.value && request.uuid == activeUuid) {
+                                            unsupportedUuids.add(request.uuid)
+                                            markedUnsupported = true
+                                            releaseRetrieverSafely()
+                                            null
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (released || !VaultSessionManager.isUnlocked.value) {
+                                    releaseRetrieverSafely()
+                                }
+                            }
+                        }
+
+                        if (bitmap != null && !released && request.uuid == activeUuid && VaultSessionManager.isUnlocked.value) {
+                            val bucket = request.positionMs.coerceAtLeast(0L) / BUCKET_MS
+                            synchronized(cacheLock) {
+                                if (!released && request.uuid == activeUuid && VaultSessionManager.isUnlocked.value) {
+                                    cache.put(bucketKey(request.uuid, bucket), bitmap)
+                                    trackedBitmaps.add(bitmap)
+                                } else {
+                                    recycleBitmapSafe(bitmap)
+                                }
+                            }
+                        } else if (bitmap != null) {
+                            recycleBitmapSafe(bitmap)
+                        }
+
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!released && request.uuid == activeUuid) {
+                                val delivered = bitmap?.takeIf { !it.isRecycled }
+                                request.onResult(delivered, markedUnsupported)
                             }
                         }
                     }
-                }
-
-                if (bitmap != null && !released && request.uuid == activeUuid && VaultSessionManager.isUnlocked.value) {
-                    val bucket = request.positionMs.coerceAtLeast(0L) / BUCKET_MS
-                    synchronized(cacheLock) {
-                        if (!released && request.uuid == activeUuid) {
-                            cache.put(bucketKey(request.uuid, bucket), bitmap)
-                        } else {
-                            runCatching { bitmap.recycle() }
-                        }
-                    }
-                } else if (bitmap != null) {
-                    runCatching { bitmap.recycle() }
-                }
-
-                withContext(Dispatchers.Main.immediate) {
-                    if (!released && request.uuid == activeUuid) {
-                        val delivered = bitmap?.takeIf { !it.isRecycled }
-                        request.onResult(delivered, markedUnsupported)
+                } finally {
+                    retrieverLock.withLock {
+                        releaseRetrieverSafely()
                     }
                 }
             }
         }
+    }
+
+    override fun close() {
+        releaseAndZeroize()
     }
 
     fun setUserScrubbing(scrubbing: Boolean) {
@@ -168,22 +197,28 @@ class VaultScrubFrameLoader(
         prewarmJob = scope.launch(Dispatchers.IO) {
             val pair = createRetriever(uuid)
             if (pair == null) {
-                unsupportedUuids.add(uuid)
-                withContext(Dispatchers.Main.immediate) {
-                    if (!released && activeUuid == uuid) onUnsupported()
+                if (!released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
+                    unsupportedUuids.add(uuid)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!released && activeUuid == uuid) onUnsupported()
+                    }
                 }
                 return@launch
             }
             val (localRetriever, localDataSource) = pair
-            prewarmDataSource = localDataSource
             try {
+                if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) {
+                    return@launch
+                }
                 val probePos = minOf(1_000L, durationMs / 2L)
                 val probe = extractWithRetriever(localRetriever, probePos)
                     ?: extractWithRetriever(localRetriever, 0L)
                 if (probe == null) {
-                    unsupportedUuids.add(uuid)
-                    withContext(Dispatchers.Main.immediate) {
-                        if (!released && activeUuid == uuid) onUnsupported()
+                    if (!released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
+                        unsupportedUuids.add(uuid)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!released && activeUuid == uuid) onUnsupported()
+                        }
                     }
                     return@launch
                 }
@@ -196,15 +231,17 @@ class VaultScrubFrameLoader(
                     }
                     val posMs = (slot * intervalMs).coerceAtMost(durationMs)
                     val sKey = slotKey(uuid, slot)
-                    val alreadyCached = synchronized(cacheLock) { cache.get(sKey) != null }
+                    val alreadyCached = synchronized(cacheLock) {
+                        val bKey = slotToBucket[sKey]
+                        bKey != null && cache.get(bKey) != null
+                    }
                     if (alreadyCached) continue
                     val bmp = extractWithRetriever(localRetriever, posMs) ?: continue
                     storeInCacheIfActive(uuid, sKey, bucketKey(uuid, posMs / BUCKET_MS), bmp)
                 }
             } finally {
-                if (prewarmDataSource === localDataSource) prewarmDataSource = null
+                untrackAndCloseSource(localDataSource)
                 runCatching { localRetriever.release() }
-                runCatching { localDataSource.close() }
             }
         }
     }
@@ -236,8 +273,11 @@ class VaultScrubFrameLoader(
             ?: if (durationMs > 0L) (durationMs / PREWARM_SLOTS).coerceAtLeast(BUCKET_MS) else 0L
         if (interval > 0L) {
             val slot = (safePos / interval).toInt().coerceIn(0, PREWARM_SLOTS - 1)
+            val nextSlot = (slot + 1).coerceAtMost(PREWARM_SLOTS - 1)
             val prewarmed = synchronized(cacheLock) {
-                (cache.get(slotKey(uuid, slot)) ?: cache.get(slotKey(uuid, (slot + 1).coerceAtMost(PREWARM_SLOTS - 1))))
+                val b1 = slotToBucket[slotKey(uuid, slot)]
+                val b2 = slotToBucket[slotKey(uuid, nextSlot)]
+                ((if (b1 != null) cache.get(b1) else null) ?: (if (b2 != null) cache.get(b2) else null))
                     ?.takeIf { !it.isRecycled }
             }
             if (prewarmed != null) {
@@ -254,25 +294,28 @@ class VaultScrubFrameLoader(
      * Callers MUST clear any `ImageView` displaying these bitmaps BEFORE calling this.
      */
     fun clearSourceAndZeroizeCache() {
+        val clearedUuid = activeUuid
         activeUuid = null
         prewarmedKey = null
         prewarmIntervalMs = 0L
         isUserScrubbing = false
         prewarmJob?.cancel()
         prewarmJob = null
-        runCatching { prewarmDataSource?.close() }
-        prewarmDataSource = null
+        closeAllOpenSources()
         recycleAndEvictCache()
         scope.launch(Dispatchers.IO) {
             retrieverLock.withLock {
-                releaseRetrieverLocked()
+                if (activeUuid == null || retrieverUuid == clearedUuid) {
+                    releaseRetrieverSafely()
+                }
             }
         }
     }
 
     /**
-     * Permanent panic/exit teardown: wipes all RAM bitmaps, closes & zeroizes all
-     * [VaultMediaDataSource] key/chunk buffers synchronously, and cancels all work.
+     * Permanent panic/exit teardown: wipes all RAM bitmaps, synchronously closes & zeroizes all
+     * [VaultMediaDataSource] key/chunk buffers, and cancels all work without risking a concurrent
+     * JNI `MediaMetadataRetriever.release()` race.
      * Callers MUST clear any `ImageView` displaying these bitmaps BEFORE calling this.
      */
     fun releaseAndZeroize() {
@@ -284,33 +327,66 @@ class VaultScrubFrameLoader(
         prewarmJob?.cancel()
         prewarmJob = null
         requestChannel.close()
+        // Synchronously close all VaultMediaDataSource handles first so any in-flight JNI
+        // readAt() returns immediately and zeroizes all derived AES keys & chunk buffers.
+        closeAllOpenSources()
         scope.cancel()
-        runCatching { prewarmDataSource?.close() }
-        prewarmDataSource = null
-        releaseRetrieverLocked()
+        // Only release the native MediaMetadataRetriever synchronously if no IO extraction
+        // currently holds retrieverLock; otherwise the IO worker's finally block releases it.
+        if (retrieverLock.tryLock()) {
+            try {
+                releaseRetrieverSafely()
+            } finally {
+                retrieverLock.unlock()
+            }
+        }
         recycleAndEvictCache()
         unsupportedUuids.clear()
+        VaultSessionManager.unregisterActiveResource(this)
     }
 
     private fun storeInCacheIfActive(uuid: String, sKey: String, bKey: String, bitmap: Bitmap) {
         synchronized(cacheLock) {
             if (!released && activeUuid == uuid && VaultSessionManager.isUnlocked.value) {
-                cache.put(sKey, bitmap)
                 cache.put(bKey, bitmap)
+                slotToBucket[sKey] = bKey
+                trackedBitmaps.add(bitmap)
             } else {
-                runCatching { bitmap.recycle() }
+                recycleBitmapSafe(bitmap)
             }
         }
     }
 
     private fun recycleAndEvictCache() {
-        synchronized(cacheLock) {
-            val uniqueBitmaps = LinkedHashSet(cache.snapshot().values)
+        val toRecycle = synchronized(cacheLock) {
+            val all = LinkedHashSet<Bitmap>(trackedBitmaps)
+            all.addAll(cache.snapshot().values)
+            trackedBitmaps.clear()
+            slotToBucket.clear()
             cache.evictAll()
-            uniqueBitmaps.forEach { bmp ->
+            all.toList()
+        }
+        if (toRecycle.isEmpty()) return
+        val recycleAction = Runnable {
+            toRecycle.forEach { bmp ->
                 runCatching {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            recycleAction.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(recycleAction)
+        }
+    }
+
+    private fun recycleBitmapSafe(bmp: Bitmap) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
             }
         }
     }
@@ -322,7 +398,7 @@ class VaultScrubFrameLoader(
 
     private fun extractWithRetriever(source: MediaMetadataRetriever, positionMs: Long): Bitmap? {
         if (released || !VaultSessionManager.isUnlocked.value) return null
-        val timeUs = positionMs.coerceAtLeast(0L) * 1000L
+        val timeUs = positionMs.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L
         val raw = runCatching {
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
@@ -365,39 +441,82 @@ class VaultScrubFrameLoader(
     }
 
     private fun retrieverForLocked(uuid: String): MediaMetadataRetriever? {
-        retriever?.let { existing ->
-            if (retrieverUuid == uuid) return existing
-            releaseRetrieverLocked()
+        if (released || !VaultSessionManager.isUnlocked.value) return null
+        synchronized(retrieverStateLock) {
+            retriever?.let { existing ->
+                if (retrieverUuid == uuid) return existing
+            }
         }
+        releaseRetrieverSafely()
         val pair = createRetriever(uuid) ?: return null
-        retriever = pair.first
-        retrieverDataSource = pair.second
-        retrieverUuid = uuid
+        synchronized(retrieverStateLock) {
+            if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) {
+                untrackAndCloseSource(pair.second)
+                runCatching { pair.first.release() }
+                return null
+            }
+            retriever = pair.first
+            retrieverDataSource = pair.second
+            retrieverUuid = uuid
+        }
         return pair.first
     }
 
     private fun createRetriever(uuid: String): Pair<MediaMetadataRetriever, VaultMediaDataSource>? {
+        if (released || !VaultSessionManager.isUnlocked.value) return null
         val dataSource = VaultMediaDataSource.openOrNull(itemsDir, uuid, vaultKeyProvider) ?: return null
+        val registered = synchronized(sourcesLock) {
+            if (released || !VaultSessionManager.isUnlocked.value) {
+                false
+            } else {
+                openSources.add(dataSource)
+                true
+            }
+        }
+        if (!registered) {
+            runCatching { dataSource.close() }
+            return null
+        }
         val created = MediaMetadataRetriever()
         val ok = runCatching {
             created.setDataSource(dataSource)
         }.isSuccess
-        if (!ok) {
+        if (!ok || released || !VaultSessionManager.isUnlocked.value) {
+            untrackAndCloseSource(dataSource)
             runCatching { created.release() }
-            runCatching { dataSource.close() }
             return null
         }
         return created to dataSource
     }
 
-    private fun releaseRetrieverLocked() {
-        synchronized(retrieverCloseLock) {
-            runCatching { retrieverDataSource?.close() }
-            runCatching { retriever?.release() }
+    private fun releaseRetrieverSafely() {
+        val r: MediaMetadataRetriever?
+        val ds: VaultMediaDataSource?
+        synchronized(retrieverStateLock) {
+            r = retriever
+            ds = retrieverDataSource
             retriever = null
             retrieverDataSource = null
             retrieverUuid = null
         }
+        ds?.let { untrackAndCloseSource(it) }
+        runCatching { r?.release() }
+    }
+
+    private fun untrackAndCloseSource(ds: VaultMediaDataSource) {
+        synchronized(sourcesLock) {
+            openSources.remove(ds)
+        }
+        runCatching { ds.close() }
+    }
+
+    private fun closeAllOpenSources() {
+        val toClose = synchronized(sourcesLock) {
+            val copy = openSources.toList()
+            openSources.clear()
+            copy
+        }
+        toClose.forEach { ds -> runCatching { ds.close() } }
     }
 
     private fun bucketKey(uuid: String, bucket: Long): String = "$uuid|b|$bucket"

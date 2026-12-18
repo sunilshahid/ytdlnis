@@ -647,14 +647,19 @@ object VideoPlayerOverlays {
         subtitleViewOverride: SubtitleView? = null,
         onImportSubtitle: (() -> Unit)? = null,
         secureWindow: Boolean = false,
+        isVaultSession: Boolean = false,
+        onSubtitlePreferenceChanged: ((enabled: Boolean, lang: String?) -> Unit)? = null,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
         onSelectionChanged: () -> Unit
     ) {
         val controller = player ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val dialog = BottomSheetDialog(context)
-        if (secureWindow) {
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (isVaultSession || secureWindow) {
+            com.deniscerri.ytdl.vault.VaultRuntimeGuard.hardenWindow(
+                dialog.window,
+                protectScreenshots = secureWindow
+            )
         }
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
@@ -758,7 +763,11 @@ object VideoPlayerOverlays {
         }
 
         addTrackRow(context.getString(R.string.subtitles_off), !anySelected) {
-            prefs.edit().putBoolean(PREF_SUB_ENABLED, false).apply()
+            if (isVaultSession) {
+                onSubtitlePreferenceChanged?.invoke(false, null)
+            } else {
+                prefs.edit().putBoolean(PREF_SUB_ENABLED, false).apply()
+            }
             if (controller.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
                 controller.trackSelectionParameters = controller.trackSelectionParameters
                     .buildUpon()
@@ -792,10 +801,14 @@ object VideoPlayerOverlays {
                         ?: "Track ${trackIdx + 1}"
                     val selected = !textDisabled && group.isTrackSelected(trackIdx)
                     addTrackRow(label, selected) {
-                        prefs.edit()
-                            .putBoolean(PREF_SUB_ENABLED, true)
-                            .apply { if (lang != null) putString(PREF_SUB_LANG, lang) else remove(PREF_SUB_LANG) }
-                            .apply()
+                        if (isVaultSession) {
+                            onSubtitlePreferenceChanged?.invoke(true, lang)
+                        } else {
+                            prefs.edit()
+                                .putBoolean(PREF_SUB_ENABLED, true)
+                                .apply { if (lang != null) putString(PREF_SUB_LANG, lang) else remove(PREF_SUB_LANG) }
+                                .apply()
+                        }
                         if (controller.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
                             controller.trackSelectionParameters = controller.trackSelectionParameters
                                 .buildUpon()
@@ -1213,13 +1226,17 @@ object VideoPlayerOverlays {
         player: Player?,
         useGlobalPlaybackState: Boolean = true,
         secureWindow: Boolean = false,
+        isVaultSession: Boolean = false,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
         onSelectionChanged: () -> Unit = {},
     ) {
         val controller = player ?: return
         val dialog = BottomSheetDialog(context)
-        if (secureWindow) {
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (isVaultSession || secureWindow) {
+            com.deniscerri.ytdl.vault.VaultRuntimeGuard.hardenWindow(
+                dialog.window,
+                protectScreenshots = secureWindow
+            )
         }
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
@@ -1878,11 +1895,16 @@ object VideoPlayerOverlays {
         showSponsorBlock: Boolean = true,
         useGlobalPlaybackState: Boolean = true,
         secureWindow: Boolean = false,
+        isVaultSession: Boolean = false,
+        onSubtitlePreferenceChanged: ((enabled: Boolean, lang: String?) -> Unit)? = null,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
     ) {
         val dialog = BottomSheetDialog(context)
-        if (secureWindow) {
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (isVaultSession || secureWindow) {
+            com.deniscerri.ytdl.vault.VaultRuntimeGuard.hardenWindow(
+                dialog.window,
+                protectScreenshots = secureWindow
+            )
         }
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
@@ -2121,6 +2143,7 @@ object VideoPlayerOverlays {
                                 player = player,
                                 useGlobalPlaybackState = useGlobalPlaybackState,
                                 secureWindow = secureWindow,
+                                isVaultSession = isVaultSession,
                                 onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
@@ -2139,6 +2162,8 @@ object VideoPlayerOverlays {
                                 subtitleViewOverride = subtitleViewOverride,
                                 onImportSubtitle = onImportSubtitle,
                                 secureWindow = secureWindow,
+                                isVaultSession = isVaultSession,
+                                onSubtitlePreferenceChanged = onSubtitlePreferenceChanged,
                                 onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )

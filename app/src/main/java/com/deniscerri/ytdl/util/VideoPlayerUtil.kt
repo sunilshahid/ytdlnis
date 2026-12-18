@@ -22,7 +22,8 @@ object VideoPlayerUtil {
     fun buildPlayer(
         context: Context,
         mediaSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory? = null,
-        extensionsEnabled: Boolean = true
+        extensionsEnabled: Boolean = true,
+        loadControlOverride: androidx.media3.exoplayer.LoadControl? = null
     ) : ExoPlayer {
         val dataSourceFactory = DefaultDataSource.Factory(context)
         val audioAttributes = AudioAttributes.Builder()
@@ -30,7 +31,7 @@ object VideoPlayerUtil {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val loadControl = DefaultLoadControl.Builder()
+        val loadControl = loadControlOverride ?: DefaultLoadControl.Builder()
             // cache the last three minutes
             .setBackBuffer(1000 * 60 * 3, true)
             .setBufferDurationsMs(
