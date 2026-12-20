@@ -237,12 +237,13 @@ fun ObserveSourceConfigContent(
     var selectedType by remember { mutableStateOf(initialResolvedType) }
 
     // Quick tiles: Incognito & Private Vault
+    val vaultStealthEnabled = com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled()
     var incognito by remember { mutableStateOf(initialTemplate.incognito) }
     var vaultMode by remember {
         mutableStateOf(
             when {
                 currentItem != null -> currentItem.downloadItemTemplate.vaultMode
-                vaultInitialized && initialResolvedType == DownloadType.video ->
+                vaultInitialized && !vaultStealthEnabled && initialResolvedType == DownloadType.video ->
                     ObserveNetworkGuard.isDefaultVaultTarget(context)
                 else -> false
             }
@@ -742,7 +743,7 @@ fun ObserveSourceConfigContent(
                     modifier = Modifier.weight(1f),
                 )
 
-                if (selectedType == DownloadType.video) {
+                if (selectedType == DownloadType.video && !vaultStealthEnabled) {
                     ObserveQuickTile(
                         iconRes = R.drawable.ic_lock,
                         label = stringResource(R.string.private_vault),

@@ -50,6 +50,11 @@ object VaultSessionManager {
         val fileName: String?,
         val historyId: Long?,
         val playbackMediaId: String?,
+        val mimeType: String? = null,
+        val durationMs: Long = 0L,
+        val sizeBytes: Long = 0L,
+        val width: Int = 0,
+        val height: Int = 0,
     )
 
     private val lock = Any()

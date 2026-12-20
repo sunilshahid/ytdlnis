@@ -361,7 +361,7 @@
         <activity
             android:name=".ui.more.settings.SettingsActivity"
             android:configChanges="smallestScreenSize|layoutDirection|orientation|screenSize"
-            android:exported="true"
+            android:exported="false"
             android:parentActivityName=".MainActivity">
             <intent-filter>
                 <action android:name="ytdlnis.settings.SettingsActivity" />
@@ -579,7 +579,7 @@
             android:launchMode="singleTop"
             android:resizeableActivity="false"
             android:supportsPictureInPicture="false"
-            android:taskAffinity="com.deniscerri.ytdl.vault"
+            android:taskAffinity=""
             android:windowSoftInputMode="adjustResize" />
 
         <activity
@@ -590,7 +590,7 @@
             android:launchMode="singleTop"
             android:resizeableActivity="false"
             android:supportsPictureInPicture="false"
-            android:taskAffinity="com.deniscerri.ytdl.vault"
+            android:taskAffinity=""
             android:theme="@style/Theme.VideoPlayer" />
 
         <activity
@@ -601,7 +601,7 @@
             android:launchMode="singleTop"
             android:resizeableActivity="false"
             android:supportsPictureInPicture="false"
-            android:taskAffinity="com.deniscerri.ytdl.vault"
+            android:taskAffinity=""
             android:theme="@style/Theme.VideoPlayer"
             android:windowSoftInputMode="adjustResize" />
 

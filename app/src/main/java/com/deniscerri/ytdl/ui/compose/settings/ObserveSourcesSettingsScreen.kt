@@ -76,6 +76,9 @@ fun ObserveSourcesSettingsScreen(
     val vaultInitialized = remember(refreshTick) {
         runCatching { VaultRepository.isInitialized(context) }.getOrDefault(false)
     }
+    val vaultStealthEnabled = remember(refreshTick) {
+        runCatching { VaultRepository.isStealthEnabled(context) }.getOrDefault(false)
+    }
     var watchLaterCount by remember(refreshTick) {
         mutableIntStateOf(ObserveNetworkGuard.getWatchLaterSyncedCount(context))
     }
@@ -314,18 +317,20 @@ fun ObserveSourcesSettingsScreen(
                 iconRes = R.drawable.ic_download_type,
             )
 
-            SettingsSwitchPreference(
-                title = "Default target: Private Vault",
-                summary = if (vaultInitialized) {
-                    "Send new video Observe Sources straight to your Private Vault queue"
-                } else {
-                    "Set up Private Vault in More → Vault first"
-                },
-                key = ObserveNetworkGuard.KEY_DEFAULT_VAULT_TARGET,
-                defaultValue = false,
-                enabled = vaultInitialized,
-                iconRes = R.drawable.ic_lock,
-            )
+            if (!vaultStealthEnabled) {
+                SettingsSwitchPreference(
+                    title = "Default target: Private Vault",
+                    summary = if (vaultInitialized) {
+                        "Send new video Observe Sources straight to your Private Vault queue"
+                    } else {
+                        "Set up Private Vault in More → Vault first"
+                    },
+                    key = ObserveNetworkGuard.KEY_DEFAULT_VAULT_TARGET,
+                    defaultValue = false,
+                    enabled = vaultInitialized,
+                    iconRes = R.drawable.ic_lock,
+                )
+            }
 
             SettingsSwitchPreference(
                 title = "Lightweight playlist scan",

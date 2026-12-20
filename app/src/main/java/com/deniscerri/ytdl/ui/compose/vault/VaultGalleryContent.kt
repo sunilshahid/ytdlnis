@@ -345,6 +345,7 @@ fun VaultGalleryContent(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     placeholder = { Text(stringResource(R.string.search)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     leadingIcon = {
                         Icon(
                             painter = painterResource(R.drawable.ic_search),

@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.ui.compose.vault
 
 import android.app.Activity
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,9 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +61,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.vault.VaultBiometrics
 import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -102,10 +104,10 @@ fun VaultProtectedResetDialog(
     var showDeleteMode by remember { mutableStateOf((envelope?.pendingResetAtMs ?: 0L) > 0L) }
     var clockTick by remember { mutableIntStateOf(0) }
 
-    // Recovery Phrase mode state (TextFieldState + clearText on dispose avoids persistent String secrets)
-    val phraseState = rememberTextFieldState()
-    val newPasswordState = rememberTextFieldState()
-    val confirmPasswordState = rememberTextFieldState()
+    // Non-saveable TextFieldState avoids persisting recovery phrases / passwords to SavedStateHandle.
+    val phraseState = remember { TextFieldState() }
+    val newPasswordState = remember { TextFieldState() }
+    val confirmPasswordState = remember { TextFieldState() }
     var newPasswordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
     var recoveryError by remember { mutableStateOf<String?>(null) }
@@ -118,11 +120,14 @@ fun VaultProtectedResetDialog(
     var countdownSec by remember { mutableIntStateOf(5) }
     var isWiping by remember { mutableStateOf(false) }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var activeAuthCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
 
     val deviceSecure = remember(context) { VaultBiometrics.isDeviceSecure(context) }
 
     DisposableEffect(Unit) {
         onDispose {
+            activeAuthCancellation?.cancel()
+            activeAuthCancellation = null
             phraseState.clearText()
             newPasswordState.clearText()
             confirmPasswordState.clearText()
@@ -209,16 +214,19 @@ fun VaultProtectedResetDialog(
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activeAuthCancellation?.cancel()
             onAuthOverlayStateChange(true)
-            VaultBiometrics.authenticateDeviceOwnerApi30Plus(
+            activeAuthCancellation = VaultBiometrics.authenticateDeviceOwnerApi30Plus(
                 context = context,
                 title = title,
                 subtitle = subtitle,
                 onSuccess = {
+                    activeAuthCancellation = null
                     onAuthOverlayStateChange(false)
                     onAuthenticated()
                 },
                 onFailure = {
+                    activeAuthCancellation = null
                     onAuthOverlayStateChange(false)
                     Toast.makeText(context, R.string.vault_reset_auth_failed, Toast.LENGTH_SHORT).show()
                 }
@@ -230,7 +238,8 @@ fun VaultProtectedResetDialog(
                 onAuthOverlayStateChange(true)
                 legacyAuthLauncher.launch(intent)
             } else {
-                onAuthenticated()
+                // Fail closed when device reports secure lock screen but credential intent is unavailable.
+                Toast.makeText(context, R.string.vault_reset_auth_failed, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -261,7 +270,7 @@ fun VaultProtectedResetDialog(
         val nwChars = CharArray(nwSeq.length) { i -> nwSeq[i] }
         val cfChars = CharArray(cfSeq.length) { i -> cfSeq[i] }
 
-        if (phChars.none { !it.isWhitespace() }) {
+        if (phChars.none { !it.isWhitespace() } || !VaultKeyfile.isValidBip39PhraseChars(phChars)) {
             phChars.fill('\u0000')
             nwChars.fill('\u0000')
             cfChars.fill('\u0000')
@@ -365,11 +374,13 @@ fun VaultProtectedResetDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
+            HardenComposeDialogWindow(protectScreenshots = true)
+            VaultNoPersonalizedLearningProvider {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                 if (!showDeleteMode) {
                     Text(
                         text = stringResource(R.string.vault_forgot_recovery_intro),
@@ -639,6 +650,7 @@ fun VaultProtectedResetDialog(
                         }
                     }
                 }
+            }
             }
         },
         confirmButton = {

@@ -88,11 +88,13 @@ class VaultTheftDetector(
         isProximityCovered = false
         startedAtMs = SystemClock.uptimeMillis()
 
+        active = true
         runCatching {
             sm.registerListener(this, primaryMotion, SensorManager.SENSOR_DELAY_GAME)
             gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
             proximitySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-            active = true
+        }.onFailure {
+            stop()
         }
     }
 

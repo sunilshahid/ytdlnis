@@ -25,9 +25,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,16 +86,24 @@ fun VaultUnlockContent(
     selectedKeyfileLabel: String? = null,
     onPickKeyfile: (() -> Unit)? = null,
     onForgotPassword: (() -> Unit)? = null,
+    isBlackout: Boolean = false,
     onBackClick: (() -> Unit)? = null,
 ) {
-    // V-09: TextFieldState + OutlinedSecureTextField avoids immutable String copies on every keystroke.
-    val passwordState = rememberTextFieldState()
+    // Non-saveable TextFieldState avoids persisting passwords into SavedStateHandle / InstanceState.
+    val passwordState = remember { TextFieldState() }
     var passwordVisible by remember { mutableStateOf(false) }
     var useRecoveryPhrase by remember { mutableStateOf(false) }
-    val recoveryPhraseState = rememberTextFieldState()
+    val recoveryPhraseState = remember { TextFieldState() }
 
     DisposableEffect(Unit) {
         onDispose {
+            passwordState.clearText()
+            recoveryPhraseState.clearText()
+        }
+    }
+
+    LaunchedEffect(isBlackout) {
+        if (isBlackout) {
             passwordState.clearText()
             recoveryPhraseState.clearText()
         }

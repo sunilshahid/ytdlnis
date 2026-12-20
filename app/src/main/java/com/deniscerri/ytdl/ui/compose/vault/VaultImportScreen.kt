@@ -67,7 +67,7 @@ fun VaultImportScreen(
     state: VaultImportUiState,
     onContinueDisclosure: () -> Unit,
     onCancel: () -> Unit,
-    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
+    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray, autoWipeThreshold: Int) -> Unit,
     onOnboardingCreateKeyfile: () -> Unit = {},
     onOnboardingSkipKeyfile: () -> Unit = {},
     onOnboardingBackToSetup: () -> Unit = {},
@@ -79,6 +79,7 @@ fun VaultImportScreen(
     onForgotPassword: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    VaultNoPersonalizedLearningProvider {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -145,6 +146,7 @@ fun VaultImportScreen(
                     VaultSetupContent(
                         errorMessage = state.setupError,
                         onCreateVault = onCreateVault,
+                        isBlackout = state.isBlackout,
                         onBackClick = onCancel
                     )
                 }
@@ -182,6 +184,7 @@ fun VaultImportScreen(
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
                         onForgotPassword = onForgotPassword,
+                        isBlackout = state.isBlackout,
                         onBackClick = onCancel
                     )
                 }
@@ -228,5 +231,6 @@ fun VaultImportScreen(
                     .background(Color.Black)
             )
         }
+    }
     }
 }

@@ -45,7 +45,7 @@ fun VaultScreen(
     pickerThumbnailLoader: DeviceThumbnailLoader?,
     onBackClick: () -> Unit,
     // Setup & Onboarding
-    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
+    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray, autoWipeThreshold: Int) -> Unit,
     onOnboardingCreateKeyfile: () -> Unit = {},
     onOnboardingSkipKeyfile: () -> Unit = {},
     onOnboardingCopyRecoveryPhrase: () -> Unit = {},
@@ -81,13 +81,14 @@ fun VaultScreen(
     onToggleBiometric: (Boolean) -> Unit,
     onTogglePasswordManager: (Boolean) -> Unit,
     onToggleStealth: (Boolean) -> Unit,
-    onSaveStealthPin: (String) -> Unit,
+    onSaveStealthPin: (CharArray) -> Unit,
     onSetupDecoy: () -> Unit,
     onClearDecoy: () -> Unit,
     onChangePassword: () -> Unit,
     onSelectAutoWipe: () -> Unit,
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
+    onToggleScrubPreviewMini: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -109,6 +110,7 @@ fun VaultScreen(
     onPickerBrowseSystem: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    VaultNoPersonalizedLearningProvider {
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = state.stage,
@@ -141,6 +143,7 @@ fun VaultScreen(
                         onCreateVault = onCreateVault,
                         isBusy = state.isBusy,
                         busyLabel = state.busyLabel,
+                        isBlackout = state.isBlackout,
                         onBackClick = onBackClick
                     )
                 }
@@ -180,6 +183,7 @@ fun VaultScreen(
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
                         onForgotPassword = onForgotPassword,
+                        isBlackout = state.isBlackout,
                         onBackClick = onBackClick
                     )
                 }
@@ -235,6 +239,7 @@ fun VaultScreen(
                         onSelectAutoWipe = onSelectAutoWipe,
                         onToggleResetCooldown = onToggleResetCooldown,
                         onToggleKeepOpen = onToggleKeepOpen,
+                        onToggleScrubPreviewMini = onToggleScrubPreviewMini,
                         onToggleScreenshotProtection = onToggleScreenshotProtection,
                         onSelectInactivityLock = onSelectInactivityLock,
                         onSelectTheftSensitivity = onSelectTheftSensitivity,
@@ -331,5 +336,6 @@ fun VaultScreen(
                     .background(Color.Black)
             )
         }
+    }
     }
 }

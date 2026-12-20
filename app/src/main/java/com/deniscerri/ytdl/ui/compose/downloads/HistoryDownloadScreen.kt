@@ -82,6 +82,7 @@ import com.deniscerri.ytdl.ui.compose.components.YtdlChip
 import com.deniscerri.ytdl.ui.compose.components.rememberGradientHeaderTopPadding
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled
 import com.deniscerri.ytdl.util.HapticUtil
 
 /**
@@ -447,35 +448,37 @@ fun HistoryDownloadScreen(
                                 Icon(painterResource(R.drawable.ic_copy_rounded), null, Modifier.size(20.dp))
                             },
                         )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(R.string.private_vault),
-                                    color = if (canMoveSelectedToVault) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                    }
-                                )
-                            },
-                            enabled = canMoveSelectedToVault,
-                            onClick = {
-                                selectionMenuExpanded = false
-                                onMoveSelectedToVault()
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_lock),
-                                    null,
-                                    Modifier.size(20.dp),
-                                    tint = if (canMoveSelectedToVault) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                    }
-                                )
-                            },
-                        )
+                        if (!rememberVaultStealthEnabled()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(R.string.private_vault),
+                                        color = if (canMoveSelectedToVault) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                },
+                                enabled = canMoveSelectedToVault,
+                                onClick = {
+                                    selectionMenuExpanded = false
+                                    onMoveSelectedToVault()
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        painterResource(R.drawable.ic_lock),
+                                        null,
+                                        Modifier.size(20.dp),
+                                        tint = if (canMoveSelectedToVault) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

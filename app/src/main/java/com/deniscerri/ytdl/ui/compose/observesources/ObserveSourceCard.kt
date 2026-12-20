@@ -208,7 +208,7 @@ fun ObserveSourceCard(
                             content = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
-                    if (item.downloadItemTemplate.vaultMode) {
+                    if (item.downloadItemTemplate.vaultMode && !com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled()) {
                         ObserveChip(
                             text = "Vault",
                             iconRes = R.drawable.ic_lock,

@@ -7,8 +7,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,26 +26,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,26 +71,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
+import com.deniscerri.ytdl.vault.VaultSettings
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun VaultSetupContent(
     errorMessage: String?,
-    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray) -> Unit,
+    onCreateVault: (passwordChars: CharArray, confirmChars: CharArray, autoWipeThreshold: Int) -> Unit,
     modifier: Modifier = Modifier,
     isBusy: Boolean = false,
     busyLabel: String = "",
+    isBlackout: Boolean = false,
     onBackClick: (() -> Unit)? = null,
 ) {
-    // V-09: TextFieldState + OutlinedSecureTextField avoids immutable String password copies on heap.
-    val passwordState = rememberTextFieldState()
-    val confirmState = rememberTextFieldState()
+    // Non-saveable TextFieldState avoids saving passwords to SavedStateHandle / InstanceState.
+    val passwordState = remember { TextFieldState() }
+    val confirmState = remember { TextFieldState() }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmVisible by remember { mutableStateOf(false) }
+    var selectedAutoWipe by remember { mutableIntStateOf(VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD) }
     var localHintError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            passwordState.clearText()
+            confirmState.clearText()
+        }
+    }
+
+    LaunchedEffect(isBlackout) {
+        if (isBlackout) {
             passwordState.clearText()
             confirmState.clearText()
         }
@@ -129,7 +146,7 @@ fun VaultSetupContent(
                 localHintError = null
                 passwordState.clearText()
                 confirmState.clearText()
-                onCreateVault(pwChars, cfChars)
+                onCreateVault(pwChars, cfChars, selectedAutoWipe)
             }
         }
     }
@@ -329,6 +346,62 @@ fun VaultSetupContent(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp)
                     )
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text(
+                        text = stringResource(R.string.vault_setup_auto_wipe_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.vault_setup_auto_wipe_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val autoWipeChoices = listOf(
+                        0 to stringResource(R.string.vault_auto_wipe_off),
+                        5 to "5",
+                        10 to "10",
+                        20 to "20",
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    ) {
+                        autoWipeChoices.forEachIndexed { idx, (attempts, label) ->
+                            val shapes = when (idx) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                autoWipeChoices.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            }
+                            ToggleButton(
+                                checked = selectedAutoWipe == attempts,
+                                onCheckedChange = { if (!isBusy) selectedAutoWipe = attempts },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f),
+                                shapes = shapes,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                colors = ToggleButtonDefaults.colors(
+                                    containerColor = cs.surfaceContainer,
+                                    contentColor = cs.onSurfaceVariant,
+                                    checkedContainerColor = cs.primaryContainer,
+                                    checkedContentColor = cs.onPrimaryContainer,
+                                ),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selectedAutoWipe == attempts) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
 
                     if (!displayedError.isNullOrBlank()) {
                         Spacer(Modifier.height(12.dp))

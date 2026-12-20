@@ -7,12 +7,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
@@ -24,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
+import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultImportScreen
@@ -35,6 +41,8 @@ import com.deniscerri.ytdl.vault.VaultEnvelopeEngine
 import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultSessionManager
+import com.deniscerri.ytdl.vault.VaultSettings
+import com.deniscerri.ytdl.vault.VaultTheftDetector
 import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.ingest.VaultImporter
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +61,6 @@ import kotlinx.coroutines.withContext
 class VaultImportActivity : AppCompatActivity() {
 
     private data class PendingOsDelete(
-        val title: String,
         val cleanupToken: VaultImporter.PendingTraceCleanup,
         val intentSender: android.content.IntentSender
     )
@@ -65,7 +72,6 @@ class VaultImportActivity : AppCompatActivity() {
     private var movedAndDeletedCount = 0
     private var needsManualDeleteCount = 0
     private var failedCount = 0
-    private var lastTitle: String = ""
     private var lastFailureMessage: String? = null
     private val pendingOsDeletes = ArrayDeque<PendingOsDelete>()
     private var activeOsDelete: PendingOsDelete? = null
@@ -79,11 +85,17 @@ class VaultImportActivity : AppCompatActivity() {
     private var selectedKeyfileBytes: ByteArray? = null
     private var pendingOnboardingPasswordChars: CharArray? = null
     private var pendingOnboardingKeyfile: VaultKeyfile.GeneratedKeyfile? = null
+    private var pendingOnboardingAutoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD
+    private var activeBiometricCancellation: CancellationSignal? = null
+    private lateinit var theftDetector: VaultTheftDetector
+    private lateinit var inactivityWatchdog: VaultRuntimeGuard.InactivityWatchdog
+    private val handler = Handler(Looper.getMainLooper())
+    private var overlayTimeoutRunnable: Runnable? = null
 
     private val saveOnboardingKeyfileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
-        externalPromptInFlight = false
+        setExternalPromptInFlight(false)
         val generated = pendingOnboardingKeyfile
         if (uri == null || generated == null) return@registerForActivityResult
         unlockingInFlight = true
@@ -113,18 +125,14 @@ class VaultImportActivity : AppCompatActivity() {
     private val pickKeyfileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        externalPromptInFlight = false
+        setExternalPromptInFlight(false)
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                    if (raw.isEmpty()) return@runCatching null
-                    val norm = try {
-                        VaultKeyfile.normalizeKeyfileBytes(raw)
-                    } finally {
-                        raw.fill(0)
-                    }
+                    val norm = contentResolver.openInputStream(uri)?.use {
+                        VaultKeyfile.normalizeKeyfileStream(it)
+                    } ?: return@runCatching null
                     val label = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                         if (c.moveToFirst()) c.getString(0) else null
                     } ?: uri.lastPathSegment ?: "vault_keyfile.ytdlkey"
@@ -150,7 +158,7 @@ class VaultImportActivity : AppCompatActivity() {
     private val osDeleteLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        externalPromptInFlight = false
+        setExternalPromptInFlight(false)
         val current = activeOsDelete
         activeOsDelete = null
         lifecycleScope.launch {
@@ -169,11 +177,21 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        VaultRuntimeGuard.applyWindowSecurity(this, VaultRepository.isScreenshotProtectionEnabled(this))
+        // Always enforce FLAG_SECURE before the first frame renders.
+        VaultRuntimeGuard.applyWindowSecurity(this, protectScreenshots = true)
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode) {
+            VaultSessionManager.lockAndZeroize()
+            finishAndRemoveTask()
+            return
+        }
 
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+
+        theftDetector = VaultTheftDetector(this) { panicLockAndFinish() }
+        inactivityWatchdog = VaultRuntimeGuard.InactivityWatchdog { panicLockAndFinish() }
 
         val composeView = ComposeView(this).apply {
             VaultRuntimeGuard.hardenView(this)
@@ -188,20 +206,21 @@ class VaultImportActivity : AppCompatActivity() {
                                 completeAndLock(RESULT_CANCELED)
                             }
                         },
-                        onCreateVault = { pw, conf -> submitSetup(pw, conf) },
+                        onCreateVault = { pw, conf, autoWipe -> submitSetup(pw, conf, autoWipe) },
                         onOnboardingCreateKeyfile = { handleOnboardingCreateKeyfile() },
                         onOnboardingSkipKeyfile = { handleOnboardingSkipKeyfile() },
                         onOnboardingBackToSetup = {
                             clearOnboardingSecrets()
                             uiState = uiState.copy(stage = VaultImportStage.SETUP, setupError = null)
+                            applyCurrentWindowSecurity()
                         },
                         onOnboardingCopyRecoveryPhrase = { handleOnboardingCopyRecoveryPhrase() },
                         onOnboardingFinishRecovery = { handleOnboardingFinishRecovery(cachedRequests) },
                         onUnlockPassword = { pw, recoveryPhrase -> submitPasswordUnlock(pw, recoveryPhrase, cachedRequests) },
                         onPickUnlockKeyfile = {
-                            externalPromptInFlight = true
+                            setExternalPromptInFlight(true)
                             runCatching { pickKeyfileLauncher.launch(arrayOf("*/*")) }
-                                .onFailure { externalPromptInFlight = false }
+                                .onFailure { setExternalPromptInFlight(false) }
                         },
                         onUnlockBiometric = { triggerBiometricUnlock(cachedRequests) },
                         onForgotPassword = { showProtectedResetDialog = true },
@@ -217,10 +236,11 @@ class VaultImportActivity : AppCompatActivity() {
                             onRecovered = {
                                 showProtectedResetDialog = false
                                 stopLockoutTicker()
+                                syncRuntimeProtections()
                                 startImport(cachedRequests)
                             },
                             onAuthOverlayStateChange = { inFlight ->
-                                externalPromptInFlight = inFlight
+                                setExternalPromptInFlight(inFlight)
                             },
                             onStateChanged = {
                                 val latestEnv = VaultRepository.loadEnvelopeOrNull(this@VaultImportActivity)
@@ -263,6 +283,65 @@ class VaultImportActivity : AppCompatActivity() {
         showDisclosureStep(requests)
     }
 
+    private fun isGlobalIncognitoEnabled(): Boolean =
+        runCatching { PreferenceManager.getDefaultSharedPreferences(this).getBoolean("incognito", false) }
+            .getOrDefault(false)
+
+    private fun applyCurrentWindowSecurity() {
+        val stage = uiState.stage
+        val forceSecure = stage == VaultImportStage.SETUP ||
+            stage == VaultImportStage.SETUP_KEYFILE ||
+            stage == VaultImportStage.SETUP_RECOVERY ||
+            stage == VaultImportStage.UNLOCK ||
+            showProtectedResetDialog ||
+            isGlobalIncognitoEnabled()
+        VaultRuntimeGuard.applyWindowSecurity(
+            this,
+            protectScreenshots = forceSecure || VaultRepository.isScreenshotProtectionEnabled(this)
+        )
+    }
+
+    private fun setExternalPromptInFlight(inFlight: Boolean) {
+        externalPromptInFlight = inFlight
+        overlayTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        overlayTimeoutRunnable = null
+        if (inFlight) {
+            val r = Runnable {
+                overlayTimeoutRunnable = null
+                externalPromptInFlight = false
+                if (!hasWindowFocus() && !completedOrAborted) {
+                    panicLockAndFinish()
+                }
+            }
+            overlayTimeoutRunnable = r
+            handler.postDelayed(r, EXTERNAL_OVERLAY_MAX_GRACE_MS)
+        }
+    }
+
+    private fun cancelActiveBiometrics() {
+        activeBiometricCancellation?.cancel()
+        activeBiometricCancellation = null
+    }
+
+    private fun syncRuntimeProtections() {
+        applyCurrentWindowSecurity()
+        if (VaultSessionManager.isUnlocked.value && !completedOrAborted) {
+            val s = runCatching { VaultRepository.loadSettings(this) }.getOrDefault(VaultSettings())
+            theftDetector.start(s.theftLockSensitivity)
+            inactivityWatchdog.arm(s.inactivityLockSeconds)
+        } else {
+            theftDetector.stop()
+            inactivityWatchdog.disarm()
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (VaultSessionManager.isUnlocked.value) {
+            inactivityWatchdog.poke()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun isPasswordManagerEnabled(): Boolean =
         VaultRepository.loadEnvelopeOrNull(this)?.passwordManagerEnabled == true
 
@@ -270,13 +349,25 @@ class VaultImportActivity : AppCompatActivity() {
         !unlockingInFlight && !importingInFlight && !VaultSessionManager.isUnlocked.value && isPasswordManagerEnabled()
 
     private fun parseRequests(i: Intent): List<VaultImporter.MoveSourceRequest> {
-        @Suppress("DEPRECATION")
-        val bundleList = i.getParcelableArrayListExtra<Bundle>(EXTRA_BATCH_REQUESTS)
-        if (!bundleList.isNullOrEmpty()) {
-            val parsed = bundleList.mapNotNull(::requestFromBundle)
-            if (parsed.isNotEmpty()) return parsed
+        val entries = VaultSessionManager.consumeImportHandoff(i.getStringExtra(EXTRA_IMPORT_HANDOFF_TOKEN))
+            ?: return emptyList()
+        return entries.mapNotNull { entry ->
+            val uri = entry.contentUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (entry.filePath.isNullOrBlank() && uri == null) return@mapNotNull null
+            VaultImporter.MoveSourceRequest(
+                title = entry.title.ifBlank { "Private Video" },
+                filePath = entry.filePath,
+                contentUri = uri,
+                originalFileName = entry.fileName,
+                mimeType = entry.mimeType,
+                durationMs = entry.durationMs,
+                sizeBytes = entry.sizeBytes,
+                width = entry.width,
+                height = entry.height,
+                playbackMediaId = entry.playbackMediaId,
+                historyId = entry.historyId?.takeIf { it > 0L },
+            )
         }
-        return listOfNotNull(requestFromBundle(i.extras))
     }
 
     private fun showDisclosureStep(requests: List<VaultImporter.MoveSourceRequest>) {
@@ -308,6 +399,7 @@ class VaultImportActivity : AppCompatActivity() {
             stage = VaultImportStage.SETUP,
             setupError = null
         )
+        applyCurrentWindowSecurity()
     }
 
     private fun clearOnboardingSecrets() {
@@ -315,9 +407,10 @@ class VaultImportActivity : AppCompatActivity() {
         pendingOnboardingPasswordChars = null
         pendingOnboardingKeyfile?.wipe()
         pendingOnboardingKeyfile = null
+        pendingOnboardingAutoWipeThreshold = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD
     }
 
-    private fun submitSetup(pwChars: CharArray, confChars: CharArray) {
+    private fun submitSetup(pwChars: CharArray, confChars: CharArray, autoWipeThreshold: Int) {
         if (pwChars.size < 4) {
             pwChars.fill('\u0000')
             confChars.fill('\u0000')
@@ -334,12 +427,14 @@ class VaultImportActivity : AppCompatActivity() {
         clearOnboardingSecrets()
         pendingOnboardingPasswordChars = pwChars
         pendingOnboardingKeyfile = VaultKeyfile.generate()
+        pendingOnboardingAutoWipeThreshold = autoWipeThreshold.coerceAtLeast(0)
         uiState = uiState.copy(
             stage = VaultImportStage.SETUP_KEYFILE,
             setupError = null,
             onboardingRecoveryWords = emptyList(),
             onboardingKeyfileEnabled = false,
         )
+        applyCurrentWindowSecurity()
     }
 
     private fun handleOnboardingCreateKeyfile() {
@@ -349,11 +444,11 @@ class VaultImportActivity : AppCompatActivity() {
             return
         }
         uiState = uiState.copy(setupError = null)
-        externalPromptInFlight = true
+        setExternalPromptInFlight(true)
         runCatching {
             saveOnboardingKeyfileLauncher.launch("vault_keyfile.ytdlkey")
         }.onFailure { err ->
-            externalPromptInFlight = false
+            setExternalPromptInFlight(false)
             uiState = uiState.copy(setupError = err.message ?: "Error")
         }
     }
@@ -369,6 +464,7 @@ class VaultImportActivity : AppCompatActivity() {
     private suspend fun finalizeOnboardingVaultCreation(withKeyfile: Boolean) {
         val pw = pendingOnboardingPasswordChars
         val generated = pendingOnboardingKeyfile
+        val autoWipe = pendingOnboardingAutoWipeThreshold
         if (pw == null || generated == null) {
             unlockingInFlight = false
             clearOnboardingSecrets()
@@ -381,6 +477,7 @@ class VaultImportActivity : AppCompatActivity() {
                 passwordChars = pw.copyOf(),
                 keyfileBytes = if (withKeyfile) generated.keyfileBytes.copyOf() else null,
                 recoverySecretBytes = generated.recoverySecretBytes.copyOf(),
+                autoWipeThreshold = autoWipe,
             )
         }
         unlockingInFlight = false
@@ -393,6 +490,7 @@ class VaultImportActivity : AppCompatActivity() {
                 onboardingRecoveryWords = generated.recoveryWords,
                 onboardingKeyfileEnabled = withKeyfile,
             )
+            syncRuntimeProtections()
             if (withKeyfile) {
                 Toast.makeText(this@VaultImportActivity, R.string.vault_keyfile_enabled_toast, Toast.LENGTH_SHORT).show()
             }
@@ -416,6 +514,11 @@ class VaultImportActivity : AppCompatActivity() {
             }
         }
         cm?.setPrimaryClip(clip)
+        val appCtx = applicationContext
+        Handler(Looper.getMainLooper()).postDelayed(
+            { VaultRuntimeGuard.scrubClipboard(appCtx) },
+            CLIPBOARD_AUTO_SCRUB_DELAY_MS
+        )
         Toast.makeText(this, R.string.vault_onboarding_recovery_copied, Toast.LENGTH_SHORT).show()
     }
 
@@ -472,6 +575,7 @@ class VaultImportActivity : AppCompatActivity() {
             pendingResetRemainingMs = remResetMs,
             keyfileRequired = env.keyfileEnabled
         )
+        applyCurrentWindowSecurity()
 
         if (canBio && !invalidatedNow && remLockoutMs <= 0L) {
             triggerBiometricUnlock(requests)
@@ -513,10 +617,10 @@ class VaultImportActivity : AppCompatActivity() {
                     selectedKeyfileBytes!!.copyOf()
                 }
                 else -> {
-                    chars.fill('\u0000')
+                    // Allow password-only attempts even when Primary requires a keyfile so Decoy
+                    // password unlocks seamlessly without leaking a keyfile-existence oracle.
                     recoveryPhraseChars?.fill('\u0000')
-                    uiState = uiState.copy(unlockError = getString(R.string.vault_keyfile_needed_error))
-                    return
+                    null
                 }
             }
         } else {
@@ -539,6 +643,7 @@ class VaultImportActivity : AppCompatActivity() {
                         }
                         unlockingInFlight = false
                         stopLockoutTicker()
+                        syncRuntimeProtections()
                         startImport(requests)
                     }
                     is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> {
@@ -567,7 +672,12 @@ class VaultImportActivity : AppCompatActivity() {
                 }
             }.onFailure { err ->
                 unlockingInFlight = false
-                uiState = uiState.copy(unlockError = err.message ?: getString(R.string.vault_wrong_password))
+                val errMsg = if (err is VaultEnvelopeEngine.KdfUnavailableException) {
+                    getString(R.string.vault_kdf_unavailable)
+                } else {
+                    err.message ?: getString(R.string.vault_wrong_password)
+                }
+                uiState = uiState.copy(unlockError = errMsg)
             }
         }
     }
@@ -587,8 +697,9 @@ class VaultImportActivity : AppCompatActivity() {
         val bioIv = env.biometricWrappedDekIvB64 ?: return
         val bioCt = env.biometricWrappedDekCtB64 ?: return
         if (unlockingInFlight) return
-        externalPromptInFlight = true
-        VaultBiometrics.unlockWithBiometrics(
+        cancelActiveBiometrics()
+        setExternalPromptInFlight(true)
+        activeBiometricCancellation = VaultBiometrics.unlockWithBiometrics(
             context = this,
             title = getString(R.string.vault_biometric_title),
             subtitle = getString(R.string.vault_biometric_subtitle),
@@ -596,13 +707,18 @@ class VaultImportActivity : AppCompatActivity() {
             ivB64 = bioIv,
             ctB64 = bioCt,
             onSuccess = { dek ->
-                externalPromptInFlight = false
+                activeBiometricCancellation = null
+                setExternalPromptInFlight(false)
                 unlockingInFlight = true
                 lifecycleScope.launch {
                     val ok = VaultRepository.finishBiometricUnlock(this@VaultImportActivity, dek)
                     unlockingInFlight = false
                     if (ok) {
+                        if (!isPasswordManagerEnabled()) {
+                            VaultRuntimeGuard.scrubClipboard(this@VaultImportActivity)
+                        }
                         stopLockoutTicker()
+                        syncRuntimeProtections()
                         startImport(requests)
                     } else {
                         showUnlockStep(requests)
@@ -610,7 +726,8 @@ class VaultImportActivity : AppCompatActivity() {
                 }
             },
             onInvalidated = {
-                externalPromptInFlight = false
+                activeBiometricCancellation = null
+                setExternalPromptInFlight(false)
                 unlockingInFlight = false
                 VaultRepository.clearBiometricEnrollment(this, dueToChange = true)
                 uiState = uiState.copy(
@@ -619,7 +736,8 @@ class VaultImportActivity : AppCompatActivity() {
                 )
             },
             onError = {
-                externalPromptInFlight = false
+                activeBiometricCancellation = null
+                setExternalPromptInFlight(false)
                 unlockingInFlight = false
             }
         )
@@ -657,7 +775,6 @@ class VaultImportActivity : AppCompatActivity() {
         movedAndDeletedCount = 0
         needsManualDeleteCount = 0
         failedCount = 0
-        lastTitle = requests.firstOrNull()?.title.orEmpty()
         lastFailureMessage = null
         pendingOsDeletes.clear()
         activeOsDelete = null
@@ -686,13 +803,10 @@ class VaultImportActivity : AppCompatActivity() {
                     when (outcome) {
                         is VaultImporter.MoveOutcome.MovedAndDeleted -> {
                             movedAndDeletedCount++
-                            lastTitle = outcome.title
                         }
                         is VaultImporter.MoveOutcome.RequiresOsDeletePermission -> {
-                            lastTitle = outcome.title
                             pendingOsDeletes.addLast(
                                 PendingOsDelete(
-                                    title = outcome.title,
                                     cleanupToken = outcome.cleanupToken,
                                     intentSender = outcome.intentSender
                                 )
@@ -700,7 +814,6 @@ class VaultImportActivity : AppCompatActivity() {
                         }
                         is VaultImporter.MoveOutcome.ImportedNeedsManualDelete -> {
                             needsManualDeleteCount++
-                            lastTitle = outcome.title
                         }
                     }
                 }.onFailure { err ->
@@ -718,7 +831,7 @@ class VaultImportActivity : AppCompatActivity() {
     private fun launchNextPendingOsDelete(): Boolean {
         val next = pendingOsDeletes.removeFirstOrNull() ?: return false
         activeOsDelete = next
-        externalPromptInFlight = true
+        setExternalPromptInFlight(true)
         osDeleteLauncher.launch(IntentSenderRequest.Builder(next.intentSender).build())
         return true
     }
@@ -729,12 +842,12 @@ class VaultImportActivity : AppCompatActivity() {
             when {
                 movedAndDeletedCount == 1 -> Toast.makeText(
                     this,
-                    getString(R.string.vault_import_success_deleted, lastTitle),
+                    R.string.vault_import_success_generic,
                     Toast.LENGTH_SHORT
                 ).show()
                 needsManualDeleteCount == 1 -> Toast.makeText(
                     this,
-                    getString(R.string.vault_import_success_needs_delete, lastTitle),
+                    R.string.vault_import_needs_delete_generic,
                     Toast.LENGTH_LONG
                 ).show()
                 else -> Toast.makeText(
@@ -778,11 +891,15 @@ class VaultImportActivity : AppCompatActivity() {
         if (completedOrAborted) return
         completedOrAborted = true
         importingInFlight = false
+        cancelActiveBiometrics()
+        setExternalPromptInFlight(false)
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         stopLockoutTicker()
         clearOnboardingSecrets()
         VaultSessionManager.lockAndZeroize()
         setResult(resultCode)
-        finish()
+        finishAndRemoveTask()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
     }
@@ -791,14 +908,26 @@ class VaultImportActivity : AppCompatActivity() {
         if (completedOrAborted) return
         completedOrAborted = true
         importingInFlight = false
+        cancelActiveBiometrics()
+        setExternalPromptInFlight(false)
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         stopLockoutTicker()
         clearOnboardingSecrets()
+        showProtectedResetDialog = false
         uiState = uiState.copy(isBlackout = true, onboardingRecoveryWords = emptyList())
         VaultSessionManager.lockAndZeroize()
         setResult(RESULT_CANCELED)
-        finish()
+        finishAndRemoveTask()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (isInMultiWindowMode) {
+            panicLockAndFinish()
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -809,7 +938,12 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         val allowPmPause = shouldAllowPasswordManagerPause()
+        if (!externalPromptInFlight) {
+            cancelActiveBiometrics()
+        }
         if (!allowPmPause) {
             uiState = uiState.copy(isBlackout = true)
         }
@@ -821,12 +955,31 @@ class VaultImportActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode) {
+            panicLockAndFinish()
+            return
+        }
+        if (activeBiometricCancellation == null) {
+            setExternalPromptInFlight(false)
+        }
         if (!completedOrAborted) {
             uiState = uiState.copy(isBlackout = false)
+            syncRuntimeProtections()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!completedOrAborted && !externalPromptInFlight && !showProtectedResetDialog) {
+            uiState = uiState.copy(isBlackout = !hasFocus)
         }
     }
 
     override fun onDestroy() {
+        cancelActiveBiometrics()
+        setExternalPromptInFlight(false)
+        if (::theftDetector.isInitialized) theftDetector.stop()
+        if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         stopLockoutTicker()
         selectedKeyfileBytes?.fill(0)
         selectedKeyfileBytes = null
@@ -839,55 +992,9 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_TITLE = "extra_title"
-        private const val EXTRA_FILE_PATH = "extra_file_path"
-        private const val EXTRA_CONTENT_URI = "extra_content_uri"
-        private const val EXTRA_FILE_NAME = "extra_file_name"
-        private const val EXTRA_MIME_TYPE = "extra_mime_type"
-        private const val EXTRA_DURATION_MS = "extra_duration_ms"
-        private const val EXTRA_SIZE_BYTES = "extra_size_bytes"
-        private const val EXTRA_WIDTH = "extra_width"
-        private const val EXTRA_HEIGHT = "extra_height"
-        private const val EXTRA_PLAYBACK_MEDIA_ID = "extra_playback_media_id"
-        private const val EXTRA_HISTORY_ID = "extra_history_id"
-        private const val EXTRA_BATCH_REQUESTS = "extra_batch_requests"
-
-        private fun requestToBundle(req: VaultImporter.MoveSourceRequest): Bundle = Bundle().apply {
-            putString(EXTRA_TITLE, req.title)
-            putString(EXTRA_FILE_PATH, req.filePath)
-            putString(EXTRA_CONTENT_URI, req.contentUri?.toString())
-            putString(EXTRA_FILE_NAME, req.originalFileName)
-            putString(EXTRA_MIME_TYPE, req.mimeType)
-            putLong(EXTRA_DURATION_MS, req.durationMs)
-            putLong(EXTRA_SIZE_BYTES, req.sizeBytes)
-            putInt(EXTRA_WIDTH, req.width)
-            putInt(EXTRA_HEIGHT, req.height)
-            putString(EXTRA_PLAYBACK_MEDIA_ID, req.playbackMediaId)
-            req.historyId?.let { putLong(EXTRA_HISTORY_ID, it) }
-        }
-
-        private fun requestFromBundle(bundle: Bundle?): VaultImporter.MoveSourceRequest? {
-            bundle ?: return null
-            val filePath = bundle.getString(EXTRA_FILE_PATH)
-            val uriString = bundle.getString(EXTRA_CONTENT_URI)
-            val uri = uriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
-            if (filePath.isNullOrBlank() && uri == null) return null
-
-            val rawTitle = bundle.getString(EXTRA_TITLE).orEmpty().ifBlank { "Private Video" }
-            return VaultImporter.MoveSourceRequest(
-                title = rawTitle,
-                filePath = filePath,
-                contentUri = uri,
-                originalFileName = bundle.getString(EXTRA_FILE_NAME),
-                mimeType = bundle.getString(EXTRA_MIME_TYPE),
-                durationMs = bundle.getLong(EXTRA_DURATION_MS, 0L),
-                sizeBytes = bundle.getLong(EXTRA_SIZE_BYTES, 0L),
-                width = bundle.getInt(EXTRA_WIDTH, 0),
-                height = bundle.getInt(EXTRA_HEIGHT, 0),
-                playbackMediaId = bundle.getString(EXTRA_PLAYBACK_MEDIA_ID),
-                historyId = bundle.getLong(EXTRA_HISTORY_ID, -1L).takeIf { it > 0L }
-            )
-        }
+        private const val EXTRA_IMPORT_HANDOFF_TOKEN = "extra_import_handoff_token"
+        private const val EXTERNAL_OVERLAY_MAX_GRACE_MS = 90_000L
+        private const val CLIPBOARD_AUTO_SCRUB_DELAY_MS = 60_000L
 
         fun createIntent(
             context: Context,
@@ -902,27 +1009,52 @@ class VaultImportActivity : AppCompatActivity() {
             height: Int = 0,
             playbackMediaId: String? = null,
             historyId: Long? = null
-        ): Intent = Intent(context, VaultImportActivity::class.java).apply {
-            putExtra(EXTRA_TITLE, title)
-            putExtra(EXTRA_FILE_PATH, filePath)
-            putExtra(EXTRA_CONTENT_URI, contentUri?.toString())
-            putExtra(EXTRA_FILE_NAME, originalFileName)
-            putExtra(EXTRA_MIME_TYPE, mimeType)
-            putExtra(EXTRA_DURATION_MS, durationMs)
-            putExtra(EXTRA_SIZE_BYTES, sizeBytes)
-            putExtra(EXTRA_WIDTH, width)
-            putExtra(EXTRA_HEIGHT, height)
-            putExtra(EXTRA_PLAYBACK_MEDIA_ID, playbackMediaId)
-            if (historyId != null) putExtra(EXTRA_HISTORY_ID, historyId)
+        ): Intent {
+            val token = VaultSessionManager.stageImportHandoff(
+                listOf(
+                    VaultSessionManager.ImportHandoffEntry(
+                        title = title,
+                        filePath = filePath,
+                        contentUri = contentUri?.toString(),
+                        fileName = originalFileName,
+                        historyId = historyId,
+                        playbackMediaId = playbackMediaId,
+                        mimeType = mimeType,
+                        durationMs = durationMs,
+                        sizeBytes = sizeBytes,
+                        width = width,
+                        height = height,
+                    )
+                )
+            )
+            return Intent(context, VaultImportActivity::class.java).apply {
+                putExtra(EXTRA_IMPORT_HANDOFF_TOKEN, token)
+            }
         }
 
         fun createBatchIntent(
             context: Context,
             requests: List<VaultImporter.MoveSourceRequest>
-        ): Intent = Intent(context, VaultImportActivity::class.java).apply {
-            val bundles = ArrayList<Bundle>(requests.size)
-            requests.forEach { bundles.add(requestToBundle(it)) }
-            putParcelableArrayListExtra(EXTRA_BATCH_REQUESTS, bundles)
+        ): Intent {
+            val entries = requests.map { req ->
+                VaultSessionManager.ImportHandoffEntry(
+                    title = req.title,
+                    filePath = req.filePath,
+                    contentUri = req.contentUri?.toString(),
+                    fileName = req.originalFileName,
+                    historyId = req.historyId,
+                    playbackMediaId = req.playbackMediaId,
+                    mimeType = req.mimeType,
+                    durationMs = req.durationMs,
+                    sizeBytes = req.sizeBytes,
+                    width = req.width,
+                    height = req.height,
+                )
+            }
+            val token = VaultSessionManager.stageImportHandoff(entries)
+            return Intent(context, VaultImportActivity::class.java).apply {
+                putExtra(EXTRA_IMPORT_HANDOFF_TOKEN, token)
+            }
         }
     }
 }

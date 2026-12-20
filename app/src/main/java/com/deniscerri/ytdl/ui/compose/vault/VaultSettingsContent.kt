@@ -1,6 +1,5 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -26,6 +25,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -51,6 +54,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +71,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
@@ -83,13 +89,14 @@ fun VaultSettingsContent(
     onToggleBiometric: (Boolean) -> Unit,
     onTogglePasswordManager: (Boolean) -> Unit,
     onToggleStealth: (Boolean) -> Unit,
-    onSaveStealthPin: (String) -> Unit,
+    onSaveStealthPin: (CharArray) -> Unit,
     onSetupDecoy: () -> Unit,
     onClearDecoy: () -> Unit,
     onChangePassword: () -> Unit,
     onSelectAutoWipe: () -> Unit,
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
+    onToggleScrubPreviewMini: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -102,8 +109,17 @@ fun VaultSettingsContent(
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var stealthPinInput by remember(settings.stealthPin) { mutableStateOf(settings.stealthPin) }
+    val stealthPinState = remember { TextFieldState() }
     var showDisableScreenshotDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { stealthPinState.clearText() }
+    }
+    LaunchedEffect(settings.stealthEnabled) {
+        if (!settings.stealthEnabled) {
+            stealthPinState.clearText()
+        }
+    }
 
     val cs = MaterialTheme.colorScheme
 
@@ -115,6 +131,7 @@ fun VaultSettingsContent(
         var confirmInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showDisableScreenshotDialog = false },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.baseline_security_24),
@@ -130,32 +147,35 @@ fun VaultSettingsContent(
                 )
             },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Disabling protection exposes Vault screens to screenshots, screen recorders, and Recents thumbnails.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Type $SCREENSHOT_CONFIRM_PHRASE to continue:",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.error,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = confirmInput,
-                        onValueChange = { confirmInput = it },
-                        label = { Text(SCREENSHOT_CONFIRM_PHRASE) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
-                            autoCorrectEnabled = false,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                HardenComposeDialogWindow(protectScreenshots = true)
+                VaultNoPersonalizedLearningProvider {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Disabling protection exposes Vault screens to screenshots, screen recorders, and Recents thumbnails.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Type $SCREENSHOT_CONFIRM_PHRASE to continue:",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.error,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = confirmInput,
+                            onValueChange = { confirmInput = it },
+                            label = { Text(SCREENSHOT_CONFIRM_PHRASE) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -246,7 +266,7 @@ fun VaultSettingsContent(
                 add { shape ->
                     VaultSegmentedActionRow(
                         title = stringResource(R.string.vault_setting_change_password),
-                        subtitle = "${settings.kdfLabel} · 64 MiB",
+                        subtitle = settings.kdfLabel,
                         iconRes = R.drawable.ic_lock,
                         shape = shape,
                         onClick = onChangePassword,
@@ -380,11 +400,20 @@ fun VaultSettingsContent(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedTextField(
-                                        value = stealthPinInput,
-                                        onValueChange = { stealthPinInput = it },
-                                        label = { Text("PIN") },
-                                        singleLine = true,
+                                    OutlinedSecureTextField(
+                                        state = stealthPinState,
+                                        label = {
+                                            Text(
+                                                text = if (settings.stealthPinConfigured) {
+                                                    stringResource(R.string.vault_setting_stealth_pin_set_hint)
+                                                } else {
+                                                    "PIN"
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
                                         keyboardOptions = KeyboardOptions(
                                             autoCorrectEnabled = false,
                                             keyboardType = KeyboardType.NumberPassword
@@ -398,8 +427,13 @@ fun VaultSettingsContent(
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Button(
-                                        onClick = { onSaveStealthPin(stealthPinInput) },
-                                        enabled = stealthPinInput.length >= 4,
+                                        onClick = {
+                                            val seq = stealthPinState.text
+                                            val chars = CharArray(seq.length) { i -> seq[i] }
+                                            stealthPinState.clearText()
+                                            onSaveStealthPin(chars)
+                                        },
+                                        enabled = stealthPinState.text.length >= 4,
                                         shape = RoundedCornerShape(50),
                                     ) {
                                         Text(
@@ -535,19 +569,28 @@ fun VaultSettingsContent(
 
             Spacer(Modifier.height(18.dp))
 
-            // ── 5. Session ──────────────────────────────────────────────────
+            // ── 5. Player & Session ─────────────────────────────────────────
             VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_player))
             VaultSegmentedGroup(
-                rows = listOf { shape ->
-                    VaultSegmentedSwitchRow(
-                        title = stringResource(R.string.vault_setting_keep_open_on_back),
-                        subtitle = stringResource(R.string.vault_setting_keep_open_summary),
-                        checked = settings.keepOpenInSession,
-                        iconRes = R.drawable.ic_clock,
-                        shape = shape,
-                        onCheckedChange = onToggleKeepOpen,
-                    )
-                }
+                rows = listOf(
+                    { shape ->
+                        VaultScrubPreviewModeRow(
+                            scrubPreviewMini = settings.scrubPreviewMini,
+                            shape = shape,
+                            onSelectMini = onToggleScrubPreviewMini,
+                        )
+                    },
+                    { shape ->
+                        VaultSegmentedSwitchRow(
+                            title = stringResource(R.string.vault_setting_keep_open_on_back),
+                            subtitle = stringResource(R.string.vault_setting_keep_open_summary),
+                            checked = settings.keepOpenInSession,
+                            iconRes = R.drawable.ic_clock,
+                            shape = shape,
+                            onCheckedChange = onToggleKeepOpen,
+                        )
+                    },
+                )
             )
 
             Spacer(Modifier.height(22.dp))
@@ -628,6 +671,91 @@ private fun VaultSegmentedGroup(
     ) {
         rows.forEachIndexed { index, row ->
             row(segmentedItemShape(index, rows.size))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun VaultScrubPreviewModeRow(
+    scrubPreviewMini: Boolean,
+    shape: Shape,
+    onSelectMini: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val options = listOf(
+        false to stringResource(R.string.vault_setting_scrub_preview_live),
+        true to stringResource(R.string.vault_setting_scrub_preview_mini),
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = cs.surfaceContainer,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_video),
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.vault_setting_scrub_preview),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = stringResource(R.string.vault_setting_scrub_preview_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+            ) {
+                options.forEachIndexed { idx, (mini, label) ->
+                    val shapes = if (idx == 0) {
+                        ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    } else {
+                        ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = scrubPreviewMini == mini,
+                        onCheckedChange = { onSelectMini(mini) },
+                        modifier = Modifier.weight(1f),
+                        shapes = shapes,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (scrubPreviewMini == mini) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }

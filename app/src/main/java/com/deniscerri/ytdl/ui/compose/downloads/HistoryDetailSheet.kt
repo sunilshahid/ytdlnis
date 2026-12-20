@@ -56,6 +56,7 @@ import com.deniscerri.ytdl.database.viewmodel.YTDLPViewModel
 import com.deniscerri.ytdl.playback.PlaybackLauncher
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.ui.compose.host.ComposeSheetFragment
+import com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.UiUtil
 import com.deniscerri.ytdl.vault.ui.VaultImportActivity
@@ -82,6 +83,7 @@ fun HistoryDetailSheetContent(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val vaultStealthEnabled = rememberVaultStealthEnabled()
 
     Column(
         modifier = modifier
@@ -455,7 +457,7 @@ fun HistoryDetailSheetContent(
                 if (isPresent) item.downloadPath.filter { FileUtil.exists(it) } else emptyList()
             }
             val videoPath = availableFiles.firstOrNull()
-            if (item.type == DownloadType.video) {
+            if (item.type == DownloadType.video && !vaultStealthEnabled) {
                 val canMoveToVault = isPresent && !videoPath.isNullOrBlank()
                 OutlinedButton(
                     enabled = canMoveToVault,

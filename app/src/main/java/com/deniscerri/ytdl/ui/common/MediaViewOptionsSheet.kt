@@ -72,6 +72,8 @@ import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultPickerField
 import com.deniscerri.ytdl.vault.VaultPickerSortBy
+import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
 
@@ -140,6 +142,16 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
                     runCatching { VaultPickerField.valueOf(name) }.getOrNull()
                 }.toSet()
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (mode == Mode.VAULT || mode == Mode.VAULT_PICKER) {
+            VaultRuntimeGuard.hardenWindow(
+                window = dialog?.window,
+                protectScreenshots = VaultRepository.isScreenshotProtectionEnabled(requireContext()),
+            )
         }
     }
 

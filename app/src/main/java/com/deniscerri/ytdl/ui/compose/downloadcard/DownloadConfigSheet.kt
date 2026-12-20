@@ -86,6 +86,7 @@ import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.HapticUtil
 
@@ -262,7 +263,7 @@ fun DownloadConfigSheet(
                         modifier = Modifier.weight(1f),
                     )
 
-                    if (state.downloadType == DownloadType.video) {
+                    if (state.downloadType == DownloadType.video && !rememberVaultStealthEnabled()) {
                         ConfigQuickTile(
                             iconRes = R.drawable.ic_lock,
                             contentDesc = stringResource(R.string.private_vault),

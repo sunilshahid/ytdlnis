@@ -156,6 +156,7 @@ fun PlayScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val vaultStealthEnabled = com.deniscerri.ytdl.ui.compose.vault.rememberVaultStealthEnabled()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var searchActive by remember { mutableStateOf(false) }
@@ -265,6 +266,7 @@ fun PlayScreen(
                         onToggleDeviceLike = onToggleDeviceLike,
                         onPlayDeviceNext = onPlayDeviceNext,
                         onAddDeviceToQueue = onAddDeviceToQueue,
+                        showMoveToVault = !vaultStealthEnabled,
                         onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
                         onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
                         onEnsureBottomBarVisible = onEnsureBottomBarVisible,
@@ -289,7 +291,7 @@ fun PlayScreen(
                         onToggleLike = onToggleLike,
                         onPlayNext = onPlayNext,
                         onAddToQueue = onAddToQueue,
-                        canMoveToVault = canMoveTrackToVault,
+                        canMoveToVault = { item -> !vaultStealthEnabled && canMoveTrackToVault(item) },
                         onMoveToVault = { item -> onMoveTracksToVault(listOf(item)) },
                         onRequestDeleteTrack = { item ->
                             if (activeDest == PlayDestination.HOME) {
@@ -343,48 +345,50 @@ fun PlayScreen(
                                 expanded = selectionMenuExpanded,
                                 onDismissRequest = { selectionMenuExpanded = false }
                             ) {
-                                val hasMovableSelected = if (destination == PlayDestination.DEVICE) {
-                                    visibleDeviceMedia.any { it.mediaId in selectedIds && it.type == PlaybackType.VIDEO }
-                                } else {
-                                    items.any { it.mediaId in selectedIds && canMoveTrackToVault(it) }
-                                }
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(R.string.move_to_vault),
-                                            color = if (hasMovableSelected) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                            }
-                                        )
-                                    },
-                                    enabled = hasMovableSelected,
-                                    leadingIcon = {
-                                        Icon(
-                                            painterResource(R.drawable.ic_lock),
-                                            null,
-                                            Modifier.size(20.dp),
-                                            tint = if (hasMovableSelected) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                            }
-                                        )
-                                    },
-                                    onClick = {
-                                        selectionMenuExpanded = false
-                                        if (destination == PlayDestination.DEVICE) {
-                                            val selected = visibleDeviceMedia.filter { it.mediaId in selectedIds }
-                                            selectedIds = emptySet()
-                                            onMoveDeviceMediaToVault(selected)
-                                        } else {
-                                            val selected = items.filter { it.mediaId in selectedIds }
-                                            selectedIds = emptySet()
-                                            onMoveTracksToVault(selected)
-                                        }
+                                if (!vaultStealthEnabled) {
+                                    val hasMovableSelected = if (destination == PlayDestination.DEVICE) {
+                                        visibleDeviceMedia.any { it.mediaId in selectedIds && it.type == PlaybackType.VIDEO }
+                                    } else {
+                                        items.any { it.mediaId in selectedIds && canMoveTrackToVault(it) }
                                     }
-                                )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(R.string.move_to_vault),
+                                                color = if (hasMovableSelected) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                }
+                                            )
+                                        },
+                                        enabled = hasMovableSelected,
+                                        leadingIcon = {
+                                            Icon(
+                                                painterResource(R.drawable.ic_lock),
+                                                null,
+                                                Modifier.size(20.dp),
+                                                tint = if (hasMovableSelected) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            selectionMenuExpanded = false
+                                            if (destination == PlayDestination.DEVICE) {
+                                                val selected = visibleDeviceMedia.filter { it.mediaId in selectedIds }
+                                                selectedIds = emptySet()
+                                                onMoveDeviceMediaToVault(selected)
+                                            } else {
+                                                val selected = items.filter { it.mediaId in selectedIds }
+                                                selectedIds = emptySet()
+                                                onMoveTracksToVault(selected)
+                                            }
+                                        }
+                                    )
+                                }
                                 val allVisibleIds = if (destination == PlayDestination.DEVICE) {
                                     visibleDeviceMedia.map { it.mediaId }.toSet()
                                 } else {
@@ -1121,6 +1125,7 @@ private fun DeviceContent(
     onToggleDeviceLike: (DeviceMedia) -> Unit,
     onPlayDeviceNext: (DeviceMedia) -> Unit,
     onAddDeviceToQueue: (DeviceMedia) -> Unit,
+    showMoveToVault: Boolean = true,
     onMoveMediaToVault: (DeviceMedia) -> Unit,
     onRequestDeleteMedia: (DeviceMedia) -> Unit,
     onEnsureBottomBarVisible: () -> Unit = {},
@@ -1269,7 +1274,7 @@ private fun DeviceContent(
                             menuContent = { onDismiss ->
                                 PlayItemOverflowMenu(
                                     isLiked = isMediaLiked(item),
-                                    canMoveToVault = item.type == PlaybackType.VIDEO,
+                                    canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                                     onDismiss = onDismiss,
                                     onToggleLike = { onToggleDeviceLike(item) },
                                     onPlayNext = { onPlayDeviceNext(item) },
@@ -1309,7 +1314,7 @@ private fun DeviceContent(
                             menuContent = { onDismiss ->
                                 PlayItemOverflowMenu(
                                     isLiked = isMediaLiked(item),
-                                    canMoveToVault = item.type == PlaybackType.VIDEO,
+                                    canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                                     onDismiss = onDismiss,
                                     onToggleLike = { onToggleDeviceLike(item) },
                                     onPlayNext = { onPlayDeviceNext(item) },
@@ -1355,7 +1360,7 @@ private fun DeviceContent(
                     menuContent = { onDismiss ->
                         PlayItemOverflowMenu(
                             isLiked = isMediaLiked(item),
-                            canMoveToVault = item.type == PlaybackType.VIDEO,
+                            canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                             onDismiss = onDismiss,
                             onToggleLike = { onToggleDeviceLike(item) },
                             onPlayNext = { onPlayDeviceNext(item) },
@@ -1389,7 +1394,7 @@ private fun DeviceContent(
                     menuContent = { onDismiss ->
                         PlayItemOverflowMenu(
                             isLiked = isMediaLiked(item),
-                            canMoveToVault = item.type == PlaybackType.VIDEO,
+                            canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                             onDismiss = onDismiss,
                             onToggleLike = { onToggleDeviceLike(item) },
                             onPlayNext = { onPlayDeviceNext(item) },
