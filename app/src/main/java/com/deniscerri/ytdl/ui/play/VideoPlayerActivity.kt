@@ -750,6 +750,7 @@ class VideoPlayerActivity : BaseActivity() {
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
+        restoreSavedBrightness()
 
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -1580,12 +1581,20 @@ class VideoPlayerActivity : BaseActivity() {
         }
     }
 
+    private fun resumeBannerTimeoutMs(): Long {
+        val secs = prefs()
+            .getString(PREF_RESUME_BANNER_DURATION_SEC, DEFAULT_RESUME_BANNER_DURATION_SEC.toString())
+            ?.toLongOrNull()
+            ?: DEFAULT_RESUME_BANNER_DURATION_SEC
+        return secs.coerceIn(2L, 15L) * 1_000L
+    }
+
     private fun showResumeBanner(savedPositionMs: Long) {
         if (savedPositionMs < 5_000L || isInPictureInPictureMode) return
         pendingResumePositionMs = savedPositionMs
         uiHandler.removeCallbacks(hideResumeBannerRunnable)
         uiState = uiState.copy(resumeBannerText = savedPositionMs.toStringTimeStamp())
-        uiHandler.postDelayed(hideResumeBannerRunnable, RESUME_BANNER_TIMEOUT_MS)
+        uiHandler.postDelayed(hideResumeBannerRunnable, resumeBannerTimeoutMs())
     }
 
     private fun resumeSavedVideoPosition() {
@@ -2425,6 +2434,9 @@ class VideoPlayerActivity : BaseActivity() {
                     attachedPlayer?.seekTo(pendingSeekMs)
                     updateDurationDisplay()
                     scheduleHideHints()
+                } else if (gestureMode == GestureMode.BRIGHTNESS) {
+                    persistCurrentBrightness()
+                    scheduleHideHints()
                 } else if (gestureMode != GestureMode.NONE) {
                     scheduleHideHints()
                 }
@@ -2513,6 +2525,20 @@ class VideoPlayerActivity : BaseActivity() {
         window.attributes = window.attributes.apply { screenBrightness = value }
     }
 
+    private fun restoreSavedBrightness() {
+        val saved = prefs().getFloat(PREF_SAVED_BRIGHTNESS, -1f)
+        if (saved in 0.01f..1.0f) {
+            setScreenBrightness(saved)
+        }
+    }
+
+    private fun persistCurrentBrightness() {
+        val current = window.attributes.screenBrightness
+        if (current in 0.01f..1.0f) {
+            prefs().edit().putFloat(PREF_SAVED_BRIGHTNESS, current).apply()
+        }
+    }
+
     private fun currentDuration(): Long {
         val player = attachedPlayer
         val duration = player?.duration ?: 0L
@@ -2553,11 +2579,15 @@ class VideoPlayerActivity : BaseActivity() {
             scheduleSurfaceRecoveryWatchdog()
         }
         if (!isInPictureInPictureMode) {
+            restoreSavedBrightness()
             setupImmersiveMode()
         }
     }
 
     override fun onPause() {
+        if (gestureMode == GestureMode.BRIGHTNESS) {
+            persistCurrentBrightness()
+        }
         PlaybackController.saveProgressNow()
         if (::playerView.isInitialized && !isInPictureInPictureMode) {
             playerView.onPause()
@@ -2647,7 +2677,9 @@ class VideoPlayerActivity : BaseActivity() {
         /** Off = MX Player-style live video scrubbing, on = floating mini preview card. */
         private const val PREF_SCRUB_PREVIEW_MINI = "scrub_preview_mini"
         private const val PREF_SHOW_REMAINING_TIME = "video_show_remaining_time"
-        private const val RESUME_BANNER_TIMEOUT_MS = 2_000L
+        private const val PREF_SAVED_BRIGHTNESS = "video_player_saved_brightness"
+        private const val PREF_RESUME_BANNER_DURATION_SEC = "resume_banner_duration_sec"
+        private const val DEFAULT_RESUME_BANNER_DURATION_SEC = 5L
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         /** Throttle interval for live ExoPlayer.seekTo() during full-screen scrubbing. */
         private const val LIVE_SEEK_THROTTLE_MS = 95L

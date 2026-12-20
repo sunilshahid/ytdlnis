@@ -65,6 +65,8 @@ class PlayerSettingsFragment : ComposeFragment() {
         val editor = prefs.edit()
         listOf(
             "resume_video_playback",
+            "resume_banner_duration_sec",
+            "video_player_saved_brightness",
             "scrub_preview_mini",
             "show_device_files",
             "lyrics_text_color",

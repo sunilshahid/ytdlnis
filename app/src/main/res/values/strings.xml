@@ -1296,6 +1296,9 @@
     <string name="vault_setting_stealth_pin_set_hint">•••• (PIN set)</string>
     <string name="resume_video_playback">Resume video playback</string>
     <string name="resume_video_playback_summary">Show a quick Resume banner when reopening a partially watched video</string>
+    <string name="resume_banner_duration">Resume banner duration</string>
+    <string name="resume_banner_duration_summary">How long the Resume banner stays on screen before disappearing</string>
+    <string name="resume_banner_sec_format">%1$d seconds</string>
     <string name="resume_from_prompt">Paused at %1$s</string>
     <string name="resume_action">Resume</string>
     <string name="zoom_center">Center</string>

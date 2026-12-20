@@ -22,6 +22,9 @@ fun PlayerSettingsScreen(
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
 
+    var resumeVideoPlayback by remember {
+        mutableStateOf(prefs.getBoolean("resume_video_playback", true))
+    }
     var showDeviceFiles by remember {
         mutableStateOf(DeviceFilesPrefs.isEnabled(context))
     }
@@ -32,6 +35,10 @@ fun PlayerSettingsScreen(
         mutableStateOf(DeviceFilesPrefs.folderName(context))
     }
 
+    val resumeBannerValues = remember { listOf("2", "3", "5", "8", "10") }
+    val resumeBannerEntries = resumeBannerValues.map { sec ->
+        stringResource(R.string.resume_banner_sec_format, sec.toInt())
+    }
     val lyricsColors = stringArrayResource(R.array.lyrics_text_colors).toList()
     val lyricsColorValues = stringArrayResource(R.array.lyrics_text_color_values).toList()
 
@@ -54,6 +61,21 @@ fun PlayerSettingsScreen(
                 defaultValue = true,
                 showDivider = true,
                 iconRes = R.drawable.ic_lyrics_play,
+                onCheckedChange = { checked ->
+                    resumeVideoPlayback = checked
+                }
+            )
+
+            SettingsListPreference(
+                title = stringResource(R.string.resume_banner_duration),
+                dialogTitle = stringResource(R.string.resume_banner_duration),
+                key = "resume_banner_duration_sec",
+                defaultValue = "5",
+                entries = resumeBannerEntries,
+                entryValues = resumeBannerValues,
+                enabled = resumeVideoPlayback,
+                showDivider = true,
+                iconRes = R.drawable.ic_clock,
             )
 
             SettingsSwitchPreference(

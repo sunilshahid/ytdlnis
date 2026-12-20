@@ -96,6 +96,7 @@ object DefaultPreferences {
 
     fun applyPlayer(prefs: SharedPreferences, editor: SharedPreferences.Editor, force: Boolean = false) {
         if (force || !prefs.contains("resume_video_playback")) editor.putBoolean("resume_video_playback", true)
+        if (force || !prefs.contains("resume_banner_duration_sec")) editor.putString("resume_banner_duration_sec", "5")
         if (force || !prefs.contains("scrub_preview_mini")) editor.putBoolean("scrub_preview_mini", false)
         if (force || !prefs.contains("show_device_files")) editor.putBoolean("show_device_files", false)
         if (force || !prefs.contains("lyrics_text_color")) editor.putString("lyrics_text_color", "default")

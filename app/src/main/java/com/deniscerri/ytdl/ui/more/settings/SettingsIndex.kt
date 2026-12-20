@@ -315,6 +315,14 @@ object SettingsIndex {
             destinationId = R.id.playerSettingsFragment,
         ),
         SearchSettingsItem(
+            title = context.getString(R.string.resume_banner_duration),
+            summary = context.getString(R.string.resume_banner_duration_summary),
+            key = "resume_banner_duration_sec",
+            route = "player",
+            groupTitle = context.getString(R.string.video_playback),
+            destinationId = R.id.playerSettingsFragment,
+        ),
+        SearchSettingsItem(
             title = context.getString(R.string.scrub_preview_mini),
             summary = context.getString(R.string.scrub_preview_mini_summary),
             key = "scrub_preview_mini",
@@ -1595,6 +1603,7 @@ object SettingsIndex {
 
         // Player & Lyrics
         "resume_video_playback" to "resume video playback continue watching last position remember timestamp start over",
+        "resume_banner_duration_sec" to "resume banner duration timer timeout seconds hide disappear video playback",
         "scrub_preview_mini" to "video seekbar thumbnail preview scrub frame storyboard",
         "player_sponsorblock" to "player sponsorblock skip ads sponsor intro outro selfpromo video playback",
         "show_device_files" to "local media phone storage music audio video scanner device files",
