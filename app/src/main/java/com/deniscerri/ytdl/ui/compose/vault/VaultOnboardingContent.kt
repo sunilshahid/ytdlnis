@@ -414,44 +414,42 @@ fun VaultOnboardingRecoveryContent(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val rows = recoveryWords.chunked(3)
+                    val rows = recoveryWords.chunked(2)
                     rows.forEachIndexed { rowIdx, rowWords ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             rowWords.forEachIndexed { colIdx, word ->
-                                val number = rowIdx * 3 + colIdx + 1
+                                val number = rowIdx * 2 + colIdx + 1
                                 Surface(
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                     color = cs.surfaceContainerHighest,
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = "$number.",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = cs.onSurfaceVariant,
                                             fontFamily = FontFamily.Monospace,
                                         )
-                                        Spacer(Modifier.width(4.dp))
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = word,
-                                            style = MaterialTheme.typography.bodySmall.copy(
+                                            style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = FontFamily.Monospace,
                                             ),
                                             color = cs.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                             }
-                            repeat(3 - rowWords.size) {
+                            repeat(2 - rowWords.size) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }

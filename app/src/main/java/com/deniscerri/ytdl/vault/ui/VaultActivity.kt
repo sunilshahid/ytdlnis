@@ -2192,15 +2192,59 @@ class VaultActivity : AppCompatActivity() {
         pwChars: CharArray,
         deviceBound: Boolean,
     ) {
-        val numbered = generated.recoveryWords
-            .mapIndexed { idx, w -> "${idx + 1}. $w" }
-            .chunked(3)
-            .joinToString("\n") { row -> row.joinToString("   ") }
+        val density = resources.displayMetrics.density
+        val padH = (24 * density).toInt()
+        val padV = (12 * density).toInt()
+        val rowPadV = (5 * density).toInt()
+        val colGap = (12 * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV / 2)
+        }
+        val descView = android.widget.TextView(this).apply {
+            text = getString(R.string.vault_keyfile_recovery_desc)
+            textSize = 14f
+            setPadding(0, 0, 0, (14 * density).toInt())
+        }
+        root.addView(descView)
+
+        val rows = generated.recoveryWords.chunked(2)
+        rows.forEachIndexed { rowIdx, rowWords ->
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, rowPadV, 0, rowPadV)
+            }
+            rowWords.forEachIndexed { colIdx, word ->
+                val number = rowIdx * 2 + colIdx + 1
+                val cell = android.widget.TextView(this).apply {
+                    text = "$number. $word"
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = 14f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (colIdx == 0) marginEnd = colGap
+                    }
+                }
+                rowLayout.addView(cell)
+            }
+            if (rowWords.size == 1) {
+                rowLayout.addView(
+                    android.view.View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
+                    }
+                )
+            }
+            root.addView(rowLayout)
+        }
+
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(root)
+        }
 
         var proceeded = false
         val d = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.vault_keyfile_recovery_title)
-            .setMessage("${getString(R.string.vault_keyfile_recovery_desc)}\n\n$numbered")
+            .setView(scroll)
             .setNeutralButton(R.string.vault_keyfile_copy_phrase, null)
             .setPositiveButton(R.string.vault_keyfile_save_and_enable) { _, _ ->
                 proceeded = true
