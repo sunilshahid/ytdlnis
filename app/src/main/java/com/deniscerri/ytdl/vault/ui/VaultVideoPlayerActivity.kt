@@ -83,6 +83,7 @@ import com.deniscerri.ytdl.vault.VaultTheftDetector
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.playback.VaultDataSourceFactory
 import com.deniscerri.ytdl.vault.playback.VaultScrubFrameLoader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -737,13 +738,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 onSubtitlePreferenceChanged = { enabled, lang ->
                     vaultSubtitleEnabled = enabled
                     vaultSubtitleLang = lang.orEmpty()
-                    lifecycleScope.launch {
+                    lifecycleScope.launch(Dispatchers.IO) {
                         runCatching {
-                            VaultRepository.updateEncryptedPlaybackPrefs(
-                                this@VaultVideoPlayerActivity,
-                                subtitleEnabled = enabled,
-                                subtitleLang = lang.orEmpty(),
-                            )
+                            VaultRepository.updateEncryptedPlaybackPrefs(this@VaultVideoPlayerActivity) { cur ->
+                                cur.copy(
+                                    subtitleEnabled = enabled,
+                                    subtitleLang = lang.orEmpty(),
+                                )
+                            }
                         }
                     }
                 },
@@ -794,12 +796,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             showRemainingTime = !showRemainingTime
             updateDurationDisplay()
             val updatedRemaining = showRemainingTime
-            lifecycleScope.launch {
+            lifecycleScope.launch(Dispatchers.IO) {
                 runCatching {
-                    VaultRepository.updateEncryptedPlaybackPrefs(
-                        this@VaultVideoPlayerActivity,
-                        showRemainingTime = updatedRemaining,
-                    )
+                    VaultRepository.updateEncryptedPlaybackPrefs(this@VaultVideoPlayerActivity) { cur ->
+                        cur.copy(showRemainingTime = updatedRemaining)
+                    }
                 }
             }
         }

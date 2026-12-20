@@ -49,10 +49,10 @@ object VaultBiometrics {
             bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
         } else {
             runCatching {
-                @Suppress("DEPRECATION")
-                val fm = context.getSystemService(android.hardware.fingerprint.FingerprintManager::class.java)
-                @Suppress("DEPRECATION")
-                fm != null && fm.isHardwareDetected && fm.hasEnrolledFingerprints()
+                val fm = context.getSystemService("fingerprint") ?: return@runCatching false
+                val detected = fm.javaClass.getMethod("isHardwareDetected").invoke(fm) as? Boolean ?: false
+                val enrolled = fm.javaClass.getMethod("hasEnrolledFingerprints").invoke(fm) as? Boolean ?: false
+                detected && enrolled
             }.getOrElse {
                 context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
             }

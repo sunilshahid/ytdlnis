@@ -206,7 +206,7 @@ object VaultImporter {
             val publicKeyDer = VaultCryptoPrimitives.decodeBase64(envelope.ingestPublicKeyB64)
             val sealed = VaultIngestSeal.sealSecret(
                 publicKeyDer = publicKeyDer,
-                secret = itemSeed,
+                secretBytes = itemSeed,
                 contextLabel = VaultIngestSeal.contextLabel("wrap", uuid)
             )
             val tmpWrap = File(itemsDir, "${wrapFile.name}.${UUID.randomUUID()}.writing")
@@ -358,8 +358,8 @@ object VaultImporter {
                     plaintextLength = staged.length()
                     if (plaintextLength <= 0L) throw IOException("Selected video file is empty")
                     val prevExtracted = extracted
-                    if (prevExtracted == null || prevExtracted.thumbnailWebp == null || prevExtracted.durationMs <= 0L) {
-                        prevExtracted?.thumbnailWebp?.fill(0)
+                    if (prevExtracted.thumbnailWebp == null || prevExtracted.durationMs <= 0L) {
+                        prevExtracted.thumbnailWebp?.fill(0)
                         extracted = VaultMediaExtractor.extractFromFile(context, staged, jobTempDir)
                     }
                     staged.inputStream().buffered(64 * 1024).use { input ->
@@ -378,7 +378,7 @@ object VaultImporter {
             }
 
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
-            val metaExtracted = extracted!!
+            val metaExtracted = extracted
 
             val resolvedTitle = request.title.trim()
                 .ifEmpty { matchedHistory?.title?.trim().orEmpty() }
