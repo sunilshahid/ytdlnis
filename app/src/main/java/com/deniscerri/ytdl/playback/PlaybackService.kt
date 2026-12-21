@@ -19,6 +19,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -164,6 +167,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player = exoPlayer
+        _activeExoPlayer.value = exoPlayer
         mediaSession = MediaSession.Builder(this, exoPlayer)
             .setCallback(SessionCallback())
             .setCustomLayout(ImmutableList.of(stopButton))
@@ -241,8 +245,10 @@ class PlaybackService : MediaSessionService() {
                 newPlayer.setMediaItems(mediaItems, newItemIndex, positionMs)
             }
             newPlayer.playWhenReady = playWhenReady
+            old.clearVideoSurface()
             oldSession.player = newPlayer
             player = newPlayer
+            _activeExoPlayer.value = newPlayer
             newPlayer.prepare()
             old.release()
             Log.i(TAG, "Player rebuilt without extension renderers; playback resumed")
@@ -493,8 +499,10 @@ class PlaybackService : MediaSessionService() {
         aodScreenOffReceiver?.let { runCatching { unregisterReceiver(it) } }
         aodScreenOffReceiver = null
         serviceScope.cancel()
+        _activeExoPlayer.value = null
         mediaSession?.release()
         mediaSession = null
+        player?.clearVideoSurface()
         player?.release()
         player = null
         super.onDestroy()
@@ -543,6 +551,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private val _activeExoPlayer = MutableStateFlow<ExoPlayer?>(null)
+        val activeExoPlayer: StateFlow<ExoPlayer?> = _activeExoPlayer.asStateFlow()
+
         const val ACTION_STOP_PLAYER = "com.deniscerri.ytdl.playback.ACTION_STOP_PLAYER"
         const val ACTION_SET_SEEK_PARAMETERS = "com.deniscerri.ytdl.playback.ACTION_SET_SEEK_PARAMETERS"
         const val ACTION_SYNC_VIDEO_NOTIFICATION = "com.deniscerri.ytdl.playback.ACTION_SYNC_VIDEO_NOTIFICATION"

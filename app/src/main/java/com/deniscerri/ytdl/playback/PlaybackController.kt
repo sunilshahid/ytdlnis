@@ -331,6 +331,16 @@ object PlaybackController {
     fun player(): Player? = controller
 
     /**
+     * Returns the in-process [androidx.media3.exoplayer.ExoPlayer] owned by [PlaybackService]
+     * when alive, falling back to [MediaController]. Video surfaces must prefer the direct
+     * ExoPlayer so Media3 uses `ExoPlayerImpl.setVideoTextureView` (which synchronously detaches
+     * renderers and calls `ownedSurface.release()`) instead of `MediaControllerImplBase` (which
+     * passes surfaces over async Binder IPC and leaks `Surface(SurfaceTexture)` across `onStop()`).
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun videoPlayer(): Player? = PlaybackService.activeExoPlayer.value ?: controller
+
+    /**
      * Makes sure a live MediaController exists before any playback command. If the session
      * died (notification swipe-away, background kill) the stale controller silently swallows
      * every command — detect that and rebuild the connection. The persisted queue is restored
@@ -653,7 +663,19 @@ object PlaybackController {
      * Android 9 after returning from Recents or background play): stops and re-prepares the
      * active ExoPlayer at the exact current index/position/playWhenReady without leaving the player.
      */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun recoverVideoPipelineAtCurrentPosition() {
+        val localExo = PlaybackService.activeExoPlayer.value
+        if (localExo != null && Looper.myLooper() == Looper.getMainLooper() && localExo.mediaItemCount > 0) {
+            val idx = localExo.currentMediaItemIndex
+            val pos = localExo.currentPosition.coerceAtLeast(0L)
+            val shouldPlay = localExo.playWhenReady
+            localExo.stop()
+            localExo.seekTo(idx, pos)
+            localExo.prepare()
+            localExo.playWhenReady = shouldPlay
+            return
+        }
         val mediaController = controller?.takeIf { it.isConnected } ?: return
         runCatching {
             mediaController.sendCustomCommand(
