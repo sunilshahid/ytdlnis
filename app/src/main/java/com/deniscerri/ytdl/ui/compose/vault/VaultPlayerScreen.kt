@@ -180,11 +180,12 @@ fun VaultPlayerScreen(
             onResetZoom = onResetZoom,
         )
 
-        // 2-second "Paused at MM:SS · Resume" banner
+        // "Paused at MM:SS · Resume" banner (sits low near bottom edge, lifts smoothly when controls show)
         VideoResumeBanner(
             savedTimeText = state.resumeBannerText,
             isLocked = state.isLocked,
             accentColor = accent,
+            controlsVisible = state.controlsVisible,
             onResumeClick = onResumeSavedClick,
         )
 

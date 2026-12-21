@@ -485,6 +485,10 @@ object PlaybackController {
     }
 
     fun removeFromQueue(index: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { removeFromQueue(index) }
+            return
+        }
         val state = _state.value
         if (index !in state.queue.indices) return
         if (index == state.currentIndex) {
@@ -510,6 +514,12 @@ object PlaybackController {
 
     fun removeByMediaIdsOrPaths(mediaIds: Set<String>, pathsOrUris: Set<String>) {
         if (mediaIds.isEmpty() && pathsOrUris.isEmpty()) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val idsCopy = mediaIds.toSet()
+            val pathsCopy = pathsOrUris.toSet()
+            handler.post { removeByMediaIdsOrPaths(idsCopy, pathsCopy) }
+            return
+        }
         val currentQueue = _state.value.queue
         if (currentQueue.isNotEmpty()) {
             for (i in currentQueue.indices.reversed()) {
@@ -802,6 +812,10 @@ object PlaybackController {
      * bound [MediaController] is released and the next playback creates a fresh service/ExoPlayer.
      */
     fun stop(dismissed: Boolean = false, disconnectController: Boolean = false) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { stop(dismissed = dismissed, disconnectController = disconnectController) }
+            return
+        }
         persistProgress()
         sessionEpoch++
         videoBackgroundPlayEnabled = false
@@ -885,6 +899,10 @@ object PlaybackController {
 
     /** Stops playback and also forgets the persisted queue so resume() can't replay it. */
     fun clearQueue() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { clearQueue() }
+            return
+        }
         stop()
         persistQueueItems()
     }
@@ -1223,8 +1241,12 @@ object PlaybackController {
         val item = state.currentItem ?: return
         if (item.isVault || item.localUri?.startsWith("vault://", ignoreCase = true) == true) return
         val appContext = appContext ?: return
-        val livePos = overridePositionMs ?: controller?.currentPosition?.takeIf { it >= 0L } ?: state.positionMs
-        val liveDur = controller?.duration?.takeIf { it > 0L } ?: state.durationMs
+        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+        val livePos = overridePositionMs
+            ?: (if (isMainThread) controller?.currentPosition?.takeIf { it >= 0L } else null)
+            ?: state.positionMs
+        val liveDur = (if (isMainThread) controller?.duration?.takeIf { it > 0L } else null)
+            ?: state.durationMs
         val posToSave = when {
             livePos < 0L -> 0L
             liveDur > 0L && (livePos >= (liveDur * 0.96).toLong() || liveDur - livePos <= 5_000L) -> 0L

@@ -203,11 +203,12 @@ fun VideoPlayerScreen(
             onResetZoom = onResetZoom,
         )
 
-        // 2-second "Paused at MM:SS · Resume" banner
+        // "Paused at MM:SS · Resume" banner (sits low near bottom edge, lifts smoothly when controls show)
         VideoResumeBanner(
             savedTimeText = state.resumeBannerText,
             isLocked = state.isLocked,
             accentColor = Color(0xFF64B5F6),
+            controlsVisible = state.controlsVisible,
             onResumeClick = onResumeSavedClick,
         )
 

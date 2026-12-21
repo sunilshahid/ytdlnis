@@ -454,11 +454,13 @@ class PlayFragment : ComposeFragment() {
                         db.playbackHistoryDao.delete(item.mediaId)
                         LikedStore.remove(item.mediaId)
                     }
-                    PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
                 }
                 PlayDestination.DEVICE -> Unit
             }
             withContext(Dispatchers.Main) {
+                if (dest == PlayDestination.HOME && (removedIds.isNotEmpty() || removedPaths.isNotEmpty())) {
+                    PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
+                }
                 if (!isAdded) return@withContext
                 filePresenceRefreshTick++
                 com.deniscerri.ytdl.ui.compose.downloads.invalidateHistoryFilePresenceCache()
@@ -506,10 +508,10 @@ class PlayFragment : ComposeFragment() {
                     LikedStore.remove(canonicalId)
                 }
             }
-            if (removedIds.isNotEmpty() || removedPaths.isNotEmpty()) {
-                PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
-            }
             withContext(Dispatchers.Main) {
+                if (removedIds.isNotEmpty() || removedPaths.isNotEmpty()) {
+                    PlaybackController.removeByMediaIdsOrPaths(removedIds, removedPaths)
+                }
                 if (!isAdded) return@withContext
                 val msg = when {
                     deletedCount == 0 -> getString(R.string.delete_device_file_failed)

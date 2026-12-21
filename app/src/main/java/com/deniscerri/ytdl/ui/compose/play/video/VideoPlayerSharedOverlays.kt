@@ -3,6 +3,7 @@ package com.deniscerri.ytdl.ui.compose.play.video
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -373,10 +375,16 @@ fun BoxScope.VideoResumeBanner(
     savedTimeText: String?,
     isLocked: Boolean,
     accentColor: Color,
+    controlsVisible: Boolean = false,
     onResumeClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val bottomPadding by animateDpAsState(
+        targetValue = if (controlsVisible) 112.dp else 24.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "resume_banner_bottom_padding",
+    )
 
     AnimatedVisibility(
         visible = !savedTimeText.isNullOrBlank() && !isLocked,
@@ -385,7 +393,7 @@ fun BoxScope.VideoResumeBanner(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 116.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
     ) {
         Row(
             modifier = Modifier

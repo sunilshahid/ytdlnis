@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -812,7 +813,7 @@ private fun LibraryContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topContentPadding),
+                .padding(top = topContentPadding, start = 32.dp, end = 32.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -836,7 +837,8 @@ private fun LibraryContent(
                         else -> stringResource(R.string.play_something_hint)
                     },
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -1153,7 +1155,8 @@ private fun DeviceContent(
                 Text(
                     text = stringResource(R.string.request_permission_desc),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = onRequestPermission) {
@@ -1414,13 +1417,14 @@ private fun DeviceEmptyBox(topContentPadding: Dp = 0.dp) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = topContentPadding),
+            .padding(top = topContentPadding, start = 32.dp, end = 32.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = stringResource(R.string.device_files_empty_title),
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
     }
 }
