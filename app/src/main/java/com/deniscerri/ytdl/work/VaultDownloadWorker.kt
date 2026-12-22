@@ -144,12 +144,38 @@ class VaultDownloadWorker(
             val useCookies = sharedPreferences.getBoolean("use_cookies", false)
             if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
             val cookies = if (useCookies) vaultCookies(youtube) else ""
+            val videoId = item.format.format_id
+            val limit = videoId.substringBefore("_").removeSuffix("p").toIntOrNull()
+            val video = when {
+                videoId.isBlank() || videoId == "best" || videoId == context.getString(com.deniscerri.ytdl.R.string.best_quality) -> "bv"
+                videoId == "worst" || videoId == context.getString(com.deniscerri.ytdl.R.string.worst_quality) -> "wv"
+                limit != null && videoId.contains("p_") -> "bv[height<=$limit]"
+                else -> videoId.also { require(it.matches(Regex("[a-zA-Z0-9._-]+"))) { "Unsupported vault video selection" } }
+            }
+            val audio = prefs.audioFormatIDs.singleOrNull()?.takeUnless { it.contains("kbps_ytdlnisgeneric") || it.isBlank() }
+                ?: if (video == "wv") "wa" else "ba"
+            require(prefs.audioFormatIDs.size <= 1 && audio.matches(Regex("[a-zA-Z0-9._-]+"))) {
+                "Select one audio stream for Vault"
+            }
+            val fallback = when {
+                video == "bv" -> "b"
+                video == "wv" -> "w"
+                video.startsWith("bv[") -> video.removePrefix("bv").let { "b$it" }
+                else -> video
+            }
+            val selector = if (prefs.removeAudio) video else "$video+$audio/$fallback"
+            val mp4 = item.container.equals("mp4", ignoreCase = true)
+            val extension = if (mp4) "mp4" else "mkv"
+            val mux = if (mp4) "-f mp4 -movflags +empty_moov+frag_keyframe+default_base_moof" else "-f matroska"
+            var duration = 0L
             val request = YTDLRequest(emptyList())
                 .addOption("--ignore-config").addOption("--no-playlist")
                 .addOption("--no-part").addOption("--no-continue").addOption("--no-progress")
                 .addOption("--abort-on-unavailable-fragments").addOption("--fixup", "never")
                 .addOption("--quiet").addOption("--no-warnings")
-                .addOption("-f", "b[protocol=https]/b[protocol=http]")
+                .addOption("-f", selector)
+                .addOption("--downloader", "ffmpeg")
+                .addOption("--downloader-args", "ffmpeg_o:-xerror $mux" + if (prefs.removeAudio) " -an" else "")
                 .addOption("-o", "-")
             if (youtube) ytdlpUtil.prepareVaultExtractor(request, url)
             request.addCommands(listOf("--", url))
@@ -161,17 +187,22 @@ class VaultDownloadWorker(
                 produce = { consume ->
                     RuntimeManager.streamVault(request, processId, tempFileDir, VAULT_PIPE, cookies, cancelled) { input ->
                         val stream = java.io.BufferedInputStream(input, 8192)
-                        stream.mark(4)
-                        val signature = java.io.DataInputStream(stream).readInt()
+                        val framed = java.io.DataInputStream(stream)
+                        if (framed.readInt() != 0x56535431) throw IOException("No compatible FFmpeg stream")
+                        duration = framed.readLong().coerceAtLeast(0L)
+                        stream.mark(8)
+                        val first = framed.readInt()
+                        val valid = if (mp4) framed.readInt() == 0x66747970 else first == 0x1a45dfa3
                         stream.reset()
-                        if (signature != 0x1a45dfa3) throw IOException("Invalid video stream")
+                        if (!valid) throw IOException("Unexpected video container")
                         consume(stream)
                     }.also { VaultDownloadQueue.markSealing(vaultUuid) }
                 },
                 cancelled = cancelled,
                 preferredTitle = cleanTitle,
                 sourceUrl = url,
-                originalFileName = safeName + ".mkv",
+                originalFileName = "$safeName.$extension",
+                durationFallbackMs = { duration },
                 originalDir = job.originalDownloadPath.ifBlank { FileUtil.getDefaultVideoPath() },
                 fromDownloadHistory = true,
                 author = item.author, website = item.website, thumbUrl = item.thumb,
@@ -220,8 +251,15 @@ class VaultDownloadWorker(
                 info = ydl.extract_info(urls[0], download=False)
                 if not info or info.get('_type', 'video') != 'video' or info.get('is_live'):
                     raise SystemExit(3)
-                if info.get('protocol') not in ('http', 'https'):
+                formats = info.get('requested_formats') or [info]
+                if any(f.get('protocol') not in ('http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments')
+                       or not f.get('url', '').startswith(('http://', 'https://')) for f in formats):
                     raise SystemExit(4)
+                if not any(f.get('vcodec') != 'none' for f in formats):
+                    raise SystemExit(6)
+                import struct
+                sys.stdout.buffer.write(struct.pack('>4sq', b'VST1', int((info.get('duration') or 0) * 1000)))
+                sys.stdout.buffer.flush()
                 info['ext'] = 'mkv'
                 ok, _ = FFmpegFD(ydl, opts).download('-', info)
                 if not ok:
