@@ -264,6 +264,7 @@ object VaultRepository {
      * or temporarily undecryptable envelope ([VaultEnvelopeLoadState.Corrupted]).
      */
     fun loadEnvelopeState(context: Context): VaultEnvelopeLoadState {
+        if (VaultStorage.hasPendingCleanup(context)) return VaultEnvelopeLoadState.Corrupted("cleanup_pending")
         val opaqueFile = VaultStorage.envelopeFile(context)
         if (opaqueFile.exists()) {
             val decoded = runCatching {
@@ -344,6 +345,7 @@ object VaultRepository {
         synchronized(envelopeLock) {
             val file = VaultStorage.envelopeFile(context, createIfMissing = true)
             file.parentFile?.let { VaultStorage.ensureNoMedia(it) }
+            check(!VaultStorage.hasPendingCleanup(context))
             val opaqueBytes = VaultEnvelopeCodec.encodeOpaque(context, envelope)
             val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
             try {
@@ -424,7 +426,7 @@ object VaultRepository {
                     slotIndex = created.primarySlotIndex,
                 )
                 bindPrimarySlot(context, dek, created.primarySlotIndex)
-            VaultSessionManager.unlockWithKey(dek, authGeneration, decoy = false, slotIndex = created.primarySlotIndex)
+                VaultSessionManager.unlockWithKey(dek, authGeneration, decoy = false, slotIndex = created.primarySlotIndex)
                 created.envelope
             } finally {
                 dek.fill(0)

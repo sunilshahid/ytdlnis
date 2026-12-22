@@ -17,20 +17,22 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Serializes [VaultEnvelope] into a fixed-size **4096-byte** opaque high-entropy binary blob
+ * Serializes [VaultEnvelope] into a fixed-size **8192-byte** opaque high-entropy binary blob
  * (`vault_envelope.bin`) wrapped exclusively under a non-exportable AndroidKeyStore AES-256-GCM
  * storage key (fail-closed in production — never falls back to a public/static key).
  *
  * Forensic properties:
  * - Zero plaintext JSON keys (`decoySaltB64`, `stealthEnabled`, `failedAttempts`, `pendingResetAtMs`)
  *   ever touch flash storage.
- * - Constant 4096-byte size regardless of whether a Decoy password, Stealth PIN, Biometrics, or
+ * - Constant 8192-byte size regardless of whether a Decoy password, Stealth PIN, Biometrics, or
  *   2FA Keyfile is configured — preventing metadata/size fingerprinting.
  * - Unused decoy slots are populated with indistinguishable random chaff bytes before wrapping.
  */
 object VaultEnvelopeCodec {
 
-    const val FIXED_ENVELOPE_BYTES = 4096
+    // Older 4096-byte envelopes carry the same authenticated inner length. Read
+    // either size, and leave headroom for simultaneous reset and lockout state.
+    const val FIXED_ENVELOPE_BYTES = 8192
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val WRAP_KEY_ALIAS = "ytdlnis_vault_env_obf_v1"
     private val WRAP_AAD = "ytdlnis-vault-opaque-env-v2".toByteArray(StandardCharsets.UTF_8)
@@ -40,7 +42,7 @@ object VaultEnvelopeCodec {
     @Volatile
     internal var testWrapKeyProvider: (() -> ByteArray)? = null
 
-    fun encodeOpaque(@Suppress("UNUSED_PARAMETER") context: Context, envelope: VaultEnvelope): ByteArray {
+    fun encodeOpaque(@Suppress("UNUSED_PARAMETER") context: Context?, envelope: VaultEnvelope): ByteArray {
         val jsonBytes = envelope.toJsonString().toByteArray(StandardCharsets.UTF_8)
         // Frame: [4-byte payload length] [jsonBytes] [random padding to fill inner fixed size]
         val innerPlainSize = FIXED_ENVELOPE_BYTES - VaultCryptoPrimitives.GCM_IV_BYTES - VaultCryptoPrimitives.GCM_TAG_BYTES
@@ -84,7 +86,7 @@ object VaultEnvelopeCodec {
         }
     }
 
-    fun decodeOpaque(@Suppress("UNUSED_PARAMETER") context: Context, blob: ByteArray): VaultEnvelope? {
+    fun decodeOpaque(@Suppress("UNUSED_PARAMETER") context: Context?, blob: ByteArray): VaultEnvelope? {
         if (blob.size < VaultCryptoPrimitives.GCM_IV_BYTES + VaultCryptoPrimitives.GCM_TAG_BYTES + 4) {
             return null
         }

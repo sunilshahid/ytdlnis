@@ -833,6 +833,30 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
+    fun opaqueEnvelopeFitsCombinedSecurityState() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        val created = VaultEnvelopeEngine.createNew("primary".toCharArray(), iterations = 2000, useArgon2id = false,
+            recoverySecretBytes = ByteArray(32))
+        val env = VaultEnvelopeEngine.setDecoyPassword(created.envelope, "decoy".toCharArray(), created.primarySlotIndex)
+            .copy(biometricEnabled = true, biometricWrappedDekIvB64 = "a".repeat(16),
+                biometricWrappedDekCtB64 = "b".repeat(64), pendingResetAtMs = Long.MAX_VALUE,
+                pendingAutoWipeAtMs = Long.MAX_VALUE, stealthFailures = 8,
+                stealthDelayStart = Long.MAX_VALUE, lockoutUntilElapsedMs = Long.MAX_VALUE)
+        codec.testWrapKeyProvider = { ByteArray(32) { 1 } }
+        try {
+            val blob = codec.encodeOpaque(null, env)
+            assertEquals(codec.FIXED_ENVELOPE_BYTES, blob.size)
+            val roundTrip = requireNotNull(codec.decodeOpaque(null, blob))
+            assertEquals(env.slots, roundTrip.slots)
+            assertEquals(env.pendingAutoWipeAtMs, roundTrip.pendingAutoWipeAtMs)
+            assertEquals(env.stealthFailures, roundTrip.stealthFailures)
+        } finally {
+            codec.testWrapKeyProvider = null
+            created.dek.fill(0)
+        }
+    }
+
+    @Test
     fun streamingV5RoundTripAndAbort() {
         val root = ByteArray(32) { it.toByte() }
         val id = java.util.UUID.randomUUID().toString()

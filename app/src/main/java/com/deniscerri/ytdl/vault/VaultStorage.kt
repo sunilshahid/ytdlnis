@@ -286,7 +286,12 @@ object VaultStorage {
     private fun generationFile(context: Context) = File(context.noBackupFilesDir, "vault_generation")
 
     internal fun beginGeneration(context: Context) {
+        check(Thread.holdsLock(VaultRepository.envelopeLock))
         check(!hasPendingCleanup(context) && !VaultRepository.isInitialized(context))
+        val dir = vaultDir(context, createIfMissing = false)
+        check(!dir.exists() || dir.listFiles()?.all { it.name == ".nomedia" || (it.isDirectory && it.list()?.isEmpty() == true) } == true) {
+            "Incomplete vault. Existing files must be recovered before setup."
+        }
         FileOutputStream(generationFile(context)).use {
             it.write(java.util.UUID.randomUUID().toString().toByteArray())
             it.fd.sync()
@@ -348,12 +353,13 @@ object VaultStorage {
             return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"))
         }
         if (!marker.exists()) runCatching {
-            marker.parentFile?.mkdirs()
-            FileOutputStream(marker).use { fos ->
+            val tmp = File(marker.parentFile, marker.name + ".writing")
+            FileOutputStream(tmp).use { fos ->
                 fos.write(generation.toByteArray())
                 fos.flush()
                 fos.fd.sync()
             }
+            check(tmp.renameTo(marker))
         }.getOrElse {
             return VaultWipeResult(false, emptyList(), listOf("marker_write"))
         }
@@ -406,10 +412,11 @@ object VaultStorage {
             res
         }
 
-        val allErrors = errors + dirResult.errors
+        val allErrors = errors.apply { addAll(dirResult.errors) }
         var verifiedClean = dirResult.remainingPaths.isEmpty() && allErrors.isEmpty()
         if (verifiedClean) {
             verifiedClean = runCatching { marker.delete() && !marker.exists() }.getOrDefault(false)
+            if (!verifiedClean) errors.add("marker_delete")
         }
         return VaultWipeResult(
             allClean = verifiedClean,

@@ -506,7 +506,7 @@ data class VaultKeySlot(
 }
 
 /**
- * Envelope payload persisted inside fixed-size 4096-byte opaque `vault_envelope.bin`.
+ * Envelope payload persisted inside fixed-size 8192-byte opaque `vault_envelope.bin`.
  *
  * **v3 forensic layout:**
  * - Stores two unlabeled, structurally identical [slots] in randomized order (no `decoyConfigured`
