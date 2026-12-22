@@ -587,7 +587,8 @@ object RuntimeManager {
     private fun startProcess(
         fullCommand: List<String>,
         processId: String?,
-        executeDirectory: File?
+        executeDirectory: File?,
+        environment: Map<String, String> = emptyMap()
     ): Process {
         if (processId != null && idProcessMap.containsKey(processId)) {
             throw ExecuteException("Process ID already exists")
@@ -595,6 +596,7 @@ object RuntimeManager {
 
         val processBuilder = ProcessBuilder(fullCommand)
         processBuilder.environment().putAll(getEnvironment())
+        processBuilder.environment().putAll(environment)
         if (executeDirectory != null) {
             processBuilder.directory(executeDirectory)
         }
@@ -606,6 +608,60 @@ object RuntimeManager {
         }
         registerProcess(processId, process)
         return process
+    }
+
+    /** Vault-only binary channel. Never route URLs, cookies or extractor arguments through argv or logs. */
+    internal fun <T> streamVault(
+        request: YTDLRequest,
+        processId: String,
+        directory: File,
+        script: String,
+        cookies: String,
+        cancelled: () -> Boolean,
+        consume: (InputStream) -> T
+    ): T {
+        val command = buildYTDLCommand(request, usingCacheDir = false)
+        val process = startProcess(
+            listOf(command[0], "-B", "-c", script, command[1]), processId, directory,
+            mapOf("TMPDIR" to directory.absolutePath)
+        )
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        // A blocked stdout read must also be interrupted when WorkManager cancels the job.
+        val watcher = kotlin.concurrent.thread(isDaemon = true, name = "Vault cancellation") {
+            while (!done.get()) {
+                if (cancelled()) {
+                    runCatching { destroyProcessTree(process) }
+                    break
+                }
+                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+            }
+        }
+        val drain = kotlin.concurrent.thread(isDaemon = true, name = "Vault diagnostics") {
+            val bytes = ByteArray(4096)
+            try {
+                runCatching { process.errorStream.use { while (it.read(bytes) >= 0) Unit } }
+            } finally { bytes.fill(0) }
+        }
+        try {
+            val input = org.json.JSONObject()
+                .put("args", org.json.JSONArray(command.drop(2)))
+                .put("cookies", cookies).toString().toByteArray()
+            try { process.outputStream.use { it.write(input) } } finally { input.fill(0) }
+            val result = process.inputStream.use(consume)
+            if (process.waitFor() != 0 || cancelled() || idProcessMap[processId] !== process) {
+                throw IOException("Vault media stream did not complete")
+            }
+            return result
+        } finally {
+            done.set(true)
+            watcher.interrupt()
+            runCatching { destroyProcessTree(process) }
+            runCatching { process.errorStream.close() }
+            runCatching { drain.join(1000) }
+            synchronized(idProcessMap) {
+                if (idProcessMap[processId] === process) idProcessMap.remove(processId)
+            }
+        }
     }
 
     fun <T> executeStreaming(

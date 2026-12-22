@@ -39,7 +39,7 @@ import java.util.UUID
 
 /**
  * Handles both ingestion paths into the Private Vault:
- * - **Flow A (`ingestStagedDownload`):** Encrypts a finished `vault_tmp/{jobUuid}/` download into
+ * - **Flow A:** Streams media directly into
  *   `noBackupFilesDir/vault/items/{uuid}.*` using an RSA-OAEP sealed per-item seed (works even when
  *   the vault is locked).
  * - **Flow B (`moveVideoToVault`):** Streams an existing local video file or SAF `content://` URI
@@ -92,14 +92,11 @@ object VaultImporter {
         ) : MoveOutcome()
     }
 
-    /**
-     * Flow A: seals a finished yt-dlp download from [jobTempDir] into `vault/items/`.
-     * Caller must wipe [jobTempDir] in `finally`.
-     */
-    suspend fun ingestStagedDownload(
+    /** The producer returns only after the downloader exits successfully. */
+    suspend fun ingestStream(
         context: Context,
-        sourceFile: File,
-        jobTempDir: File,
+        produce: ((java.io.InputStream) -> Long) -> Long,
+        cancelled: () -> Boolean,
         preferredTitle: String,
         sourceUrl: String,
         durationFallbackMs: Long = 0L,
@@ -116,14 +113,10 @@ object VaultImporter {
         val startWipeGen = VaultStorage.wipeGeneration.get()
         val envelope = VaultRepository.loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
-        if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
-            throw IOException("Staged download missing or empty")
-        }
-
         val uuid = UUID.randomUUID().toString()
         val itemsDir = VaultStorage.itemsDir(context, decoy = false)
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
-        val extracted = VaultMediaExtractor.extractFromFile(sourceFile)
+        val extracted = VaultMediaExtractor.ExtractedMetadata(0L, 0, 0, null, null, null)
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -131,25 +124,20 @@ object VaultImporter {
         val wrapFile = VaultStorage.wrappedKeyFile(itemsDir, uuid)
 
         try {
-            val length = sourceFile.length()
-            sourceFile.inputStream().buffered(64 * 1024).use { input ->
+            val length = produce { input ->
                 VaultFileCipher.encryptStream(
-                    input = input,
-                    plaintextLength = length,
-                    outputFile = videoFile,
-                    rootKey = itemSeed,
-                    uuid = uuid,
-                    cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                    isCancelled = { VaultStorage.wipeGeneration.get() != startWipeGen }
-                )
+                    input, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
+                    isCancelled = { cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen }
+                ).payloadLength
             }
+            if (cancelled()) throw IOException("Cancelled download")
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
 
             val resolvedTitle = preferredTitle.trim()
                 .ifEmpty { extracted.embeddedTitle.orEmpty().trim() }
-                .ifEmpty { sourceFile.nameWithoutExtension.ifEmpty { "Private Video" } }
+                .ifEmpty { File(originalFileName).nameWithoutExtension.ifEmpty { "Private Video" } }
 
-            val resolvedFileName = originalFileName.trim().ifEmpty { sourceFile.name }
+            val resolvedFileName = originalFileName.trim().ifEmpty { "video.mkv" }
             val meta = VaultItemMeta(
                 id = uuid,
                 title = resolvedTitle,
@@ -158,7 +146,7 @@ object VaultImporter {
                 filesizeBytes = length,
                 width = extracted.width,
                 height = extracted.height,
-                mimeType = extracted.mimeType ?: inferMimeType(sourceFile.name),
+                mimeType = extracted.mimeType ?: inferMimeType(resolvedFileName),
                 dateAddedMs = System.currentTimeMillis(),
                 sourceUrl = sourceUrl,
                 cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
@@ -199,7 +187,7 @@ object VaultImporter {
                 VaultStorage.writeChaffThumb(itemsDir, uuid)
             }
 
-            if (VaultStorage.wipeGeneration.get() != startWipeGen) {
+            if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) {
                 throw IOException("Vault wiped during ingest")
             }
 
@@ -214,9 +202,9 @@ object VaultImporter {
                 FileOutputStream(tmpWrap).use { fos ->
                     fos.write(sealed)
                     fos.flush()
-                    runCatching { fos.fd.sync() }
+                    fos.fd.sync()
                 }
-                if (VaultStorage.wipeGeneration.get() != startWipeGen) {
+                if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) {
                     throw IOException("Vault wiped during ingest")
                 }
                 if (!tmpWrap.renameTo(wrapFile)) {

@@ -1328,6 +1328,10 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
 
+    internal suspend fun prepareVaultExtractor(request: YTDLRequest, url: String) {
+        request.setYoutubeExtractorArgs(url, PoTokenCoordinator.getOrMintForYtDlp(context, url))
+    }
+
     private fun YTDLRequest.setYoutubeExtractorArgs(url: String?, poTokenBundle: PoTokenBundle? = null) {
         val extractorArgs = mutableListOf<String>()
         val playerClients = mutableSetOf<String>()

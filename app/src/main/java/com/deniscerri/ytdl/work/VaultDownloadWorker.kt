@@ -12,7 +12,7 @@ import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.core.SessionOrchestrator
 import com.deniscerri.ytdl.core.models.YTDLRequest
 import com.deniscerri.ytdl.database.DBManager
-import com.deniscerri.ytdl.util.Extensions.getMediaDuration
+import com.deniscerri.ytdl.vault.download.VaultDownloadStatus
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.NotificationUtil
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
@@ -39,9 +39,9 @@ import java.io.IOException
  * Completely isolated from public [DownloadWorker]:
  * - Uses a neutral WorkManager tag (`"media_sync"`) and unique work name (`"media_sync_queue"`).
  * - Uses its own neutral `VISIBILITY_SECRET` foreground notification ID (`1000000001`).
- * - Honors Vault Settings (`concurrentDownloads` 1..5 and `concurrentFragments` 1..16) dynamically.
+ * - Honors the queue concurrency limit. No native fragment staging.
  * - Never writes to `downloads`, `history`, `logs`, `WorkerEventBus`, or public notifications.
- * - Securely shreds `activeRequest` config files, ephemeral cookies, and `vault_tmp/{uuid}` in `finally` (V-06).
+ * - Streams binary media into the encrypted writer without a download output directory.
  * - Seals encrypted `.fail.enc` notices via `ingestPublicKeyB64` on error so failures never vanish silently (V-10).
  */
 class VaultDownloadWorker(
@@ -89,7 +89,7 @@ class VaultDownloadWorker(
             val claimed = VaultDownloadQueue.claimNextJobs(tuning.concurrentDownloads)
             for (job in claimed) {
                 val coroutine = workerScope.launch {
-                    executeVaultJob(job, ytdlpUtil, sharedPreferences, tuning.concurrentFragments)
+                    executeVaultJob(job, ytdlpUtil, sharedPreferences)
                 }
                 activeCoroutines.add(coroutine)
             }
@@ -117,111 +117,66 @@ class VaultDownloadWorker(
         job: VaultDownloadJob,
         ytdlpUtil: YTDLPUtil,
         sharedPreferences: android.content.SharedPreferences,
-        concurrentFragments: Int,
     ) {
         val vaultUuid = job.jobUuid
         val processId = VaultDownloadQueue.processIdFor(vaultUuid)
         val tempFileDir = VaultStorage.tempDirForJob(context, vaultUuid)
-        val workItem = job.item.copy(
-            downloadPath = tempFileDir.absolutePath,
-            customFileNameTemplate = vaultUuid,
-            SaveThumb = false,
-            incognito = true,
-            extraCommands = "",
-            vaultMode = true,
-            vaultJobUuid = vaultUuid,
-        )
-
-        var lastActiveRequest: YTDLRequest? = null
-
+        val item = job.item
+        val workerJob = currentCoroutineContext()[Job]
+        val generation = VaultStorage.wipeGeneration.get()
+        val cancelled = {
+            isStopped || workerJob?.isActive == false || generation != VaultStorage.wipeGeneration.get() ||
+                VaultDownloadQueue.jobs.value.none {
+                    it.jobUuid == vaultUuid && it.status in setOf(VaultDownloadStatus.ACTIVE, VaultDownloadStatus.SEALING)
+                }
+        }
         try {
-            val isYoutube = workItem.url.contains("youtube.com", ignoreCase = true) ||
-                workItem.url.contains("youtu.be", ignoreCase = true)
+            val prefs = item.videoPreferences
+            require(item.downloadSections.isBlank() && prefs.cropValues.isBlank() &&
+                !prefs.recodeVideo && !prefs.burnSubs && !prefs.splitByChapters &&
+                prefs.sponsorBlockFilters.isEmpty() && !prefs.liveFromStart) {
+                "Vault streaming does not support edits, chapters, or subtitle burning"
+            }
+            val url = item.url.trim()
+            require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
+            val host = android.net.Uri.parse(url).host.orEmpty().lowercase()
+            val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
             val useCookies = sharedPreferences.getBoolean("use_cookies", false)
-
-            SessionOrchestrator.withAutoRetry(
+            if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
+            val cookies = if (useCookies) vaultCookies(youtube) else ""
+            val request = YTDLRequest(emptyList())
+                .addOption("--ignore-config").addOption("--no-playlist")
+                .addOption("--no-part").addOption("--no-continue").addOption("--no-progress")
+                .addOption("--abort-on-unavailable-fragments").addOption("--fixup", "never")
+                .addOption("--quiet").addOption("--no-warnings")
+                .addOption("-f", "b[protocol=https]/b[protocol=http]")
+                .addOption("-o", "-")
+            if (youtube) ytdlpUtil.prepareVaultExtractor(request, url)
+            request.addCommands(listOf("--", url))
+            if (cancelled()) throw IOException("Cancelled download")
+            val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }
+            val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
+            VaultImporter.ingestStream(
                 context = context,
-                jobId = processId,
-                isYoutube = isYoutube,
-                useCookies = useCookies,
-                cookieTargetDir = tempFileDir,
-                secureCookieOverwrite = true,
-            ) {
-                if (isYoutube) {
-                    com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenCoordinator
-                        .getOrMintForYtDlp(context, workItem.url)
-                }
-
-                val activeRequest = ytdlpUtil.buildYTDLRequest(
-                    downloadItem = workItem,
-                    vaultConcurrentFragmentsOverride = concurrentFragments,
-                )
-                lastActiveRequest?.let { prev -> FileUtil.scrubConfigFiles(prev, secureOverwrite = true) }
-                lastActiveRequest = activeRequest
-
-                RuntimeManager.getInstance().destroyProcessById(processId)
-                RuntimeManager.getInstance().execute(
-                    request = activeRequest,
-                    processId = processId,
-                    redirectErrorStream = false,
-                    usingCacheDir = false,
-                    envOverrides = mapOf("TMPDIR" to tempFileDir.absolutePath),
-                ) { progress, _, line ->
-                    VaultDownloadQueue.updateProgress(vaultUuid, progress.toInt(), line)
-                }
-            }
-
-            // Locate staged media output inside isolated vault_tmp/{uuid}/
-            val mediaFile = tempFileDir.listFiles()
-                ?.filter { f ->
-                    f.isFile && f.length() > 0L &&
-                        f.name != ".nomedia" &&
-                        !f.name.endsWith(".part", true) &&
-                        !f.name.endsWith(".ytdl", true) &&
-                        !f.name.endsWith(".tmp", true) &&
-                        !f.name.endsWith(".txt", true) &&
-                        !f.name.endsWith(".jpg", true) &&
-                        !f.name.endsWith(".jpeg", true) &&
-                        !f.name.endsWith(".png", true) &&
-                        !f.name.endsWith(".webp", true)
-                }
-                ?.maxByOrNull { f -> f.length() }
-                ?: throw IOException("No media output file produced by downloader")
-
-            VaultDownloadQueue.markSealing(vaultUuid)
-
-            val durationMs = runCatching {
-                val d = mediaFile.getMediaDuration(context)
-                if (d > 0) d * 1000L else 0L
-            }.getOrDefault(0L)
-
-            val cleanTitle = workItem.title.ifEmpty { workItem.playlistTitle }
-            val safeBase = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
-            val friendlyFileName = if (mediaFile.nameWithoutExtension == vaultUuid && safeBase.isNotEmpty()) {
-                val ext = mediaFile.extension.ifBlank { "mp4" }
-                "$safeBase.$ext"
-            } else {
-                mediaFile.name
-            }
-
-            VaultImporter.ingestStagedDownload(
-                context = context,
-                sourceFile = mediaFile,
-                jobTempDir = tempFileDir,
+                produce = { consume ->
+                    RuntimeManager.streamVault(request, processId, tempFileDir, VAULT_PIPE, cookies, cancelled) { input ->
+                        val stream = java.io.BufferedInputStream(input, 8192)
+                        stream.mark(4)
+                        val signature = java.io.DataInputStream(stream).readInt()
+                        stream.reset()
+                        if (signature != 0x1a45dfa3) throw IOException("Invalid video stream")
+                        consume(stream)
+                    }.also { VaultDownloadQueue.markSealing(vaultUuid) }
+                },
+                cancelled = cancelled,
                 preferredTitle = cleanTitle,
-                sourceUrl = workItem.url,
-                durationFallbackMs = durationMs,
-                originalFileName = friendlyFileName,
+                sourceUrl = url,
+                originalFileName = safeName + ".mkv",
                 originalDir = job.originalDownloadPath.ifBlank { FileUtil.getDefaultVideoPath() },
                 fromDownloadHistory = true,
-                author = workItem.author,
-                website = workItem.website,
-                thumbUrl = workItem.thumb,
-                durationText = workItem.duration,
-                formatJson = runCatching { Gson().toJson(workItem.format) }.getOrDefault(""),
-                downloadId = 0L,
+                author = item.author, website = item.website, thumbUrl = item.thumb,
+                durationText = item.duration, formatJson = Gson().toJson(item.format),
             )
-
             VaultDownloadQueue.completeJob(context, vaultUuid)
         } catch (t: Throwable) {
             VaultDownloadQueue.failJob(
@@ -230,14 +185,49 @@ class VaultDownloadWorker(
                 errorReason = t.message ?: t.javaClass.simpleName,
             )
         } finally {
-            // V-06: Always shred activeRequest's config files, ephemeral cookies, and vault_tmp/{uuid}
-            FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = true)
             VaultDownloadQueue.scrubJobCookieFiles(context, vaultUuid)
             VaultStorage.releaseTempDirForJob(context, vaultUuid)
         }
     }
 
+    private fun vaultCookies(youtube: Boolean): String {
+        val session = com.deniscerri.ytdl.auth.YouTubeSessionEngine
+        if (youtube && PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(session.PREF_YOUTUBE_ACCOUNT_COOKIES, false) && session.hasValidSession()) {
+            return session.buildNetscapeCookies()
+        }
+        val rows = DBManager.getInstance(context).cookieDao.getAllEnabledCookies()
+        if (rows.isEmpty()) return ""
+        return rows.joinToString("\n", prefix = "# Netscape HTTP Cookie File\n", postfix = "\n") { it.content.trim() }
+    }
+
     companion object {
+        // Resolve only. Calling FFmpegFD directly excludes native fragment downloaders,
+        // the normal merger and all file-based post-processors.
+        private val VAULT_PIPE = """
+            import io, json, sys
+            sys.path.insert(0, sys.argv[1])
+            import yt_dlp
+            from yt_dlp.downloader.external import FFmpegFD
+            payload = json.load(sys.stdin)
+            _, _, urls, opts = yt_dlp.parse_options(payload['args'])
+            if len(urls) != 1:
+                raise SystemExit(2)
+            if payload['cookies']:
+                opts['cookiefile'] = io.StringIO(payload['cookies'])
+            opts.update(logtostderr=True, cachedir=False, allow_playlist_files=False)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(urls[0], download=False)
+                if not info or info.get('_type', 'video') != 'video' or info.get('is_live'):
+                    raise SystemExit(3)
+                if info.get('protocol') not in ('http', 'https'):
+                    raise SystemExit(4)
+                info['ext'] = 'mkv'
+                ok, _ = FFmpegFD(ydl, opts).download('-', info)
+                if not ok:
+                    raise SystemExit(5)
+        """.trimIndent()
+
         const val VAULT_FOREGROUND_NOTIFICATION_ID = 1000000001
     }
 }
