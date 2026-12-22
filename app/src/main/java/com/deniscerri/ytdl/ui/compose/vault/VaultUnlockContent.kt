@@ -82,6 +82,8 @@ fun VaultUnlockContent(
     busyLabel: String = "",
     hasPendingReset: Boolean = false,
     pendingResetRemainingMs: Long = 0L,
+    hasPendingAutoWipe: Boolean = false,
+    pendingAutoWipeRemainingMs: Long = 0L,
     keyfileRequired: Boolean = false,
     selectedKeyfileLabel: String? = null,
     onPickKeyfile: (() -> Unit)? = null,
@@ -455,6 +457,29 @@ fun VaultUnlockContent(
                                 )
                             }
                         }
+                    }
+
+                    if (hasPendingAutoWipe) {
+                        var rem by remember(pendingAutoWipeRemainingMs) { mutableStateOf(pendingAutoWipeRemainingMs) }
+                        LaunchedEffect(pendingAutoWipeRemainingMs) {
+                            val end = android.os.SystemClock.elapsedRealtime() + pendingAutoWipeRemainingMs
+                            while (rem > 0L) {
+                                kotlinx.coroutines.delay(1000L)
+                                rem = (end - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.vault_auto_wipe_pending_banner,
+                                formatVaultCooldownRemaining(rem)
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     if (hasPendingReset) {

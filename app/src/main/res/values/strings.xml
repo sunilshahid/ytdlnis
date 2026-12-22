@@ -1181,7 +1181,14 @@
     <string name="vault_reset_device_auth_title">Verify Device Owner</string>
     <string name="vault_reset_device_auth_subtitle">Confirm screen lock to continue</string>
     <string name="vault_reset_auth_failed">Verification cancelled</string>
-    <string name="vault_reset_no_device_lock_warn">No screen lock set on this device.</string>
+    <string name="vault_reset_no_device_lock_warn">Set a device PIN, pattern, or password in Android Settings before scheduling or executing a destructive Vault reset.</string>
+    <string name="vault_reset_open_security_settings">Open Security Settings</string>
+    <string name="vault_auto_wipe_pending_banner">Auto-wipe scheduled (%1$s left). Unlock with your Master Password or 12-word Recovery Phrase to cancel.</string>
+    <string name="vault_auto_wipe_pending_scheduled">Attempt limit reached. Auto-wipe scheduled in %1$s — unlock normally or use your recovery phrase to cancel.</string>
+    <string name="vault_auto_wipe_attempts_cooldown">After %1$d tries (24h pending wipe)</string>
+    <string name="vault_auto_wipe_attempts_immediate">After %1$d tries (immediate wipe)</string>
+    <string name="vault_wipe_incomplete_warn">Some Vault files could not be removed immediately; cleanup will retry automatically.</string>
+    <string name="vault_envelope_corrupted_error">Vault security header could not be read. Destructive reset is blocked until the envelope can be verified.</string>
     <string name="vault_setting_reset_cooldown">24h reset cooldown</string>
     <string name="vault_setting_reset_cooldown_summary">Delay outside resets by 24 hours</string>
     <string name="clear_history">Clear history</string>

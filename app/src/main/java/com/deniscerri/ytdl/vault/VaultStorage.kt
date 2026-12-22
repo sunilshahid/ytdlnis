@@ -1,7 +1,6 @@
 package com.deniscerri.ytdl.vault
 
 import android.content.Context
-import android.os.Looper
 import androidx.preference.PreferenceManager
 import androidx.work.WorkManager
 import com.deniscerri.ytdl.database.DBManager
@@ -11,9 +10,7 @@ import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileOutputStream
@@ -37,6 +34,7 @@ object VaultStorage {
     private const val ITEMS_DIR_NAME = "items"
     private const val LEGACY_DECOY_ITEMS_DIR_NAME = "decoy_items"
     private const val TMP_DIR_NAME = "vault_tmp"
+    private const val CLEANUP_PENDING_MARKER_NAME = "vault_cleanup_pending.marker"
     private const val ENVELOPE_OPAQUE_FILE_NAME = "vault_envelope.bin"
     private const val ENVELOPE_LEGACY_FILE_NAME = "vault_envelope.json"
     private const val SETTINGS_SLOT_0_FILE_NAME = "cfg_0.bin"
@@ -272,54 +270,152 @@ object VaultStorage {
         }
     }
 
-    /** Completely destroys every vault file, key sidecar, staging temp dir, pending queue, observe vault traces, and keystore handle. */
-    fun wipeEntireVault(context: Context) {
+    fun cleanupPendingMarkerFile(context: Context): File =
+        File(context.applicationContext.noBackupFilesDir, CLEANUP_PENDING_MARKER_NAME)
+
+    fun hasPendingCleanup(context: Context): Boolean =
+        cleanupPendingMarkerFile(context).exists()
+
+    /** Retries an interrupted or incomplete Vault wipe on startup before exposing Vault UI. */
+    internal fun retryPendingCleanupIfNeeded(context: Context): VaultWipeResult? =
+        synchronized(VaultRepository.envelopeLock) {
+            if (!hasPendingCleanup(context)) return null
+            wipeEntireVault(context)
+        }
+
+    private fun generationFile(context: Context) = File(context.noBackupFilesDir, "vault_generation")
+
+    internal fun beginGeneration(context: Context) {
+        check(!hasPendingCleanup(context) && !VaultRepository.isInitialized(context))
+        FileOutputStream(generationFile(context)).use {
+            it.write(java.util.UUID.randomUUID().toString().toByteArray())
+            it.fd.sync()
+        }
+    }
+
+    internal fun markerMatches(marker: File, generation: String): Boolean =
+        !marker.exists() || runCatching { marker.readText() == generation }.getOrDefault(false)
+
+    /**
+     * Pure directory wipe + verification helper (used by [wipeEntireVault] and isolated JVM tests).
+     * Never silently swallows deletion failures; reports every surviving path and error.
+     */
+    internal fun wipeDirectoriesAndVerify(vaultDir: File, tmpDir: File): VaultWipeResult {
+        val errors = mutableListOf<String>()
+        runCatching { secureDeleteVaultDirectory(vaultDir) }
+            .onFailure { errors.add("vault_dir:${it.javaClass.simpleName}:${it.message.orEmpty()}") }
+        runCatching { secureDeleteRecursively(tmpDir) }
+            .onFailure { errors.add("tmp_dir:${it.javaClass.simpleName}:${it.message.orEmpty()}") }
+
+        val remaining = mutableListOf<String>()
+        if (vaultDir.exists()) {
+            remaining.add(vaultDir.name)
+            vaultDir.walkTopDown().maxDepth(3).filter { it != vaultDir }.take(10).forEach {
+                remaining.add("${vaultDir.name}/${it.relativeTo(vaultDir).path}")
+            }
+        }
+        if (tmpDir.exists()) {
+            remaining.add(tmpDir.name)
+            tmpDir.walkTopDown().maxDepth(3).filter { it != tmpDir }.take(10).forEach {
+                remaining.add("${tmpDir.name}/${it.relativeTo(tmpDir).path}")
+            }
+        }
+        return VaultWipeResult(
+            allClean = remaining.isEmpty() && errors.isEmpty(),
+            remainingPaths = remaining,
+            errors = errors,
+        )
+    }
+
+    /**
+     * Completely destroys every vault file, key sidecar, staging temp dir, pending queue,
+     * observe vault traces, and keystore handle, returning a verified [VaultWipeResult].
+     * Persists a cleanup-pending marker until full destruction is verified so interrupted or
+     * partially failed wipes are automatically retried on next startup (M-04).
+     */
+    internal fun wipeEntireVault(context: Context): VaultWipeResult {
+        check(Thread.holdsLock(VaultRepository.envelopeLock))
         wipeGeneration.incrementAndGet()
+        val appCtx = context.applicationContext
+        val marker = cleanupPendingMarkerFile(appCtx)
+        val errors = mutableListOf<String>()
+
         VaultSessionManager.lockAndZeroize()
-        runCatching { onWipeCancelQueue?.invoke(context) }
-        runCatching { VaultBiometrics.deleteKey(context) }
-        runCatching { VaultDevicePepper.deleteKey() }
-        runCatching { VaultEnvelopeCodec.deleteKey() }
+        val generation = runCatching {
+            generationFile(appCtx).let { if (it.exists()) it.readText() else "pending" }
+        }.getOrNull()
+        if (generation.isNullOrBlank() || !markerMatches(marker, generation)) {
+            return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"))
+        }
+        if (!marker.exists()) runCatching {
+            marker.parentFile?.mkdirs()
+            FileOutputStream(marker).use { fos ->
+                fos.write(generation.toByteArray())
+                fos.flush()
+                fos.fd.sync()
+            }
+        }.getOrElse {
+            return VaultWipeResult(false, emptyList(), listOf("marker_write"))
+        }
+        runCatching { onWipeCancelQueue?.invoke(appCtx) }
+            .onFailure { errors.add("cancel_queue:${it.javaClass.simpleName}") }
+        runCatching { check(VaultBiometrics.deleteKey(appCtx)) }
+            .onFailure { errors.add("bio_key:${it.javaClass.simpleName}") }
+        runCatching { check(VaultDevicePepper.deleteKey()) }
+            .onFailure { errors.add("pepper_key:${it.javaClass.simpleName}") }
+        runCatching { check(VaultEnvelopeCodec.deleteKey()) }
+            .onFailure { errors.add("envelope_key:${it.javaClass.simpleName}") }
         runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
 
-        val appCtx = context.applicationContext
         // Purge default prefs markers linking Observe Sources to the Private Vault.
         runCatching {
             PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
                 .remove("observe_default_vault_target")
                 .remove("observe_synced_ids")
-                .apply()
-        }
+                .commit().also { check(it) }
+        }.onFailure { errors.add("prefs:${it.javaClass.simpleName}") }
 
         // Purge vault-related Room rows synchronously when off main thread, plus checkpoint WAL.
         val dbPurge: suspend () -> Unit = {
             val db = DBManager.getInstance(appCtx)
             runCatching { db.downloadDao.deleteAllVaultDownloads() }
+                .onFailure { errors.add("db_downloads:${it.javaClass.simpleName}") }
             runCatching {
                 val vaultSources = db.observeSourcesDao.getAllSources()
                     .filter { it.downloadItemTemplate.vaultMode }
                 for (src in vaultSources) {
                     db.observeSourcesDao.delete(src.id)
                 }
-            }
+            }.onFailure { errors.add("db_observe:${it.javaClass.simpleName}") }
             runCatching {
                 db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-            }
+            }.onFailure { errors.add("db_wal:${it.javaClass.simpleName}") }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            CoroutineScope(Dispatchers.IO).launch { dbPurge() }
-        } else {
-            runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
-        }
+        runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
+            .onFailure { errors.add("db_purge") }
 
         runCatching { WorkManager.getInstance(appCtx).pruneWork() }
 
         // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
-        runCatching { secureDeleteVaultDirectory(File(appCtx.noBackupFilesDir, VAULT_DIR_NAME)) }
-        synchronized(tempDirLock) {
-            runCatching { secureDeleteRecursively(File(appCtx.noBackupFilesDir, TMP_DIR_NAME)) }
+        val dirResult = synchronized(tempDirLock) {
+            val res = wipeDirectoriesAndVerify(
+                vaultDir = File(appCtx.noBackupFilesDir, VAULT_DIR_NAME),
+                tmpDir = File(appCtx.noBackupFilesDir, TMP_DIR_NAME),
+            )
             activeJobTempUuids.clear()
+            res
         }
+
+        val allErrors = errors + dirResult.errors
+        var verifiedClean = dirResult.remainingPaths.isEmpty() && allErrors.isEmpty()
+        if (verifiedClean) {
+            verifiedClean = runCatching { marker.delete() && !marker.exists() }.getOrDefault(false)
+        }
+        return VaultWipeResult(
+            allClean = verifiedClean,
+            remainingPaths = dirResult.remainingPaths,
+            errors = allErrors,
+        )
     }
 
     fun ensureNoMedia(dir: File) {

@@ -179,6 +179,8 @@ fun VaultScreen(
                         busyLabel = state.busyLabel,
                         hasPendingReset = state.hasPendingReset,
                         pendingResetRemainingMs = state.pendingResetRemainingMs,
+                        hasPendingAutoWipe = state.hasPendingAutoWipe,
+                        pendingAutoWipeRemainingMs = state.pendingAutoWipeRemainingMs,
                         keyfileRequired = state.keyfileRequired,
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,

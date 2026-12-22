@@ -348,7 +348,10 @@ data class VaultSettings(
     }.toString()
 
     companion object {
-        const val DEFAULT_AUTO_WIPE_THRESHOLD = 10
+        /** New vaults default to Auto-Wipe Off so 24-hour anti-sabotage protection is not bypassed. */
+        const val DEFAULT_AUTO_WIPE_THRESHOLD = 0
+        /** Preserved fallback only when deserializing pre-update blobs that omitted `autoWipeThreshold`. */
+        const val LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD = 10
         const val DEFAULT_INACTIVITY_LOCK_SEC = 120
         const val DEFAULT_CONCURRENT_DOWNLOADS = 1
         const val MIN_CONCURRENT_DOWNLOADS = 1
@@ -399,7 +402,7 @@ data class VaultSettings(
                 DEFAULT_PICKER_VISIBLE_FIELDS
             }
             return VaultSettings(
-                autoWipeThreshold = optInt("autoWipeThreshold", DEFAULT_AUTO_WIPE_THRESHOLD),
+                autoWipeThreshold = optInt("autoWipeThreshold", LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD),
                 stealthMode = optBool("stealthMode", false),
                 keepOpenOnPlayerBack = optBool("keepOpenOnPlayerBack", false),
                 biometricsEnabled = optBool("biometricsEnabled", false),
@@ -559,6 +562,11 @@ data class VaultEnvelope(
     val pendingResetScheduledAtMs: Long = 0L,
     val pendingResetUntilElapsedMs: Long = 0L,
     val pendingResetBootCount: Int = -1,
+    /** Distinct automatic pending-destruction state when failed attempts hit threshold under 24h cooldown. */
+    val pendingAutoWipeAtMs: Long = 0L,
+    val pendingAutoWipeScheduledAtMs: Long = 0L,
+    val pendingAutoWipeUntilElapsedMs: Long = 0L,
+    val pendingAutoWipeBootCount: Int = -1,
     val deviceBoundEnabled: Boolean = false,
     val keyfileEnabled: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
@@ -603,6 +611,43 @@ data class VaultEnvelope(
         nowWallMs = nowWallMs,
         nowElapsedMs = nowElapsedMs,
         currentBootCount = currentBootCount,
+    )
+
+    fun hasPendingAutoWipe(): Boolean = pendingAutoWipeAtMs > 0L
+
+    fun remainingAutoWipeCooldownMs(
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = -1L,
+        currentBootCount: Int = -1
+    ): Long = computeMonotonicRemainingMs(
+        targetWallMs = pendingAutoWipeAtMs,
+        scheduledWallMs = pendingAutoWipeScheduledAtMs,
+        targetElapsedMs = pendingAutoWipeUntilElapsedMs,
+        savedBootCount = pendingAutoWipeBootCount,
+        nowWallMs = nowWallMs,
+        nowElapsedMs = nowElapsedMs,
+        currentBootCount = currentBootCount,
+    )
+
+    fun isPendingAutoWipeElapsed(
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = -1L,
+        currentBootCount: Int = -1
+    ): Boolean = hasPendingAutoWipe() &&
+        remainingAutoWipeCooldownMs(nowWallMs, nowElapsedMs, currentBootCount) == 0L
+
+    fun clearPendingReset(): VaultEnvelope = copy(
+        pendingResetAtMs = 0L,
+        pendingResetScheduledAtMs = 0L,
+        pendingResetUntilElapsedMs = 0L,
+        pendingResetBootCount = -1,
+    )
+
+    fun clearPendingAutoWipe(): VaultEnvelope = copy(
+        pendingAutoWipeAtMs = 0L,
+        pendingAutoWipeScheduledAtMs = 0L,
+        pendingAutoWipeUntilElapsedMs = 0L,
+        pendingAutoWipeBootCount = -1,
     )
 
     fun toJsonString(): String = JSONObject().apply {
@@ -652,6 +697,10 @@ data class VaultEnvelope(
         put("pendingResetScheduledAtMs", pendingResetScheduledAtMs)
         put("pendingResetUntilElapsedMs", pendingResetUntilElapsedMs)
         put("pendingResetBootCount", pendingResetBootCount)
+        put("pendingAutoWipeAtMs", pendingAutoWipeAtMs)
+        put("pendingAutoWipeScheduledAtMs", pendingAutoWipeScheduledAtMs)
+        put("pendingAutoWipeUntilElapsedMs", pendingAutoWipeUntilElapsedMs)
+        put("pendingAutoWipeBootCount", pendingAutoWipeBootCount)
         put("deviceBoundEnabled", deviceBoundEnabled)
         put("keyfileEnabled", keyfileEnabled)
         put("screenshotProtectionEnabled", screenshotProtectionEnabled)
@@ -764,12 +813,16 @@ data class VaultEnvelope(
                 lockoutScheduledAtMs = o.optLong("lockoutScheduledAtMs", 0L),
                 lockoutUntilElapsedMs = o.optLong("lockoutUntilElapsedMs", 0L),
                 lockoutBootCount = o.optInt("lockoutBootCount", -1),
-                autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD),
+                autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD),
                 resetCooldownEnabled = o.optBoolean("resetCooldownEnabled", true),
                 pendingResetAtMs = o.optLong("pendingResetAtMs", 0L),
                 pendingResetScheduledAtMs = o.optLong("pendingResetScheduledAtMs", 0L),
                 pendingResetUntilElapsedMs = o.optLong("pendingResetUntilElapsedMs", 0L),
                 pendingResetBootCount = o.optInt("pendingResetBootCount", -1),
+                pendingAutoWipeAtMs = o.optLong("pendingAutoWipeAtMs", 0L),
+                pendingAutoWipeScheduledAtMs = o.optLong("pendingAutoWipeScheduledAtMs", 0L),
+                pendingAutoWipeUntilElapsedMs = o.optLong("pendingAutoWipeUntilElapsedMs", 0L),
+                pendingAutoWipeBootCount = o.optInt("pendingAutoWipeBootCount", -1),
                 deviceBoundEnabled = o.optBoolean("deviceBoundEnabled", false),
                 keyfileEnabled = o.optBoolean("keyfileEnabled", false),
                 screenshotProtectionEnabled = o.optBoolean("screenshotProtectionEnabled", true),
@@ -781,3 +834,17 @@ data class VaultEnvelope(
         }
     }
 }
+
+/** Explicit envelope load classification so destructive paths fail closed on corrupted envelopes. */
+sealed class VaultEnvelopeLoadState {
+    data class Loaded(val envelope: VaultEnvelope) : VaultEnvelopeLoadState()
+    data object Missing : VaultEnvelopeLoadState()
+    data class Corrupted(val reason: String) : VaultEnvelopeLoadState()
+}
+
+/** Structured verification outcome for Vault wipe operations. */
+data class VaultWipeResult(
+    val allClean: Boolean,
+    val remainingPaths: List<String> = emptyList(),
+    val errors: List<String> = emptyList(),
+)

@@ -307,10 +307,13 @@ fun VaultSettingsContent(
                 add { shape ->
                     VaultSegmentedActionRow(
                         title = stringResource(R.string.vault_setting_auto_wipe),
-                        subtitle = if (settings.autoWipeThreshold <= 0) {
-                            stringResource(R.string.vault_auto_wipe_off)
-                        } else {
-                            stringResource(R.string.vault_auto_wipe_attempts, settings.autoWipeThreshold)
+                        subtitle = when {
+                            settings.autoWipeThreshold <= 0 ->
+                                stringResource(R.string.vault_auto_wipe_off)
+                            settings.resetCooldownEnabled ->
+                                stringResource(R.string.vault_auto_wipe_attempts_cooldown, settings.autoWipeThreshold)
+                            else ->
+                                stringResource(R.string.vault_auto_wipe_attempts_immediate, settings.autoWipeThreshold)
                         },
                         iconRes = R.drawable.baseline_error_24,
                         shape = shape,

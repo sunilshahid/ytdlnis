@@ -54,14 +54,14 @@ object VaultDevicePepper {
         }
     }.getOrDefault(false)
 
-    fun deleteKey() {
+    fun deleteKey(): Boolean =
         runCatching {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             if (ks.containsAlias(KEY_ALIAS)) {
                 ks.deleteEntry(KEY_ALIAS)
             }
-        }
-    }
+            !ks.containsAlias(KEY_ALIAS)
+        }.getOrDefault(false)
 
     /**
      * Derives a 32-byte hardware-bound pepper for [salt]. Creates the non-exportable Keystore

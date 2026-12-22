@@ -49,7 +49,7 @@ object VaultRepository {
     const val RESET_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
     /** Serializes all envelope read-modify-write cycles to prevent lost updates or race corruption. */
-    private val envelopeLock = Any()
+    internal val envelopeLock = Any()
 
     /** In-memory Stealth PIN rate-limiting state (prevents unlimited online Home search probing). */
     private val stealthThrottleLock = Any()
@@ -74,6 +74,42 @@ object VaultRepository {
             currentBootCount = currentBootCount(context),
         )
 
+    fun getRemainingAutoWipeCooldownMs(context: Context, envelope: VaultEnvelope): Long =
+        envelope.remainingAutoWipeCooldownMs(
+            nowWallMs = System.currentTimeMillis(),
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            currentBootCount = currentBootCount(context),
+        )
+
+    /**
+     * Checks whether a scheduled 24-hour pending auto-wipe has elapsed without Primary unlock
+     * cancelling it; if so, executes the wipe atomically under [envelopeLock] and returns `true`.
+     */
+    private fun executePendingAutoWipeIfElapsed(context: Context): Boolean =
+        synchronized(envelopeLock) {
+            val state = loadEnvelopeState(context)
+            val env = (state as? VaultEnvelopeLoadState.Loaded)?.envelope ?: return false
+            if (env.isPendingAutoWipeElapsed(
+                    nowWallMs = System.currentTimeMillis(),
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    currentBootCount = currentBootCount(context),
+                )
+            ) {
+                check(VaultStorage.wipeEntireVault(context).allClean)
+                true
+            } else {
+                false
+            }
+        }
+
+    suspend fun prepareEntry(context: Context): Boolean = withContext(Dispatchers.IO) {
+        synchronized(envelopeLock) {
+            val retry = VaultStorage.retryPendingCleanupIfNeeded(context)
+            check(retry?.allClean != false)
+            retry != null || executePendingAutoWipeIfElapsed(context)
+        }
+    }
+
     fun getVaultDownloadTuning(context: Context): VaultDownloadTuning {
         val env = loadEnvelopeOrNull(context) ?: return VaultDownloadTuning()
         return VaultDownloadTuning(
@@ -90,7 +126,8 @@ object VaultRepository {
 
     fun scheduleResetCooldown(context: Context, nowMs: Long = System.currentTimeMillis()): Long? =
         synchronized(envelopeLock) {
-            val env = loadEnvelopeOrNull(context) ?: return null
+            if (!VaultBiometrics.isDeviceSecure(context)) return null
+            val env = (loadEnvelopeState(context) as? VaultEnvelopeLoadState.Loaded)?.envelope ?: return null
             val targetMs = nowMs + RESET_COOLDOWN_MS
             val elapsedNow = SystemClock.elapsedRealtime()
             val bootCount = currentBootCount(context)
@@ -108,34 +145,37 @@ object VaultRepository {
 
     fun cancelPendingReset(context: Context) {
         synchronized(envelopeLock) {
-            val env = loadEnvelopeOrNull(context) ?: return
+            val env = (loadEnvelopeState(context) as? VaultEnvelopeLoadState.Loaded)?.envelope ?: return
             if (env.pendingResetAtMs != 0L || env.pendingResetUntilElapsedMs != 0L) {
-                saveEnvelope(
-                    context,
-                    env.copy(
-                        pendingResetAtMs = 0L,
-                        pendingResetScheduledAtMs = 0L,
-                        pendingResetUntilElapsedMs = 0L,
-                        pendingResetBootCount = -1,
-                    )
-                )
+                saveEnvelope(context, env.clearPendingReset())
             }
         }
     }
 
     /**
-     * Outside-vault destructive reset. Enforces the 24-hour anti-sabotage reset cooldown at the
-     * repository layer so UI bypasses cannot wipe the vault prematurely.
+     * Outside-vault destructive reset. Enforces device-owner screen lock (M-03), fails closed on
+     * corrupted/unreadable envelopes (M-04), and enforces the 24-hour anti-sabotage reset cooldown
+     * at the repository layer so UI bypasses cannot wipe the vault prematurely.
      */
-    suspend fun resetAndWipeForNewVault(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun resetAndWipeForNewVault(context: Context): VaultWipeResult = withContext(Dispatchers.IO) {
         synchronized(envelopeLock) {
-            val env = loadEnvelopeOrNull(context)
-            if (env != null && env.resetCooldownEnabled) {
-                if (env.pendingResetAtMs <= 0L || getRemainingResetCooldownMs(context, env) > 0L) {
-                    throw SecurityException("Reset cooldown has not elapsed")
+            when (val state = loadEnvelopeState(context)) {
+                is VaultEnvelopeLoadState.Corrupted ->
+                    throw SecurityException("Vault envelope is unreadable (${state.reason}); refusing unverified reset")
+                is VaultEnvelopeLoadState.Missing -> error("No verified vault to reset")
+                is VaultEnvelopeLoadState.Loaded -> {
+                    val env = state.envelope
+                    if (!VaultBiometrics.isDeviceSecure(context)) {
+                        throw SecurityException("A device screen lock is required before resetting the Private Vault")
+                    }
+                    if (env.resetCooldownEnabled) {
+                        if (env.pendingResetAtMs <= 0L || getRemainingResetCooldownMs(context, env) > 0L) {
+                            throw SecurityException("Reset cooldown has not elapsed")
+                        }
+                    }
+                    VaultStorage.wipeEntireVault(context)
                 }
             }
-            VaultStorage.wipeEntireVault(context)
         }
     }
 
@@ -150,9 +190,8 @@ object VaultRepository {
         snap.use { session ->
             if (!session.isDecoy) {
                 synchronized(envelopeLock) {
-                    VaultStorage.wipeEntireVault(context)
+                    VaultStorage.wipeEntireVault(context).allClean
                 }
-                true
             } else {
                 wipeDecoySessionInternal(context, session.dek, session.slotIndex)
                 true
@@ -221,20 +260,32 @@ object VaultRepository {
         }
     }
 
-    fun loadEnvelopeOrNull(context: Context): VaultEnvelope? {
+    /**
+     * Loads the Vault envelope with explicit error classification (M-04) so security-critical paths
+     * can distinguish a truly uninitialized Vault ([VaultEnvelopeLoadState.Missing]) from a damaged
+     * or temporarily undecryptable envelope ([VaultEnvelopeLoadState.Corrupted]).
+     */
+    fun loadEnvelopeState(context: Context): VaultEnvelopeLoadState {
         val opaqueFile = VaultStorage.envelopeFile(context)
         if (opaqueFile.exists()) {
             val decoded = runCatching {
                 VaultEnvelopeCodec.decodeOpaque(context, opaqueFile.readBytes())
-            }.getOrNull()
-            if (decoded != null) return decoded
+            }
+            decoded.getOrNull()?.let { return VaultEnvelopeLoadState.Loaded(it) }
+            val err = decoded.exceptionOrNull()
+            return VaultEnvelopeLoadState.Corrupted(
+                err?.message?.takeIf { it.isNotBlank() } ?: err?.javaClass?.simpleName ?: "decode_failed"
+            )
         }
         // Seamless one-time migration from legacy plaintext vault_envelope.json -> opaque vault_envelope.bin
         val legacyFile = VaultStorage.legacyEnvelopeFile(context)
-        if (!legacyFile.exists()) return null
-        val legacy = runCatching {
+        if (!legacyFile.exists()) return VaultEnvelopeLoadState.Missing
+        val legacyRes = runCatching {
             VaultEnvelope.fromJsonString(legacyFile.readText(StandardCharsets.UTF_8))
-        }.getOrNull() ?: return null
+        }
+        val legacy = legacyRes.getOrNull() ?: return VaultEnvelopeLoadState.Corrupted(
+            legacyRes.exceptionOrNull()?.javaClass?.simpleName ?: "legacy_parse_failed"
+        )
         val hardened = if (!legacy.decoyConfigured && legacy.decoySaltB64.isNullOrBlank()) {
             VaultEnvelopeEngine.clearDecoyWithChaff(legacy)
         } else {
@@ -244,8 +295,11 @@ object VaultRepository {
             saveEnvelope(context, hardened)
             VaultStorage.overwriteAndDelete(legacyFile)
         }
-        return hardened
+        return VaultEnvelopeLoadState.Loaded(hardened)
     }
+
+    fun loadEnvelopeOrNull(context: Context): VaultEnvelope? =
+        (loadEnvelopeState(context) as? VaultEnvelopeLoadState.Loaded)?.envelope
 
     fun isStealthEnabled(context: Context): Boolean =
         loadEnvelopeOrNull(context)?.stealthEnabled == true
@@ -335,59 +389,63 @@ object VaultRepository {
         recoverySecretBytes: ByteArray? = null,
         autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     ): VaultEnvelope = withContext(Dispatchers.IO) {
-        val preSalt = VaultCryptoPrimitives.randomBytes(16)
-        val devicePepper = if (enableDeviceBound) {
-            if (!VaultDevicePepper.isAvailable()) {
-                passwordChars.fill('\u0000')
-                keyfileBytes?.fill(0)
-                recoverySecretBytes?.fill(0)
-                throw IllegalStateException("Android Keystore unavailable for Device-Bound Mode")
-            }
-            VaultDevicePepper.computePepper(context, preSalt, createIfMissing = true)
-                ?: run {
+        synchronized(envelopeLock) {
+            VaultStorage.beginGeneration(context)
+            val preSalt = VaultCryptoPrimitives.randomBytes(16)
+            val devicePepper = if (enableDeviceBound) {
+                if (!VaultDevicePepper.isAvailable()) {
                     passwordChars.fill('\u0000')
                     keyfileBytes?.fill(0)
                     recoverySecretBytes?.fill(0)
-                    throw IllegalStateException("Failed to derive Device-Bound hardware pepper")
+                    throw IllegalStateException("Android Keystore unavailable for Device-Bound Mode")
                 }
-        } else null
+                VaultDevicePepper.computePepper(context, preSalt, createIfMissing = true)
+                    ?: run {
+                        passwordChars.fill('\u0000')
+                        keyfileBytes?.fill(0)
+                        recoverySecretBytes?.fill(0)
+                        throw IllegalStateException("Failed to derive Device-Bound hardware pepper")
+                    }
+            } else null
 
-        val safeAutoWipe = autoWipeThreshold.coerceAtLeast(0)
-        val created = VaultEnvelopeEngine.createNew(
-            passwordChars = passwordChars,
-            useArgon2id = VaultArgon2.isAvailable,
-            devicePepper = devicePepper,
-            keyfileBytes = keyfileBytes,
-            primarySaltOverride = preSalt,
-            recoverySecretBytes = recoverySecretBytes,
-            autoWipeThreshold = safeAutoWipe,
-        )
-        val dek = created.dek
-        try {
-            saveEnvelope(context, created.envelope)
-            VaultStorage.itemsDir(context)
-            VaultStorage.ensureBothSettingsSlotsExist(context)
-            VaultStorage.seedChaffItemsIfNeeded(context)
-            saveSettingsForSlot(
-                context = context,
-                settings = VaultSettings(
-                    autoWipeThreshold = safeAutoWipe,
-                    deviceBoundEnabled = created.envelope.deviceBoundEnabled,
-                    keyfileEnabled = created.envelope.keyfileEnabled,
-                    screenshotProtectionEnabled = true,
-                ),
-                dek = dek,
-                slotIndex = created.primarySlotIndex,
+            val safeAutoWipe = autoWipeThreshold.coerceAtLeast(0)
+            val created = VaultEnvelopeEngine.createNew(
+                passwordChars = passwordChars,
+                useArgon2id = VaultArgon2.isAvailable,
+                devicePepper = devicePepper,
+                keyfileBytes = keyfileBytes,
+                primarySaltOverride = preSalt,
+                recoverySecretBytes = recoverySecretBytes,
+                autoWipeThreshold = safeAutoWipe,
             )
-            VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = created.primarySlotIndex)
-            created.envelope
-        } finally {
-            dek.fill(0)
-            devicePepper?.fill(0)
-            keyfileBytes?.fill(0)
-            recoverySecretBytes?.fill(0)
-            passwordChars.fill('\u0000')
+            val dek = created.dek
+            try {
+                saveEnvelope(context, created.envelope)
+                VaultStorage.itemsDir(context)
+                VaultStorage.ensureBothSettingsSlotsExist(context)
+                VaultStorage.seedChaffItemsIfNeeded(context)
+                saveSettingsForSlot(
+                    context = context,
+                    settings = VaultSettings(
+                        autoWipeThreshold = safeAutoWipe,
+                        deviceBoundEnabled = created.envelope.deviceBoundEnabled,
+                        keyfileEnabled = created.envelope.keyfileEnabled,
+                        screenshotProtectionEnabled = true,
+                    ),
+                    dek = dek,
+                    slotIndex = created.primarySlotIndex,
+                )
+                VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = created.primarySlotIndex)
+                created.envelope
+            } finally {
+                dek.fill(0)
+                devicePepper?.fill(0)
+                keyfileBytes?.fill(0)
+                recoverySecretBytes?.fill(0)
+                passwordChars.fill('\u0000')
+            }
         }
+
     }
 
     sealed class PhraseRecoveryResult {
@@ -397,6 +455,8 @@ object VaultRepository {
             val remainingBeforeWipe: Int?,
             val backoffMs: Long,
             val autoWiped: Boolean,
+            val pendingAutoWipeScheduled: Boolean = false,
+            val pendingAutoWipeRemainingMs: Long = 0L,
         ) : PhraseRecoveryResult()
         data object PasswordTooShort : PhraseRecoveryResult()
     }
@@ -445,7 +505,7 @@ object VaultRepository {
 
                         is VaultEnvelopeEngine.RecoveryOutcome.InvalidPhrase -> {
                             if (outcome.autoWiped) {
-                                VaultStorage.wipeEntireVault(context)
+                                check(VaultStorage.wipeEntireVault(context).allClean)
                             } else {
                                 saveEnvelope(context, outcome.updatedEnvelope)
                             }
@@ -453,6 +513,8 @@ object VaultRepository {
                                 remainingBeforeWipe = outcome.remainingBeforeWipe,
                                 backoffMs = outcome.backoffMs,
                                 autoWiped = outcome.autoWiped,
+                                pendingAutoWipeScheduled = outcome.pendingAutoWipeScheduled,
+                                pendingAutoWipeRemainingMs = outcome.pendingAutoWipeRemainingMs,
                             )
                         }
 
@@ -542,13 +604,8 @@ object VaultRepository {
                                 } else {
                                     outcome.updatedEnvelope
                                 }
-                                val cleanEnvelope = if (!outcome.isDecoy && (baseEnv.pendingResetAtMs != 0L || baseEnv.pendingResetUntilElapsedMs != 0L)) {
-                                    baseEnv.copy(
-                                        pendingResetAtMs = 0L,
-                                        pendingResetScheduledAtMs = 0L,
-                                        pendingResetUntilElapsedMs = 0L,
-                                        pendingResetBootCount = -1,
-                                    )
+                                val cleanEnvelope = if (!outcome.isDecoy) {
+                                    baseEnv.clearPendingReset().clearPendingAutoWipe()
                                 } else {
                                     baseEnv
                                 }
@@ -573,7 +630,7 @@ object VaultRepository {
                         }
                         is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                             if (outcome.autoWiped) {
-                                VaultStorage.wipeEntireVault(context)
+                                check(VaultStorage.wipeEntireVault(context).allClean)
                             } else {
                                 saveEnvelope(context, outcome.updatedEnvelope)
                             }
@@ -639,6 +696,7 @@ object VaultRepository {
             if (dek.size != VaultCryptoPrimitives.AES_KEY_BYTES) return@withContext false
             synchronized(envelopeLock) {
                 val env = loadEnvelopeOrNull(context) ?: return@withContext false
+                if (executePendingAutoWipeIfElapsed(context)) return@withContext false
                 // V-08 defense-in-depth: never permit biometric bypass when 2FA keyfile is active or locked out.
                 if (env.keyfileEnabled || getRemainingLockoutMs(context, env) > 0L) {
                     return@withContext false
@@ -652,11 +710,7 @@ object VaultRepository {
                     lockoutScheduledAtMs = 0L,
                     lockoutUntilElapsedMs = 0L,
                     lockoutBootCount = -1,
-                    pendingResetAtMs = 0L,
-                    pendingResetScheduledAtMs = 0L,
-                    pendingResetUntilElapsedMs = 0L,
-                    pendingResetBootCount = -1,
-                )
+                ).clearPendingReset().clearPendingAutoWipe()
                 saveEnvelope(context, resetEnv)
                 VaultStorage.migrateLegacyDecoyDirIfPresent(context)
                 VaultStorage.ensureBothSettingsSlotsExist(context)
@@ -706,9 +760,10 @@ object VaultRepository {
                             is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                                 if (!session.isDecoy) {
                                     if (verify.autoWiped) {
-                                        VaultStorage.wipeEntireVault(context)
+                                        check(VaultStorage.wipeEntireVault(context).allClean)
                                     } else {
                                         saveEnvelope(context, verify.updatedEnvelope)
+                                        if (verify.pendingAutoWipeScheduled) VaultSessionManager.lockAndZeroize()
                                     }
                                 }
                                 return@withContext false
@@ -812,9 +867,10 @@ object VaultRepository {
                             is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> return@withContext false
                             is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                                 if (verify.autoWiped) {
-                                    VaultStorage.wipeEntireVault(context)
+                                    check(VaultStorage.wipeEntireVault(context).allClean)
                                 } else {
                                     saveEnvelope(context, verify.updatedEnvelope)
+                                    if (verify.pendingAutoWipeScheduled) VaultSessionManager.lockAndZeroize()
                                 }
                                 return@withContext false
                             }

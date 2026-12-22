@@ -29,7 +29,7 @@ data class VaultSettingsData(
     val stealthEnabled: Boolean = false,
     val stealthPinConfigured: Boolean = false,
     val decoyConfigured: Boolean = false,
-    val autoWipeThreshold: Int = 10,
+    val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     val keepOpenInSession: Boolean = false,
     val scrubPreviewMini: Boolean = false,
     val resetCooldownEnabled: Boolean = true,
@@ -85,6 +85,8 @@ data class VaultUiState(
     val canBiometricUnlock: Boolean = false,
     val hasPendingReset: Boolean = false,
     val pendingResetRemainingMs: Long = 0L,
+    val hasPendingAutoWipe: Boolean = false,
+    val pendingAutoWipeRemainingMs: Long = 0L,
     val keyfileRequired: Boolean = false,
     val selectedKeyfileLabel: String? = null,
     // Busy overlay

@@ -358,8 +358,8 @@ class VaultCryptoAndEnvelopeTest {
         assertFalse(stealthOff.hasStealthPin())
         assertTrue(!stealthOff.stealthPinSaltB64.isNullOrBlank() && !stealthOff.stealthPinHmacB64.isNullOrBlank())
 
-        // Exponential backoff starting at attempt 3 + monotonic clock immunity (V-11) + auto-wipe at threshold
-        var env = withStealth.copy(autoWipeThreshold = 5)
+        // Exponential backoff starting at attempt 3 + monotonic clock immunity (V-11) + immediate auto-wipe when cooldown is OFF
+        var env = withStealth.copy(autoWipeThreshold = 5, resetCooldownEnabled = false)
         val r1 = VaultEnvelopeEngine.unlockWithPassword(env, "bad".toCharArray(), 10_000L, nowElapsedMs = 10_000L, bootCount = 1)
             as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
         assertEquals(0L, r1.backoffMs)
@@ -668,6 +668,176 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals("", legacy.originalFilePath)
         assertEquals("", legacy.originalDir)
         assertFalse(legacy.fromDownloadHistory)
+    }
+
+    @Test
+    fun phase1_newVaultDefaultsAutoWipeOff_preservesExistingAndLegacySettings() {
+        val created = VaultEnvelopeEngine.createNew(
+            passwordChars = "Master#1234".toCharArray(),
+            iterations = 2_000,
+            useArgon2id = false,
+        )
+        assertEquals(0, created.envelope.autoWipeThreshold)
+        assertTrue(created.envelope.resetCooldownEnabled)
+        assertEquals(0, VaultSettings().autoWipeThreshold)
+
+        // Existing user preference (e.g. 5 or 10) is preserved across JSON serialization
+        val explicitEnv = VaultEnvelope.fromJsonString(created.envelope.copy(autoWipeThreshold = 5).toJsonString())
+        assertEquals(5, explicitEnv.autoWipeThreshold)
+        val explicitSettings = VaultSettings.fromJsonString(VaultSettings(autoWipeThreshold = 20).toJsonString())
+        assertEquals(20, explicitSettings.autoWipeThreshold)
+
+        // Legacy blobs omitting `autoWipeThreshold` preserve legacy default (10)
+        val legacySettings = VaultSettings.fromJsonString("""{"stealthMode":false}""")
+        assertEquals(VaultSettings.LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD, legacySettings.autoWipeThreshold)
+    }
+
+    @Test
+    fun phase1_c01_autoWipeRespects24hCooldown_andIsDistinctFromManualReset() {
+        val generated = VaultKeyfile.generate()
+        try {
+            val created = VaultEnvelopeEngine.createNew(
+                passwordChars = "Primary#1234".toCharArray(),
+                iterations = 2_000,
+                useArgon2id = false,
+                recoverySecretBytes = generated.recoverySecretBytes.copyOf(),
+                autoWipeThreshold = 5,
+            )
+            var env = VaultEnvelopeEngine.setDecoyPassword(
+                envelope = created.envelope,
+                decoyPasswordChars = "Decoy#5678".toCharArray(),
+                primarySlotIndex = created.primarySlotIndex,
+            )
+            assertTrue(env.resetCooldownEnabled)
+            assertEquals(5, env.autoWipeThreshold)
+
+            // Drive 5 failed attempts with backoff honored
+            var t = 10_000L
+            for (attempt in 1..4) {
+                val res = VaultEnvelopeEngine.unlockWithPassword(
+                    envelope = env,
+                    passwordChars = "wrong".toCharArray(),
+                    nowMs = t,
+                    nowElapsedMs = t,
+                    bootCount = 1,
+                ) as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
+                assertFalse(res.autoWiped)
+                assertFalse(res.pendingAutoWipeScheduled)
+                env = res.updatedEnvelope
+                t += res.backoffMs + 2_000L
+            }
+
+            // Attempt 5 reaches threshold WITH 24h cooldown ON -> MUST schedule pending auto-wipe, NOT wipe immediately
+            val fifth = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = "wrong".toCharArray(),
+                nowMs = t,
+                nowElapsedMs = t,
+                bootCount = 1,
+            ) as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
+            assertFalse("Auto-wipe must not bypass 24h cooldown", fifth.autoWiped)
+            assertTrue(fifth.pendingAutoWipeScheduled)
+            assertEquals(VaultEnvelopeEngine.AUTO_WIPE_COOLDOWN_MS, fifth.pendingAutoWipeRemainingMs)
+            env = fifth.updatedEnvelope
+            assertTrue(env.hasPendingAutoWipe())
+            assertEquals("Manual pendingResetAtMs must remain distinct (0)", 0L, env.pendingResetAtMs)
+
+            // JSON round-trip preserves pendingAutoWipe*
+            env = VaultEnvelope.fromJsonString(env.toJsonString())
+            assertTrue(env.hasPendingAutoWipe())
+
+            // Another wrong password after backoff (still within 24h) must NOT accelerate wipe
+            t += fifth.backoffMs + 2_000L
+            val sixth = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = "still-wrong".toCharArray(),
+                nowMs = t,
+                nowElapsedMs = t,
+                bootCount = 1,
+            ) as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
+            assertFalse(sixth.autoWiped)
+            assertTrue(sixth.pendingAutoWipeScheduled)
+            env = sixth.updatedEnvelope
+
+            // Decoy authentication during pending auto-wipe MUST preserve Primary's pendingAutoWipe state
+            t += sixth.backoffMs + 2_000L
+            val decoyRes = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = "Decoy#5678".toCharArray(),
+                nowMs = t,
+                nowElapsedMs = t,
+                bootCount = 1,
+            ) as VaultEnvelopeEngine.UnlockOutcome.Success
+            assertTrue(decoyRes.isDecoy)
+            assertTrue(decoyRes.updatedEnvelope.hasPendingAutoWipe())
+            assertEquals(env.failedAttempts, decoyRes.updatedEnvelope.failedAttempts)
+
+            // Primary authentication cancels pending auto-wipe and resets attempts
+            val primaryRes = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = "Primary#1234".toCharArray(),
+                nowMs = t,
+                nowElapsedMs = t,
+                bootCount = 1,
+            ) as VaultEnvelopeEngine.UnlockOutcome.Success
+            assertFalse(primaryRes.isDecoy)
+            assertFalse(primaryRes.updatedEnvelope.hasPendingAutoWipe())
+            assertEquals(0, primaryRes.updatedEnvelope.failedAttempts)
+
+            // Valid 12-word recovery phrase ALSO cancels pending auto-wipe
+            val parsed = VaultKeyfile.recoverMasterKeyFromPhrase(generated.recoveryPhrase)!!
+            try {
+                val recOk = VaultEnvelopeEngine.recoverPrimaryDekWithSecret(
+                    envelope = env,
+                    recoverySecretBytes = parsed.recoverySecretBytes,
+                    nowMs = t,
+                    nowElapsedMs = t,
+                    bootCount = 1,
+                ) as VaultEnvelopeEngine.RecoveryOutcome.Success
+                assertFalse(recOk.updatedEnvelope.hasPendingAutoWipe())
+                assertEquals(0, recOk.updatedEnvelope.failedAttempts)
+            } finally {
+                parsed.wipe()
+            }
+
+            // Once 24h elapses without Primary cancelling, pending auto-wipe executes
+            val after24h = env.pendingAutoWipeAtMs + 1_000L
+            val after24hElapsed = env.pendingAutoWipeUntilElapsedMs + 1_000L
+            assertTrue(env.isPendingAutoWipeElapsed(after24h, after24hElapsed, currentBootCount = 1))
+            val expiredAttempt = VaultEnvelopeEngine.unlockWithPassword(
+                envelope = env,
+                passwordChars = "Primary#1234".toCharArray(),
+                nowMs = after24h,
+                nowElapsedMs = after24hElapsed,
+                bootCount = 1,
+            ) as VaultEnvelopeEngine.UnlockOutcome.WrongPassword
+            assertTrue(expiredAttempt.autoWiped)
+        } finally {
+            generated.wipe()
+        }
+    }
+
+    @Test
+    fun phase1_m04_wipeDirectoriesAndVerify_cleansIsolatedDirs() {
+        val vaultDir = File(tempFolder.root, "isolated_vault").apply { mkdirs() }
+        val itemsDir = File(vaultDir, "items").apply { mkdirs() }
+        File(vaultDir, "vault_envelope.bin").writeBytes(ByteArray(4096) { 0x42 })
+        File(itemsDir, "test.meta.enc").writeBytes(ByteArray(4096) { 0x11 })
+        val tmpDir = File(tempFolder.root, "isolated_vault_tmp").apply { mkdirs() }
+        File(tmpDir, "temp.part").writeBytes(ByteArray(1024) { 0x22 })
+
+        val result = VaultStorage.wipeDirectoriesAndVerify(vaultDir, tmpDir)
+        assertTrue("Expected clean wipe, got errors=${result.errors} remaining=${result.remainingPaths}", result.allClean)
+        assertFalse(vaultDir.exists())
+        assertFalse(tmpDir.exists())
+    }
+
+    @Test
+    fun staleCleanupMarkerCannotTargetReplacement() {
+        val marker = tempFolder.newFile("cleanup")
+        marker.writeText("original")
+        assertTrue(VaultStorage.markerMatches(marker, "original"))
+        assertFalse(VaultStorage.markerMatches(marker, "replacement"))
     }
 
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {

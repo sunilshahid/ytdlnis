@@ -131,14 +131,14 @@ object VaultEnvelopeCodec {
         }
     }.getOrDefault(false)
 
-    fun deleteKey() {
+    fun deleteKey(): Boolean =
         runCatching {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             if (ks.containsAlias(WRAP_KEY_ALIAS)) {
                 ks.deleteEntry(WRAP_KEY_ALIAS)
             }
-        }
-    }
+            !ks.containsAlias(WRAP_KEY_ALIAS)
+        }.getOrDefault(false)
 
     private fun tryDecryptKeystore(iv: ByteArray, ct: ByteArray): ByteArray? = runCatching {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }

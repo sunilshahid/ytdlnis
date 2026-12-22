@@ -1,10 +1,15 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.provider.Settings
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -122,7 +127,18 @@ fun VaultProtectedResetDialog(
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeAuthCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
 
-    val deviceSecure = remember(context) { VaultBiometrics.isDeviceSecure(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var deviceSecure by remember(context) { mutableStateOf(VaultBiometrics.isDeviceSecure(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                deviceSecure = VaultBiometrics.isDeviceSecure(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -209,8 +225,11 @@ fun VaultProtectedResetDialog(
     fun requireDeviceOwnerAuth(onAuthenticated: () -> Unit) {
         val title = context.getString(R.string.vault_reset_device_auth_title)
         val subtitle = context.getString(R.string.vault_reset_device_auth_subtitle)
-        if (!deviceSecure) {
-            onAuthenticated()
+        val secureNow = VaultBiometrics.isDeviceSecure(context)
+        deviceSecure = secureNow
+        if (!secureNow) {
+            // M-03: Never bypass device-owner authentication on unsecured devices.
+            Toast.makeText(context, R.string.vault_reset_no_device_lock_warn, Toast.LENGTH_LONG).show()
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -249,8 +268,12 @@ fun VaultProtectedResetDialog(
         scope.launch {
             runCatching {
                 VaultRepository.resetAndWipeForNewVault(context)
-            }.onSuccess {
+            }.onSuccess { wipeResult ->
                 isWiping = false
+                if (!wipeResult.allClean) {
+                    Toast.makeText(context, R.string.vault_wipe_incomplete_warn, Toast.LENGTH_LONG).show()
+                    return@onSuccess
+                }
                 onStateChanged()
                 onResetComplete()
             }.onFailure {
@@ -327,6 +350,14 @@ fun VaultProtectedResetDialog(
                             confirmPasswordState.clearText()
                             Toast.makeText(context, R.string.vault_auto_wiped, Toast.LENGTH_LONG).show()
                             onResetComplete()
+                        } else if (res.pendingAutoWipeScheduled) {
+                            recoveryError = context.getString(
+                                R.string.vault_auto_wipe_pending_scheduled,
+                                formatVaultCooldownRemaining(res.pendingAutoWipeRemainingMs)
+                            )
+                            if (res.backoffMs > 0L) {
+                                lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + res.backoffMs
+                            }
                         } else {
                             recoveryError = res.remainingBeforeWipe?.let {
                                 context.getString(R.string.vault_wrong_password_remaining, it)
@@ -564,6 +595,27 @@ fun VaultProtectedResetDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.error
                         )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onAuthOverlayStateChange(true)
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.onFailure {
+                                    onAuthOverlayStateChange(false)
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vault_reset_open_security_settings),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -693,7 +745,7 @@ fun VaultProtectedResetDialog(
 
                         isReadyToWipe -> {
                             val phraseMatches = confirmText.trim().equals(CONFIRM_PHRASE, ignoreCase = false)
-                            val canExecute = phraseMatches && countdownSec == 0
+                            val canExecute = deviceSecure && phraseMatches && countdownSec == 0
                             Button(
                                 onClick = {
                                     requireDeviceOwnerAuth {
@@ -725,13 +777,18 @@ fun VaultProtectedResetDialog(
                             Button(
                                 onClick = {
                                     requireDeviceOwnerAuth {
-                                        VaultRepository.scheduleResetCooldown(context)
+                                        val scheduled = VaultRepository.scheduleResetCooldown(context)
                                         envelope = VaultRepository.loadEnvelopeOrNull(context)
                                         clockTick++
                                         onStateChanged()
-                                        Toast.makeText(context, R.string.vault_reset_scheduled_toast, Toast.LENGTH_SHORT).show()
+                                        if (scheduled != null) {
+                                            Toast.makeText(context, R.string.vault_reset_scheduled_toast, Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, R.string.vault_reset_no_device_lock_warn, Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 },
+                                enabled = deviceSecure,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = cs.error,
                                     contentColor = cs.onError

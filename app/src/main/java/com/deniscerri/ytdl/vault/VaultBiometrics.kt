@@ -73,14 +73,14 @@ object VaultBiometrics {
         }
     }.getOrDefault(false)
 
-    fun deleteKey(@Suppress("UNUSED_PARAMETER") context: Context) {
+    fun deleteKey(@Suppress("UNUSED_PARAMETER") context: Context): Boolean =
         runCatching {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             if (ks.containsAlias(KEY_ALIAS)) {
                 ks.deleteEntry(KEY_ALIAS)
             }
-        }
-    }
+            !ks.containsAlias(KEY_ALIAS)
+        }.getOrDefault(false)
 
     private fun generateFreshKey(context: Context): SecretKey {
         deleteKey(context)

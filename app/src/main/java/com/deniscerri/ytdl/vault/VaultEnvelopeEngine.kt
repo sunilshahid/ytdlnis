@@ -30,6 +30,8 @@ object VaultEnvelopeEngine {
     private const val STEALTH_ARGON2_PAR = 2
     private const val STEALTH_PBKDF2_ITER = VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS
 
+    const val AUTO_WIPE_COOLDOWN_MS = 24L * 60L * 60L * 1000L
+
     /** Thrown when an envelope mandates Argon2id but `libvault_argon2.so` is unavailable (fail closed). */
     class KdfUnavailableException(message: String) : IllegalStateException(message)
 
@@ -63,7 +65,9 @@ object VaultEnvelopeEngine {
             val updatedEnvelope: VaultEnvelope,
             val autoWiped: Boolean,
             val backoffMs: Long,
-            val remainingBeforeWipe: Int?
+            val remainingBeforeWipe: Int?,
+            val pendingAutoWipeScheduled: Boolean = false,
+            val pendingAutoWipeRemainingMs: Long = 0L,
         ) : UnlockOutcome()
     }
 
@@ -80,7 +84,120 @@ object VaultEnvelopeEngine {
             val autoWiped: Boolean,
             val backoffMs: Long,
             val remainingBeforeWipe: Int?,
+            val pendingAutoWipeScheduled: Boolean = false,
+            val pendingAutoWipeRemainingMs: Long = 0L,
         ) : RecoveryOutcome()
+    }
+
+    private data class FailurePolicyOutcome(
+        val updatedEnvelope: VaultEnvelope,
+        val autoWiped: Boolean,
+        val backoffMs: Long,
+        val remainingBeforeWipe: Int?,
+        val pendingAutoWipeScheduled: Boolean,
+        val pendingAutoWipeRemainingMs: Long,
+    )
+
+    /**
+     * Centralized destructive failure policy (C-01):
+     * - When `resetCooldownEnabled` is true, hitting `autoWipeThreshold` NEVER wipes immediately;
+     *   it transitions into the distinct 24-hour `pendingAutoWipe*` state so the Primary owner
+     *   can cancel it by unlocking normally or via their 12-word recovery phrase.
+     * - When `resetCooldownEnabled` is false, hitting `autoWipeThreshold` triggers immediate wipe.
+     * - While a `pendingAutoWipe*` countdown is already active, additional wrong attempts stay
+     *   in pending-wipe + exponential backoff without accelerating destruction; once elapsed,
+     *   auto-wipe executes.
+     */
+    private fun evaluateFailedAttemptPolicy(
+        envelope: VaultEnvelope,
+        nowMs: Long,
+        nowElapsedMs: Long,
+        bootCount: Int,
+    ): FailurePolicyOutcome {
+        val attempts = envelope.failedAttempts + 1
+        val wipeThreshold = envelope.autoWipeThreshold
+
+        if (envelope.hasPendingAutoWipe()) {
+            val remPending = envelope.remainingAutoWipeCooldownMs(nowMs, nowElapsedMs, bootCount)
+            if (remPending == 0L) {
+                return FailurePolicyOutcome(
+                    updatedEnvelope = envelope.copy(failedAttempts = attempts),
+                    autoWiped = true,
+                    backoffMs = 0L,
+                    remainingBeforeWipe = 0,
+                    pendingAutoWipeScheduled = false,
+                    pendingAutoWipeRemainingMs = 0L,
+                )
+            }
+            val backoffMs = backoffMsForAttempts(attempts)
+            val updated = envelope.copy(
+                failedAttempts = attempts,
+                lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
+                lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
+                lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
+                lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
+            )
+            return FailurePolicyOutcome(
+                updatedEnvelope = updated,
+                autoWiped = false,
+                backoffMs = backoffMs,
+                remainingBeforeWipe = 0,
+                pendingAutoWipeScheduled = true,
+                pendingAutoWipeRemainingMs = remPending,
+            )
+        }
+
+        if (wipeThreshold > 0 && attempts >= wipeThreshold) {
+            if (!envelope.resetCooldownEnabled) {
+                return FailurePolicyOutcome(
+                    updatedEnvelope = envelope.copy(failedAttempts = attempts),
+                    autoWiped = true,
+                    backoffMs = 0L,
+                    remainingBeforeWipe = 0,
+                    pendingAutoWipeScheduled = false,
+                    pendingAutoWipeRemainingMs = 0L,
+                )
+            }
+            val backoffMs = backoffMsForAttempts(attempts)
+            val targetMs = nowMs + AUTO_WIPE_COOLDOWN_MS
+            val updated = envelope.copy(
+                failedAttempts = attempts,
+                lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
+                lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
+                lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
+                lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
+                pendingAutoWipeAtMs = targetMs,
+                pendingAutoWipeScheduledAtMs = nowMs,
+                pendingAutoWipeUntilElapsedMs = if (nowElapsedMs >= 0L) nowElapsedMs + AUTO_WIPE_COOLDOWN_MS else 0L,
+                pendingAutoWipeBootCount = bootCount,
+            )
+            return FailurePolicyOutcome(
+                updatedEnvelope = updated,
+                autoWiped = false,
+                backoffMs = backoffMs,
+                remainingBeforeWipe = 0,
+                pendingAutoWipeScheduled = true,
+                pendingAutoWipeRemainingMs = AUTO_WIPE_COOLDOWN_MS,
+            )
+        }
+
+        val backoffMs = backoffMsForAttempts(attempts)
+        val updated = envelope.copy(
+            failedAttempts = attempts,
+            lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
+            lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
+            lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
+            lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
+        )
+        val remaining = if (wipeThreshold > 0) (wipeThreshold - attempts).coerceAtLeast(0) else null
+        return FailurePolicyOutcome(
+            updatedEnvelope = updated,
+            autoWiped = false,
+            backoffMs = backoffMs,
+            remainingBeforeWipe = remaining,
+            pendingAutoWipeScheduled = false,
+            pendingAutoWipeRemainingMs = 0L,
+        )
     }
 
     fun createNew(
@@ -199,6 +316,16 @@ object VaultEnvelopeEngine {
         devicePepperForSalt: ((ByteArray) -> ByteArray?)? = null,
         keyfileBytes: ByteArray? = null,
     ): UnlockOutcome {
+        if (envelope.isPendingAutoWipeElapsed(nowMs, nowElapsedMs, bootCount)) {
+            return UnlockOutcome.WrongPassword(
+                updatedEnvelope = envelope,
+                autoWiped = true,
+                backoffMs = 0L,
+                remainingBeforeWipe = 0,
+                pendingAutoWipeScheduled = false,
+                pendingAutoWipeRemainingMs = 0L,
+            )
+        }
         val remLockout = envelope.remainingLockoutMs(nowMs, nowElapsedMs, bootCount)
         if (remLockout > 0L) {
             return UnlockOutcome.LockedOut(remLockout)
@@ -227,32 +354,15 @@ object VaultEnvelopeEngine {
             }
         }
 
-        // Mismatch: exponential backoff + optional auto-wipe threshold (monotonic clock protected)
-        val attempts = envelope.failedAttempts + 1
-        val wipeThreshold = envelope.autoWipeThreshold
-        if (wipeThreshold > 0 && attempts >= wipeThreshold) {
-            return UnlockOutcome.WrongPassword(
-                updatedEnvelope = envelope.copy(failedAttempts = attempts),
-                autoWiped = true,
-                backoffMs = 0L,
-                remainingBeforeWipe = 0
-            )
-        }
-
-        val backoffMs = backoffMsForAttempts(attempts)
-        val updated = envelope.copy(
-            failedAttempts = attempts,
-            lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
-            lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
-            lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
-            lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
-        )
-        val remaining = if (wipeThreshold > 0) (wipeThreshold - attempts).coerceAtLeast(0) else null
+        // Mismatch: centralized backoff + auto-wipe / 24h pending auto-wipe policy (C-01)
+        val policy = evaluateFailedAttemptPolicy(envelope, nowMs, nowElapsedMs, bootCount)
         return UnlockOutcome.WrongPassword(
-            updatedEnvelope = updated,
-            autoWiped = false,
-            backoffMs = backoffMs,
-            remainingBeforeWipe = remaining
+            updatedEnvelope = policy.updatedEnvelope,
+            autoWiped = policy.autoWiped,
+            backoffMs = policy.backoffMs,
+            remainingBeforeWipe = policy.remainingBeforeWipe,
+            pendingAutoWipeScheduled = policy.pendingAutoWipeScheduled,
+            pendingAutoWipeRemainingMs = policy.pendingAutoWipeRemainingMs,
         )
     }
 
@@ -326,7 +436,7 @@ object VaultEnvelopeEngine {
                                     lockoutScheduledAtMs = 0L,
                                     lockoutUntilElapsedMs = 0L,
                                     lockoutBootCount = -1,
-                                )
+                                ).clearPendingAutoWipe()
                             } else {
                                 envelope
                             }
@@ -344,7 +454,7 @@ object VaultEnvelopeEngine {
                                 lockoutScheduledAtMs = 0L,
                                 lockoutUntilElapsedMs = 0L,
                                 lockoutBootCount = -1,
-                            )
+                            ).clearPendingAutoWipe()
                             matchedOutcome = UnlockOutcome.Success(
                                 dek = dek,
                                 isDecoy = false,
@@ -403,7 +513,7 @@ object VaultEnvelopeEngine {
                             lockoutScheduledAtMs = 0L,
                             lockoutUntilElapsedMs = 0L,
                             lockoutBootCount = -1,
-                        )
+                        ).clearPendingAutoWipe()
                         UnlockOutcome.Success(dek = dek, isDecoy = false, updatedEnvelope = reset, matchedSlotIndex = 0)
                     } finally {
                         primaryKek.fill(0)
@@ -434,14 +544,8 @@ object VaultEnvelopeEngine {
                         val iv = VaultCryptoPrimitives.decodeBase64(envelope.decoyWrappedDekIvB64!!)
                         val ct = VaultCryptoPrimitives.decodeBase64(envelope.decoyWrappedDekCtB64!!)
                         val decoyDek = VaultCryptoPrimitives.decryptGcm(decoyKek, iv, ct, DECOY_WRAP_AAD)
-                        val reset = envelope.copy(
-                            failedAttempts = 0,
-                            lockoutUntilMs = 0L,
-                            lockoutScheduledAtMs = 0L,
-                            lockoutUntilElapsedMs = 0L,
-                            lockoutBootCount = -1,
-                        )
-                        UnlockOutcome.Success(dek = decoyDek, isDecoy = true, updatedEnvelope = reset, matchedSlotIndex = 1)
+                        // Decoy unlock must preserve Primary security state (failedAttempts / pendingAutoWipe / pendingReset).
+                        UnlockOutcome.Success(dek = decoyDek, isDecoy = true, updatedEnvelope = envelope, matchedSlotIndex = 1)
                     } finally {
                         decoyKek.fill(0)
                     }
@@ -885,6 +989,16 @@ object VaultEnvelopeEngine {
         nowElapsedMs: Long = -1L,
         bootCount: Int = -1,
     ): RecoveryOutcome {
+        if (envelope.isPendingAutoWipeElapsed(nowMs, nowElapsedMs, bootCount)) {
+            return RecoveryOutcome.InvalidPhrase(
+                updatedEnvelope = envelope,
+                autoWiped = true,
+                backoffMs = 0L,
+                remainingBeforeWipe = 0,
+                pendingAutoWipeScheduled = false,
+                pendingAutoWipeRemainingMs = 0L,
+            )
+        }
         val remLockout = envelope.remainingLockoutMs(nowMs, nowElapsedMs, bootCount)
         if (remLockout > 0L) {
             return RecoveryOutcome.LockedOut(remLockout)
@@ -921,11 +1035,7 @@ object VaultEnvelopeEngine {
                             lockoutScheduledAtMs = 0L,
                             lockoutUntilElapsedMs = 0L,
                             lockoutBootCount = -1,
-                            pendingResetAtMs = 0L,
-                            pendingResetScheduledAtMs = 0L,
-                            pendingResetUntilElapsedMs = 0L,
-                            pendingResetBootCount = -1,
-                        )
+                        ).clearPendingReset().clearPendingAutoWipe()
                         return RecoveryOutcome.Success(dek = unwrappedDek, updatedEnvelope = cleanEnv)
                     } else {
                         unwrappedDek.fill(0)
@@ -934,30 +1044,14 @@ object VaultEnvelopeEngine {
             }
         }
 
-        val attempts = envelope.failedAttempts + 1
-        val wipeThreshold = envelope.autoWipeThreshold
-        if (wipeThreshold > 0 && attempts >= wipeThreshold) {
-            return RecoveryOutcome.InvalidPhrase(
-                updatedEnvelope = envelope.copy(failedAttempts = attempts),
-                autoWiped = true,
-                backoffMs = 0L,
-                remainingBeforeWipe = 0,
-            )
-        }
-        val backoffMs = backoffMsForAttempts(attempts)
-        val updated = envelope.copy(
-            failedAttempts = attempts,
-            lockoutUntilMs = if (backoffMs > 0L) nowMs + backoffMs else 0L,
-            lockoutScheduledAtMs = if (backoffMs > 0L) nowMs else 0L,
-            lockoutUntilElapsedMs = if (backoffMs > 0L && nowElapsedMs >= 0L) nowElapsedMs + backoffMs else 0L,
-            lockoutBootCount = if (backoffMs > 0L) bootCount else -1,
-        )
-        val remaining = if (wipeThreshold > 0) (wipeThreshold - attempts).coerceAtLeast(0) else null
+        val policy = evaluateFailedAttemptPolicy(envelope, nowMs, nowElapsedMs, bootCount)
         return RecoveryOutcome.InvalidPhrase(
-            updatedEnvelope = updated,
-            autoWiped = false,
-            backoffMs = backoffMs,
-            remainingBeforeWipe = remaining,
+            updatedEnvelope = policy.updatedEnvelope,
+            autoWiped = policy.autoWiped,
+            backoffMs = policy.backoffMs,
+            remainingBeforeWipe = policy.remainingBeforeWipe,
+            pendingAutoWipeScheduled = policy.pendingAutoWipeScheduled,
+            pendingAutoWipeRemainingMs = policy.pendingAutoWipeRemainingMs,
         )
     }
 

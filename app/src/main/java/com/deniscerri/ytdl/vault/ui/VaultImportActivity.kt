@@ -249,6 +249,10 @@ class VaultImportActivity : AppCompatActivity() {
                                     pendingResetRemainingMs = latestEnv?.let {
                                         VaultRepository.getRemainingResetCooldownMs(this@VaultImportActivity, it)
                                     } ?: 0L,
+                                    hasPendingAutoWipe = latestEnv?.hasPendingAutoWipe() == true,
+                                    pendingAutoWipeRemainingMs = latestEnv?.let {
+                                        VaultRepository.getRemainingAutoWipeCooldownMs(this@VaultImportActivity, it)
+                                    } ?: 0L,
                                 )
                             },
                         )
@@ -383,6 +387,21 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     private fun ensureUnlockedThenMove(requests: List<VaultImporter.MoveSourceRequest>) {
+        lifecycleScope.launch {
+            val wiped = runCatching { VaultRepository.prepareEntry(this@VaultImportActivity) }.getOrElse {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@VaultImportActivity, R.string.vault_wipe_incomplete_warn, Toast.LENGTH_LONG).show()
+                    finish()
+                }
+                return@launch
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (wiped) Toast.makeText(this@VaultImportActivity, R.string.vault_auto_wiped, Toast.LENGTH_LONG).show()
+            renderPrepared(requests)
+        }
+    }
+
+    private fun renderPrepared(requests: List<VaultImporter.MoveSourceRequest>) {
         if (VaultSessionManager.isUnlocked.value) {
             startImport(requests)
             return
@@ -532,9 +551,21 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     private fun showUnlockStep(requests: List<VaultImporter.MoveSourceRequest>) {
-        var env = VaultRepository.loadEnvelopeOrNull(this) ?: run {
-            showSetupStep()
-            return
+        var env = when (val loadState = VaultRepository.loadEnvelopeState(this)) {
+            is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded -> loadState.envelope
+            is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Missing -> {
+                showSetupStep()
+                return
+            }
+            is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Corrupted -> {
+                uiState = uiState.copy(
+                    stage = VaultImportStage.UNLOCK,
+                    unlockError = getString(R.string.vault_envelope_corrupted_error),
+                    canBiometricUnlock = false,
+                )
+                applyCurrentWindowSecurity()
+                return
+            }
         }
 
         var invalidatedNow = env.biometricInvalidated
@@ -567,12 +598,15 @@ class VaultImportActivity : AppCompatActivity() {
         }
 
         val remResetMs = VaultRepository.getRemainingResetCooldownMs(this, env)
+        val remAutoWipeMs = VaultRepository.getRemainingAutoWipeCooldownMs(this, env)
         uiState = uiState.copy(
             stage = VaultImportStage.UNLOCK,
             unlockError = if (invalidatedNow && !env.keyfileEnabled) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
             hasPendingReset = env.pendingResetAtMs > 0L,
             pendingResetRemainingMs = remResetMs,
+            hasPendingAutoWipe = env.hasPendingAutoWipe(),
+            pendingAutoWipeRemainingMs = remAutoWipeMs,
             keyfileRequired = env.keyfileEnabled
         )
         applyCurrentWindowSecurity()
@@ -659,6 +693,18 @@ class VaultImportActivity : AppCompatActivity() {
                                 Toast.LENGTH_LONG
                             ).show()
                             completeAndLock(RESULT_CANCELED)
+                        } else if (res.pendingAutoWipeScheduled) {
+                            val remStr = com.deniscerri.ytdl.ui.compose.vault.formatVaultCooldownRemaining(
+                                res.pendingAutoWipeRemainingMs
+                            )
+                            uiState = uiState.copy(
+                                unlockError = getString(R.string.vault_auto_wipe_pending_scheduled, remStr),
+                                hasPendingAutoWipe = true,
+                                pendingAutoWipeRemainingMs = res.pendingAutoWipeRemainingMs,
+                            )
+                            if (res.backoffMs > 0L) {
+                                startLockoutTicker(res.backoffMs)
+                            }
                         } else {
                             val errText = res.remainingBeforeWipe?.let {
                                 getString(R.string.vault_wrong_password_remaining, it)
