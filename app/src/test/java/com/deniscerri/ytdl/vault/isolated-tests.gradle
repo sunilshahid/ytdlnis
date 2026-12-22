@@ -1,0 +1,41 @@
+// Opt-in offline JVM run. From the project root, pass this file to Gradle with
+// --init-script and run :app:testGithubDebugUnitTest --tests com.deniscerri.ytdl.vault.VaultCryptoAndEnvelopeTest
+// Requires Android SDK Sources for API 37. No application dependencies are changed.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    def compile = app.tasks.getByName('compileGithubDebugUnitTestKotlin')
+    compile.setSource(app.files(app.file('src/test/java/com/deniscerri/ytdl/vault/VaultCryptoAndEnvelopeTest.kt')))
+    def props = new Properties()
+    def local = gradle.rootProject.file('local.properties')
+    if (local.exists()) local.withInputStream { props.load(it) }
+    def sdk = props.getProperty('sdk.dir') ?: System.getenv('ANDROID_HOME')
+    def json = new File(sdk, 'sources/android-37.0/org/json')
+    if (!json.isDirectory()) throw new GradleException("Missing SDK JSON sources at $json")
+    def work = app.layout.buildDirectory.dir('vault-review-json').get().asFile
+    def classes = new File(work, 'classes')
+    def prepare = app.tasks.register('prepareVaultTestJson') {
+        inputs.dir(json)
+        outputs.dir(classes)
+        doLast {
+            // Use Android's implementation in place of the mockable android.jar stubs.
+            // Strip only the platform-internal annotations unavailable on the JVM.
+            def src = new File(work, 'src')
+            src.mkdirs()
+            classes.mkdirs()
+            def files = json.listFiles().findAll { it.name.endsWith('.java') }.collect { file ->
+                def copy = new File(src, file.name)
+                copy.setText(file.getText('UTF-8')
+                    .replaceAll(/(?m)^import (static )?(android|libcore).*$/, '')
+                    .replaceAll(/@(NonNull|Nullable|UnsupportedAppUsage|SystemApi\(client = MODULE_LIBRARIES\))/, ''), 'UTF-8')
+                copy.absolutePath
+            }
+            def args = ['-encoding', 'UTF-8', '-d', classes.absolutePath] + files
+            if (javax.tools.ToolProvider.systemJavaCompiler.run(null, null, null, args as String[]) != 0) {
+                throw new GradleException('Cannot compile SDK JSON classes')
+            }
+        }
+    }
+    def test = app.tasks.getByName('testGithubDebugUnitTest')
+    test.dependsOn(prepare)
+    test.classpath = app.files(classes) + test.classpath
+}

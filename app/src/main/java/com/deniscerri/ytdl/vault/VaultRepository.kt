@@ -202,7 +202,6 @@ object VaultRepository {
             if (itemsDir.exists()) {
                 val metaFiles = itemsDir.listFiles { _, name -> name.endsWith(".meta.enc") }.orEmpty()
                 for (metaFile in metaFiles) {
-                if (!session.isActive()) return@withContext emptyList()
                     val uuid = metaFile.name.removeSuffix(".meta.enc")
                     if (!VaultStorage.isValidUuid(uuid)) continue
                     val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, decoyDek) }.getOrNull() ?: continue
@@ -1317,6 +1316,7 @@ object VaultRepository {
 
             val items = mutableListOf<VaultUiItem>()
             for (metaFile in metaFiles) {
+                if (!session.isActive()) return@withContext emptyList()
                 val uuid = metaFile.name.removeSuffix(".meta.enc")
                 if (!VaultStorage.isValidUuid(uuid)) continue
                 if (!VaultStorage.videoFile(itemsDir, uuid).exists()) continue

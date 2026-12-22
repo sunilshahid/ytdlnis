@@ -202,25 +202,28 @@ class DownloadWorker(
 
                 workerScope.launch {
                     val processDownloadBlock : suspend () -> Unit = block@{
-                        val tempFileDir = if (isVault) {
-                            com.deniscerri.ytdl.vault.VaultStorage.tempDirForJob(context, vaultUuid)
-                        } else {
-                            File(FileUtil.getCacheDownloadsPath(context), dbItem.id.toString()).apply {
-                                delete()
-                                mkdirs()
-                            }
-                        }
-
-                        val downloadItem = if (isVault) {
-                            com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.hydrateForWorker(dbItem, tempFileDir)
-                                ?: run {
-                                    com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultUuid)
-                                    dao.delete(dbItem.id)
-                                    return@block
+                        if (isVault) {
+                            // Migrate legacy redacted jobs before building any file-based request.
+                            val store = com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
+                            val original = store.peek(vaultUuid)?.originalDownloadPath.orEmpty()
+                            val item = store.hydrateForWorker(dbItem, context.noBackupFilesDir)
+                            try {
+                                if (item != null) {
+                                    com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(
+                                        context, listOf(item.copy(downloadPath = original))
+                                    )
                                 }
-                        } else {
-                            dbItem
+                            } finally {
+                                store.consume(vaultUuid)
+                                dao.delete(dbItem.id)
+                            }
+                            return@block
                         }
+                        val tempFileDir = File(FileUtil.getCacheDownloadsPath(context), dbItem.id.toString()).apply {
+                            delete()
+                            mkdirs()
+                        }
+                        val downloadItem = dbItem
 
                         dbItem.status = DownloadRepository.Status.Active.toString()
                         dao.update(dbItem)
@@ -415,69 +418,6 @@ class DownloadWorker(
                                 }
                             }
                         }.onSuccess {
-                            if (isVault) {
-                                try {
-                                    FileUtil.scrubConfigFiles(request, secureOverwrite = true)
-                                    FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = true)
-                                    val mediaFile = tempFileDir.listFiles()
-                                        ?.filter { f ->
-                                            f.isFile && f.length() > 0L &&
-                                                f.name != ".nomedia" &&
-                                                !f.name.endsWith(".part", true) &&
-                                                !f.name.endsWith(".ytdl", true) &&
-                                                !f.name.endsWith(".tmp", true) &&
-                                                !f.name.endsWith(".txt", true) &&
-                                                !f.name.endsWith(".jpg", true) &&
-                                                !f.name.endsWith(".jpeg", true) &&
-                                                !f.name.endsWith(".png", true) &&
-                                                !f.name.endsWith(".webp", true)
-                                        }
-                                        ?.maxByOrNull { f -> f.length() }
-                                    if (mediaFile != null) {
-                                        val durationMs = runCatching {
-                                            val d = mediaFile.getMediaDuration(context)
-                                            if (d > 0) d * 1000L else 0L
-                                        }.getOrDefault(0L)
-                                        val stagedOriginalDir = com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
-                                            .peek(vaultUuid)
-                                            ?.originalDownloadPath
-                                            ?.takeIf { it.isNotBlank() }
-                                            ?: FileUtil.getDefaultVideoPath()
-                                        val cleanTitle = downloadItem.title.ifEmpty { downloadItem.playlistTitle }
-                                        val safeBase = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
-                                        val friendlyFileName = if (mediaFile.nameWithoutExtension == vaultUuid && safeBase.isNotEmpty()) {
-                                            val ext = mediaFile.extension.ifBlank { "mp4" }
-                                            "$safeBase.$ext"
-                                        } else {
-                                            mediaFile.name
-                                        }
-                                        runBlocking {
-                                            com.deniscerri.ytdl.vault.ingest.VaultImporter.ingestStagedDownload(
-                                                context = context,
-                                                sourceFile = mediaFile,
-                                                jobTempDir = tempFileDir,
-                                                preferredTitle = cleanTitle,
-                                                sourceUrl = downloadItem.url,
-                                                durationFallbackMs = durationMs,
-                                                originalFileName = friendlyFileName,
-                                                originalDir = stagedOriginalDir,
-                                                fromDownloadHistory = true,
-                                                author = downloadItem.author,
-                                                website = downloadItem.website,
-                                                thumbUrl = downloadItem.thumb,
-                                                durationText = downloadItem.duration,
-                                                formatJson = runCatching { com.google.gson.Gson().toJson(downloadItem.format) }.getOrDefault(""),
-                                                downloadId = downloadItem.id
-                                            )
-                                        }
-                                    }
-                                } finally {
-                                    com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultUuid)
-                                    com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.consume(vaultUuid)
-                                    runBlocking { dao.delete(dbItem.id) }
-                                }
-                                return@onSuccess
-                            }
 
                             notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())
                             resultRepo.updateDownloadItem(downloadItem)?.apply {
@@ -678,13 +618,6 @@ class DownloadWorker(
                         }.onFailure {
                             FileUtil.scrubConfigFiles(request, secureOverwrite = isVault)
                             FileUtil.scrubConfigFiles(lastActiveRequest, secureOverwrite = isVault)
-                            if (isVault) {
-                                // Securely scrubs the plaintext staging dir (overwrite + delete).
-                                com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultUuid)
-                                com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.consume(vaultUuid)
-                                runBlocking { dao.delete(dbItem.id) }
-                                return@onFailure
-                            }
                             tempFileDir.deleteRecursively()
 
                             notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())

@@ -860,16 +860,18 @@ class VaultCryptoAndEnvelopeTest {
     fun streamingV5RoundTripAndAbort() {
         val root = ByteArray(32) { it.toByte() }
         val id = java.util.UUID.randomUUID().toString()
-        val output = File(tempFolder.root, "stream.enc")
+        val output = File(tempFolder.root, "previous.enc")
+        output.writeBytes(byteArrayOf(3, 2, 1))
         for (size in listOf(1, 65535, 65536, 65537, 1048633)) {
             val plain = ByteArray(size) { it.toByte() }
             val source = object : ByteArrayInputStream(plain) {
                 override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(113, len))
             }
-            val header = VaultFileCipher.encryptStream(source, -1L, output, root, id)
+            val destination = File(tempFolder.root, "stream-$size.enc")
+            val header = VaultFileCipher.encryptStream(source, -1L, destination, root, id)
             assertEquals(size.toLong(), header.payloadLength)
             val out = ByteArrayOutputStream()
-            VaultFileCipher.decryptToStream(output, root, id, out)
+            VaultFileCipher.decryptToStream(destination, root, id, out)
             assertArrayEquals(plain, out.toByteArray())
         }
         val previous = output.readBytes()
