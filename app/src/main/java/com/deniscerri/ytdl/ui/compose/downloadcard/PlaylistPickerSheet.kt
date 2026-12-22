@@ -179,6 +179,7 @@ fun PlaylistPickerSheet(
 
                         if (item.thumb.isNotBlank()) {
                             PicassoImage(
+                                downloadPreview = true,
                                 url = item.thumb,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,

@@ -341,6 +341,7 @@ fun CutVideoSheet(
         ) {
             if (thumbUrl.isNotBlank()) {
                 PicassoImage(
+                    downloadPreview = true,
                     url = thumbUrl,
                     contentDescription = null,
                     modifier = Modifier.matchParentSize(),

@@ -188,6 +188,7 @@ fun ResultCardSheet(
             // Thumbnail preview if available
             if (item.thumb.isNotBlank()) {
                 PicassoImage(
+                    downloadPreview = true,
                     url = item.thumb,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,

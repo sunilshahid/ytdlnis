@@ -109,6 +109,7 @@ fun ConflictResolutionSheet(
                             val thumb = conflict.downloadItem.thumb
                             if (thumb.isNotBlank()) {
                                 PicassoImage(
+                                    downloadPreview = true,
                                     url = thumb,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,

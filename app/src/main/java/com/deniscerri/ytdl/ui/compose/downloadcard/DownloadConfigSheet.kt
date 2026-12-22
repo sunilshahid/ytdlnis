@@ -156,6 +156,7 @@ fun DownloadConfigSheet(
                 ) {
                     if (state.thumbUrl.isNotBlank()) {
                         PicassoImage(
+                            downloadPreview = true,
                             url = state.thumbUrl,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,

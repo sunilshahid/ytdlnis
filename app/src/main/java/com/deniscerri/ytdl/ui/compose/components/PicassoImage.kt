@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.ui.compose.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import androidx.annotation.DrawableRes
@@ -25,10 +26,26 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
+import com.squareup.picasso.MemoryPolicy
+import com.squareup.picasso.NetworkPolicy
+import com.squareup.picasso.OkHttp3Downloader
 import com.squareup.picasso.Picasso
 import com.squareup.picasso.Target
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+
+// The user can choose Vault after seeing the preview. Isolate even in-flight
+// requests from Picasso's shared dispatcher and its disk-backed HTTP client.
+private object DownloadPreviewLoader {
+    @Volatile private var instance: Picasso? = null
+
+    fun get(context: Context): Picasso = instance ?: synchronized(this) {
+        instance ?: Picasso.Builder(context.applicationContext)
+            .downloader(OkHttp3Downloader(OkHttpClient.Builder().cache(null).build()))
+            .build().also { instance = it }
+    }
+}
 
 /**
  * Image and artwork loader for Compose.
@@ -50,9 +67,11 @@ fun PicassoImage(
     fallbackUri: String? = null,
     deferLoad: Boolean = false,
     colorFilter: ColorFilter? = null,
+    downloadPreview: Boolean = false,
 ) {
     val context = LocalContext.current
-    val initialCached = remember(url, fallbackUri, fullQuality) {
+    val initialCached = remember(url, fallbackUri, fullQuality, downloadPreview) {
+        if (downloadPreview) return@remember null
         PlaybackArtworkLoader.peekBitmap(url, fullQuality)
             ?: PlaybackArtworkLoader.peekBitmap(fallbackUri, fullQuality)
             ?: if (fullQuality) {
@@ -62,8 +81,8 @@ fun PicassoImage(
                 null
             }
     }
-    var bitmap by remember(url, fallbackUri, fullQuality) { mutableStateOf<Bitmap?>(initialCached) }
-    var remoteFailed by remember(url, fallbackUri, fullQuality) { mutableStateOf(false) }
+    var bitmap by remember(url, fallbackUri, fullQuality, downloadPreview) { mutableStateOf<Bitmap?>(initialCached) }
+    var remoteFailed by remember(url, fallbackUri, fullQuality, downloadPreview) { mutableStateOf(false) }
 
     val activeUrl = url?.takeIf { it.isNotBlank() }
     val isRemote = remember(activeUrl) {
@@ -72,8 +91,8 @@ fun PicassoImage(
     }
 
     if (isRemote && !remoteFailed && activeUrl != null) {
-        DisposableEffect(activeUrl, fullQuality, deferLoad) {
-            val cached = PlaybackArtworkLoader.peekBitmap(activeUrl, fullQuality)
+        DisposableEffect(activeUrl, fullQuality, deferLoad, downloadPreview) {
+            val cached = if (downloadPreview) null else PlaybackArtworkLoader.peekBitmap(activeUrl, fullQuality)
             if (cached != null) {
                 bitmap = cached
                 return@DisposableEffect onDispose {}
@@ -81,9 +100,10 @@ fun PicassoImage(
             if (deferLoad) {
                 return@DisposableEffect onDispose {}
             }
+            val loader = if (downloadPreview) DownloadPreviewLoader.get(context) else Picasso.get()
             val target = object : Target {
                 override fun onBitmapLoaded(loadedBitmap: Bitmap?, from: Picasso.LoadedFrom?) {
-                    if (loadedBitmap != null && !loadedBitmap.isRecycled) {
+                    if (!downloadPreview && loadedBitmap != null && !loadedBitmap.isRecycled) {
                         PlaybackArtworkLoader.putBitmap(activeUrl, loadedBitmap, fullQuality)
                     }
                     bitmap = loadedBitmap
@@ -98,7 +118,11 @@ fun PicassoImage(
             }
 
             try {
-                val request = Picasso.get().load(activeUrl)
+                val request = loader.load(activeUrl)
+                if (downloadPreview) {
+                    request.memoryPolicy(MemoryPolicy.NO_CACHE, MemoryPolicy.NO_STORE)
+                        .networkPolicy(NetworkPolicy.NO_CACHE, NetworkPolicy.NO_STORE)
+                }
                 if (!fullQuality) {
                     request.resize(256, 256).onlyScaleDown().centerCrop()
                 }
@@ -110,7 +134,7 @@ fun PicassoImage(
 
             onDispose {
                 try {
-                    Picasso.get().cancelRequest(target)
+                    loader.cancelRequest(target)
                 } catch (_: Exception) {
                 }
             }

@@ -111,6 +111,7 @@ fun ResultCard(
         Box(modifier = Modifier.fillMaxSize()) {
             // Background Thumbnail
             PicassoImage(
+                downloadPreview = true,
                 url = item.thumb,
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),

@@ -263,7 +263,14 @@ class VaultDownloadWorker(
                 raise SystemExit(2)
             if payload['cookies']:
                 opts['cookiefile'] = io.StringIO(payload['cookies'])
-            opts.update(logtostderr=True, cachedir=False, allow_playlist_files=False)
+            # Even download=False can probe a format by downloading media into a .tmp
+            # file. False (unlike None) disables automatic __needs_testing probes.
+            opts.update(
+                logtostderr=True, cachedir=False, allow_playlist_files=False,
+                check_formats=False, writesubtitles=False, writeautomaticsub=False,
+                writethumbnail=False, write_all_thumbnails=False, writeinfojson=False,
+                writedescription=False, writeannotations=False, writelink=False,
+            )
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(urls[0], download=False)
                 if not info or info.get('_type', 'video') != 'video' or info.get('is_live'):
@@ -272,6 +279,8 @@ class VaultDownloadWorker(
                 if any(f.get('protocol') not in ('http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments')
                        or not f.get('url', '').startswith(('http://', 'https://')) for f in formats):
                     raise SystemExit(4)
+                if any(f.get('has_drm') for f in formats):
+                    raise SystemExit(7)
                 if not any(f.get('vcodec') != 'none' for f in formats):
                     raise SystemExit(6)
                 import struct

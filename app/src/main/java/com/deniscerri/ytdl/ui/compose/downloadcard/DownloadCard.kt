@@ -88,6 +88,7 @@ fun DownloadCard(
             ) {
                 if (thumbUrl.isNotBlank()) {
                     PicassoImage(
+                        downloadPreview = true,
                         url = thumbUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
