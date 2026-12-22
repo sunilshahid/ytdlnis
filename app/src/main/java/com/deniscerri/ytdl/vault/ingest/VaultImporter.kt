@@ -123,7 +123,7 @@ object VaultImporter {
         val uuid = UUID.randomUUID().toString()
         val itemsDir = VaultStorage.itemsDir(context, decoy = false)
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
-        val extracted = VaultMediaExtractor.extractFromFile(context, sourceFile, jobTempDir)
+        val extracted = VaultMediaExtractor.extractFromFile(sourceFile)
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -259,7 +259,7 @@ object VaultImporter {
         val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
         val uuid = UUID.randomUUID().toString()
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
-        val jobTempDir = VaultStorage.tempDirForJob(context, "import_$uuid")
+
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -278,106 +278,24 @@ object VaultImporter {
 
             val matchedHistory = lookupHistoryItem(context, request.historyId, resolvedFilePath)
 
-            var tempCopy: File? = null
-            var effectiveFile: File?
-            val displayName: String
-            var plaintextLength: Long
-
-            if (localFile != null) {
-                effectiveFile = localFile
-                displayName = request.originalFileName?.takeIf { it.isNotBlank() } ?: localFile.name
-                plaintextLength = localFile.length()
-                extracted = VaultMediaExtractor.extractFromFile(context, localFile, jobTempDir)
-            } else if (sourceUri != null) {
-                val probed = queryUriDisplayNameAndSize(context, sourceUri)
-                displayName = request.originalFileName?.takeIf { it.isNotBlank() }
-                    ?: probed.first?.takeIf { it.isNotBlank() }
-                    ?: "video_${System.currentTimeMillis()}.mp4"
-                val knownSize = probed.second.takeIf { it > 0L }
-                    ?: runCatching {
-                        context.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { it.length }
-                    }.getOrNull()?.takeIf { it > 0L }
-
-                if (knownSize != null) {
-                    effectiveFile = null
-                    plaintextLength = knownSize
-                    extracted = VaultMediaExtractor.extractFromUri(context, sourceUri)
-                } else {
-                    // Provider with unknown or 0 reported size: stage into backup-excluded temp dir first.
-                    val staged = stageUriToTempFile(context, sourceUri, jobTempDir, onProgress)
-                    tempCopy = staged
-                    effectiveFile = staged
-                    plaintextLength = staged.length()
-                    extracted = VaultMediaExtractor.extractFromFile(context, staged, jobTempDir)
-                }
-            } else {
-                throw IOException("No readable source file or URI provided")
+            val declaredSize = localFile?.length() ?: sourceUri?.let { queryUriDisplayNameAndSize(context, it).second }
+            val displayName = request.originalFileName?.takeIf { it.isNotBlank() }
+                ?: localFile?.name ?: sourceUri?.let { queryUriDisplayName(context, it) }
+                ?: "video_${System.currentTimeMillis()}.mp4"
+            extracted = when {
+                localFile != null -> VaultMediaExtractor.extractFromFile(localFile)
+                sourceUri != null -> VaultMediaExtractor.extractFromUri(context, sourceUri)
+                else -> throw IOException("No readable source file or URI provided")
             }
-
-            if (plaintextLength <= 0L) {
-                throw IOException("Selected video file is empty")
+            val input = localFile?.inputStream() ?: sourceUri?.let { context.contentResolver.openInputStream(it) }
+                ?: throw IOException("Unable to read selected video")
+            val plaintextLength = input.use {
+                VaultFileCipher.encryptStream(it, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
+                    onProgress = onProgress, isCancelled = { !session.isActive() }).payloadLength
             }
-
-            val isLockedCancel = { !session.isActive() }
-            if (effectiveFile != null) {
-                effectiveFile.inputStream().buffered(64 * 1024).use { input ->
-                    VaultFileCipher.encryptStream(
-                        input = input,
-                        plaintextLength = plaintextLength,
-                        outputFile = videoFile,
-                        rootKey = itemSeed,
-                        uuid = uuid,
-                        cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                        onProgress = onProgress,
-                        isCancelled = isLockedCancel
-                    )
-                }
-            } else {
-                val uriToRead = sourceUri!!
-                try {
-                    context.contentResolver.openInputStream(uriToRead)?.buffered(64 * 1024)?.use { input ->
-                        VaultFileCipher.encryptStream(
-                            input = input,
-                            plaintextLength = plaintextLength,
-                            outputFile = videoFile,
-                            rootKey = itemSeed,
-                            uuid = uuid,
-                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                            onProgress = onProgress,
-                            isCancelled = isLockedCancel
-                        )
-                    } ?: throw IOException("Unable to read selected video")
-                } catch (_: IOException) {
-                    if (!session.isActive()) {
-                        throw IOException("Vault locked during import")
-                    }
-                    // Fallback if provider's reported OpenableColumns.SIZE differed from actual stream EOF.
-                    VaultStorage.shredHeadAndDelete(videoFile)
-                    val staged = stageUriToTempFile(context, uriToRead, jobTempDir, onProgress)
-                    tempCopy = staged
-                    effectiveFile = staged
-                    plaintextLength = staged.length()
-                    if (plaintextLength <= 0L) throw IOException("Selected video file is empty")
-                    val prevExtracted = extracted
-                    if (prevExtracted.thumbnailWebp == null || prevExtracted.durationMs <= 0L) {
-                        prevExtracted.thumbnailWebp?.fill(0)
-                        extracted = VaultMediaExtractor.extractFromFile(context, staged, jobTempDir)
-                    }
-                    staged.inputStream().buffered(64 * 1024).use { input ->
-                        VaultFileCipher.encryptStream(
-                            input = input,
-                            plaintextLength = plaintextLength,
-                            outputFile = videoFile,
-                            rootKey = itemSeed,
-                            uuid = uuid,
-                            cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
-                            onProgress = onProgress,
-                            isCancelled = isLockedCancel
-                        )
-                    }
-                }
+            if (declaredSize != null && declaredSize > 0 && plaintextLength < declaredSize) {
+                throw IOException("Short read. Keeping original video.")
             }
-
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
             val metaExtracted = extracted
 
@@ -459,8 +377,6 @@ object VaultImporter {
                 VaultStorage.writeChaffThumb(itemsDir, uuid)
             }
 
-            // Scrub the staged plaintext copy from vault_tmp before removing it.
-            tempCopy?.let { VaultStorage.overwriteAndDelete(it) }
 
             val cleanupToken = PendingTraceCleanup(
                 uuid = uuid,
@@ -508,7 +424,7 @@ object VaultImporter {
             extracted?.thumbnailWebp?.fill(0)
             itemSeed.fill(0)
             session.close()
-            VaultStorage.releaseTempDirForJob(context, "import_$uuid")
+
         }
     }
 
@@ -796,32 +712,7 @@ object VaultImporter {
         }
     }.getOrNull()
 
-    private fun stageUriToTempFile(
-        context: Context,
-        sourceUri: Uri,
-        jobTempDir: File,
-        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)?
-    ): File {
-        val staged = File(jobTempDir, "saf_staged.bin")
-        staged.delete()
-        context.contentResolver.openInputStream(sourceUri)?.use { input ->
-            FileOutputStream(staged).use { out ->
-                val buf = ByteArray(64 * 1024)
-                var copied = 0L
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    if (read > 0) {
-                        out.write(buf, 0, read)
-                        copied += read
-                        onProgress?.invoke(copied, -1L)
-                    }
-                }
-                out.flush()
-            }
-        } ?: throw IOException("Unable to open selected video")
-        return staged
-    }
+
 
     /**
      * Best-effort resolution of a filesystem path from a SAF or MediaStore URI so we know the

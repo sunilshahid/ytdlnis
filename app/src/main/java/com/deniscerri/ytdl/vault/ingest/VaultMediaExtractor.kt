@@ -2,13 +2,10 @@ package com.deniscerri.ytdl.vault.ingest
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.vault.VaultRepository
-import com.deniscerri.ytdl.vault.VaultStorage
 import java.io.File
 
 /**
@@ -28,7 +25,7 @@ object VaultMediaExtractor {
         val thumbnailWebp: ByteArray?
     )
 
-    fun extractFromFile(context: Context, file: File, jobTempDir: File): ExtractedMetadata {
+    fun extractFromFile(file: File): ExtractedMetadata {
         val retriever = MediaMetadataRetriever()
         var durationMs = 0L
         var width = 0
@@ -49,14 +46,12 @@ object VaultMediaExtractor {
             embeddedTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
             bitmap = extractScaledFrame(retriever)
         } catch (_: Throwable) {
-            // Fall through to ffmpeg fallback when platform retriever fails (e.g. AV1 WebM).
+            // Unsupported codecs keep a placeholder instead of creating a plaintext JPEG.
         } finally {
             runCatching { retriever.release() }
         }
 
-        if (bitmap == null) {
-            bitmap = extractFrameViaFfmpeg(file, jobTempDir)
-        }
+
 
         val webp = bitmap?.let { bmp ->
             try {
@@ -141,41 +136,4 @@ object VaultMediaExtractor {
                 ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }
 
-    private fun extractFrameViaFfmpeg(sourceFile: File, jobTempDir: File): Bitmap? {
-        val ffmpeg = runCatching { RuntimeManager.getInstance().ffmpegLocation }.getOrNull()
-        if (ffmpeg == null || !ffmpeg.isAvailable) return null
-        val tempThumb = File(jobTempDir, "vault_thumb_tmp.jpg")
-        VaultStorage.overwriteAndDelete(tempThumb)
-        return try {
-            val primaryCmd = listOf(
-                ffmpeg.executable.absolutePath,
-                "-y", "-nostdin", "-ss", "1", "-i", sourceFile.absolutePath,
-                "-frames:v", "1", "-an",
-                "-vf", "scale=$THUMB_MAX_DIM:$THUMB_MAX_DIM:force_original_aspect_ratio=decrease",
-                tempThumb.absolutePath
-            )
-            val env = mapOf("TMPDIR" to jobTempDir.absolutePath)
-            val ran = runCatching {
-                RuntimeManager.getInstance().executeImpl(primaryCmd, envOverrides = env)
-            }.isSuccess
-            if (!ran || !tempThumb.exists() || tempThumb.length() <= 0L) {
-                VaultStorage.overwriteAndDelete(tempThumb)
-                val fallbackCmd = listOf(
-                    ffmpeg.executable.absolutePath,
-                    "-y", "-nostdin", "-i", sourceFile.absolutePath,
-                    "-frames:v", "1", "-an",
-                    "-vf", "scale=$THUMB_MAX_DIM:$THUMB_MAX_DIM:force_original_aspect_ratio=decrease",
-                    tempThumb.absolutePath
-                )
-                runCatching { RuntimeManager.getInstance().executeImpl(fallbackCmd, envOverrides = env) }
-            }
-            if (tempThumb.exists() && tempThumb.length() > 0L) {
-                BitmapFactory.decodeFile(tempThumb.absolutePath)
-            } else {
-                null
-            }
-        } finally {
-            VaultStorage.overwriteAndDelete(tempThumb)
-        }
-    }
 }

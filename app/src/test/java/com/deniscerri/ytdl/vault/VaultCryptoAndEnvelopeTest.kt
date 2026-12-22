@@ -833,6 +833,32 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
+    fun streamingV5RoundTripAndAbort() {
+        val root = ByteArray(32) { it.toByte() }
+        val id = java.util.UUID.randomUUID().toString()
+        val output = File(tempFolder.root, "stream.enc")
+        for (size in listOf(1, 65535, 65536, 65537, 1048633)) {
+            val plain = ByteArray(size) { it.toByte() }
+            val source = object : ByteArrayInputStream(plain) {
+                override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(113, len))
+            }
+            val header = VaultFileCipher.encryptStream(source, -1L, output, root, id)
+            assertEquals(size.toLong(), header.payloadLength)
+            val out = ByteArrayOutputStream()
+            VaultFileCipher.decryptToStream(output, root, id, out)
+            assertArrayEquals(plain, out.toByteArray())
+        }
+        val previous = output.readBytes()
+        for (cancel in listOf(false, true)) {
+            assertThrows(java.io.IOException::class.java) {
+                VaultFileCipher.encryptStream(ByteArrayInputStream(ByteArray(0)), -1L, output, root, id,
+                    isCancelled = { cancel })
+            }
+            assertArrayEquals(previous, output.readBytes())
+        }
+    }
+
+    @Test
     fun checkpointPreservesElapsedCooldownAcrossBoots() {
         val env = VaultEnvelopeEngine.createNew("test".toCharArray(), iterations = 2000, useArgon2id = false).envelope
             .copy(pendingAutoWipeAtMs = 11000L, pendingAutoWipeScheduledAtMs = 1000L,

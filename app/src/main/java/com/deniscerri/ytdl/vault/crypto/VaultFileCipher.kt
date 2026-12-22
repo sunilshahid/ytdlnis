@@ -18,6 +18,7 @@ import javax.crypto.spec.SecretKeySpec
  * header MAC before callers delete the plaintext source.
  */
 object VaultFileCipher {
+    const val UNKNOWN_LENGTH = -1L
 
     @Throws(IOException::class)
     fun encryptStream(
@@ -30,9 +31,10 @@ object VaultFileCipher {
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null
     ): VaultHeader {
-        require(plaintextLength in 0L..VaultHeader.MAX_PAYLOAD_BYTES) {
-            "Plaintext length must be known and in range"
-        }
+        require(VaultHeader.isAuthenticatedGcmVersion(cipherVersion))
+        val streaming = plaintextLength == UNKNOWN_LENGTH
+        require(streaming || plaintextLength in 0L..VaultHeader.MAX_PAYLOAD_BYTES)
+        require(!streaming || cipherVersion == VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5)
         outputFile.parentFile?.mkdirs()
 
         val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.writing")
@@ -41,16 +43,9 @@ object VaultFileCipher {
         val fileSalt = VaultCryptoPrimitives.randomBytes(16)
         val baseNonce = VaultCryptoPrimitives.randomBytes(16)
         val chunkSize = VaultHeader.DEFAULT_CHUNK_SIZE
-        val headerBytes = VaultHeader.serializeWithMac(
-            rootKey = rootKey,
-            version = cipherVersion,
-            fileSalt = fileSalt,
-            baseNonce = baseNonce,
-            chunkSize = chunkSize,
-            payloadLength = plaintextLength
-        )
-        val header = VaultHeader.parseAndVerify(headerBytes, fileLength = null, rootKey = rootKey)
-        val itemKey = header.deriveItemKey(rootKey, uuid)
+        // Reserve space only. The authenticated header is emitted once, after EOF.
+        val template = VaultHeader(cipherVersion, fileSalt, baseNonce, chunkSize, 0, ByteArray(0))
+        val itemKey = template.deriveItemKey(rootKey, uuid)
         val keySpec = SecretKeySpec(itemKey, "AES")
 
         val plainBuf = ByteArray(chunkSize)
@@ -59,7 +54,7 @@ object VaultFileCipher {
         try {
             FileOutputStream(tempFile).use { fos ->
                 BufferedOutputStream(fos, chunkSize * 2).use { out ->
-                    out.write(headerBytes)
+                    out.write(ByteArray(VaultHeader.HEADER_SIZE))
                     when (cipherVersion) {
                         VaultHeader.VERSION_GCM_CHUNKS,
                         VaultHeader.VERSION_GCM_CHUNKS_PADDED,
@@ -67,13 +62,15 @@ object VaultFileCipher {
                             val gcmCipher = Cipher.getInstance("AES/GCM/NoPadding")
                             var chunkIndex = 0L
                             var rawBytesWritten = VaultHeader.HEADER_SIZE.toLong()
-                            while (totalWritten < plaintextLength) {
+                            while (streaming || totalWritten < plaintextLength) {
                                 if (isCancelled?.invoke() == true) {
                                     throw IOException("Vault encryption aborted")
                                 }
-                                val toRead = minOf(chunkSize.toLong(), plaintextLength - totalWritten).toInt()
+                                val toRead = if (streaming) chunkSize else minOf(chunkSize.toLong(), plaintextLength - totalWritten).toInt()
                                 val filled = readFullyUpTo(input, plainBuf, toRead)
-                                if (filled != toRead) {
+                                if (streaming && filled == 0) break
+                                if (totalWritten + filled > VaultHeader.MAX_PAYLOAD_BYTES) throw IOException("Media too large")
+                                if (!streaming && filled != toRead) {
                                     throw IOException("Unexpected EOF while encrypting video: expected $plaintextLength, read ${totalWritten + filled}")
                                 }
                                 val nonce = VaultCryptoPrimitives.gcmChunkNonce(baseNonce, chunkIndex)
@@ -114,6 +111,10 @@ object VaultFileCipher {
                         else -> throw IllegalArgumentException("Unsupported cipher version: $cipherVersion")
                     }
                     out.flush()
+                    if (streaming && totalWritten == 0L) throw IOException("Empty media stream")
+                    val headerBytes = VaultHeader.serializeWithMac(rootKey, cipherVersion, fileSalt, baseNonce, chunkSize, totalWritten)
+                    fos.channel.position(0)
+                    fos.write(headerBytes)
                     fos.fd.sync()
                 }
             }
@@ -121,6 +122,7 @@ object VaultFileCipher {
             if (isCancelled?.invoke() == true) {
                 throw IOException("Vault encryption aborted")
             }
+            val header = VaultHeader.readAndVerify(tempFile, rootKey)
             // Atomic POSIX rename replaces any existing destination without a delete-before-rename window.
             if (!tempFile.renameTo(outputFile)) {
                 throw IOException("Failed to finalize vault file: ${outputFile.name}")
@@ -252,6 +254,7 @@ object VaultFileCipher {
         while (total < targetBytes) {
             val r = input.read(buffer, total, targetBytes - total)
             if (r < 0) break
+            if (r == 0) throw IOException("Input made no progress")
             total += r
         }
         return total
