@@ -1063,6 +1063,13 @@
     <string name="vault_confirm_password_hint">Confirm password</string>
     <string name="vault_password_mismatch">Passwords do not match</string>
     <string name="vault_password_too_short">Password must be at least 4 characters</string>
+    <string name="vault_password_requirements">Use at least 20 characters, including uppercase and lowercase letters, a number and a special character.</string>
+    <string name="vault_words_paste">Type one word per box or paste all 12 words into any box.</string>
+    <string name="vault_word_number">Recovery word %1$d</string>
+    <string name="vault_words_unknown">Unrecognized word in box %1$d</string>
+    <string name="vault_words_count">Too many words. Paste all 12 words together.</string>
+    <string name="vault_words_checksum">Invalid checksum. Check the words and their order.</string>
+    <string name="vault_words_valid">Word list and checksum are valid.</string>
     <string name="vault_create_button">Create Vault</string>
     <string name="vault_unlock_title">Unlock Private Vault</string>
     <string name="vault_unlock_button">Unlock</string>

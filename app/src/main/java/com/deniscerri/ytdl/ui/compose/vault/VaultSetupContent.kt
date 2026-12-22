@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import com.deniscerri.ytdl.vault.VaultPasswordPolicy
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -122,7 +123,7 @@ fun VaultSetupContent(
         label = "vault_create_btn_scale"
     )
 
-    val tooShortMsg = stringResource(R.string.vault_password_too_short)
+    val tooShortMsg = stringResource(R.string.vault_password_requirements)
     val mismatchMsg = stringResource(R.string.vault_password_mismatch)
 
     fun submitVaultCreation() {
@@ -132,7 +133,7 @@ fun VaultSetupContent(
         val pwChars = CharArray(pwSeq.length) { i -> pwSeq[i] }
         val cfChars = CharArray(cfSeq.length) { i -> cfSeq[i] }
         when {
-            pwChars.size < 4 -> {
+            !VaultPasswordPolicy.accepts(pwChars) -> {
                 pwChars.fill('\u0000')
                 cfChars.fill('\u0000')
                 localHintError = tooShortMsg
@@ -266,6 +267,8 @@ fun VaultSetupContent(
                         cursorColor = cs.primary,
                     )
 
+                    Text(stringResource(R.string.vault_password_requirements), style = MaterialTheme.typography.bodySmall)
+
                     OutlinedSecureTextField(
                         state = passwordState,
                         enabled = !isBusy,
@@ -276,11 +279,8 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        textObfuscationMode = if (passwordVisible) {
-                            TextObfuscationMode.Visible
-                        } else {
-                            TextObfuscationMode.Hidden
-                        },
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        supportingText = if (passwordVisible) ({ RevealedPassword(passwordState.text) }) else null,
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
@@ -317,11 +317,8 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        textObfuscationMode = if (confirmVisible) {
-                            TextObfuscationMode.Visible
-                        } else {
-                            TextObfuscationMode.Hidden
-                        },
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        supportingText = if (confirmVisible) ({ RevealedPassword(confirmState.text) }) else null,
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,

@@ -377,6 +377,12 @@ object VaultRepository {
         autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
         authGeneration: Long = VaultSessionManager.generation(),
     ): VaultEnvelope = withContext(Dispatchers.IO) {
+        if (!VaultPasswordPolicy.accepts(passwordChars)) {
+            passwordChars.fill('\u0000')
+            keyfileBytes?.fill(0)
+            recoverySecretBytes?.fill(0)
+            throw IllegalArgumentException("New password does not meet vault requirements")
+        }
         synchronized(envelopeLock) {
             check(authGeneration == VaultSessionManager.generation())
             VaultStorage.beginGeneration(context)
@@ -462,7 +468,7 @@ object VaultRepository {
         authGeneration: Long = VaultSessionManager.generation(),
     ): PhraseRecoveryResult = withContext(Dispatchers.IO) {
         try {
-            if (newPasswordChars.size < 4) {
+            if (!VaultPasswordPolicy.accepts(newPasswordChars)) {
                 return@withContext PhraseRecoveryResult.PasswordTooShort
             }
             val env = loadEnvelopeOrNull(context)
@@ -734,6 +740,7 @@ object VaultRepository {
         try {
             if (snap == null) return@withContext false
             snap.use { session ->
+                if (!VaultPasswordPolicy.accepts(newPasswordChars)) return@withContext false
                 synchronized(envelopeLock) {
                     val env = loadEnvelopeOrNull(context) ?: return@withContext false
                     val legacyPepper = if (env.deviceBoundEnabled && env.vaultSaltB64.isNotBlank()) {
@@ -949,6 +956,7 @@ object VaultRepository {
     suspend fun setDecoyPassword(context: Context, decoyPasswordChars: CharArray, current: CharArray?, keyfile: ByteArray?, master: CharArray?): Boolean =
         withContext(Dispatchers.IO) {
             try {
+                if (!VaultPasswordPolicy.accepts(decoyPasswordChars)) return@withContext false
                 val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
                 snap.use { session ->
                     if (session.isDecoy) return@withContext false

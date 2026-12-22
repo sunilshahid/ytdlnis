@@ -40,7 +40,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,7 +94,7 @@ fun VaultUnlockContent(
     val passwordState = remember { TextFieldState() }
     var passwordVisible by remember { mutableStateOf(false) }
     var useRecoveryPhrase by remember { mutableStateOf(false) }
-    val recoveryPhraseState = remember { TextFieldState() }
+    val recoveryPhraseState = rememberRecoveryWords(allowLegacy = true)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -113,7 +112,8 @@ fun VaultUnlockContent(
 
     val cs = MaterialTheme.colorScheme
     val isLockedOut = (lockoutSeconds ?: 0) > 0
-    val hasPasswordInput = passwordState.text.any { !it.isWhitespace() }
+    val hasPasswordInput = passwordState.text.any { !it.isWhitespace() } &&
+        (!useRecoveryPhrase || recoveryPhraseState.isValid)
     val interactionSource = remember { MutableInteractionSource() }
     val isUnlockPressed by interactionSource.collectIsPressedAsState()
 
@@ -133,12 +133,7 @@ fun VaultUnlockContent(
         passwordState.clearText()
 
         val phraseChars = if (useRecoveryPhrase) {
-            val phSeq = recoveryPhraseState.text
-            if (phSeq.any { !it.isWhitespace() }) {
-                CharArray(phSeq.length) { i -> phSeq[i] }.also {
-                    recoveryPhraseState.clearText()
-                }
-            } else null
+            recoveryPhraseState.readChars().also { recoveryPhraseState.clearText() }
         } else null
 
         onUnlockPassword(pwChars, phraseChars)
@@ -258,11 +253,8 @@ fun VaultUnlockContent(
                             )
                         },
                         enabled = !isLockedOut && !isBusy,
-                        textObfuscationMode = if (passwordVisible) {
-                            TextObfuscationMode.Visible
-                        } else {
-                            TextObfuscationMode.Hidden
-                        },
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        supportingText = if (passwordVisible) ({ RevealedPassword(passwordState.text) }) else null,
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
@@ -330,22 +322,7 @@ fun VaultUnlockContent(
                                 }
                             }
                         } else {
-                            OutlinedTextField(
-                                state = recoveryPhraseState,
-                                label = { Text("12-word recovery phrase") },
-                                enabled = !isLockedOut && !isBusy,
-                                keyboardOptions = KeyboardOptions(
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Text,
-                                ),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = cs.primary,
-                                    unfocusedBorderColor = cs.outlineVariant,
-                                    focusedLabelColor = cs.primary,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
+                            RecoveryWords(recoveryPhraseState, !isLockedOut && !isBusy)
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.CenterEnd,

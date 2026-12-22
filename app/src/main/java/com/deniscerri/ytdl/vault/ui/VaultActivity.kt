@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.vault.ui
 
+import com.deniscerri.ytdl.vault.VaultPasswordPolicy
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
@@ -813,10 +814,10 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun handleCreateVault(pw: CharArray, conf: CharArray, autoWipeThreshold: Int) {
-        if (pw.size < 4) {
+        if (!VaultPasswordPolicy.accepts(pw)) {
             pw.fill('\u0000')
             conf.fill('\u0000')
-            uiState = uiState.copy(setupError = getString(R.string.vault_password_too_short))
+            uiState = uiState.copy(setupError = getString(R.string.vault_password_requirements))
             return
         }
         if (!pw.contentEquals(conf)) {
@@ -2143,10 +2144,10 @@ class VaultActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         pwLayout.addView(pwInput)
+        VaultUiHelpers.colorOnReveal(pwLayout, pwInput)
         container.addView(pwLayout)
 
-        var phraseLayout: TextInputLayout? = null
-        var phraseInput: TextInputEditText? = null
+        var phraseInput: RecoveryWordGrid? = null
         var pickedKeyfileBytes: ByteArray? = null
         if (requireCurrentKeyfile) {
             val pickBtn = MaterialButton(this).apply {
@@ -2158,7 +2159,7 @@ class VaultActivity : AppCompatActivity() {
                     pickedKeyfileBytes?.fill(0)
                     pickedKeyfileBytes = bytes
                     pickBtn.text = getString(R.string.vault_keyfile_selected_label, label)
-                    phraseLayout?.error = null
+                    phraseInput?.clearText()
                 }
                 setExternalOverlayInFlight(true)
                 runCatching {
@@ -2170,29 +2171,19 @@ class VaultActivity : AppCompatActivity() {
             }
             container.addView(pickBtn)
 
-            val pl = TextInputLayout(this).apply {
-                hint = getString(R.string.vault_current_keyfile_hint)
-            }
-            val pi = TextInputEditText(this).apply {
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            }
-            pl.addView(pi)
-            container.addView(pl)
-            phraseLayout = pl
-            phraseInput = pi
+            phraseInput = RecoveryWordGrid(this, allowLegacy = true).also { container.addView(it) }
         }
 
         val d = MaterialAlertDialogBuilder(this)
             .setTitle(title)
             .setMessage(R.string.vault_device_bound_confirm_msg)
-            .setView(container)
+            .setView(android.widget.ScrollView(this).apply { addView(container) })
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel) { _, _ -> refreshSettingsState() }
             .create()
         showVaultDialog(d, forceSecure = true) {
             pwInput.text?.clear()
-            phraseInput?.text?.clear()
+            phraseInput?.clearText()
             pickedKeyfileBytes?.fill(0)
             pickedKeyfileBytes = null
             onDialogKeyfilePicked = null
@@ -2207,7 +2198,7 @@ class VaultActivity : AppCompatActivity() {
             }
             var kfBytes: ByteArray? = null
             if (requireCurrentKeyfile) {
-                val phraseChars = phraseInput?.let { VaultUiHelpers.readCharsAndClear(it) }
+                val phraseChars = phraseInput?.readChars()
                 kfBytes = when {
                     phraseChars != null && phraseChars.any { !it.isWhitespace() } -> {
                         try {
@@ -2227,7 +2218,7 @@ class VaultActivity : AppCompatActivity() {
                 }
                 if (kfBytes == null) {
                     pwChars.fill('\u0000')
-                    phraseLayout?.error = getString(R.string.vault_recovery_phrase_invalid)
+                    Toast.makeText(this, R.string.vault_recovery_phrase_invalid, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
             }
@@ -2435,6 +2426,7 @@ class VaultActivity : AppCompatActivity() {
                 }
             }
             l.addView(e)
+            VaultUiHelpers.colorOnReveal(l, e)
             container.addView(l)
             return l to e
         }
@@ -2444,13 +2436,13 @@ class VaultActivity : AppCompatActivity() {
         val (curLayout, curInput) = field(R.string.vault_current_password_hint, curHint)
         val (newLayout, newInput) = field(R.string.vault_new_password_hint, newHint)
         val (confLayout, confInput) = field(R.string.vault_confirm_password_hint, newHint)
+        newLayout.helperText = getString(R.string.vault_password_requirements)
 
         // V-12: When 2FA Keyfile is active, require either the .ytdlkey file or 12-word recovery phrase
         // so changing the Master Password works seamlessly instead of always failing verification.
         val requireKeyfile = !VaultSessionManager.isDecoySession &&
             VaultRepository.loadEnvelopeOrNull(this)?.keyfileEnabled == true
-        var phraseLayout: TextInputLayout? = null
-        var phraseInput: TextInputEditText? = null
+        var phraseInput: RecoveryWordGrid? = null
         var pickedKeyfileBytes: ByteArray? = null
         if (requireKeyfile) {
             val pickBtn = MaterialButton(this).apply {
@@ -2462,7 +2454,7 @@ class VaultActivity : AppCompatActivity() {
                     pickedKeyfileBytes?.fill(0)
                     pickedKeyfileBytes = bytes
                     pickBtn.text = getString(R.string.vault_keyfile_selected_label, label)
-                    phraseLayout?.error = null
+                    phraseInput?.clearText()
                 }
                 setExternalOverlayInFlight(true)
                 runCatching {
@@ -2474,22 +2466,12 @@ class VaultActivity : AppCompatActivity() {
             }
             container.addView(pickBtn)
 
-            val pl = TextInputLayout(this).apply {
-                hint = getString(R.string.vault_current_keyfile_hint)
-            }
-            val pi = TextInputEditText(this).apply {
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            }
-            pl.addView(pi)
-            container.addView(pl)
-            phraseLayout = pl
-            phraseInput = pi
+            phraseInput = RecoveryWordGrid(this, allowLegacy = true).also { container.addView(it) }
         }
 
         val d = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.vault_setting_change_password)
-            .setView(container)
+            .setView(android.widget.ScrollView(this).apply { addView(container) })
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .create()
@@ -2497,7 +2479,7 @@ class VaultActivity : AppCompatActivity() {
             curInput.text?.clear()
             newInput.text?.clear()
             confInput.text?.clear()
-            phraseInput?.text?.clear()
+            phraseInput?.clearText()
             pickedKeyfileBytes?.fill(0)
             pickedKeyfileBytes = null
             onDialogKeyfilePicked = null
@@ -2507,9 +2489,9 @@ class VaultActivity : AppCompatActivity() {
             val cur = VaultUiHelpers.readCharsAndClear(curInput)
             val nw = VaultUiHelpers.readCharsAndClear(newInput)
             val cf = VaultUiHelpers.readCharsAndClear(confInput)
-            if (nw.size < 4) {
+            if (!VaultPasswordPolicy.accepts(nw)) {
                 cur.fill('\u0000'); nw.fill('\u0000'); cf.fill('\u0000')
-                newLayout.error = getString(R.string.vault_password_too_short)
+                newLayout.error = getString(R.string.vault_password_requirements)
                 return@setOnClickListener
             }
             if (!nw.contentEquals(cf)) {
@@ -2521,7 +2503,7 @@ class VaultActivity : AppCompatActivity() {
 
             var kfBytes: ByteArray? = null
             if (requireKeyfile) {
-                val phraseChars = phraseInput?.let { VaultUiHelpers.readCharsAndClear(it) }
+                val phraseChars = phraseInput?.readChars()
                 kfBytes = when {
                     phraseChars != null && phraseChars.any { !it.isWhitespace() } -> {
                         try {
@@ -2541,7 +2523,7 @@ class VaultActivity : AppCompatActivity() {
                 }
                 if (kfBytes == null) {
                     cur.fill('\u0000'); nw.fill('\u0000')
-                    phraseLayout?.error = getString(R.string.vault_recovery_phrase_invalid)
+                    Toast.makeText(this, R.string.vault_recovery_phrase_invalid, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
             }
@@ -2590,6 +2572,8 @@ class VaultActivity : AppCompatActivity() {
             }
         } else null
         layout.hint = getString(R.string.vault_new_password_hint)
+        layout.helperText = getString(R.string.vault_password_requirements)
+        VaultUiHelpers.colorOnReveal(layout, input)
         container.addView(layout)
         val primary = if (VaultRepository.loadEnvelopeOrNull(this)?.keyfileEnabled == true) {
             TextInputEditText(this).apply {
@@ -2600,18 +2584,13 @@ class VaultActivity : AppCompatActivity() {
             }
         } else null
         val phrase = if (primary != null) {
-            TextInputEditText(this).apply {
-                hint = getString(R.string.vault_current_keyfile_hint)
-                inputType = input.inputType
-                imeOptions = input.imeOptions
-                container.addView(this)
-            }
+            RecoveryWordGrid(this, allowLegacy = true).also { container.addView(it) }
         } else null
 
         val d = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.vault_setting_decoy_password)
             .setMessage(R.string.vault_setting_decoy_summary)
-            .setView(container)
+            .setView(android.widget.ScrollView(this).apply { addView(container) })
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .create()
@@ -2619,20 +2598,24 @@ class VaultActivity : AppCompatActivity() {
             input.text?.clear()
             old?.text?.clear()
             primary?.text?.clear()
-            phrase?.text?.clear()
+            phrase?.clearText()
         }
 
         d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (phrase != null && !phrase.isValid) {
+                Toast.makeText(this, R.string.vault_recovery_phrase_invalid, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val chars = VaultUiHelpers.readCharsAndClear(input)
-            if (chars.size < 4) {
+            if (!VaultPasswordPolicy.accepts(chars)) {
                 chars.fill('\u0000')
-                layout.error = getString(R.string.vault_password_too_short)
+                layout.error = getString(R.string.vault_password_requirements)
                 return@setOnClickListener
             }
             val master = primary?.let { VaultUiHelpers.readCharsAndClear(it) }
             val current = old?.let { VaultUiHelpers.readCharsAndClear(it) }
             val keyfile = phrase?.let {
-                val words = VaultUiHelpers.readCharsAndClear(it)
+                val words = it.readChars()
                 try { VaultKeyfile.recoverFromPhraseChars(words) } finally { words.fill('\u0000') }
             }
             d.dismiss()

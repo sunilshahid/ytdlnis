@@ -135,7 +135,10 @@ object VaultKeyfile {
         return recoverV2Bip39(tokens) ?: recoverLegacyV1(tokens)
     }
 
-    private fun tokenizeChars(rawPhraseChars: CharArray): List<String> {
+    internal fun isRecoveryWord(word: String, allowLegacy: Boolean): Boolean =
+        word in WORD_TO_INDEX || (allowLegacy && word in LEGACY_WORD_TO_INDEX)
+
+    internal fun tokenizeChars(rawPhraseChars: CharArray): List<String> {
         val tokens = ArrayList<String>(RECOVERY_WORD_COUNT)
         val cur = StringBuilder()
         try {

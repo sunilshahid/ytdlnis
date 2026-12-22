@@ -31,6 +31,30 @@ import javax.crypto.AEADBadTagException
 
 class VaultCryptoAndEnvelopeTest {
 
+    @Test fun newCredentialsRequireTwentyCodePointsAndAllFourClasses() {
+        fun accepted(password: String) = VaultPasswordPolicy.accepts(password.toCharArray())
+        assertTrue(accepted("A" + "b".repeat(17) + "2!"))
+        assertFalse(accepted("A" + "b".repeat(16) + "2!"))
+        assertFalse(accepted("A" + "b".repeat(16) + "2🔒"))
+        assertTrue(accepted("A" + "b".repeat(17) + "2🔒"))
+        assertFalse(accepted("b".repeat(20) + "2!"))
+        assertFalse(accepted("A".repeat(20) + "2!"))
+        assertFalse(accepted("Aa".repeat(10) + "!"))
+        assertFalse(accepted("Aa".repeat(10) + "2 "))
+    }
+
+    @Test fun recoveryWordsDistinguishUnknownWordsFromBadChecksum() {
+        val valid = ("ABANDON,\n".repeat(11) + "about").toCharArray()
+        val words = VaultKeyfile.tokenizeChars(valid)
+        assertEquals(12, words.size)
+        assertTrue(words.all { VaultKeyfile.isRecoveryWord(it, false) })
+        assertTrue(VaultKeyfile.isValidBip39PhraseChars(valid))
+        assertFalse(VaultKeyfile.isRecoveryWord("abandonx", false))
+        assertFalse(VaultKeyfile.isValidBip39PhraseChars("abandon ".repeat(12).toCharArray()))
+        assertFalse(VaultKeyfile.isValidBip39PhraseChars("abandon ".repeat(11).toCharArray()))
+        assertFalse(VaultKeyfile.isValidBip39PhraseChars("abandon ".repeat(13).toCharArray()))
+    }
+
     @Rule
     @JvmField
     val tempFolder = TemporaryFolder()

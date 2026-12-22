@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import com.deniscerri.ytdl.vault.VaultPasswordPolicy
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -110,7 +111,7 @@ fun VaultProtectedResetDialog(
     var clockTick by remember { mutableIntStateOf(0) }
 
     // Non-saveable TextFieldState avoids persisting recovery phrases / passwords to SavedStateHandle.
-    val phraseState = remember { TextFieldState() }
+    val phraseState = rememberRecoveryWords(allowLegacy = false)
     val newPasswordState = remember { TextFieldState() }
     val confirmPasswordState = remember { TextFieldState() }
     var newPasswordVisible by remember { mutableStateOf(false) }
@@ -285,11 +286,10 @@ fun VaultProtectedResetDialog(
 
     fun submitRecovery() {
         if (isRecovering || lockoutRemainingSec > 0) return
-        val phSeq = phraseState.text
         val nwSeq = newPasswordState.text
         val cfSeq = confirmPasswordState.text
 
-        val phChars = CharArray(phSeq.length) { i -> phSeq[i] }
+        val phChars = phraseState.readChars()
         val nwChars = CharArray(nwSeq.length) { i -> nwSeq[i] }
         val cfChars = CharArray(cfSeq.length) { i -> cfSeq[i] }
 
@@ -300,11 +300,11 @@ fun VaultProtectedResetDialog(
             recoveryError = context.getString(R.string.vault_recovery_phrase_invalid)
             return
         }
-        if (nwChars.size < 4) {
+        if (!VaultPasswordPolicy.accepts(nwChars)) {
             phChars.fill('\u0000')
             nwChars.fill('\u0000')
             cfChars.fill('\u0000')
-            recoveryError = context.getString(R.string.vault_password_too_short)
+            recoveryError = context.getString(R.string.vault_password_requirements)
             return
         }
         if (!nwChars.contentEquals(cfChars)) {
@@ -368,7 +368,7 @@ fun VaultProtectedResetDialog(
                         }
                     }
                     is VaultRepository.PhraseRecoveryResult.PasswordTooShort -> {
-                        recoveryError = context.getString(R.string.vault_password_too_short)
+                        recoveryError = context.getString(R.string.vault_password_requirements)
                     }
                 }
             }.onFailure { err ->
@@ -447,21 +447,11 @@ fun VaultProtectedResetDialog(
                             cursorColor = cs.primary,
                         )
 
-                        OutlinedTextField(
-                            state = phraseState,
-                            enabled = lockoutRemainingSec == 0,
-                            label = { Text(stringResource(R.string.vault_forgot_phrase_label)) },
-                            keyboardOptions = KeyboardOptions(
-                                autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Text,
-                                imeAction = ImeAction.Next,
-                            ),
-                            colors = fieldColors,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        RecoveryWords(phraseState, lockoutRemainingSec == 0 && !isRecovering)
 
                         Spacer(Modifier.height(10.dp))
+
+                        Text(stringResource(R.string.vault_password_requirements), style = MaterialTheme.typography.bodySmall)
 
                         OutlinedSecureTextField(
                             state = newPasswordState,
@@ -473,11 +463,8 @@ fun VaultProtectedResetDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
-                            textObfuscationMode = if (newPasswordVisible) {
-                                TextObfuscationMode.Visible
-                            } else {
-                                TextObfuscationMode.Hidden
-                            },
+                            textObfuscationMode = TextObfuscationMode.Hidden,
+                            supportingText = if (newPasswordVisible) ({ RevealedPassword(newPasswordState.text) }) else null,
                             keyboardOptions = KeyboardOptions(
                                 autoCorrectEnabled = false,
                                 keyboardType = KeyboardType.Password,
@@ -511,11 +498,8 @@ fun VaultProtectedResetDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
-                            textObfuscationMode = if (confirmPasswordVisible) {
-                                TextObfuscationMode.Visible
-                            } else {
-                                TextObfuscationMode.Hidden
-                            },
+                            textObfuscationMode = TextObfuscationMode.Hidden,
+                            supportingText = if (confirmPasswordVisible) ({ RevealedPassword(confirmPasswordState.text) }) else null,
                             keyboardOptions = KeyboardOptions(
                                 autoCorrectEnabled = false,
                                 keyboardType = KeyboardType.Password,
@@ -708,9 +692,9 @@ fun VaultProtectedResetDialog(
         confirmButton = {
             if (!busyNow) {
                 if (!showDeleteMode) {
-                    val hasPhrase = phraseState.text.any { !it.isWhitespace() }
-                    val hasNewPw = newPasswordState.text.length >= 4
-                    val hasConfirm = confirmPasswordState.text.length >= 4
+                    val hasPhrase = phraseState.isValid
+                    val hasNewPw = newPasswordState.text.length >= VaultPasswordPolicy.MIN_LENGTH
+                    val hasConfirm = confirmPasswordState.text.length >= VaultPasswordPolicy.MIN_LENGTH
                     Button(
                         onClick = { submitRecovery() },
                         enabled = lockoutRemainingSec == 0 && hasPhrase && hasNewPw && hasConfirm,

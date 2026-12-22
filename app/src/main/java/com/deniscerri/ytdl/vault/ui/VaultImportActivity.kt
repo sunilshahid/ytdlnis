@@ -430,10 +430,10 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     private fun submitSetup(pwChars: CharArray, confChars: CharArray, autoWipeThreshold: Int) {
-        if (pwChars.size < 4) {
+        if (!com.deniscerri.ytdl.vault.VaultPasswordPolicy.accepts(pwChars)) {
             pwChars.fill('\u0000')
             confChars.fill('\u0000')
-            uiState = uiState.copy(setupError = getString(R.string.vault_password_too_short))
+            uiState = uiState.copy(setupError = getString(R.string.vault_password_requirements))
             return
         }
         if (!pwChars.contentEquals(confChars)) {
