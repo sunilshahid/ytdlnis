@@ -388,8 +388,10 @@ object VaultRepository {
         keyfileBytes: ByteArray? = null,
         recoverySecretBytes: ByteArray? = null,
         autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
+        authGeneration: Long = VaultSessionManager.generation(),
     ): VaultEnvelope = withContext(Dispatchers.IO) {
         synchronized(envelopeLock) {
+            check(authGeneration == VaultSessionManager.generation())
             VaultStorage.beginGeneration(context)
             val preSalt = VaultCryptoPrimitives.randomBytes(16)
             val devicePepper = if (enableDeviceBound) {
@@ -436,7 +438,7 @@ object VaultRepository {
                     slotIndex = created.primarySlotIndex,
                 )
                 bindPrimarySlot(context, dek, created.primarySlotIndex)
-            VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = created.primarySlotIndex)
+            VaultSessionManager.unlockWithKey(dek, authGeneration, decoy = false, slotIndex = created.primarySlotIndex)
                 created.envelope
             } finally {
                 dek.fill(0)
@@ -470,6 +472,7 @@ object VaultRepository {
         context: Context,
         recoveryPhraseChars: CharArray,
         newPasswordChars: CharArray,
+        authGeneration: Long = VaultSessionManager.generation(),
     ): PhraseRecoveryResult = withContext(Dispatchers.IO) {
         try {
             if (newPasswordChars.size < 4) {
@@ -550,11 +553,12 @@ object VaultRepository {
                                         biometricWrappedDekCtB64 = null,
                                     )
                                 }
+                                check(authGeneration == VaultSessionManager.generation())
                                 saveEnvelope(context, updated)
                                 VaultStorage.migrateLegacyDecoyDirIfPresent(context)
                                 VaultStorage.ensureBothSettingsSlotsExist(context)
                                 reconcilePendingSealedItems(context, updated, dek)
-                                VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = primarySlot)
+                                VaultSessionManager.unlockWithKey(dek, authGeneration, decoy = false, slotIndex = primarySlot)
                                 PhraseRecoveryResult.Success
                             } finally {
                                 dek.fill(0)
@@ -576,6 +580,7 @@ object VaultRepository {
         context: Context,
         passwordChars: CharArray,
         keyfileBytes: ByteArray? = null,
+        authGeneration: Long = VaultSessionManager.generation(),
     ): VaultEnvelopeEngine.UnlockOutcome = withContext(Dispatchers.IO) {
         try {
             synchronized(envelopeLock) {
@@ -614,6 +619,7 @@ object VaultRepository {
                                     baseEnv
                                 }
                                 if (!outcome.isDecoy) {
+                                    check(authGeneration == VaultSessionManager.generation())
                                     bindPrimarySlot(context, outcome.dek, outcome.matchedSlotIndex)
                                     saveEnvelope(context, cleanEnvelope)
                                 }
@@ -623,6 +629,7 @@ object VaultRepository {
                                     reconcilePendingSealedItems(context, cleanEnvelope, outcome.dek)
                                 }
                                 VaultSessionManager.unlockWithKey(
+                                    expectedGeneration = authGeneration,
                                     dek = outcome.dek,
                                     decoy = outcome.isDecoy,
                                     slotIndex = outcome.matchedSlotIndex,
@@ -696,7 +703,7 @@ object VaultRepository {
         }
     }
 
-    suspend fun finishBiometricUnlock(context: Context, dek: ByteArray): Boolean = withContext(Dispatchers.IO) {
+    suspend fun finishBiometricUnlock(context: Context, dek: ByteArray, authGeneration: Long): Boolean = withContext(Dispatchers.IO) {
         try {
             if (dek.size != VaultCryptoPrimitives.AES_KEY_BYTES) return@withContext false
             synchronized(envelopeLock) {
@@ -717,11 +724,12 @@ object VaultRepository {
                     lockoutUntilElapsedMs = 0L,
                     lockoutBootCount = -1,
                 ).clearPendingReset().clearPendingAutoWipe()
+                check(authGeneration == VaultSessionManager.generation())
                 saveEnvelope(context, resetEnv)
                 VaultStorage.migrateLegacyDecoyDirIfPresent(context)
                 VaultStorage.ensureBothSettingsSlotsExist(context)
                 reconcilePendingSealedItems(context, resetEnv, dek)
-                VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = resolvedSlot)
+                VaultSessionManager.unlockWithKey(dek, authGeneration, decoy = false, slotIndex = resolvedSlot)
                 true
             }
         } finally {
@@ -808,6 +816,7 @@ object VaultRepository {
                                                 upgradeToArgon2 = VaultArgon2.isAvailable,
                                             )
                                         }
+                                        check(session.isActive())
                                         saveEnvelope(context, updated)
                                         true
                                     } finally {
@@ -911,6 +920,7 @@ object VaultRepository {
                                                 biometricWrappedDekCtB64 = null,
                                             )
                                         }
+                                        check(session.isActive())
                                         saveEnvelope(context, updated)
                                         val curSettings = loadSettingsSync(context, dek, decoy = false)
                                         saveSettingsForSlot(
@@ -1007,6 +1017,7 @@ object VaultRepository {
                                 } finally { old.dek.fill(0) }
                             }
                             if (current == null) saveSettingsForSlot(context, cur.copy(decoyConfigured = true), session.dek, primarySlot)
+                            check(session.isActive())
                             saveEnvelope(context, updated)
                             true
                         } finally {
@@ -1742,6 +1753,7 @@ object VaultRepository {
         val snap = VaultSessionManager.snapshotOrNull()
             ?: throw SecurityException("Private Vault is locked")
         snap.use { session ->
+            session.cancelOnLock()
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
             val itemRoot = resolveItemRootKey(itemsDir, uuid, session.dek)
             try {
@@ -1753,7 +1765,7 @@ object VaultRepository {
                         uuid = uuid,
                         output = out,
                         onProgress = onProgress,
-                        isCancelled = { !VaultSessionManager.isUnlocked.value }
+                        isCancelled = { !session.isActive() }
                     )
                 } ?: throw IllegalStateException("Could not open export destination")
             } finally {
@@ -1780,11 +1792,12 @@ object VaultRepository {
         val results = mutableListOf<RestoredVaultItem>()
 
         snap.use { session ->
+            session.cancelOnLock()
             val dek = session.dek
             val decoy = session.isDecoy
             val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
             uuids.forEachIndexed { index, uuid ->
-                if (!VaultSessionManager.isUnlocked.value) {
+                if (!session.isActive()) {
                     throw IOException("Vault locked during restore")
                 }
                 if (!VaultStorage.isValidUuid(uuid)) return@forEachIndexed
@@ -1836,7 +1849,7 @@ object VaultRepository {
                                         uuid = uuid,
                                         output = BufferedOutputStream(out, 64 * 1024),
                                         onProgress = progressBridge,
-                                        isCancelled = { !VaultSessionManager.isUnlocked.value }
+                                        isCancelled = { !session.isActive() }
                                     )
                                 } ?: throw IOException("Could not open restored document stream")
                             } catch (t: Throwable) {
@@ -1847,6 +1860,7 @@ object VaultRepository {
                             destinationLabel = treeDoc.name ?: FileUtil.formatPath(meta.originalDir)
                         } else {
                             val written = writeToFilesystemOrMediaStore(
+                                session = session,
                                 context = context,
                                 videoFile = videoFile,
                                 itemRoot = itemRoot,
@@ -1861,6 +1875,7 @@ object VaultRepository {
                         }
                     } else {
                         val written = writeToFilesystemOrMediaStore(
+                            session = session,
                             context = context,
                             videoFile = videoFile,
                             itemRoot = itemRoot,
@@ -1874,6 +1889,7 @@ object VaultRepository {
                         destinationLabel = written.second
                     }
 
+                    if (!session.isActive()) throw IOException("Expired restore session")
                     var restoredHistory = false
                     if (!decoy && shouldRestoreToDownloadHistory(meta, restoredFilePath)) {
                         restoredHistory = reinsertDownloadHistory(context, meta, restoredFilePath)
@@ -1898,6 +1914,7 @@ object VaultRepository {
     }
 
     private fun writeToFilesystemOrMediaStore(
+        session: VaultSessionManager.SessionSnapshot,
         context: Context,
         videoFile: File,
         itemRoot: ByteArray,
@@ -1926,7 +1943,7 @@ object VaultRepository {
                         uuid = uuid,
                         output = out,
                         onProgress = onProgress,
-                        isCancelled = { !VaultSessionManager.isUnlocked.value }
+                        isCancelled = { !session.isActive() }
                     )
                 }
                 if (destFile.exists()) destFile.delete()
@@ -1967,7 +1984,7 @@ object VaultRepository {
                         uuid = uuid,
                         output = BufferedOutputStream(out, 64 * 1024),
                         onProgress = onProgress,
-                        isCancelled = { !VaultSessionManager.isUnlocked.value }
+                        isCancelled = { !session.isActive() }
                     )
                 } ?: throw IOException("Could not open MediaStore output stream")
 

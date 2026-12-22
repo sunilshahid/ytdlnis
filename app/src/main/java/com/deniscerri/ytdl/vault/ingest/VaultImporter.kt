@@ -268,6 +268,7 @@ object VaultImporter {
         var extracted: VaultMediaExtractor.ExtractedMetadata? = null
 
         try {
+            session.cancelOnLock()
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
                 ?: request.contentUri?.let { resolveLocalFilePath(context, it) }
             val localFile = resolvedFilePath?.let(::File)?.takeIf { it.exists() && it.isFile && it.canRead() }
@@ -317,7 +318,7 @@ object VaultImporter {
                 throw IOException("Selected video file is empty")
             }
 
-            val isLockedCancel = { !VaultSessionManager.isUnlocked.value }
+            val isLockedCancel = { !session.isActive() }
             if (effectiveFile != null) {
                 effectiveFile.inputStream().buffered(64 * 1024).use { input ->
                     VaultFileCipher.encryptStream(
@@ -347,7 +348,7 @@ object VaultImporter {
                         )
                     } ?: throw IOException("Unable to read selected video")
                 } catch (_: IOException) {
-                    if (!VaultSessionManager.isUnlocked.value) {
+                    if (!session.isActive()) {
                         throw IOException("Vault locked during import")
                     }
                     // Fallback if provider's reported OpenableColumns.SIZE differed from actual stream EOF.
@@ -421,6 +422,7 @@ object VaultImporter {
                 downloadId = matchedHistory?.downloadId ?: 0L
             )
 
+            if (!session.isActive()) throw IOException("Expired import session")
             // Wrap per-item random seed under active session DEK so every Flow B item (real or decoy)
             // has identical sidecars to Flow A & chaff bundles and can be cryptographically shredded on delete.
             VaultSidecarCrypto.writeEncryptedFile(
@@ -473,6 +475,7 @@ object VaultImporter {
                 historyTitle = matchedHistory?.title
             )
 
+            if (!session.isActive()) throw IOException("Expired import session")
             when (val deleteResult = attemptSourceDeletion(context, resolvedFilePath, request.contentUri)) {
                 is SourceDeleteResult.Deleted -> {
                     cleanupTraces(context, cleanupToken)
@@ -504,7 +507,7 @@ object VaultImporter {
         } finally {
             extracted?.thumbnailWebp?.fill(0)
             itemSeed.fill(0)
-            dek.fill(0)
+            session.close()
             VaultStorage.releaseTempDirForJob(context, "import_$uuid")
         }
     }

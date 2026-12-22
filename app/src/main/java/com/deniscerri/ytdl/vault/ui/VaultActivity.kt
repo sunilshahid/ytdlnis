@@ -996,6 +996,7 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun triggerBiometricUnlock() {
+        val authGeneration = VaultSessionManager.generation()
         val env = VaultRepository.loadEnvelopeOrNull(this) ?: return
         // V-08: Refuse biometric unlock when 2FA keyfile is active or lockout timer is running.
         if (env.keyfileEnabled) {
@@ -1023,7 +1024,7 @@ class VaultActivity : AppCompatActivity() {
                 setExternalOverlayInFlight(false)
                 lifecycleScope.launch {
                     showBusy(getString(R.string.vault_unlock_button))
-                    val unlocked = VaultRepository.finishBiometricUnlock(this@VaultActivity, dek)
+                    val unlocked = VaultRepository.finishBiometricUnlock(this@VaultActivity, dek, authGeneration)
                     hideBusy()
                     if (unlocked) {
                         renderCurrentState()

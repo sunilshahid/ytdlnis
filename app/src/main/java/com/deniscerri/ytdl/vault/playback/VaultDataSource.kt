@@ -70,6 +70,7 @@ class VaultDataSource(
     @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         close()
+        val openingGeneration = VaultSessionManager.generation()
         if (!VaultSessionManager.isUnlocked.value) {
             throw IOException("Vault is locked")
         }
@@ -150,7 +151,7 @@ class VaultDataSource(
                 opened = true
             }
 
-            if (!VaultSessionManager.registerActiveResource(this)) {
+            if (!VaultSessionManager.registerActiveResource(this, openingGeneration)) {
                 close()
                 throw IOException("Vault is locked")
             }

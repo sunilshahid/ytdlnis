@@ -181,6 +181,7 @@ class VaultMediaDataSource private constructor(
             uuid: String,
             vaultKeyProvider: () -> ByteArray?,
         ): VaultMediaDataSource? {
+            val openingGeneration = VaultSessionManager.generation()
             if (!VaultSessionManager.isUnlocked.value) return null
             if (!VaultStorage.isValidUuid(uuid)) return null
             val vaultKey = vaultKeyProvider() ?: return null
@@ -211,7 +212,7 @@ class VaultMediaDataSource private constructor(
                 derivedKey = verifiedHeader.deriveItemKey(itemRootKey, uuid)
                 raf = RandomAccessFile(videoFile, "r")
                 val ds = VaultMediaDataSource(uuid, verifiedHeader, derivedKey, raf)
-                if (!VaultSessionManager.registerActiveResource(ds)) {
+                if (!VaultSessionManager.registerActiveResource(ds, openingGeneration)) {
                     null
                 } else {
                     ds

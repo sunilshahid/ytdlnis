@@ -26,9 +26,22 @@ object VaultSessionManager {
     class SessionSnapshot(
         val dek: ByteArray,
         val isDecoy: Boolean,
+        val generation: Long,
         val slotIndex: Int,
     ) : Closeable {
+        private var cancellation: Closeable? = null
+        suspend fun cancelOnLock() {
+            val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job] ?: return
+            val hook = Closeable { job.cancel() }
+            cancellation = hook
+            if (!registerActiveResource(hook, generation)) {
+                close()
+                throw java.util.concurrent.CancellationException("Vault locked")
+            }
+        }
+        fun isActive() = isGenerationActive(generation)
         override fun close() {
+            cancellation?.let { unregisterActiveResource(it) }
             dek.fill(0)
         }
     }
@@ -83,8 +96,19 @@ object VaultSessionManager {
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
 
-    fun unlockWithKey(dek: ByteArray, decoy: Boolean = false, slotIndex: Int = 0) {
+    private var generation = 0L
+    fun generation(): Long = synchronized(lock) { generation }
+    fun isGenerationActive(expected: Long) = synchronized(lock) {
+        _isUnlocked.value && generation == expected
+    }
+
+    fun unlockWithKey(dek: ByteArray, expectedGeneration: Long, decoy: Boolean = false, slotIndex: Int = 0) {
         synchronized(lock) {
+            if (generation != expectedGeneration) {
+                dek.fill(0)
+                throw java.util.concurrent.CancellationException("Vault authentication expired")
+            }
+            generation++
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = dek.copyOf()
             dek.fill(0)
@@ -100,6 +124,7 @@ object VaultSessionManager {
             val k = vaultKeyBytes ?: return null
             if (!_isUnlocked.value) return null
             return SessionSnapshot(
+                generation = generation,
                 dek = k.copyOf(),
                 isDecoy = isDecoySession,
                 slotIndex = activeSlotIndex.coerceIn(0, 1),
@@ -128,9 +153,9 @@ object VaultSessionManager {
      * `VaultScrubFrameLoader`) so [lockAndZeroize] synchronously closes & wipes its keys/buffers
      * from any thread. Returns `false` (and closes [resource] immediately) if already locked.
      */
-    fun registerActiveResource(resource: Closeable): Boolean {
+    fun registerActiveResource(resource: Closeable, expected: Long = generation()): Boolean {
         val allowed = synchronized(lock) {
-            if (_isUnlocked.value) {
+            if (_isUnlocked.value && generation == expected) {
                 activeResources.add(resource)
                 true
             } else {
@@ -208,6 +233,7 @@ object VaultSessionManager {
         val resourcesToClose: List<Closeable>
         val isOnMainThread = Looper.myLooper() == Looper.getMainLooper()
         synchronized(lock) {
+            generation++
             _isUnlocked.value = false
             isDecoySession = false
             activeSlotIndex = 0
