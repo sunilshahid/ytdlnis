@@ -117,6 +117,16 @@ object VaultMediaExtractor {
         )
     }
 
+    fun readEncryptedPreview(source: android.media.MediaDataSource): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(source)
+            extractScaledFrame(retriever)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     private fun extractScaledFrame(retriever: MediaMetadataRetriever): Bitmap? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(

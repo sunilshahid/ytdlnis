@@ -96,6 +96,7 @@ object VaultImporter {
     suspend fun ingestStream(
         context: Context,
         produce: ((java.io.InputStream) -> Long) -> Long,
+        progress: (Long) -> Unit,
         cancelled: () -> Boolean,
         preferredTitle: String,
         sourceUrl: String,
@@ -116,7 +117,6 @@ object VaultImporter {
         val uuid = UUID.randomUUID().toString()
         val itemsDir = VaultStorage.itemsDir(context, decoy = false)
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
-        val extracted = VaultMediaExtractor.ExtractedMetadata(0L, 0, 0, null, null, null)
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -127,6 +127,7 @@ object VaultImporter {
             val length = produce { input ->
                 VaultFileCipher.encryptStream(
                     input, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
+                    onProgress = { bytes, _ -> progress(bytes) },
                     isCancelled = { cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen }
                 ).payloadLength
             }
@@ -134,7 +135,6 @@ object VaultImporter {
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
 
             val resolvedTitle = preferredTitle.trim()
-                .ifEmpty { extracted.embeddedTitle.orEmpty().trim() }
                 .ifEmpty { File(originalFileName).nameWithoutExtension.ifEmpty { "Private Video" } }
 
             val resolvedFileName = originalFileName.trim().ifEmpty { "video.mkv" }
@@ -142,11 +142,11 @@ object VaultImporter {
                 id = uuid,
                 title = resolvedTitle,
                 originalFileName = resolvedFileName,
-                durationMs = if (extracted.durationMs > 0L) extracted.durationMs else durationFallbackMs(),
+                durationMs = durationFallbackMs(),
                 filesizeBytes = length,
-                width = extracted.width,
-                height = extracted.height,
-                mimeType = extracted.mimeType ?: inferMimeType(resolvedFileName),
+                width = 0,
+                height = 0,
+                mimeType = inferMimeType(resolvedFileName),
                 dateAddedMs = System.currentTimeMillis(),
                 sourceUrl = sourceUrl,
                 cipherVersion = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
@@ -174,18 +174,8 @@ object VaultImporter {
                 metaBytes.fill(0)
             }
 
-            val thumbWebp = extracted.thumbnailWebp
-            if (thumbWebp != null) {
-                VaultSidecarCrypto.writeEncryptedFile(
-                    targetFile = thumbFile,
-                    rootKey = itemSeed,
-                    itemId = uuid,
-                    purpose = VaultSidecarCrypto.PURPOSE_THUMB,
-                    plaintext = thumbWebp
-                )
-            } else {
-                VaultStorage.writeChaffThumb(itemsDir, uuid)
-            }
+            // Only the authenticated gallery will decode a frame.
+            VaultStorage.writeChaffThumb(itemsDir, uuid)
 
             if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) {
                 throw IOException("Vault wiped during ingest")
@@ -227,7 +217,6 @@ object VaultImporter {
             throw t
         } finally {
             itemSeed.fill(0)
-            extracted.thumbnailWebp?.fill(0)
         }
     }
 

@@ -552,21 +552,6 @@ fun VaultSettingsContent(
                             onValueChange = onSetConcurrentDownloads,
                         )
                     },
-                    { shape ->
-                        VaultSegmentedStepperRow(
-                            title = stringResource(R.string.vault_setting_concurrent_fragments),
-                            subtitle = stringResource(
-                                R.string.vault_setting_concurrent_fragments_summary,
-                                settings.concurrentFragments
-                            ),
-                            value = settings.concurrentFragments,
-                            minValue = 1,
-                            maxValue = VaultSettings.MAX_CONCURRENT_FRAGMENTS,
-                            iconRes = R.drawable.baseline_downloading_24,
-                            shape = shape,
-                            onValueChange = onSetConcurrentFragments,
-                        )
-                    },
                 )
             )
 

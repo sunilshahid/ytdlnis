@@ -25,7 +25,6 @@ import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -71,7 +70,7 @@ class VaultDownloadWorker(
 
         val parentContext = currentCoroutineContext()
         val workerScope = CoroutineScope(
-            parentContext + Dispatchers.IO + SupervisorJob(parentContext[Job.Key])
+            parentContext + Dispatchers.IO
         )
         val dbManager = DBManager.getInstance(context)
         val ytdlpUtil = YTDLPUtil(context, dbManager.commandTemplateDao)
@@ -124,13 +123,22 @@ class VaultDownloadWorker(
         val item = job.item
         val workerJob = currentCoroutineContext()[Job]
         val generation = VaultStorage.wipeGeneration.get()
+        val unexpectedWrite = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Suppress("DEPRECATION")
+        val observer = object : android.os.FileObserver(tempFileDir.absolutePath,
+            android.os.FileObserver.CREATE or android.os.FileObserver.MOVED_TO or android.os.FileObserver.MODIFY) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path != null && path != ".nomedia") unexpectedWrite.set(true)
+            }
+        }
         val cancelled = {
-            isStopped || workerJob?.isActive == false || generation != VaultStorage.wipeGeneration.get() ||
+            unexpectedWrite.get() || isStopped || workerJob?.isActive == false || generation != VaultStorage.wipeGeneration.get() ||
                 VaultDownloadQueue.jobs.value.none {
                     it.jobUuid == vaultUuid && it.status in setOf(VaultDownloadStatus.ACTIVE, VaultDownloadStatus.SEALING)
                 }
         }
         try {
+            observer.startWatching()
             val prefs = item.videoPreferences
             require(item.downloadSections.isBlank() && prefs.cropValues.isBlank() &&
                 !prefs.recodeVideo && !prefs.burnSubs && !prefs.splitByChapters &&
@@ -182,7 +190,15 @@ class VaultDownloadWorker(
             if (cancelled()) throw IOException("Cancelled download")
             val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }
             val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
+            var lastUpdate = 0L
             VaultImporter.ingestStream(
+                progress = { bytes ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 500) {
+                        lastUpdate = now
+                        VaultDownloadQueue.updateProgress(vaultUuid, 0, android.text.format.Formatter.formatFileSize(context, bytes))
+                    }
+                },
                 context = context,
                 produce = { consume ->
                     RuntimeManager.streamVault(request, processId, tempFileDir, VAULT_PIPE, cookies, cancelled) { input ->
@@ -213,9 +229,10 @@ class VaultDownloadWorker(
             VaultDownloadQueue.failJob(
                 context = context,
                 job = job,
-                errorReason = t.message ?: t.javaClass.simpleName,
+                errorReason = if (unexpectedWrite.get()) "Unexpected temporary file" else t.message ?: t.javaClass.simpleName,
             )
         } finally {
+            observer.stopWatching()
             VaultDownloadQueue.scrubJobCookieFiles(context, vaultUuid)
             VaultStorage.releaseTempDirForJob(context, vaultUuid)
         }

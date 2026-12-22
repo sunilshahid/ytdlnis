@@ -202,6 +202,7 @@ object VaultRepository {
             if (itemsDir.exists()) {
                 val metaFiles = itemsDir.listFiles { _, name -> name.endsWith(".meta.enc") }.orEmpty()
                 for (metaFile in metaFiles) {
+                if (!session.isActive()) return@withContext emptyList()
                     val uuid = metaFile.name.removeSuffix(".meta.enc")
                     if (!VaultStorage.isValidUuid(uuid)) continue
                     val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, decoyDek) }.getOrNull() ?: continue
@@ -1351,7 +1352,31 @@ object VaultRepository {
                     } else {
                         null
                     }
-                    items.add(VaultUiItem(meta = meta, thumbnail = bitmap))
+                    val preview = bitmap ?: runCatching {
+                        if (!session.isActive()) return@runCatching null
+                        val source = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
+                            if (session.isActive()) dek.copyOf() else null
+                        } ?: return@runCatching null
+                        val frame = source.use {
+                            com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readEncryptedPreview(it)
+                        } ?: return@runCatching null
+                        if (!session.isActive()) {
+                            frame.recycle()
+                            return@runCatching null
+                        }
+                        VaultSessionManager.registerBitmap(frame)
+                        val encoded = encodeThumbnailWebp(frame)
+                        try {
+                            synchronized(envelopeLock) {
+                                if (session.isActive() && metaFile.exists()) VaultSidecarCrypto.writeEncryptedFile(
+                                    thumbFile, itemRoot, uuid, VaultSidecarCrypto.PURPOSE_THUMB, encoded
+                                )
+                            }
+                        } finally { encoded.fill(0) }
+                        frame
+                    }.getOrNull()
+                    if (!session.isActive()) return@withContext emptyList()
+                    items.add(VaultUiItem(meta = meta, thumbnail = preview))
                 } catch (_: Throwable) {
                     // Skip unreadable / tampered entry cleanly rather than crashing listing.
                 } finally {
