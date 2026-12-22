@@ -61,6 +61,9 @@ object YouTubeSessionEngine {
     const val PREF_LAST_COOKIE_CHECK_STATUS = "last_cookie_check_status"
     const val PREF_SESSION_VISITOR_DATA = "session_visitor_data"
     const val PREF_SESSION_VISITOR_DATA_UPDATED_AT = "session_visitor_data_updated_at"
+    const val PREF_SESSION_DATA_SYNC_ID = "session_data_sync_id"
+    const val PREF_SESSION_PAGE_ID = "session_delegated_page_id"
+    const val PREF_SESSION_AUTH_USER = "session_auth_user"
 
     const val COOKIE_STATUS_HEALTHY = "healthy"
     const val COOKIE_STATUS_EXPIRED = "expired"
@@ -69,7 +72,9 @@ object YouTubeSessionEngine {
 
     const val YOUTUBE_DESKTOP_URL = "https://www.youtube.com"
     const val YOUTUBE_MOBILE_URL = "https://m.youtube.com"
+    const val YOUTUBE_MUSIC_URL = "https://music.youtube.com"
     private const val GOOGLE_URL = "https://www.google.com"
+    const val INNERTUBE_WEB_CLIENT_VERSION = "2.20250601.00.00"
 
     /**
      * YouTube's sign-in hand-off endpoint. Authentication at accounts.google.com only sets
@@ -108,6 +113,12 @@ object YouTubeSessionEngine {
     private var resolvedUserAgent: String = DEFAULT_USER_AGENT
     @Volatile
     private var cachedSessionVisitorData: String? = null
+    @Volatile
+    private var cachedSessionDataSyncId: String? = null
+    @Volatile
+    private var cachedSessionPageId: String? = null
+    @Volatile
+    private var cachedSessionAuthUser: String? = null
     @Volatile
     private var visitorDataInvalidationListener: ((Context) -> Unit)? = null
     private const val VISITOR_DATA_MAX_AGE_MS = 4 * 60 * 60 * 1000L
@@ -422,20 +433,20 @@ object YouTubeSessionEngine {
             setRequestProperty("Origin", YOUTUBE_DESKTOP_URL)
             setRequestProperty("X-Origin", YOUTUBE_DESKTOP_URL)
             setRequestProperty("X-YouTube-Client-Name", "1")
-            setRequestProperty("X-YouTube-Client-Version", "2.20241126.01.00")
+            setRequestProperty("X-YouTube-Client-Version", INNERTUBE_WEB_CLIENT_VERSION)
             connectTimeout = 8_000
             readTimeout = 8_000
             doOutput = true
         }
 
-        addSapisidHash(connection, cookieString)
+        addSapisidHash(connection, cookieString, YOUTUBE_DESKTOP_URL)
 
         val payload = """
             {
               "context": {
                 "client": {
                   "clientName": "WEB",
-                  "clientVersion": "2.20241126.01.00",
+                  "clientVersion": "$INNERTUBE_WEB_CLIENT_VERSION",
                   "hl": "en",
                   "gl": "US"
                 }
@@ -458,16 +469,39 @@ object YouTubeSessionEngine {
         }
     }
 
-    private fun addSapisidHash(connection: HttpURLConnection, cookieString: String) {
-        val sapisid = parseCookieMap(cookieString)["SAPISID"]
-            ?: parseCookieMap(cookieString)["__Secure-3PAPISID"]
-            ?: return
+    fun buildSapisidAuthHeader(cookies: Map<String, String>, origin: String): String? {
         val timestamp = System.currentTimeMillis() / 1000
-        val digest = MessageDigest.getInstance("SHA-1")
-            .digest("$timestamp $sapisid $YOUTUBE_DESKTOP_URL".toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        connection.setRequestProperty("Authorization", "SAPISIDHASH ${timestamp}_$digest")
-        connection.setRequestProperty("X-Goog-AuthUser", "0")
+        val parts = mutableListOf<String>()
+        fun sha1Hex(secret: String): String =
+            MessageDigest.getInstance("SHA-1")
+                .digest("$timestamp $secret $origin".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
+        val sapisid = cookies["SAPISID"] ?: cookies["__Secure-3PAPISID"]
+        if (!sapisid.isNullOrBlank()) {
+            parts.add("SAPISIDHASH ${timestamp}_${sha1Hex(sapisid)}")
+        }
+        cookies["__Secure-1PAPISID"]?.takeIf { it.isNotBlank() }?.let { sid1p ->
+            parts.add("SAPISID1PHASH ${timestamp}_${sha1Hex(sid1p)}")
+        }
+        cookies["__Secure-3PAPISID"]?.takeIf { it.isNotBlank() }?.let { sid3p ->
+            parts.add("SAPISID3PHASH ${timestamp}_${sha1Hex(sid3p)}")
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
+
+    private fun addSapisidHash(
+        connection: HttpURLConnection,
+        cookieString: String,
+        origin: String = YOUTUBE_DESKTOP_URL,
+    ) {
+        val cookieMap = parseCookieMap(cookieString)
+        val authHeader = buildSapisidAuthHeader(cookieMap, origin) ?: return
+        connection.setRequestProperty("Authorization", authHeader)
+        connection.setRequestProperty("X-Goog-AuthUser", cachedSessionAuthUser ?: "0")
+        cachedSessionPageId?.takeIf { it.isNotBlank() }?.let { pageId ->
+            connection.setRequestProperty("X-Goog-PageId", pageId)
+        }
     }
 
     /**
@@ -606,8 +640,9 @@ object YouTubeSessionEngine {
         val expiry = now + (365L * 24 * 60 * 60)
         val seen = HashSet<String>()
 
-        appendCookieDomain(builder, "https://www.youtube.com", ".youtube.com", expiry, seen)
-        appendCookieDomain(builder, "https://m.youtube.com", ".youtube.com", expiry, seen)
+        appendCookieDomain(builder, YOUTUBE_DESKTOP_URL, ".youtube.com", expiry, seen)
+        appendCookieDomain(builder, YOUTUBE_MUSIC_URL, ".youtube.com", expiry, seen)
+        appendCookieDomain(builder, YOUTUBE_MOBILE_URL, ".youtube.com", expiry, seen)
         appendCookieDomain(builder, GOOGLE_URL, ".google.com", expiry, seen)
 
         return builder.toString()
@@ -749,6 +784,79 @@ object YouTubeSessionEngine {
         return cookieSnapshot(YOUTUBE_DESKTOP_URL)?.takeIf { it.isNotBlank() }
     }
 
+    fun getYoutubeCookieMap(url: String = YOUTUBE_DESKTOP_URL): Map<String, String> {
+        val merged = LinkedHashMap<String, String>()
+        parseCookiePairs(cookieSnapshot(YOUTUBE_DESKTOP_URL) ?: "").forEach { (k, v) -> merged[k] = v }
+        if (url != YOUTUBE_DESKTOP_URL) {
+            parseCookiePairs(cookieSnapshot(url) ?: "").forEach { (k, v) -> merged[k] = v }
+        }
+        return merged
+    }
+
+    fun getCachedSessionDataSyncId(context: Context): String? {
+        val current = cachedSessionDataSyncId?.takeIf { it.isNotBlank() }
+        if (current != null) return current
+        return getPrefs(context).getString(PREF_SESSION_DATA_SYNC_ID, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.also { cachedSessionDataSyncId = it }
+    }
+
+    fun getCachedSessionPageId(context: Context): String? {
+        val current = cachedSessionPageId?.takeIf { it.isNotBlank() }
+        if (current != null) return current
+        return getPrefs(context).getString(PREF_SESSION_PAGE_ID, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.also { cachedSessionPageId = it }
+    }
+
+    fun getCachedSessionAuthUser(context: Context): String {
+        val current = cachedSessionAuthUser?.takeIf { it.isNotBlank() }
+        if (current != null) return current
+        return getPrefs(context).getString(PREF_SESSION_AUTH_USER, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.also { cachedSessionAuthUser = it }
+            ?: "0"
+    }
+
+    private fun saveSessionIdentityFields(
+        context: Context,
+        rawDataSyncId: String?,
+        rawPageId: String?,
+        rawAuthUser: String?,
+    ) {
+        val cleanSync = rawDataSyncId
+            ?.trim()
+            ?.substringBefore("||")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("undefined", ignoreCase = true) }
+        val cleanPage = rawPageId
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("undefined", ignoreCase = true) }
+        val cleanAuthUser = rawAuthUser
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+
+        val editor = getPrefs(context).edit()
+        var changed = false
+        if (cleanSync != null) {
+            if (cachedSessionDataSyncId != cleanSync) changed = true
+            cachedSessionDataSyncId = cleanSync
+            editor.putString(PREF_SESSION_DATA_SYNC_ID, cleanSync)
+        }
+        if (cleanPage != null) {
+            cachedSessionPageId = cleanPage
+            editor.putString(PREF_SESSION_PAGE_ID, cleanPage)
+        }
+        if (cleanAuthUser != null) {
+            cachedSessionAuthUser = cleanAuthUser
+            editor.putString(PREF_SESSION_AUTH_USER, cleanAuthUser)
+        }
+        editor.apply()
+        if (changed) {
+            visitorDataInvalidationListener?.invoke(context.applicationContext)
+        }
+    }
+
     fun getCachedSessionVisitorData(context: Context): String? {
         val current = cachedSessionVisitorData?.takeIf { it.isNotBlank() }
         if (current != null) return current
@@ -786,11 +894,24 @@ object YouTubeSessionEngine {
         mainHandler.postDelayed({
             runCatching {
                 webView.evaluateJavascript(
-                    "(function(){try{var v=(window.ytcfg&&window.ytcfg.get)?window.ytcfg.get('VISITOR_DATA'):null;if(!v&&window.ytInitialData&&window.ytInitialData.responseContext){v=window.ytInitialData.responseContext.visitorData;}return v||'';}catch(e){return '';}})()"
+                    "(function(){try{var g=window.ytcfg&&window.ytcfg.get?window.ytcfg.get.bind(window.ytcfg):null;var vd=g?g('VISITOR_DATA'):null;if(!vd&&window.ytInitialData&&window.ytInitialData.responseContext){vd=window.ytInitialData.responseContext.visitorData;}var ds=g?g('DATASYNC_ID'):null;var pg=g?g('DELEGATED_SESSION_ID'):null;var au=g?g('SESSION_INDEX'):null;return JSON.stringify({vd:vd||'',ds:ds||'',pg:pg||'',au:au!=null?String(au):''});}catch(e){return '';}})()"
                 ) { result ->
-                    val cleaned = result?.trim()?.removeSurrounding("\"")?.trim()
-                    if (!cleaned.isNullOrEmpty() && !cleaned.equals("null", ignoreCase = true)) {
-                        saveSessionVisitorData(appContext, cleaned)
+                    val decoded = result?.trim()?.removeSurrounding("\"")
+                        ?.replace("\\\"", "\"")
+                        ?.replace("\\\\", "\\")
+                        ?.trim()
+                    val obj = decoded?.takeIf { it.startsWith("{") }?.let {
+                        runCatching { JSONObject(it) }.getOrNull()
+                    }
+                    val vd = obj?.optString("vd").orEmpty().trim()
+                    val ds = obj?.optString("ds").orEmpty().trim()
+                    val pg = obj?.optString("pg").orEmpty().trim()
+                    val au = obj?.optString("au").orEmpty().trim()
+                    if (ds.isNotEmpty() || pg.isNotEmpty() || au.isNotEmpty()) {
+                        saveSessionIdentityFields(appContext, ds, pg, au)
+                    }
+                    if (vd.isNotEmpty() && !vd.equals("null", ignoreCase = true)) {
+                        saveSessionVisitorData(appContext, vd)
                     } else if (attempt < 5) {
                         scheduleVisitorDataCapture(webView, appContext, attempt + 1)
                     }
@@ -867,6 +988,9 @@ object YouTubeSessionEngine {
 
     private fun clearEnginePreferences(context: Context) {
         cachedSessionVisitorData = null
+        cachedSessionDataSyncId = null
+        cachedSessionPageId = null
+        cachedSessionAuthUser = null
         visitorDataInvalidationListener?.invoke(context.applicationContext)
         getPrefs(context).edit().clear().apply()
     }

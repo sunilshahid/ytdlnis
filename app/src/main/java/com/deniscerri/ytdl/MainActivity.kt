@@ -564,6 +564,7 @@ class MainActivity : BaseActivity() {
     private fun handleIncognitoExited() {
         isIncognito = false
         applyIncognitoWindowSecurity()
+        com.deniscerri.ytdl.playback.PlaybackController.clearForIncognitoExit()
         if (::resultViewModel.isInitialized) {
             resultViewModel.purgeForIncognitoExit()
         }

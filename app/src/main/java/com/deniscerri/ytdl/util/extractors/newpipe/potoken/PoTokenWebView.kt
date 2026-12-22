@@ -289,8 +289,9 @@ class PoTokenWebView private constructor(
     @MainThread
     fun close() = with(webView) {
         clearHistory()
-        // clears RAM cache and disk cache (globally for all WebViews)
-        clearCache(true)
+        // Clear RAM cache only — clearCache(true) wipes disk cache process-wide across all WebViews,
+        // which would clobber YouTubeSessionEngine's persistent login WebView.
+        clearCache(false)
 
         // ensures that the WebView isn't doing anything when destroying it
         loadUrl("about:blank")
@@ -307,7 +308,7 @@ class PoTokenWebView private constructor(
         private var GOOGLE_API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
         private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val JS_INTERFACE = "PoTokenWebView"
 
         private val httpClient = OkHttpClient.Builder()

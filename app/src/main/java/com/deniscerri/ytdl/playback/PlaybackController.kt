@@ -171,6 +171,28 @@ object PlaybackController {
         val positionMs: Long
     )
 
+    private fun isIncognitoActive(): Boolean {
+        val ctx = appContext ?: return false
+        return PreferenceManager.getDefaultSharedPreferences(ctx).getBoolean("incognito", false)
+    }
+
+    /**
+     * Clears any remote streaming queue/cache that played during an Incognito session when
+     * leaving Incognito mode so zero remote traces linger in memory.
+     */
+    fun clearForIncognitoExit() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { clearForIncognitoExit() }
+            return
+        }
+        val hasRemote = _state.value.queue.any { PlaybackStreamResolver.isNetworkItem(it) }
+        if (hasRemote) {
+            stop(dismissed = true)
+        } else {
+            resolvedItems.clear()
+        }
+    }
+
     private val resolvedItems = mutableMapOf<String, CachedMediaItem>()
     private val playerMediaIds = mutableListOf<String>()
 
@@ -1187,6 +1209,7 @@ object PlaybackController {
     ) {
         val item = _state.value.queue.getOrNull(index) ?: return
         if (item.isVault || item.localUri?.startsWith("vault://", ignoreCase = true) == true) return
+        if (isIncognitoActive()) return
         persistStateSnapshot(startPositionMs)
         val appContext = appContext ?: return
         val historyPos = if (preserveHistoryPositionMs > 0L) preserveHistoryPositionMs else startPositionMs
@@ -1262,6 +1285,7 @@ object PlaybackController {
         val state = _state.value
         val item = state.currentItem ?: return
         if (item.isVault || item.localUri?.startsWith("vault://", ignoreCase = true) == true) return
+        if (isIncognitoActive()) return
         val appContext = appContext ?: return
         val isMainThread = Looper.myLooper() == Looper.getMainLooper()
         val livePos = overridePositionMs
@@ -1289,6 +1313,7 @@ object PlaybackController {
     private fun persistQueueItems() {
         val state = _state.value
         val appContext = appContext ?: return
+        if (isIncognitoActive()) return
         val safeQueue = state.queue.filterNot { it.isVault || it.localUri?.startsWith("vault://", ignoreCase = true) == true }
         val items = safeQueue.mapIndexed { index, item -> item.toQueueItem(index) }
         scope.launch(Dispatchers.IO) {
@@ -1313,6 +1338,7 @@ object PlaybackController {
     private fun persistStateSnapshot(positionMs: Long) {
         val state = _state.value
         if (state.currentItem?.isVault == true) return
+        if (isIncognitoActive()) return
         val appContext = appContext ?: return
         scope.launch(Dispatchers.IO) {
             runCatching {

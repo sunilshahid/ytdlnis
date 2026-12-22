@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.util.network
 
 import android.content.Context
 import android.util.Log
+import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.auth.YouTubeSessionEngine
 import com.deniscerri.ytdl.core.packages.PackageBase
 import com.google.gson.JsonElement
@@ -14,20 +15,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 object CookieHealthChecker {
     private const val TAG = "CookieHealthChecker"
     private const val USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val httpClient: OkHttpClient by lazy {
         PackageBase.sharedClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
@@ -46,6 +46,9 @@ object CookieHealthChecker {
         cookieFile: File? = null
     ): HealthStatus = withContext(Dispatchers.IO) {
         try {
+            if (PreferenceManager.getDefaultSharedPreferences(context).getBoolean("incognito", false)) {
+                return@withContext HealthStatus.ExpiredOrLoggedOut
+            }
             val cookiesMap = if (cookieFile != null) {
                 if (!cookieFile.exists() || cookieFile.length() == 0L) {
                     return@withContext HealthStatus.ExpiredOrLoggedOut
@@ -79,17 +82,14 @@ object CookieHealthChecker {
                 .header("Origin", origin)
                 .header("X-Origin", origin)
                 .header("X-YouTube-Client-Name", "1")
-                .header("X-YouTube-Client-Version", "2.20241126.01.00")
+                .header("X-YouTube-Client-Version", YouTubeSessionEngine.INNERTUBE_WEB_CLIENT_VERSION)
 
-            // Calculate SAPISIDHASH signature if SAPISID or __Secure-3PAPISID is available
-            val sapisid = cookiesMap["SAPISID"] ?: cookiesMap["__Secure-3PAPISID"]
-            if (!sapisid.isNullOrBlank()) {
-                val ts = System.currentTimeMillis() / 1000
-                val hash = MessageDigest.getInstance("SHA-1")
-                    .digest("$ts $sapisid $origin".toByteArray())
-                    .joinToString("") { "%02x".format(it) }
-                requestBuilder.header("Authorization", "SAPISIDHASH ${ts}_$hash")
-                requestBuilder.header("X-Goog-AuthUser", "0")
+            YouTubeSessionEngine.buildSapisidAuthHeader(cookiesMap, origin)?.let { authHeader ->
+                requestBuilder.header("Authorization", authHeader)
+                requestBuilder.header("X-Goog-AuthUser", YouTubeSessionEngine.getCachedSessionAuthUser(context))
+                YouTubeSessionEngine.getCachedSessionPageId(context)?.let { pageId ->
+                    requestBuilder.header("X-Goog-PageId", pageId)
+                }
             }
 
             val jsonPayload = """
@@ -97,7 +97,7 @@ object CookieHealthChecker {
                   "context": {
                     "client": {
                       "clientName": "WEB",
-                      "clientVersion": "2.20241126.01.00",
+                      "clientVersion": "${YouTubeSessionEngine.INNERTUBE_WEB_CLIENT_VERSION}",
                       "hl": "en",
                       "gl": "US"
                     }

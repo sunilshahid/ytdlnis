@@ -51,16 +51,26 @@ class CookieRepository(private val cookieDao: CookieDao, private val application
 
     fun updateCookieFile() {
         val cookies = getAllEnabled()
-        val cookieTXT = StringBuilder(cookieHeader)
-        FileUtil.getCookieFile(application, true){ c ->
+        FileUtil.getCookieFile(application, true) { c ->
             val cookieFile = File(c)
-            if (cookies.isEmpty()) cookieFile.apply { writeText("") }
-            cookies.forEach {
-                it.content.lines().forEach {line ->
-                    if (! cookieTXT.contains(line)) cookieTXT.append(it.content)
+            if (cookies.isEmpty()) {
+                cookieFile.writeText("")
+                return@getCookieFile
+            }
+            val seenLines = LinkedHashSet<String>()
+            cookies.forEach { item ->
+                item.content.lineSequence().forEach { rawLine ->
+                    val trimmed = rawLine.trim()
+                    if (trimmed.isNotEmpty() && (!trimmed.startsWith("#") || trimmed.startsWith("#HttpOnly_"))) {
+                        seenLines.add(trimmed)
+                    }
                 }
             }
-            cookieFile.apply { writeText(cookieTXT.toString()) }
+            val cookieTXT = StringBuilder(cookieHeader)
+            seenLines.forEach { line ->
+                cookieTXT.append(line).append('\n')
+            }
+            cookieFile.writeText(cookieTXT.toString())
         }
 
         //clear info jsons after updating cookies

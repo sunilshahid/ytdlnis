@@ -78,7 +78,11 @@ object PoTokenCoordinator {
             .apply()
     }
 
-    fun getCachedBundleIfValid(context: Context, videoId: String? = null): PoTokenBundle? {
+    fun getCachedBundleIfValid(
+        context: Context,
+        videoId: String? = null,
+        allowSessionCookies: Boolean = true,
+    ): PoTokenBundle? {
         ensureLifecycleHook()
         val policy = getPolicy(context)
         if (policy == PoTokenPolicy.MANUAL_ONLY) return null
@@ -87,8 +91,9 @@ object PoTokenCoordinator {
         val generator = cachedGenerator ?: return null
         if (generator.isExpired() || bundle.isExpired()) return null
 
-        val cookiesEnabled = isCookiesEnabled(context)
-        val signedIn = YouTubeSessionEngine.hasValidSession()
+        val isIncognito = isIncognito(context)
+        val cookiesEnabled = allowSessionCookies && !isIncognito && isCookiesEnabled(context)
+        val signedIn = allowSessionCookies && !isIncognito && YouTubeSessionEngine.hasValidSession()
 
         when (policy) {
             PoTokenPolicy.SESSION_ONLY -> {
@@ -118,31 +123,37 @@ object PoTokenCoordinator {
     suspend fun getOrMintForYtDlp(
         context: Context,
         url: String?,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        allowSessionCookies: Boolean = true,
     ): PoTokenBundle? {
         val videoId = PoTokenFormatting.extractYoutubeVideoId(url)
-        return getOrMintBundle(context, videoId, forceRefresh)
+        return getOrMintBundle(context, videoId, forceRefresh, allowSessionCookies)
     }
 
-    fun getCachedOrMintOnWorker(context: Context, url: String?): PoTokenBundle? {
+    fun getCachedOrMintOnWorker(
+        context: Context,
+        url: String?,
+        allowSessionCookies: Boolean = true,
+    ): PoTokenBundle? {
         val videoId = PoTokenFormatting.extractYoutubeVideoId(url)
-        getCachedBundleIfValid(context, videoId)?.let { cached ->
+        getCachedBundleIfValid(context, videoId, allowSessionCookies)?.let { cached ->
             if (videoId == null || cached.playerToken != null) return cached
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return getCachedBundleIfValid(context, videoId)
+            return getCachedBundleIfValid(context, videoId, allowSessionCookies)
         }
         return runCatching {
-            runBlocking { getOrMintBundle(context, videoId, forceRefresh = false) }
+            runBlocking { getOrMintBundle(context, videoId, forceRefresh = false, allowSessionCookies = allowSessionCookies) }
         }.getOrNull()
     }
 
     suspend fun getOrMintForNewPipe(
         context: Context,
         videoId: String?,
-        forceRecreate: Boolean = false
+        forceRecreate: Boolean = false,
+        allowSessionCookies: Boolean = true,
     ): PoTokenBundle? {
-        return getOrMintBundle(context, videoId, forceRecreate)
+        return getOrMintBundle(context, videoId, forceRecreate, allowSessionCookies)
     }
 
     suspend fun regenerateNow(context: Context): PoTokenBundle? {
@@ -151,7 +162,7 @@ object PoTokenCoordinator {
         if (policy == PoTokenPolicy.MANUAL_ONLY) {
             setPolicy(context, PoTokenPolicy.AUTO)
         }
-        return getOrMintBundle(context, videoId = null, forceRefresh = true)
+        return getOrMintBundle(context, videoId = null, forceRefresh = true, allowSessionCookies = true)
     }
 
     fun invalidateSessionTokens(context: Context? = null) {
@@ -176,7 +187,8 @@ object PoTokenCoordinator {
     private suspend fun getOrMintBundle(
         context: Context,
         videoId: String?,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        allowSessionCookies: Boolean = true,
     ): PoTokenBundle? {
         ensureLifecycleHook()
         if (!supportsWebView) {
@@ -188,11 +200,12 @@ object PoTokenCoordinator {
         val policy = getPolicy(appContext)
         if (policy == PoTokenPolicy.MANUAL_ONLY) return null
 
-        val signedIn = YouTubeSessionEngine.hasValidSession()
-        val cookiesEnabled = isCookiesEnabled(appContext)
+        val incognito = isIncognito(appContext)
+        val signedIn = allowSessionCookies && !incognito && YouTubeSessionEngine.hasValidSession()
+        val cookiesEnabled = allowSessionCookies && !incognito && isCookiesEnabled(appContext)
 
         if (!forceRefresh) {
-            getCachedBundleIfValid(appContext, videoId)?.let { cached ->
+            getCachedBundleIfValid(appContext, videoId, allowSessionCookies)?.let { cached ->
                 if (videoId.isNullOrBlank() || !cached.playerToken.isNullOrBlank()) {
                     return cached
                 }
@@ -201,11 +214,15 @@ object PoTokenCoordinator {
 
         return mutex.withLock {
             if (!forceRefresh) {
-                getCachedBundleIfValid(appContext, videoId)?.let { cached ->
+                getCachedBundleIfValid(appContext, videoId, allowSessionCookies)?.let { cached ->
                     if (videoId.isNullOrBlank() || !cached.playerToken.isNullOrBlank()) {
                         return@withLock cached
                     }
                 }
+            }
+
+            if (incognito || !allowSessionCookies) {
+                return@withLock mintAnonymousBundleLocked(appContext, videoId, forceRefresh)
             }
 
             when (policy) {
@@ -221,11 +238,9 @@ object PoTokenCoordinator {
                 }
                 PoTokenPolicy.AUTO -> {
                     if (signedIn && cookiesEnabled) {
+                        // Never fall back to an anonymous visitorData + anonymous PO token while
+                        // authenticated cookies are still attached — mixing the two triggers 403/bot checks.
                         mintSessionBundleLocked(appContext, videoId, forceRefresh)
-                            ?: run {
-                                Log.w(TAG, "Session PO token mint fell back to anonymous WebView without cookies")
-                                mintAnonymousBundleLocked(appContext, videoId, forceRefresh = true)
-                            }
                     } else {
                         mintAnonymousBundleLocked(appContext, videoId, forceRefresh)
                     }
@@ -275,7 +290,10 @@ object PoTokenCoordinator {
                 userAgent = userAgent,
                 cookieHeaderProvider = { YouTubeSessionEngine.getYoutubeCookieHeader() }
             )
-            val streamingPot = generator.generatePoToken(sessionVisitorData)
+            // Signed-in GVS PO tokens must bind to DATASYNC_ID (prefix before "||") rather than visitorData.
+            val gvsIdentifier = YouTubeSessionEngine.getCachedSessionDataSyncId(context)
+                ?: sessionVisitorData
+            val streamingPot = generator.generatePoToken(gvsIdentifier)
             val now = System.currentTimeMillis()
             val bundle = PoTokenBundle(
                 visitorData = sessionVisitorData,
@@ -418,6 +436,10 @@ object PoTokenCoordinator {
 
     private fun playerCacheKey(bundle: PoTokenBundle, videoId: String): String {
         return "${bundle.source.id}:${bundle.visitorData}:$videoId"
+    }
+
+    private fun isIncognito(context: Context): Boolean {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean("incognito", false)
     }
 
     private fun isCookiesEnabled(context: Context): Boolean {

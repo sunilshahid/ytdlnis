@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.util.extractors.newpipe
 
+import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.App
+import com.deniscerri.ytdl.auth.YouTubeSessionEngine
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
@@ -9,11 +11,10 @@ import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-
+private const val USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
     private var client: OkHttpClient = builder.readTimeout(30, TimeUnit.SECONDS).build()
@@ -44,10 +45,14 @@ class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
             }
         }
 
-        // Applied after the extractor headers so they can't overwrite the cookies
-        val host = request.url().toHttpUrlOrNull()?.host.orEmpty()
+        val host = request.url().toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         if (host == "youtube.com" || host.endsWith(".youtube.com")) {
-            val cookies = getCookies()
+            val origin = if (host == "music.youtube.com") {
+                YouTubeSessionEngine.YOUTUBE_MUSIC_URL
+            } else {
+                YouTubeSessionEngine.YOUTUBE_DESKTOP_URL
+            }
+            val cookies = getYoutubeCookies(origin)
             if (cookies.isNotEmpty()) {
                 val existing = headers.entries
                     .firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
@@ -57,18 +62,26 @@ class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
                 val merged = existing + cookies.map { "${it.key}=${it.value}" }
                 requestBuilder.header("Cookie", merged.joinToString("; "))
 
-                val sapisid = cookies["SAPISID"] ?: cookies["__Secure-3PAPISID"]
-                if (sapisid != null && request.url().contains("/youtubei/")) {
-                    val origin = "https://www.youtube.com"
-                    val ts = System.currentTimeMillis() / 1000
-                    val hash = MessageDigest.getInstance("SHA-1")
-                        .digest("$ts $sapisid $origin".toByteArray())
-                        .joinToString("") { "%02x".format(it) }
-                    requestBuilder.header("Authorization", "SAPISIDHASH ${ts}_$hash")
-                    requestBuilder.header("X-Goog-AuthUser", "0")
-                    requestBuilder.header("X-Origin", origin)
-                    requestBuilder.header("Origin", origin)
+                if (request.url().contains("/youtubei/")) {
+                    YouTubeSessionEngine.buildSapisidAuthHeader(cookies, origin)?.let { auth ->
+                        requestBuilder.header("Authorization", auth)
+                        requestBuilder.header("X-Goog-AuthUser", YouTubeSessionEngine.getCachedSessionAuthUser(App.instance))
+                        YouTubeSessionEngine.getCachedSessionPageId(App.instance)?.let { pageId ->
+                            requestBuilder.header("X-Goog-PageId", pageId)
+                        }
+                        requestBuilder.header("X-Origin", origin)
+                        requestBuilder.header("Origin", origin)
+                    }
                 }
+            } else {
+                // Unauthenticated request: send EU consent bypass cookie without any user identity.
+                val existing = headers.entries
+                    .firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
+                    .flatMap { it.split(";") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.startsWith("SOCS=") }
+                val merged = existing + "SOCS=CAI"
+                requestBuilder.header("Cookie", merged.joinToString("; "))
             }
         }
 
@@ -91,7 +104,18 @@ class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
     private var cachedCookies: Map<String, String> = emptyMap()
     private var cachedStamp = -1L
 
-    private fun getCookies(): Map<String, String> {
+    private fun getYoutubeCookies(originUrl: String): Map<String, String> {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(App.instance)
+        if (prefs.getBoolean("incognito", false)) return emptyMap()
+        val cookiesEnabled = prefs.getBoolean(YouTubeSessionEngine.PREF_USE_COOKIES, false) ||
+            prefs.getBoolean(YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES, false)
+        if (!cookiesEnabled) return emptyMap()
+
+        if (YouTubeSessionEngine.hasValidSession()) {
+            val live = YouTubeSessionEngine.getYoutubeCookieMap(originUrl)
+            if (live.isNotEmpty()) return live
+        }
+
         val file = File(App.instance.cacheDir, "cookies.txt")
         if (!file.exists()) {
             cachedStamp = -1L
@@ -100,13 +124,13 @@ class NewPipeDownloaderImpl(builder: OkHttpClient.Builder) : Downloader() {
         }
         val stamp = file.lastModified() xor file.length()
         if (stamp != cachedStamp) {
-            cachedCookies = extractCookies(file)
+            cachedCookies = extractCookies(file, targetDomains = listOf("youtube.com"))
             cachedStamp = stamp
         }
         return cachedCookies
     }
 
-    fun extractCookies(file: File, targetDomains: List<String> = listOf("youtube.com", "google.com")) : Map<String, String> {
+    fun extractCookies(file: File, targetDomains: List<String> = listOf("youtube.com")): Map<String, String> {
         if (!file.exists()) return emptyMap()
 
         return file.useLines { lines ->
