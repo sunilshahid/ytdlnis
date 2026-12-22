@@ -55,6 +55,9 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocation
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -1943,15 +1946,20 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             return alloc
         }
 
-        override fun release(allocation: Allocation) {
+        private fun wipeReleased(allocation: Allocation) {
             allocation.data.fill(0)
+            synchronized(trackedLock) { trackedBuffers.remove(allocation.data) }
+        }
+
+        override fun release(allocation: Allocation) {
+            wipeReleased(allocation)
             delegate.release(allocation)
         }
 
         override fun release(allocationNode: Allocator.AllocationNode) {
             var node: Allocator.AllocationNode? = allocationNode
             while (node != null) {
-                node.allocation.data.fill(0)
+                wipeReleased(node.allocation)
                 node = node.next()
             }
             delegate.release(allocationNode)
@@ -1970,12 +1978,33 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private class VaultZeroingLoadControl(
         private val inner: DefaultLoadControl,
         private val zeroingAllocator: VaultZeroingAllocator,
-    ) : LoadControl by inner {
+    ) : LoadControl {
+        // Kotlin delegation skips Java default methods. Media3's defaults can throw.
+        override fun onPrepared(playerId: PlayerId) = inner.onPrepared(playerId)
+        override fun onTracksSelected(
+            parameters: LoadControl.Parameters,
+            trackGroups: TrackGroupArray,
+            trackSelections: Array<out ExoTrackSelection?>,
+        ) = inner.onTracksSelected(parameters, trackGroups, trackSelections)
+        override fun onStopped(playerId: PlayerId) = inner.onStopped(playerId)
         override fun getAllocator(playerId: PlayerId): Allocator = zeroingAllocator
+        override fun getBackBufferDurationUs(playerId: PlayerId) = inner.getBackBufferDurationUs(playerId)
+        override fun retainBackBufferFromKeyframe(playerId: PlayerId) = inner.retainBackBufferFromKeyframe(playerId)
+        override fun shouldContinueLoading(parameters: LoadControl.Parameters) = inner.shouldContinueLoading(parameters)
+        override fun shouldStartPlayback(parameters: LoadControl.Parameters) = inner.shouldStartPlayback(parameters)
+        override fun shouldContinuePreloading(
+            playerId: PlayerId,
+            timeline: Timeline,
+            mediaPeriodId: MediaSource.MediaPeriodId,
+            bufferedDurationUs: Long,
+        ) = inner.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
 
         override fun onReleased(playerId: PlayerId) {
-            inner.onReleased(playerId)
-            zeroingAllocator.wipeAllTracked()
+            try {
+                inner.onReleased(playerId)
+            } finally {
+                zeroingAllocator.wipeAllTracked()
+            }
         }
     }
 

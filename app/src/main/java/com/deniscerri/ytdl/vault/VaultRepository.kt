@@ -1356,11 +1356,15 @@ object VaultRepository {
                     }
                     val preview = bitmap ?: runCatching {
                         if (!session.isActive()) return@runCatching null
-                        val source = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
+                        fun openSource() = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
                             if (session.isActive()) dek.copyOf() else null
-                        } ?: return@runCatching null
-                        val frame = source.use {
-                            com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readEncryptedPreview(it)
+                        }
+                        val frame = runCatching {
+                            openSource()?.use {
+                                com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readEncryptedPreview(it)
+                            }
+                        }.getOrNull() ?: openSource()?.use {
+                            com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readPipedPreview(it, session.generation)
                         } ?: return@runCatching null
                         if (!session.isActive()) {
                             frame.recycle()
