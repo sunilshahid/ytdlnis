@@ -985,6 +985,9 @@ class VaultImportActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        if (uiState.hasPendingAutoWipe || uiState.hasPendingReset) {
+            lifecycleScope.launch(Dispatchers.IO) { runCatching { VaultRepository.checkpointWipes(applicationContext) } }
+        }
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         val allowPmPause = shouldAllowPasswordManagerPause()

@@ -833,6 +833,16 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
+    fun checkpointPreservesElapsedCooldownAcrossBoots() {
+        val env = VaultEnvelopeEngine.createNew("test".toCharArray(), iterations = 2000, useArgon2id = false).envelope
+            .copy(pendingAutoWipeAtMs = 11000L, pendingAutoWipeScheduledAtMs = 1000L,
+                pendingAutoWipeUntilElapsedMs = 11000L, pendingAutoWipeBootCount = 1, stealthFailures = 6)
+        val refreshed = VaultEnvelope.fromJsonString(env.checkpointWipes(9000, 9000, 1).toJsonString())
+        assertEquals(6, refreshed.stealthFailures)
+        assertEquals(1500L, refreshed.remainingAutoWipeCooldownMs(999999, 500, 2))
+    }
+
+    @Test
     fun rotateDecoyPreservesBothKeys() {
         val c = VaultEnvelopeEngine.createNew("primary".toCharArray(), iterations = 2000, useArgon2id = false)
         val initial = VaultEnvelopeEngine.setDecoyPassword(c.envelope, "old1".toCharArray(), c.primarySlotIndex)

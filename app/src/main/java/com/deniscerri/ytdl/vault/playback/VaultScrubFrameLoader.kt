@@ -70,9 +70,11 @@ class VaultScrubFrameLoader(
 
     private val cacheLock = Any()
     private val slotToBucket = HashMap<String, String>()
-    private val trackedBitmaps = LinkedHashSet<Bitmap>()
+    // Evicted frames may still be displayed or queued for delivery. Track them weakly
+    // for teardown without keeping every decoded frame alive beyond the LRU budget.
+    private val trackedBitmaps = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Bitmap, Boolean>())
     private val cache = object : LruCache<String, Bitmap>(CACHE_SIZE_KB) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount + 1023) / 1024
     }
 
     private data class PendingRequest(

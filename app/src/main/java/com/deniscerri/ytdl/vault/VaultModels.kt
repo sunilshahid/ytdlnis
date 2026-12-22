@@ -541,6 +541,10 @@ data class VaultEnvelope(
     val biometricWrappedDekIvB64: String? = null,
     val biometricWrappedDekCtB64: String? = null,
     val stealthEnabled: Boolean = false,
+    val stealthFailures: Int = 0,
+    val stealthDelayStart: Long = 0,
+    val stealthDelayElapsed: Long = 0,
+    val stealthDelayBoot: Int = -1,
     val stealthPinVersion: Int = STEALTH_PIN_V2_ARGON2,
     val stealthPinSaltB64: String? = null,
     val stealthPinHmacB64: String? = null,
@@ -636,6 +640,23 @@ data class VaultEnvelope(
     ): Boolean = hasPendingAutoWipe() &&
         remainingAutoWipeCooldownMs(nowWallMs, nowElapsedMs, currentBootCount) == 0L
 
+    // Preserve only elapsed time observed on a trusted monotonic clock.
+    fun checkpointWipes(wall: Long, elapsed: Long, boot: Int): VaultEnvelope {
+        if (boot < 0) return this
+        var result = this
+        if (pendingResetAtMs > 0) {
+            val left = remainingResetCooldownMs(wall, elapsed, boot)
+            if (left > 0) result = result.copy(pendingResetAtMs = wall + left,
+                pendingResetScheduledAtMs = wall, pendingResetUntilElapsedMs = elapsed + left, pendingResetBootCount = boot)
+        }
+        if (hasPendingAutoWipe()) {
+            val left = remainingAutoWipeCooldownMs(wall, elapsed, boot)
+            if (left > 0) result = result.copy(pendingAutoWipeAtMs = wall + left,
+                pendingAutoWipeScheduledAtMs = wall, pendingAutoWipeUntilElapsedMs = elapsed + left, pendingAutoWipeBootCount = boot)
+        }
+        return result
+    }
+
     fun clearPendingReset(): VaultEnvelope = copy(
         pendingResetAtMs = 0L,
         pendingResetScheduledAtMs = 0L,
@@ -682,6 +703,10 @@ data class VaultEnvelope(
         put("biometricWrappedDekIvB64", biometricWrappedDekIvB64 ?: JSONObject.NULL)
         put("biometricWrappedDekCtB64", biometricWrappedDekCtB64 ?: JSONObject.NULL)
         put("stealthEnabled", stealthEnabled)
+        put("stealthFailures", stealthFailures)
+        put("stealthDelayStart", stealthDelayStart)
+        put("stealthDelayElapsed", stealthDelayElapsed)
+        put("stealthDelayBoot", stealthDelayBoot)
         put("stealthPinVersion", stealthPinVersion)
         put("stealthPinSaltB64", stealthPinSaltB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)))
         put("stealthPinHmacB64", stealthPinHmacB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)))
@@ -797,6 +822,10 @@ data class VaultEnvelope(
                 biometricWrappedDekIvB64 = o.optStringOrNull("biometricWrappedDekIvB64"),
                 biometricWrappedDekCtB64 = o.optStringOrNull("biometricWrappedDekCtB64"),
                 stealthEnabled = o.optBoolean("stealthEnabled", false),
+                stealthFailures = o.optInt("stealthFailures", 0),
+                stealthDelayStart = o.optLong("stealthDelayStart", 0),
+                stealthDelayElapsed = o.optLong("stealthDelayElapsed", 0),
+                stealthDelayBoot = o.optInt("stealthDelayBoot", -1),
                 stealthPinVersion = o.optInt("stealthPinVersion", STEALTH_PIN_V1_HMAC),
                 stealthPinSaltB64 = o.optStringOrNull("stealthPinSaltB64"),
                 stealthPinHmacB64 = o.optStringOrNull("stealthPinHmacB64"),

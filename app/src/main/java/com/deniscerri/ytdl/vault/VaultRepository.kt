@@ -51,11 +51,6 @@ object VaultRepository {
     /** Serializes all envelope read-modify-write cycles to prevent lost updates or race corruption. */
     internal val envelopeLock = Any()
 
-    /** In-memory Stealth PIN rate-limiting state (prevents unlimited online Home search probing). */
-    private val stealthThrottleLock = Any()
-    private var stealthFailedAttempts = 0
-    private var stealthLockoutUntilElapsedMs = 0L
-
     fun currentBootCount(context: Context): Int = runCatching {
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
@@ -106,7 +101,9 @@ object VaultRepository {
         synchronized(envelopeLock) {
             val retry = VaultStorage.retryPendingCleanupIfNeeded(context)
             check(retry?.allClean != false)
-            retry != null || executePendingAutoWipeIfElapsed(context)
+            val wiped = retry != null || executePendingAutoWipeIfElapsed(context)
+            if (!wiped) checkpointWipes(context)
+            wiped
         }
     }
 
@@ -304,51 +301,39 @@ object VaultRepository {
     fun isStealthEnabled(context: Context): Boolean =
         loadEnvelopeOrNull(context)?.stealthEnabled == true
 
-    fun matchesStealthTrigger(context: Context, query: String): Boolean {
-        val envelope = loadEnvelopeOrNull(context) ?: return false
-        if (!envelope.stealthEnabled || !envelope.hasStealthPin()) return false
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return false
-        val nowElapsed = SystemClock.elapsedRealtime()
-        synchronized(stealthThrottleLock) {
-            if (nowElapsed < stealthLockoutUntilElapsedMs) {
-                return false
-            }
+    fun checkpointWipes(context: Context) {
+        synchronized(envelopeLock) {
+            if (VaultStorage.hasPendingCleanup(context)) return
+            val env = loadEnvelopeOrNull(context) ?: return
+            val next = env.checkpointWipes(System.currentTimeMillis(), SystemClock.elapsedRealtime(), currentBootCount(context))
+            if (next != env) saveEnvelope(context, next)
         }
-        val chars = trimmed.toCharArray()
-        return try {
-            val matched = VaultEnvelopeEngine.matchesStealthPinChars(envelope, chars)
-            if (matched) {
-                synchronized(stealthThrottleLock) {
-                    stealthFailedAttempts = 0
-                    stealthLockoutUntilElapsedMs = 0L
-                }
-                // Auto-upgrade legacy v1 HMAC stealth PINs to Argon2id/600k-PBKDF2 on first match.
-                if (envelope.stealthPinVersion == VaultEnvelope.STEALTH_PIN_V1_HMAC) {
-                    runCatching {
-                        synchronized(envelopeLock) {
-                            val latest = loadEnvelopeOrNull(context) ?: return@synchronized
-                            if (latest.stealthEnabled && latest.stealthPinVersion == VaultEnvelope.STEALTH_PIN_V1_HMAC) {
-                                saveEnvelope(
-                                    context,
-                                    VaultEnvelopeEngine.withStealthTrigger(latest, enabled = true, pinChars = chars)
-                                )
-                            }
-                        }
-                    }
-                }
-                true
-            } else {
-                synchronized(stealthThrottleLock) {
-                    stealthFailedAttempts++
-                    if (stealthFailedAttempts >= 5) {
-                        val shift = (stealthFailedAttempts - 5).coerceAtMost(6)
-                        val delayMs = (2_000L shl shift).coerceAtMost(120_000L)
-                        stealthLockoutUntilElapsedMs = nowElapsed + delayMs
-                    }
-                }
-                false
-            }
+    }
+
+    fun matchesStealthTrigger(context: Context, query: String): Boolean = synchronized(envelopeLock) {
+        val env = loadEnvelopeOrNull(context) ?: return false
+        if (!env.stealthEnabled || !env.hasStealthPin() || query.isBlank()) return false
+        val wall = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val boot = currentBootCount(context)
+        val delay = if (env.stealthFailures < 5) 0L else (2000L shl (env.stealthFailures - 5).coerceAtMost(6)).coerceAtMost(120000L)
+        if (delay > 0 && VaultEnvelope.computeMonotonicRemainingMs(
+                env.stealthDelayStart + delay, env.stealthDelayStart, env.stealthDelayElapsed + delay,
+                env.stealthDelayBoot, wall, elapsed, boot) > 0) return false
+        val chars = query.trim().toCharArray()
+        try {
+            val matched = VaultEnvelopeEngine.matchesStealthPinChars(env, chars)
+            val next = if (matched && env.stealthPinVersion == VaultEnvelope.STEALTH_PIN_V1_HMAC)
+                VaultEnvelopeEngine.withStealthTrigger(env, enabled = true, pinChars = chars) else env
+            saveEnvelope(context, next.copy(
+                stealthFailures = if (matched) 0 else (env.stealthFailures + 1).coerceAtMost(11),
+                stealthDelayStart = if (matched) 0 else wall,
+                stealthDelayElapsed = if (matched) 0 else elapsed,
+                stealthDelayBoot = if (matched) -1 else boot
+            ))
+            matched
+        } catch (_: Exception) {
+            false
         } finally {
             chars.fill('\u0000')
         }
