@@ -833,6 +833,19 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
+    fun rotateDecoyPreservesBothKeys() {
+        val c = VaultEnvelopeEngine.createNew("primary".toCharArray(), iterations = 2000, useArgon2id = false)
+        val initial = VaultEnvelopeEngine.setDecoyPassword(c.envelope, "old1".toCharArray(), c.primarySlotIndex)
+        fun open(env: VaultEnvelope, password: String) =
+            VaultEnvelopeEngine.unlockWithPassword(env, password.toCharArray(), nowMs = 10000L)
+        val old = open(initial, "old1") as VaultEnvelopeEngine.UnlockOutcome.Success
+        val changed = VaultEnvelopeEngine.rewrapDecoyPassword(initial, old.dek, "new2".toCharArray(), old.matchedSlotIndex)
+        assertTrue(open(changed, "old1") is VaultEnvelopeEngine.UnlockOutcome.WrongPassword)
+        assertTrue(old.dek.contentEquals((open(changed, "new2") as VaultEnvelopeEngine.UnlockOutcome.Success).dek))
+        assertTrue(c.dek.contentEquals((open(changed, "primary") as VaultEnvelopeEngine.UnlockOutcome.Success).dek))
+    }
+
+    @Test
     fun staleCleanupMarkerCannotTargetReplacement() {
         val marker = tempFolder.newFile("cleanup")
         marker.writeText("original")

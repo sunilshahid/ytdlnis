@@ -1113,6 +1113,9 @@
     <string name="vault_setting_section_stealth">Stealth &amp; Decoy</string>
     <string name="vault_setting_section_player">Session</string>
     <string name="vault_setting_section_danger">Danger Zone</string>
+    <string name="vault_master_auth_hint">Current master password</string>
+    <string name="vault_clear_decoy_warning">Removing this password permanently loses access to all decoy items. Continue?</string>
+    <string name="vault_decoy_update_error">Could not update the decoy. Check your credentials and choose a different password.</string>
     <string name="vault_setting_decoy_password">Decoy password</string>
     <string name="vault_setting_decoy_change">Change decoy</string>
     <string name="vault_setting_decoy_active">Active</string>

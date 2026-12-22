@@ -435,7 +435,8 @@ object VaultRepository {
                     dek = dek,
                     slotIndex = created.primarySlotIndex,
                 )
-                VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = created.primarySlotIndex)
+                bindPrimarySlot(context, dek, created.primarySlotIndex)
+            VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = created.primarySlotIndex)
                 created.envelope
             } finally {
                 dek.fill(0)
@@ -520,7 +521,10 @@ object VaultRepository {
 
                         is VaultEnvelopeEngine.RecoveryOutcome.Success -> {
                             val dek = outcome.dek
-                            val primarySlot = detectSettingsSlotForDek(context, dek)
+                            val primarySlot = detectSettingsSlotForDek(context, dek) ?: run {
+                                dek.fill(0)
+                                throw SecurityException("Unable to verify primary slot")
+                            }
                             val newSalt = VaultCryptoPrimitives.randomBytes(16)
                             val newPepper = if (freshEnv.deviceBoundEnabled) {
                                 VaultDevicePepper.computePepper(context, newSalt, createIfMissing = true)
@@ -610,6 +614,7 @@ object VaultRepository {
                                     baseEnv
                                 }
                                 if (!outcome.isDecoy) {
+                                    bindPrimarySlot(context, outcome.dek, outcome.matchedSlotIndex)
                                     saveEnvelope(context, cleanEnvelope)
                                 }
                                 VaultStorage.migrateLegacyDecoyDirIfPresent(context)
@@ -704,6 +709,7 @@ object VaultRepository {
                 if (!VaultEnvelopeEngine.canDecryptIngestPrivateKey(env, dek)) {
                     return@withContext false
                 }
+                val resolvedSlot = detectSettingsSlotForDek(context, dek) ?: return@withContext false
                 val resetEnv = env.copy(
                     failedAttempts = 0,
                     lockoutUntilMs = 0L,
@@ -714,7 +720,6 @@ object VaultRepository {
                 saveEnvelope(context, resetEnv)
                 VaultStorage.migrateLegacyDecoyDirIfPresent(context)
                 VaultStorage.ensureBothSettingsSlotsExist(context)
-                val resolvedSlot = detectSettingsSlotForDek(context, dek)
                 reconcilePendingSealedItems(context, resetEnv, dek)
                 VaultSessionManager.unlockWithKey(dek, decoy = false, slotIndex = resolvedSlot)
                 true
@@ -944,7 +949,7 @@ object VaultRepository {
      * Sets (or rotates) the Decoy Vault password. Returns `false` if locked, in decoy mode, or if
      * the chosen decoy password matches the active primary password (preventing lockout collisions).
      */
-    suspend fun setDecoyPassword(context: Context, decoyPasswordChars: CharArray): Boolean =
+    suspend fun setDecoyPassword(context: Context, decoyPasswordChars: CharArray, current: CharArray?, keyfile: ByteArray?, master: CharArray?): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
@@ -953,50 +958,68 @@ object VaultRepository {
                     synchronized(envelopeLock) {
                         val env = loadEnvelopeOrNull(context) ?: return@withContext false
                         val primarySlot = session.slotIndex
-                        // Guard against identical Primary & Decoy passwords (which could shadow Primary).
-                        val collisionCheck = runCatching {
-                            VaultEnvelopeEngine.unlockWithPassword(
-                                envelope = env,
-                                passwordChars = decoyPasswordChars,
-                                nowMs = System.currentTimeMillis(),
-                                nowElapsedMs = SystemClock.elapsedRealtime(),
-                                bootCount = currentBootCount(context),
-                                devicePepperForSalt = { slotSalt ->
-                                    if (env.deviceBoundEnabled) {
-                                        VaultDevicePepper.computePepper(context, slotSalt, createIfMissing = false)
-                                    } else null
-                                },
-                                keyfileBytes = null,
-                            )
-                        }.getOrNull()
-                        if (collisionCheck is VaultEnvelopeEngine.UnlockOutcome.Success) {
-                            val isPrimaryCollision = !collisionCheck.isDecoy
-                            collisionCheck.dek.fill(0)
-                            if (isPrimaryCollision) return@withContext false
+                        if (env.slots.size != 2 || (env.keyfileEnabled && keyfile == null)) return@withContext false
+                        val cur = loadSettingsSync(context, session.dek)
+                        if (cur.decoyConfigured != (current != null)) return@withContext false
+                        // Missing settings must not turn a rotation into a destructive replacement.
+                        val settings = VaultSidecarCrypto.readEncryptedFile(
+                            VaultStorage.settingsSlotFile(context, primarySlot), session.dek,
+                            SETTINGS_ITEM_ID, VaultSidecarCrypto.PURPOSE_SETTINGS
+                        )
+                        settings.fill(0)
+                        fun verify(chars: CharArray) = VaultEnvelopeEngine.unlockWithPassword(
+                            envelope = env, passwordChars = chars, nowMs = System.currentTimeMillis(),
+                            nowElapsedMs = SystemClock.elapsedRealtime(), bootCount = currentBootCount(context),
+                            devicePepperForSalt = { salt ->
+                                if (env.deviceBoundEnabled) requireNotNull(VaultDevicePepper.computePepper(context, salt))
+                                else null
+                            }, keyfileBytes = keyfile
+                        )
+                        if (env.keyfileEnabled) {
+                            val proof = verify(master ?: return@withContext false) as? VaultEnvelopeEngine.UnlockOutcome.Success
+                                ?: return@withContext false
+                            try {
+                                if (proof.isDecoy || !proof.dek.contentEquals(session.dek)) return@withContext false
+                            } finally { proof.dek.fill(0) }
                         }
-
+                        when (val match = verify(decoyPasswordChars)) {
+                            is VaultEnvelopeEngine.UnlockOutcome.Success -> {
+                                match.dek.fill(0)
+                                return@withContext false
+                            }
+                            is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> return@withContext false
+                            is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> Unit
+                        }
                         val decoySalt = VaultCryptoPrimitives.randomBytes(16)
-                        val decoyPepper = if (env.deviceBoundEnabled && VaultDevicePepper.isAvailable()) {
-                            VaultDevicePepper.computePepper(context, decoySalt, createIfMissing = true)
+                        val decoyPepper = if (env.deviceBoundEnabled) {
+                            VaultDevicePepper.computePepper(context, decoySalt) ?: return@withContext false
                         } else null
                         try {
-                            val updated = VaultEnvelopeEngine.setDecoyPassword(
-                                envelope = env,
-                                decoyPasswordChars = decoyPasswordChars,
-                                primarySlotIndex = primarySlot,
-                                decoySaltOverride = decoySalt,
-                                devicePepper = decoyPepper,
-                            )
+                            val updated = if (current == null) {
+                                VaultEnvelopeEngine.setDecoyPassword(env, decoyPasswordChars, primarySlot, decoySalt, decoyPepper)
+                            } else {
+                                val old = verify(current) as? VaultEnvelopeEngine.UnlockOutcome.Success
+                                    ?: return@withContext false
+                                try {
+                                    if (!old.isDecoy || old.matchedSlotIndex != 1 - primarySlot) return@withContext false
+                                    VaultEnvelopeEngine.rewrapDecoyPassword(env, old.dek, decoyPasswordChars,
+                                        old.matchedSlotIndex, decoySalt, decoyPepper)
+                                } finally { old.dek.fill(0) }
+                            }
+                            if (current == null) saveSettingsForSlot(context, cur.copy(decoyConfigured = true), session.dek, primarySlot)
                             saveEnvelope(context, updated)
-                            val cur = loadSettingsSync(context, session.dek, decoy = false)
-                            saveSettingsForSlot(context, cur.copy(decoyConfigured = true), session.dek, primarySlot)
                             true
                         } finally {
                             decoyPepper?.fill(0)
                         }
                     }
                 }
+            } catch (_: Exception) {
+                false
             } finally {
+                keyfile?.fill(0)
+                master?.fill('\u0000')
+                current?.fill('\u0000')
                 decoyPasswordChars.fill('\u0000')
             }
         }
@@ -1053,7 +1076,22 @@ object VaultRepository {
         }
     }
 
-    private fun detectSettingsSlotForDek(context: Context, dek: ByteArray): Int {
+    private fun bindPrimarySlot(context: Context, dek: ByteArray, slot: Int) {
+        require(slot in 0..1)
+        VaultSidecarCrypto.writeEncryptedFile(
+            File(VaultStorage.vaultDir(context), "cfg_index.bin"), dek, SETTINGS_ITEM_ID,
+            "primary-slot-v1", byteArrayOf(slot.toByte()), 256
+        )
+    }
+
+    private fun detectSettingsSlotForDek(context: Context, dek: ByteArray): Int? {
+        val binding = File(VaultStorage.vaultDir(context), "cfg_index.bin")
+        if (binding.exists()) return runCatching {
+            val bytes = VaultSidecarCrypto.readEncryptedFile(binding, dek, SETTINGS_ITEM_ID, "primary-slot-v1")
+            try { bytes.single().toInt().takeIf { it in 0..1 } } finally { bytes.fill(0) }
+        }.getOrNull()
+        // Before migration accept exactly one authenticated settings slot.
+        val matches = mutableListOf<Int>()
         for (slot in 0..1) {
             val file = VaultStorage.settingsSlotFile(context, slot)
             if (!file.exists()) continue
@@ -1067,9 +1105,9 @@ object VaultRepository {
                 plain.fill(0)
                 true
             }.getOrDefault(false)
-            if (ok) return slot
+            if (ok) matches.add(slot)
         }
-        return VaultSessionManager.activeSlotIndex.coerceIn(0, 1)
+        return matches.singleOrNull()?.also { bindPrimarySlot(context, dek, it) }
     }
 
     private fun loadSettingsSync(context: Context, dek: ByteArray, decoy: Boolean = false): VaultSettings {

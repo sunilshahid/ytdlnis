@@ -2389,6 +2389,14 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun handleClearDecoy() {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setMessage(R.string.vault_clear_decoy_warning)
+            .setPositiveButton(R.string.vault_setting_clear_decoy) { _, _ -> confirmClearDecoy() }
+            .setNegativeButton(R.string.cancel, null).create()
+        showVaultDialog(dialog, forceSecure = true) {}
+    }
+
+    private fun confirmClearDecoy() {
         showBusy(getString(R.string.vault_removing_decoy))
         lifecycleScope.launch {
             VaultRepository.clearDecoyPassword(this@VaultActivity)
@@ -2572,7 +2580,32 @@ class VaultActivity : AppCompatActivity() {
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         layout.addView(input)
+        val old = if (VaultRepository.loadSettings(this).decoyConfigured) {
+            TextInputEditText(this).apply {
+                hint = getString(R.string.vault_current_password_hint)
+                inputType = input.inputType
+                imeOptions = input.imeOptions
+                container.addView(this)
+            }
+        } else null
+        layout.hint = getString(R.string.vault_new_password_hint)
         container.addView(layout)
+        val primary = if (VaultRepository.loadEnvelopeOrNull(this)?.keyfileEnabled == true) {
+            TextInputEditText(this).apply {
+                hint = getString(R.string.vault_master_auth_hint)
+                inputType = input.inputType
+                imeOptions = input.imeOptions
+                container.addView(this)
+            }
+        } else null
+        val phrase = if (primary != null) {
+            TextInputEditText(this).apply {
+                hint = getString(R.string.vault_current_keyfile_hint)
+                inputType = input.inputType
+                imeOptions = input.imeOptions
+                container.addView(this)
+            }
+        } else null
 
         val d = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.vault_setting_decoy_password)
@@ -2583,6 +2616,9 @@ class VaultActivity : AppCompatActivity() {
             .create()
         showVaultDialog(d, forceSecure = true) {
             input.text?.clear()
+            old?.text?.clear()
+            primary?.text?.clear()
+            phrase?.text?.clear()
         }
 
         d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -2592,20 +2628,21 @@ class VaultActivity : AppCompatActivity() {
                 layout.error = getString(R.string.vault_password_too_short)
                 return@setOnClickListener
             }
-            d.dismiss()
-            if (VaultSessionManager.isDecoySession) {
-                chars.fill('\u0000')
-                Toast.makeText(this@VaultActivity, R.string.vault_setting_decoy_active, Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
+            val master = primary?.let { VaultUiHelpers.readCharsAndClear(it) }
+            val current = old?.let { VaultUiHelpers.readCharsAndClear(it) }
+            val keyfile = phrase?.let {
+                val words = VaultUiHelpers.readCharsAndClear(it)
+                try { VaultKeyfile.recoverFromPhraseChars(words) } finally { words.fill('\u0000') }
             }
+            d.dismiss()
             showBusy(getString(R.string.vault_creating_decoy))
             lifecycleScope.launch {
-                val ok = VaultRepository.setDecoyPassword(this@VaultActivity, chars)
+                val ok = VaultRepository.setDecoyPassword(this@VaultActivity, chars, current, keyfile, master)
                 hideBusy()
                 refreshSettingsState()
                 Toast.makeText(
                     this@VaultActivity,
-                    if (ok) R.string.vault_setting_decoy_active else R.string.vault_decoy_same_as_primary,
+                    if (ok) R.string.vault_setting_decoy_active else R.string.vault_decoy_update_error,
                     Toast.LENGTH_SHORT
                 ).show()
             }
