@@ -315,6 +315,9 @@ class VaultActivity : AppCompatActivity() {
                     VaultImporter.cleanupTraces(this@VaultActivity, current.cleanupToken)
                     batchMovedAndDeleted++
                 } else {
+                    withContext(Dispatchers.IO) {
+                        VaultImporter.clearPendingTraceCleanup(this@VaultActivity, current.cleanupToken.uuid)
+                    }
                     batchNeedsManualDelete++
                 }
             }
@@ -1645,8 +1648,8 @@ class VaultActivity : AppCompatActivity() {
         if (uuids.isEmpty()) return
         showBusy(getString(R.string.vault_exporting_progress))
         lifecycleScope.launch {
-            runCatching {
-                VaultRepository.restoreVaultItems(
+            try {
+                val restored = VaultRepository.restoreVaultItems(
                     context = this@VaultActivity,
                     uuids = uuids,
                     deleteFromVaultAfter = deleteFromVaultAfter,
@@ -1660,9 +1663,9 @@ class VaultActivity : AppCompatActivity() {
                         }
                     }
                 )
-            }.onSuccess { restored ->
                 hideBusy()
                 exitSelectionMode()
+                if (!VaultSessionManager.isUnlocked.value) return@launch
                 if (deleteFromVaultAfter) {
                     loadGallery()
                 }
@@ -1680,9 +1683,14 @@ class VaultActivity : AppCompatActivity() {
                     )
                 }
                 Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
-            }.onFailure { err ->
+            } catch (ce: kotlinx.coroutines.CancellationException) {
                 hideBusy()
-                Toast.makeText(this@VaultActivity, err.message ?: "Decrypt failed", Toast.LENGTH_LONG).show()
+                throw ce
+            } catch (err: Throwable) {
+                hideBusy()
+                if (VaultSessionManager.isUnlocked.value) {
+                    Toast.makeText(this@VaultActivity, err.message ?: "Decrypt failed", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -1921,11 +1929,11 @@ class VaultActivity : AppCompatActivity() {
                 biometricEnabled = if (decoy) currentSettings.biometricsEnabled else env?.biometricEnabled == true,
                 biometricAvailable = VaultBiometrics.isSupported(this),
                 biometricInvalidated = if (decoy) false else env?.biometricInvalidated == true,
-                passwordManagerEnabled = currentSettings.passwordManagerEnabled || env?.passwordManagerEnabled == true,
+                passwordManagerEnabled = if (decoy) currentSettings.passwordManagerEnabled else (env?.passwordManagerEnabled ?: currentSettings.passwordManagerEnabled),
                 stealthEnabled = if (decoy) currentSettings.stealthMode else env?.stealthEnabled == true,
                 stealthPinConfigured = if (decoy) currentSettings.stealthMode else env?.hasStealthPin() == true,
                 decoyConfigured = if (decoy) false else (currentSettings.decoyConfigured || env?.hasLegacyDecoy() == true),
-                autoWipeThreshold = currentSettings.autoWipeThreshold,
+                autoWipeThreshold = if (decoy) currentSettings.autoWipeThreshold else (env?.autoWipeThreshold ?: currentSettings.autoWipeThreshold),
                 keepOpenInSession = currentSettings.keepOpenOnPlayerBack,
                 scrubPreviewMini = currentSettings.scrubPreviewMini,
                 resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled,

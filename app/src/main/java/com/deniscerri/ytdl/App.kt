@@ -45,14 +45,11 @@ class App : Application() {
         applicationScope.launch((Dispatchers.IO)) {
             try {
                 createNotificationChannels()
-                initLibraries()
                 EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
-                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
-                com.deniscerri.ytdl.vault.VaultStorage.retryPendingCleanupIfNeeded(this@App)
-                com.deniscerri.ytdl.vault.VaultStorage.wipeOrphanedTempDirs(this@App)
-                com.deniscerri.ytdl.vault.VaultStorage.recoverIncompleteIngests(this@App)
-                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(this@App)
-                com.deniscerri.ytdl.vault.VaultRepository.cleanupInterruptedExportTemps(this@App)
+                // Run fast vault crash-recovery sweeps BEFORE initLibraries() and signal the
+                // async startup recovery barrier so live vault operations never overlap recovery (M-07).
+                com.deniscerri.ytdl.vault.VaultStorage.runStartupRecoveryOnce(this@App)
+                initLibraries()
 
                 val appVer = sharedPreferences.getString("version", "")!!
                 if(appVer.isEmpty() || appVer != BuildConfig.VERSION_NAME){

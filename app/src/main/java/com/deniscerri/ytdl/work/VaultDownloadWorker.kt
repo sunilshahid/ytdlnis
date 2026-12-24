@@ -66,6 +66,8 @@ class VaultDownloadWorker(
 
     override suspend fun runWork(): Result {
         if (isStopped) return Result.success()
+        VaultStorage.awaitStartupRecovery(context)
+        if (isStopped) return Result.success()
         setForegroundSafely()
 
         val parentContext = currentCoroutineContext()

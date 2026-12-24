@@ -1182,7 +1182,7 @@ class VaultCryptoAndEnvelopeTest {
             val completed = kotlinx.coroutines.runBlocking {
                 com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsInDir(
                     cleanupDir = cleanupDir,
-                    isSourceStillPresent = { path -> !path.isNullOrBlank() && File(path).exists() },
+                    isSourceStillPresent = { path, _ -> !path.isNullOrBlank() && File(path).exists() },
                     runCleanup = { rec ->
                         retriedUuid = rec.uuid
                         assertEquals(sourceFile.absolutePath, rec.filePath)
@@ -1410,15 +1410,17 @@ class VaultCryptoAndEnvelopeTest {
             // Verify zero plaintext filename leak inside encrypted export record
             assertFalse(encRecord.readBytes().toString(Charsets.ISO_8859_1).contains("secret_crashed_video"))
 
-            // 4) Simulated crash AFTER commit (tmp already gone, dest non-empty) -> MUST preserve completed export!
+            // 4) Simulated crash AFTER atomic rename commit (tmp gone, dest matches expectedBytes) -> MUST preserve completed export!
             val postCommitDest = File(exportDir, "completed_export.mp4").apply { writeBytes(plaintext) }
             val txPostCommit = java.util.UUID.randomUUID().toString()
             VaultRepository.persistExportTempRecord(
                 cleanupDir,
                 VaultRepository.ExportTempRecord(
-                    txPostCommit,
-                    File(exportDir, ".tmp_already_renamed.part").absolutePath,
-                    postCommitDest.absolutePath,
+                    txId = txPostCommit,
+                    tmpPath = File(exportDir, ".tmp_already_renamed.part").absolutePath,
+                    reservedDestPath = postCommitDest.absolutePath,
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                    expectedBytes = plaintext.size.toLong(),
                 ),
             )
 
@@ -1429,6 +1431,617 @@ class VaultCryptoAndEnvelopeTest {
             assertTrue("Completed export must NEVER be deleted by startup cleanup", postCommitDest.exists())
             assertArrayEquals(plaintext, postCommitDest.readBytes())
             assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+        } finally {
+            codec.testWrapKeyProvider = null
+            itemRoot.fill(0)
+        }
+    }
+
+    @Test
+    fun m06_exportCrashBoundariesPreservePublishedAndCleanPartialWithoutRenamingPlaintext() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 41).toByte() } }
+        val itemRoot = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val exportDir = tempFolder.newFolder("m06_export")
+            val cleanupDir = tempFolder.newFolder("m06_cleanup")
+            val itemsDir = tempFolder.newFolder("m06_items")
+            val uuid = java.util.UUID.randomUUID().toString()
+            val plaintext = ByteArray(100_000) { idx -> ((idx * 19 + 5) and 0xFF).toByte() }
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(plaintext),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                videoFile,
+                itemRoot,
+                uuid,
+            )
+
+            // 1) Simulated crash AFTER atomic renameTo succeeded, BEFORE clearing journal:
+            //    journal stays in WRITING with tmpFile gone and destFile.length() == expectedBytes.
+            //    Startup recovery MUST preserve the completed export and clear the journal!
+            val renameCrashMarker = object : RuntimeException("Simulated kill after atomic rename") {}
+            try {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "atomic_rename_crash.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> },
+                    afterPublishBeforeJournalClear = { throw renameCrashMarker },
+                )
+                fail("Expected simulated crash")
+            } catch (e: RuntimeException) {
+                assertTrue(e === renameCrashMarker)
+            }
+            val atomicDest = File(exportDir, "atomic_rename_crash.mp4")
+            assertTrue("Atomic rename export must exist before recovery", atomicDest.exists())
+            assertEquals(1, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+            assertEquals(1, VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir))
+            assertTrue("Atomic rename export must survive crash before journal clear", atomicDest.exists())
+            assertArrayEquals(plaintext, atomicDest.readBytes())
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 2) Copy-fallback crash AFTER PUBLISHED persisted, BEFORE tmpFile deleted:
+            //    must preserve destFile and delete leftover tmpFile!
+            val copyCrashMarker = object : RuntimeException("Simulated kill after PUBLISHED before tmp delete") {}
+            try {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "copy_published_crash.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> },
+                    renameImpl = { _, _ -> false },
+                    afterPublishBeforeJournalClear = { throw copyCrashMarker },
+                )
+                fail("Expected simulated crash after PUBLISHED")
+            } catch (e: RuntimeException) {
+                assertTrue(e === copyCrashMarker)
+            }
+            val copyPublishedDest = File(exportDir, "copy_published_crash.mp4")
+            assertTrue("destFile already published before crash", copyPublishedDest.exists())
+            assertEquals(1, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+            assertEquals(1, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            assertEquals(1, VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir))
+            assertTrue("PUBLISHED copy-fallback export must survive recovery", copyPublishedDest.exists())
+            assertArrayEquals(plaintext, copyPublishedDest.readBytes())
+            assertEquals("Leftover tmpFile must be deleted by recovery", 0, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 3) Failure during copyFallback -> crash BETWEEN deleting partial destFile and tmpFile:
+            //    destFile is deleted FIRST, journal is ABORTING, recovery deletes leftover tmpFile.
+            val catchCrashMarker = object : RuntimeException("Simulated kill between dest delete and tmp delete") {}
+            var partialDestRef: File? = null
+            try {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "catch_interrupted.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> },
+                    renameImpl = { _, _ -> false },
+                    copyFallbackImpl = { _, dst ->
+                        partialDestRef = dst
+                        dst.writeBytes(ByteArray(2048) { 0x42 })
+                        throw java.io.IOException("ENOSPC mid-copy")
+                    },
+                    afterDestDeletedInCatch = {
+                        assertFalse("destFile MUST be deleted BEFORE tmpFile", partialDestRef!!.exists())
+                        assertEquals("tmpFile still exists at crash boundary", 1, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+                        throw catchCrashMarker
+                    },
+                )
+                fail("Expected simulated crash in catch")
+            } catch (e: RuntimeException) {
+                assertTrue(e === catchCrashMarker)
+            }
+            assertFalse(partialDestRef!!.exists())
+            assertEquals(1, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+            assertEquals(1, VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir))
+            assertEquals(0, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 4) Partial destFile with missing tmpFile in ABORTING OR mismatched expectedBytes in WRITING
+            //    must NEVER be mistaken for a completed export!
+            val truncatedDest = File(exportDir, "truncated_partial.mp4").apply { writeBytes(ByteArray(4096) { 0x33 }) }
+            val abortingDest = File(exportDir, "aborting_partial.mp4").apply { writeBytes(plaintext) }
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = java.util.UUID.randomUUID().toString(),
+                    tmpPath = File(exportDir, ".tmp_gone1.part").absolutePath,
+                    reservedDestPath = truncatedDest.absolutePath,
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                    expectedBytes = plaintext.size.toLong(),
+                ),
+            )
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = java.util.UUID.randomUUID().toString(),
+                    tmpPath = File(exportDir, ".tmp_gone2.part").absolutePath,
+                    reservedDestPath = abortingDest.absolutePath,
+                    phase = VaultRepository.EXPORT_PHASE_ABORTING,
+                    expectedBytes = plaintext.size.toLong(),
+                ),
+            )
+            assertEquals(2, VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir))
+            assertFalse("Truncated WRITING dest with missing tmp must be removed", truncatedDest.exists())
+            assertFalse("ABORTING dest must always be removed", abortingDest.exists())
+
+            // 5) In-place zeroing on .tmp_*.part deletes without creating any untracked sibling file
+            val soloDir = tempFolder.newFolder("m06_inplace")
+            val tmpPlain = File(soloDir, ".tmp_abc123.part").apply { writeBytes(ByteArray(16_384) { 0x7A }) }
+            assertTrue(VaultStorage.overwriteAndDelete(tmpPlain, renameAfterZero = false))
+            assertFalse(tmpPlain.exists())
+            assertEquals(0, soloDir.listFiles()!!.size)
+        } finally {
+            codec.testWrapKeyProvider = null
+            itemRoot.fill(0)
+        }
+    }
+
+    @Test
+    fun m05_mandatoryJournalsBlockPlaintextAndRecoverUriRecordsSafely() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 53).toByte() } }
+        val itemRoot = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val exportDir = tempFolder.newFolder("m05_export")
+            val cleanupDir = tempFolder.newFolder("m05_cleanup")
+            val itemsDir = tempFolder.newFolder("m05_items")
+            val uuid = java.util.UUID.randomUUID().toString()
+            val plaintext = ByteArray(70_000) { idx -> ((idx * 7 + 11) and 0xFF).toByte() }
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(plaintext),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                videoFile,
+                itemRoot,
+                uuid,
+            )
+
+            // 1) Export journal persistence failure MUST fail closed BEFORE decrypting any plaintext
+            var progressCalled = false
+            assertThrows(VaultRepository.ExportJournalException::class.java) {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "blocked_export.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> progressCalled = true },
+                    persistRecordImpl = { _, _ -> throw java.io.IOException("Simulated Keystore/disk journal failure") },
+                )
+            }
+            assertFalse("No plaintext decryption may run when journal fails", progressCalled)
+            assertEquals("No reserved dest or .tmp file left behind", 0, exportDir.listFiles()!!.size)
+
+            // 2) Import trace-cleanup journal persistence failure MUST NOT delete original source
+            val sourceFile = tempFolder.newFile("m05_keep_original.mp4").apply { writeBytes(plaintext) }
+            var deleteCalled = false
+            val token = com.deniscerri.ytdl.vault.ingest.VaultImporter.PendingTraceCleanup(
+                uuid = uuid,
+                filePath = sourceFile.absolutePath,
+                contentUri = null,
+                playbackMediaId = null,
+                historyId = null,
+                fileLength = sourceFile.length(),
+                fileLastModified = sourceFile.lastModified(),
+            )
+            val outcome = runBlocking {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.finalizeCommittedMove(
+                    uuid = uuid,
+                    resolvedTitle = "Keep Original",
+                    cleanupDir = cleanupDir,
+                    cleanupToken = token,
+                    deleteSource = {
+                        deleteCalled = true
+                        com.deniscerri.ytdl.vault.ingest.VaultImporter.SourceDeleteResult.Deleted
+                    },
+                    runCleanup = { true },
+                    persistRecordImpl = { _, _ -> throw java.io.IOException("Simulated trace journal failure") },
+                )
+            }
+            assertFalse("Source deletion must NOT execute if trace journal fails", deleteCalled)
+            assertTrue(sourceFile.exists())
+            assertTrue(outcome is com.deniscerri.ytdl.vault.ingest.VaultImporter.MoveOutcome.ImportedNeedsManualDelete)
+
+            // 3) Pre-OS-delete contentUri-only trace record: skipped & cleared if source still exists,
+            //    scrubbed & cleared if source was already deleted by OS before crash.
+            val cancelledUuid = java.util.UUID.randomUUID().toString()
+            val approvedUuid = java.util.UUID.randomUUID().toString()
+            com.deniscerri.ytdl.vault.ingest.VaultImporter.persistPendingTraceCleanup(
+                cleanupDir,
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.SerializedTraceCleanup(
+                    uuid = cancelledUuid,
+                    filePath = null,
+                    contentUriString = "content://media/external/video/media/101",
+                    playbackMediaId = null,
+                    historyId = 10L,
+                    fileLength = -1L,
+                    fileLastModified = -1L,
+                    historyUrl = null,
+                    historyThumbUrl = null,
+                    historyTitle = null,
+                ),
+            )
+            com.deniscerri.ytdl.vault.ingest.VaultImporter.persistPendingTraceCleanup(
+                cleanupDir,
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.SerializedTraceCleanup(
+                    uuid = approvedUuid,
+                    filePath = null,
+                    contentUriString = "content://media/external/video/media/102",
+                    playbackMediaId = null,
+                    historyId = 11L,
+                    fileLength = -1L,
+                    fileLastModified = -1L,
+                    historyUrl = null,
+                    historyThumbUrl = null,
+                    historyTitle = null,
+                ),
+            )
+            val scrubbedUuids = mutableListOf<String>()
+            val retried = runBlocking {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsInDir(
+                    cleanupDir = cleanupDir,
+                    isSourceStillPresent = { _, uri -> uri == "content://media/external/video/media/101" },
+                    runCleanup = { rec ->
+                        scrubbedUuids.add(rec.uuid)
+                        true
+                    },
+                )
+            }
+            assertEquals(1, retried)
+            assertEquals(listOf(approvedUuid), scrubbedUuids)
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".trace.enc") }!!.size)
+
+            // 4) SAF / MediaStore URI export recovery handles RETRY_LATER vs DELETED_OR_ABSENT vs PUBLISHED
+            val retryTx = java.util.UUID.randomUUID().toString()
+            val deletedTx = java.util.UUID.randomUUID().toString()
+            val pubTx = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(txId = retryTx, contentUri = "content://saf/unmounted/1", phase = VaultRepository.EXPORT_PHASE_WRITING),
+            )
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(txId = deletedTx, contentUri = "content://media/pending/2", phase = VaultRepository.EXPORT_PHASE_WRITING),
+            )
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(txId = pubTx, contentUri = "content://saf/published/3", phase = VaultRepository.EXPORT_PHASE_PUBLISHED),
+            )
+            val uriDeleteCalls = mutableListOf<String>()
+            val uriCleaned = VaultRepository.cleanupInterruptedExportTempsInDir(
+                cleanupDir = cleanupDir,
+                deleteUri = { uri ->
+                    uriDeleteCalls.add(uri)
+                    if (uri.contains("unmounted")) VaultRepository.UriCleanupOutcome.RETRY_LATER
+                    else VaultRepository.UriCleanupOutcome.DELETED_OR_ABSENT
+                },
+            )
+            assertEquals(2, uriCleaned) // deletedTx + pubTx cleared; retryTx kept for next mount
+            assertFalse("PUBLISHED URI must never be deleted", uriDeleteCalls.contains("content://saf/published/3"))
+            assertTrue(File(cleanupDir, "$retryTx.export.enc").exists())
+            assertFalse(File(cleanupDir, "$deletedTx.export.enc").exists())
+            assertFalse(File(cleanupDir, "$pubTx.export.enc").exists())
+        } finally {
+            codec.testWrapKeyProvider = null
+            itemRoot.fill(0)
+        }
+    }
+
+    @Test
+    fun m01_authoritativeEnvelopeSurvivesMidPairLockAndRejectsWipeRace() {
+        val dek = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val gen = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = gen, decoy = false, slotIndex = 0)
+            val snap = VaultSessionManager.snapshotOrNull()!!
+            val baseEnv = VaultEnvelope(
+                ingestPublicKeyB64 = "AA==",
+                ingestPrivateKeySaltB64 = "BB==",
+                ingestPrivateKeyIvB64 = "CC==",
+                ingestPrivateKeyCtB64 = "DD==",
+                autoWipeThreshold = 10,
+                resetCooldownEnabled = true,
+                passwordManagerEnabled = false,
+            )
+
+            // 1) Vault locks immediately after authoritative envelope is written, before settings sidecar:
+            //    both writes complete without split-brain, and leased DEK is wiped right after.
+            val writeOrder = mutableListOf<String>()
+            var writtenEnv: VaultEnvelope? = null
+            var writtenSettings: VaultSettings? = null
+            val desired = VaultSettings(
+                autoWipeThreshold = 5,
+                resetCooldownEnabled = false,
+                passwordManagerEnabled = true,
+                concurrentDownloads = 3,
+            )
+            snap.use { session ->
+                VaultRepository.commitPrimarySettingsPair(
+                    session = session,
+                    startWipeGen = VaultStorage.wipeGeneration.get(),
+                    hasPendingCleanup = { false },
+                    loadEnvelope = { baseEnv },
+                    transformEnvelope = { env ->
+                        env.copy(
+                            autoWipeThreshold = desired.autoWipeThreshold,
+                            resetCooldownEnabled = desired.resetCooldownEnabled,
+                            passwordManagerEnabled = desired.passwordManagerEnabled,
+                            vaultConcurrentDownloads = desired.concurrentDownloads,
+                        )
+                    },
+                    writeEnvelope = { env ->
+                        writeOrder.add("envelope")
+                        writtenEnv = env
+                        // Simulate emergency/background lock arriving right between envelope and sidecar!
+                        VaultSessionManager.lockAndZeroize()
+                    },
+                    writeSettings = { settings, leasedDek, _ ->
+                        writeOrder.add("settings")
+                        assertTrue("Leased DEK must remain valid until lease exits", leasedDek.contentEquals(dek))
+                        writtenSettings = settings
+                    },
+                    newSettings = desired,
+                )
+            }
+            assertEquals(listOf("envelope", "settings"), writeOrder)
+            assertEquals(5, writtenEnv?.autoWipeThreshold)
+            assertEquals(5, writtenSettings?.autoWipeThreshold)
+            assertTrue("Leased snapshot DEK wiped immediately after lock + release", snap.peekDekForTest().all { it == 0.toByte() })
+
+            // 2) Reconciling stale settings against authoritative envelope fixes policy drift (primary only)
+            val staleSidecar = VaultSettings(autoWipeThreshold = 20, resetCooldownEnabled = true, passwordManagerEnabled = false)
+            val reconciled = VaultRepository.reconcileSettingsWithEnvelope(staleSidecar, writtenEnv!!)
+            assertEquals(5, reconciled.autoWipeThreshold)
+            assertFalse(reconciled.resetCooldownEnabled)
+            assertTrue(reconciled.passwordManagerEnabled)
+            assertEquals(3, reconciled.concurrentDownloads)
+
+            // 3) Wipe/replacement race during transformEnvelope MUST reject publication
+            val gen2 = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = gen2, decoy = false, slotIndex = 0)
+            val snap2 = VaultSessionManager.snapshotOrNull()!!
+            var wroteAfterWipe = false
+            snap2.use { session ->
+                val startWipe = VaultStorage.wipeGeneration.get()
+                assertThrows(SecurityException::class.java) {
+                    VaultRepository.commitPrimarySettingsPair(
+                        session = session,
+                        startWipeGen = startWipe,
+                        hasPendingCleanup = { false },
+                        loadEnvelope = { baseEnv },
+                        transformEnvelope = { env ->
+                            VaultStorage.wipeGeneration.incrementAndGet()
+                            env
+                        },
+                        writeEnvelope = { wroteAfterWipe = true },
+                        writeSettings = { _, _, _ -> wroteAfterWipe = true },
+                        newSettings = desired,
+                    )
+                }
+            }
+            assertFalse("Wipe race must block both envelope and settings writes", wroteAfterWipe)
+        } finally {
+            VaultSessionManager.lockAndZeroize()
+            dek.fill(0)
+        }
+    }
+
+    @Test
+    fun m07_recoveryCoordinatesBarrierAndSkipsActiveExportsSidecarsAndForeignWritingFiles() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 61).toByte() } }
+        val activeTx = java.util.UUID.randomUUID().toString()
+        val crashedTx = java.util.UUID.randomUUID().toString()
+        val activeSidecarTmpName = "${java.util.UUID.randomUUID()}.meta.enc.123456.tmp"
+        try {
+            val exportDir = tempFolder.newFolder("m07_export")
+            val cleanupDir = tempFolder.newFolder("m07_cleanup")
+            val itemsDir = tempFolder.newFolder("m07_items")
+
+            // 1) Active export overlapping startup cleanup MUST NOT be touched
+            val activeTmp = File(exportDir, ".tmp_live0001.part").apply { writeBytes(ByteArray(1024) { 0x11 }) }
+            val activeDest = File(exportDir, "live_export.mp4").apply { createNewFile() }
+            val activeWritingRec = File(cleanupDir, "$activeTx.export.enc.999.writing").apply { writeBytes(ByteArray(64)) }
+            VaultRepository.activeExportTxIds.add(activeTx)
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(activeTx, activeTmp.absolutePath, activeDest.absolutePath),
+            )
+
+            // Crashed inactive export alongside it MUST be cleaned
+            val crashedTmp = File(exportDir, ".tmp_dead0002.part").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+            val crashedDest = File(exportDir, "crashed_export.mp4").apply { createNewFile() }
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(crashedTx, crashedTmp.absolutePath, crashedDest.absolutePath),
+            )
+
+            // Trace-cleanup recovery MUST NOT touch `.export.enc.*.writing` files!
+            runBlocking {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsInDir(
+                    cleanupDir = cleanupDir,
+                    isSourceStillPresent = { _, _ -> false },
+                    runCleanup = { true },
+                )
+            }
+            assertTrue("Trace cleanup must not delete export .writing temp", activeWritingRec.exists())
+
+            // Export recovery cleans ONLY crashedTx, leaving activeTx files untouched
+            val cleaned = VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir)
+            assertEquals(1, cleaned)
+            assertTrue(activeTmp.exists())
+            assertTrue(activeDest.exists())
+            assertTrue(activeWritingRec.exists())
+            assertTrue(File(cleanupDir, "$activeTx.export.enc").exists())
+            assertFalse(crashedTmp.exists())
+            assertFalse(crashedDest.exists())
+            assertFalse(File(cleanupDir, "$crashedTx.export.enc").exists())
+
+            // 2) Active non-ingest sidecar writer (e.g. renameItem / backfillThumb) protected in itemsDir
+            VaultStorage.markSidecarTempActive(activeSidecarTmpName)
+            val liveSidecarTmp = File(itemsDir, activeSidecarTmpName).apply { writeBytes(ByteArray(128)) }
+            val staleSidecarTmp = File(itemsDir, "${java.util.UUID.randomUUID()}.meta.enc.111.tmp").apply { writeBytes(ByteArray(128)) }
+            val summary = VaultStorage.recoverIncompleteIngestsInDir(itemsDir)
+            assertEquals(1, summary.sweptTempFiles)
+            assertTrue("Active sidecar temp must survive ingest sweep", liveSidecarTmp.exists())
+            assertFalse("Stale sidecar temp must be swept", staleSidecarTmp.exists())
+
+            // 3) Async startup recovery barrier suspends until completed
+            VaultStorage.resetStartupRecoveryGateForTest(initiallyCompleted = false)
+            var passedBarrier = false
+            runBlocking {
+                val waiter = async {
+                    VaultStorage.awaitStartupRecoveryGateForTest()
+                    passedBarrier = true
+                }
+                kotlinx.coroutines.yield()
+                assertFalse("Operation must wait on startup recovery barrier", passedBarrier)
+                VaultStorage.completeStartupRecoveryGateForTest()
+                waiter.await()
+            }
+            assertTrue(passedBarrier)
+        } finally {
+            VaultRepository.activeExportTxIds.remove(activeTx)
+            VaultStorage.markSidecarTempInactive(activeSidecarTmpName)
+            VaultStorage.resetStartupRecoveryGateForTest(initiallyCompleted = true)
+            codec.testWrapKeyProvider = null
+        }
+    }
+
+    @Test
+    fun m08_thumbnailAndTraceScrubberPropagateVerifiedDeletionResults() {
+        val scrubRoot = tempFolder.newFolder("m08_scrub")
+        val artDir = tempFolder.newFolder("m08_art")
+        val infoDir = tempFolder.newFolder("m08_info")
+        val picassoDir = tempFolder.newFolder("m08_picasso")
+
+        val videoPath = File(tempFolder.root, "private_clip.mp4").absolutePath
+        val length = 123456L
+        val lastMod = 1700000000000L
+        val md5 = java.security.MessageDigest.getInstance("MD5")
+        val scrubHex = md5.digest("$videoPath|$length|$lastMod|480-kf".toByteArray())
+            .joinToString("") { String.format(java.util.Locale.ROOT, "%02x", it) }
+        val scrubBucket = File(scrubRoot, scrubHex).apply { mkdirs() }
+        val scrubThumb = File(scrubBucket, "kf_001.jpg").apply { writeBytes(ByteArray(512) { 0x1A }) }
+
+        val mediaId = "local:$videoPath"
+        val safeArtName = mediaId.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".webp"
+        val artThumb = File(artDir, safeArtName).apply { writeBytes(ByteArray(512) { 0x2B }) }
+
+        val url = "https://example.com/watch?v=secret999"
+        val crc = java.util.zip.CRC32().apply { update(url.toByteArray(Charsets.UTF_8)) }.value.toString(16)
+        val infoFile = File(infoDir, "${crc}_video.info.json").apply { writeText("{\"title\":\"secret\"}") }
+
+        val thumbUrl = "https://img.example.com/secret999.jpg"
+        val picassoMeta = File(picassoDir, "abc123.0").apply { writeText("$thumbUrl\nGET\n") }
+        val picassoBody = File(picassoDir, "abc123.1").apply { writeBytes(ByteArray(512) { 0x3C }) }
+
+        // 1) Failing deletion MUST return false (never discard retry record while traces remain!)
+        assertFalse(
+            com.deniscerri.ytdl.vault.ingest.VaultImporter.shredScrubThumbsInDir(
+                scrubRoot, videoPath, length, lastMod, deleteFileImpl = { false }
+            )
+        )
+        assertFalse(
+            com.deniscerri.ytdl.vault.ingest.VaultImporter.shredArtThumbsInDir(
+                artDir, setOf(mediaId), emptySet(), null, deleteFileImpl = { false }
+            )
+        )
+        assertFalse(
+            com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.shredMatchingInfoJsonsInDir(
+                infoDir, setOf(url), deleteFileImpl = { false }
+            )
+        )
+        assertFalse(
+            com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.scrubPicassoDiskCacheInDir(
+                picassoDir, setOf(thumbUrl), deleteFileImpl = { false }
+            )
+        )
+        assertTrue(scrubThumb.exists())
+        assertTrue(artThumb.exists())
+        assertTrue(infoFile.exists())
+        assertTrue(picassoBody.exists())
+
+        // 2) Real deletion removes every target and returns true
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultImporter.shredScrubThumbsInDir(scrubRoot, videoPath, length, lastMod))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultImporter.shredArtThumbsInDir(artDir, setOf(mediaId), emptySet(), null))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.shredMatchingInfoJsonsInDir(infoDir, setOf(url)))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.scrubPicassoDiskCacheInDir(picassoDir, setOf(thumbUrl)))
+        assertFalse(scrubBucket.exists())
+        assertFalse(artThumb.exists())
+        assertFalse(infoFile.exists())
+        assertFalse(picassoMeta.exists())
+        assertFalse(picassoBody.exists())
+
+        // 3) Already-absent targets count as verified success (no infinite retry loop)
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultImporter.shredScrubThumbsInDir(scrubRoot, videoPath, length, lastMod))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultImporter.shredArtThumbsInDir(artDir, setOf(mediaId), emptySet(), null))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.shredMatchingInfoJsonsInDir(infoDir, setOf(url)))
+        assertTrue(com.deniscerri.ytdl.vault.ingest.VaultTraceScrubber.scrubPicassoDiskCacheInDir(picassoDir, setOf(thumbUrl)))
+    }
+
+    @Test
+    fun h02_realSyncFailureAbortsExportWhileUnsupportedProviderSyncIsTolerated() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 71).toByte() } }
+        val itemRoot = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val exportDir = tempFolder.newFolder("h02_export")
+            val cleanupDir = tempFolder.newFolder("h02_cleanup")
+            val itemsDir = tempFolder.newFolder("h02_items")
+            val uuid = java.util.UUID.randomUUID().toString()
+            val plaintext = ByteArray(80_000) { idx -> ((idx * 11 + 3) and 0xFF).toByte() }
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(plaintext),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                videoFile,
+                itemRoot,
+                uuid,
+            )
+
+            // 1) Real I/O failure during fsync aborts export cleanly so encrypted vault copy is preserved
+            assertThrows(java.io.IOException::class.java) {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "sync_fail.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> },
+                    syncTmpFdImpl = { throw java.io.IOException("Simulated EIO on fsync") },
+                )
+            }
+            assertEquals("Failed sync must remove both dest and tmp", 0, exportDir.listFiles()!!.size)
+            assertEquals("Journal cleared after clean abort", 0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 2) Unsupported sync (SyncFailedException) is tolerated when allowUnsupported=true,
+            //    but rethrown when allowUnsupported=false (strict local file sync)
+            val invalidFd = java.io.FileDescriptor()
+            VaultStorage.syncFileDescriptor(invalidFd, allowUnsupported = true)
+            assertThrows(java.io.SyncFailedException::class.java) {
+                VaultStorage.syncFileDescriptor(invalidFd, allowUnsupported = false)
+            }
         } finally {
             codec.testWrapKeyProvider = null
             itemRoot.fill(0)

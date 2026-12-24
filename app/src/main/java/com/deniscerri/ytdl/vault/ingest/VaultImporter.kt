@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Handles both ingestion paths into the Private Vault:
@@ -120,6 +121,7 @@ object VaultImporter {
 
     private const val TRACE_CLEANUP_PURPOSE = "trace_cleanup"
     private const val TRACE_CLEANUP_SUFFIX = ".trace.enc"
+    internal val activeTraceCleanupUuids: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     sealed class MoveOutcome {
         data class MovedAndDeleted(val uuid: String, val title: String) : MoveOutcome()
@@ -158,6 +160,7 @@ object VaultImporter {
         formatJson: String = "",
         downloadId: Long = 0L
     ): String = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
         val startWipeGen = VaultStorage.wipeGeneration.get()
         val envelope = VaultRepository.loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
@@ -286,6 +289,7 @@ object VaultImporter {
         request: MoveSourceRequest,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): MoveOutcome = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
         val session = VaultSessionManager.snapshotOrNull()
             ?: throw IllegalStateException("Vault is locked")
         val decoy = session.isDecoy
@@ -464,9 +468,11 @@ object VaultImporter {
     }
 
     /**
-     * Post-commit source deletion + durable encrypted trace cleanup state machine (H-01).
-     * Persists an encrypted retry record before deleting the original so process death or
-     * cleanup errors never lose track of trace scrubbing and never endanger the committed copy.
+     * Post-commit source deletion + durable encrypted trace cleanup state machine (H-01, M-05).
+     * Persisting the encrypted retry journal is mandatory BEFORE attempting source deletion: if
+     * journaling fails, the original copy is left untouched and the committed vault copy is kept.
+     * For Android 10+ `RequiresOsDeletePermission`, the journal remains persisted until either
+     * cleanup succeeds or the user cancels the OS confirmation sheet.
      */
     internal suspend fun finalizeCommittedMove(
         uuid: String,
@@ -475,66 +481,85 @@ object VaultImporter {
         cleanupToken: PendingTraceCleanup,
         deleteSource: () -> SourceDeleteResult,
         runCleanup: suspend (PendingTraceCleanup) -> Boolean,
+        persistRecordImpl: (File, SerializedTraceCleanup) -> File = ::persistPendingTraceCleanup,
     ): MoveOutcome {
-        val persisted = runCatching {
-            persistPendingTraceCleanup(cleanupDir, SerializedTraceCleanup.fromPending(cleanupToken))
-            true
-        }.getOrDefault(false)
-
-        val deleteResult = try {
-            deleteSource()
-        } catch (t: Throwable) {
-            val sourceStillPresent = cleanupToken.filePath?.takeIf { it.isNotBlank() }?.let { File(it).exists() } == true
-            if (persisted && sourceStillPresent) {
-                clearPendingTraceCleanup(cleanupDir, uuid)
+        activeTraceCleanupUuids.add(uuid)
+        try {
+            // M-05: Journal persistence is mandatory before touching the plaintext original.
+            val persisted = try {
+                persistRecordImpl(cleanupDir, SerializedTraceCleanup.fromPending(cleanupToken))
+                true
+            } catch (_: Throwable) {
+                false
             }
-            // Source deletion may have already removed the file before throwing; never roll back
-            // the committed vault item — surface as NeedsManualDelete if still present or keep retry.
-            return if (!sourceStillPresent && !cleanupToken.filePath.isNullOrBlank()) {
-                runCatching {
-                    val ok = withContext(NonCancellable + Dispatchers.IO) { runCleanup(cleanupToken) }
-                    if (ok && persisted) clearPendingTraceCleanup(cleanupDir, uuid)
-                }
-                MoveOutcome.MovedAndDeleted(uuid, resolvedTitle)
-            } else {
-                MoveOutcome.ImportedNeedsManualDelete(
+            if (!persisted) {
+                return MoveOutcome.ImportedNeedsManualDelete(
                     uuid = uuid,
                     title = resolvedTitle,
                     cleanupToken = cleanupToken,
-                    reason = t.message?.takeIf { it.isNotBlank() }
-                        ?: "Imported safely, but automatic removal of the original copy was interrupted."
+                    reason = "Imported safely, but the cleanup journal could not be saved. Remove the original manually."
                 )
             }
-        }
 
-        return when (deleteResult) {
-            is SourceDeleteResult.Deleted -> {
-                val cleanupOk = runCatching {
-                    withContext(NonCancellable + Dispatchers.IO) { runCleanup(cleanupToken) }
-                }.getOrDefault(false)
-                if (cleanupOk && persisted) {
+            val deleteResult = try {
+                deleteSource()
+            } catch (t: Throwable) {
+                val sourceStillPresent = cleanupToken.filePath?.takeIf { it.isNotBlank() }?.let { File(it).exists() } == true
+                if (sourceStillPresent) {
                     clearPendingTraceCleanup(cleanupDir, uuid)
                 }
-                MoveOutcome.MovedAndDeleted(uuid, resolvedTitle)
+                // Source deletion may have already removed the file before throwing; never roll back
+                // the committed vault item — surface as NeedsManualDelete if still present or keep retry.
+                return if (!sourceStillPresent && !cleanupToken.filePath.isNullOrBlank()) {
+                    runCatching {
+                        val ok = withContext(NonCancellable + Dispatchers.IO) { runCleanup(cleanupToken) }
+                        if (ok) clearPendingTraceCleanup(cleanupDir, uuid)
+                    }
+                    MoveOutcome.MovedAndDeleted(uuid, resolvedTitle)
+                } else {
+                    MoveOutcome.ImportedNeedsManualDelete(
+                        uuid = uuid,
+                        title = resolvedTitle,
+                        cleanupToken = cleanupToken,
+                        reason = t.message?.takeIf { it.isNotBlank() }
+                            ?: "Imported safely, but automatic removal of the original copy was interrupted."
+                    )
+                }
             }
-            is SourceDeleteResult.NeedsPermission -> {
-                if (persisted) clearPendingTraceCleanup(cleanupDir, uuid)
-                MoveOutcome.RequiresOsDeletePermission(
-                    uuid = uuid,
-                    title = resolvedTitle,
-                    intentSender = deleteResult.intentSender,
-                    cleanupToken = cleanupToken
-                )
+
+            return when (deleteResult) {
+                is SourceDeleteResult.Deleted -> {
+                    val cleanupOk = runCatching {
+                        withContext(NonCancellable + Dispatchers.IO) { runCleanup(cleanupToken) }
+                    }.getOrDefault(false)
+                    if (cleanupOk) {
+                        clearPendingTraceCleanup(cleanupDir, uuid)
+                    }
+                    MoveOutcome.MovedAndDeleted(uuid, resolvedTitle)
+                }
+                is SourceDeleteResult.NeedsPermission -> {
+                    // M-05: Keep `.trace.enc` persisted BEFORE launching the OS delete confirmation.
+                    // If the user approves and the app dies before resuming, startup recovery verifies
+                    // the source is gone and scrubs traces; if the user cancels, VaultActivity clears it.
+                    MoveOutcome.RequiresOsDeletePermission(
+                        uuid = uuid,
+                        title = resolvedTitle,
+                        intentSender = deleteResult.intentSender,
+                        cleanupToken = cleanupToken
+                    )
+                }
+                is SourceDeleteResult.NotDeleted -> {
+                    clearPendingTraceCleanup(cleanupDir, uuid)
+                    MoveOutcome.ImportedNeedsManualDelete(
+                        uuid = uuid,
+                        title = resolvedTitle,
+                        cleanupToken = cleanupToken,
+                        reason = deleteResult.reason
+                    )
+                }
             }
-            is SourceDeleteResult.NotDeleted -> {
-                if (persisted) clearPendingTraceCleanup(cleanupDir, uuid)
-                MoveOutcome.ImportedNeedsManualDelete(
-                    uuid = uuid,
-                    title = resolvedTitle,
-                    cleanupToken = cleanupToken,
-                    reason = deleteResult.reason
-                )
-            }
+        } finally {
+            activeTraceCleanupUuids.remove(uuid)
         }
     }
 
@@ -554,25 +579,31 @@ object VaultImporter {
                 fos.flush()
                 fos.fd.sync()
             }
-            if (!tmp.renameTo(target)) {
+            if (!VaultStorage.atomicReplaceFile(tmp, target)) {
                 tmp.delete()
                 throw IOException("Failed to persist encrypted trace cleanup record")
             }
+            VaultStorage.syncParentDirectoryBestEffort(cleanupDir)
             VaultStorage.normalizeTimestamp(target)
             VaultStorage.normalizeTimestamp(cleanupDir)
             return target
         } catch (t: Throwable) {
-            VaultStorage.overwriteAndDelete(tmp)
+            VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
             throw t
         } finally {
             encrypted.fill(0)
         }
     }
 
+    fun clearPendingTraceCleanup(context: Context, uuid: String) {
+        val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+        clearPendingTraceCleanup(dir, uuid)
+    }
+
     internal fun clearPendingTraceCleanup(cleanupDir: File, uuid: String) {
         val target = File(cleanupDir, "$uuid$TRACE_CLEANUP_SUFFIX")
         if (target.exists()) {
-            VaultStorage.overwriteAndDelete(target)
+            VaultStorage.overwriteAndDelete(target, renameAfterZero = false)
         }
     }
 
@@ -581,29 +612,55 @@ object VaultImporter {
         val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
         retryPendingTraceCleanupsInDir(
             cleanupDir = dir,
-            isSourceStillPresent = { path -> !path.isNullOrBlank() && File(path).exists() },
+            activeUuids = activeTraceCleanupUuids,
+            isSourceStillPresent = { path, uriStr -> isSourceStillPresentOnDevice(context, path, uriStr) },
             runCleanup = { record -> cleanupTracesTracked(context, record.toPending()) },
         )
     }
 
+    private fun isSourceStillPresentOnDevice(
+        context: Context,
+        filePath: String?,
+        contentUriString: String?,
+    ): Boolean {
+        if (!filePath.isNullOrBlank()) {
+            return File(filePath).exists()
+        }
+        if (!contentUriString.isNullOrBlank()) {
+            val uri = runCatching { Uri.parse(contentUriString) }.getOrNull() ?: return false
+            return runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
     internal suspend fun retryPendingTraceCleanupsInDir(
         cleanupDir: File,
-        isSourceStillPresent: (String?) -> Boolean,
+        activeUuids: Set<String> = activeTraceCleanupUuids,
+        isSourceStillPresent: (filePath: String?, contentUriString: String?) -> Boolean,
         runCleanup: suspend (SerializedTraceCleanup) -> Boolean,
     ): Int {
         if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
-        // Remove any half-written temp cleanup records first.
-        cleanupDir.listFiles { _, name -> name.endsWith(".writing") }?.forEach {
-            VaultStorage.overwriteAndDelete(it)
+        // M-07: Scope temp-record sweep strictly to `.trace.enc.*.writing` so live `.export.enc.*.writing`
+        // files are never touched, and skip any UUID currently executing in-process.
+        cleanupDir.listFiles { _, name ->
+            name.endsWith(".writing") && name.contains(TRACE_CLEANUP_SUFFIX)
+        }?.forEach { temp ->
+            val uuid = temp.name.substringBefore(TRACE_CLEANUP_SUFFIX)
+            if (uuid in activeUuids) return@forEach
+            VaultStorage.overwriteAndDelete(temp, renameAfterZero = false)
         }
         val files = cleanupDir.listFiles { _, name -> name.endsWith(TRACE_CLEANUP_SUFFIX) } ?: return 0
         var completed = 0
         for (file in files) {
+            val fileUuid = file.name.removeSuffix(TRACE_CLEANUP_SUFFIX)
+            if (fileUuid in activeUuids) continue
             val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
             val plain = VaultEnvelopeCodec.decryptAuxBlob(raw, TRACE_CLEANUP_PURPOSE)
             if (plain == null) {
                 // Corrupt or belongs to a wiped Keystore key; discard safely.
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 continue
             }
             val record = try {
@@ -614,19 +671,20 @@ object VaultImporter {
                 plain.fill(0)
             }
             if (record == null) {
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 continue
             }
-            if (isSourceStillPresent(record.filePath)) {
+            if (record.uuid in activeUuids) continue
+            if (isSourceStillPresent(record.filePath, record.contentUriString)) {
                 // Source file was never actually deleted before the crash — do not scrub history traces.
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 continue
             }
             val ok = runCatching {
                 withContext(NonCancellable + Dispatchers.IO) { runCleanup(record) }
             }.getOrDefault(false)
             if (ok) {
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 completed++
             }
         }
@@ -637,17 +695,23 @@ object VaultImporter {
      * Purges YTDLnis's History row, PlaybackHistory row, LikedStore entry, active PlaybackController
      * queue items, FTS media search index, scrub thumbnail strips, artwork caches, FrameExtractor
      * cache thumbnail, pre-download traces, and refreshes MediaStore after the plaintext source
-     * file has been deleted.
+     * file has been deleted (including post-OS-delete confirmation callbacks).
      */
     suspend fun cleanupTraces(context: Context, token: PendingTraceCleanup) {
         val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
-        val persisted = runCatching {
-            persistPendingTraceCleanup(cleanupDir, SerializedTraceCleanup.fromPending(token))
-            true
-        }.getOrDefault(false)
-        val ok = runCatching { cleanupTracesTracked(context, token) }.getOrDefault(false)
-        if (ok && persisted) {
-            clearPendingTraceCleanup(cleanupDir, token.uuid)
+        activeTraceCleanupUuids.add(token.uuid)
+        try {
+            val existingRecord = File(cleanupDir, "${token.uuid}$TRACE_CLEANUP_SUFFIX")
+            val persisted = existingRecord.exists() || runCatching {
+                persistPendingTraceCleanup(cleanupDir, SerializedTraceCleanup.fromPending(token))
+                true
+            }.getOrDefault(false)
+            val ok = runCatching { cleanupTracesTracked(context, token) }.getOrDefault(false)
+            if (ok && persisted) {
+                clearPendingTraceCleanup(cleanupDir, token.uuid)
+            }
+        } finally {
+            activeTraceCleanupUuids.remove(token.uuid)
         }
     }
 
@@ -661,7 +725,9 @@ object VaultImporter {
             if (path != null) {
                 runCatching { FrameExtractor.deleteCachedFor(context, path, secureOverwrite = true) }.onFailure { allOk = false }
                 if (token.fileLength >= 0L && token.fileLastModified >= 0L) {
-                    shredScrubThumbsFor(context, path, token.fileLength, token.fileLastModified)
+                    if (!shredScrubThumbsFor(context, path, token.fileLength, token.fileLastModified)) {
+                        allOk = false
+                    }
                 }
                 runCatching { PlaybackArtworkLoader.evict(context, path) }
                 runCatching { MediaScannerConnection.scanFile(context, arrayOf(path), null, null) }
@@ -688,7 +754,9 @@ object VaultImporter {
             }
 
             // Shred any DeviceThumbnailLoader / PlaybackArtworkLoader WebP files in cacheDir/art_thumbs/
-            shredArtThumbs(context, mediaIds, pathsOrUris, token.historyThumbUrl)
+            if (!shredArtThumbs(context, mediaIds, pathsOrUris, token.historyThumbUrl)) {
+                allOk = false
+            }
 
             runCatching { PlaybackController.removeByMediaIdsOrPaths(mediaIds, pathsOrUris) }.onFailure { allOk = false }
 
@@ -730,14 +798,15 @@ object VaultImporter {
             }.onFailure { allOk = false }
 
             if (!token.historyUrl.isNullOrBlank() || !token.historyThumbUrl.isNullOrBlank() || !token.historyTitle.isNullOrBlank()) {
-                runCatching {
+                val scrubbed = runCatching {
                     VaultTraceScrubber.scrubForHistoryItem(
                         context = context,
                         url = token.historyUrl,
                         thumbUrl = token.historyThumbUrl,
                         title = token.historyTitle
                     )
-                }.onFailure { allOk = false }
+                }.getOrDefault(false)
+                if (!scrubbed) allOk = false
             }
 
             runCatching {
@@ -751,51 +820,87 @@ object VaultImporter {
         path: String,
         length: Long,
         lastModified: Long
-    ) {
-        runCatching {
-            val absPath = File(path).absolutePath
-            val raw = "$absPath|$length|$lastModified|480-kf"
-            val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
-            val hex = digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
-            val dir = File(File(context.cacheDir, "scrub_thumbs"), hex)
-            if (dir.exists() && dir.isDirectory) {
-                dir.listFiles()?.forEach { child ->
-                    if (child.isFile) VaultStorage.overwriteAndDelete(child)
-                }
-                dir.delete()
+    ): Boolean = shredScrubThumbsInDir(
+        scrubRootDir = File(context.cacheDir, "scrub_thumbs"),
+        path = path,
+        length = length,
+        lastModified = lastModified,
+    )
+
+    internal fun shredScrubThumbsInDir(
+        scrubRootDir: File,
+        path: String,
+        length: Long,
+        lastModified: Long,
+        deleteFileImpl: (File) -> Boolean = { VaultStorage.overwriteAndDelete(it) },
+    ): Boolean = runCatching {
+        val absPath = File(path).absolutePath
+        val raw = "$absPath|$length|$lastModified|480-kf"
+        val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
+        val hex = digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+        val dir = File(scrubRootDir, hex)
+        if (!dir.exists()) return@runCatching true
+        if (!dir.isDirectory) return@runCatching deleteFileImpl(dir) && !dir.exists()
+        var allRemoved = true
+        val children = dir.listFiles() ?: return@runCatching false
+        for (child in children) {
+            val ok = if (child.isFile) {
+                deleteFileImpl(child) && !child.exists()
+            } else {
+                child.deleteRecursively() && !child.exists()
             }
+            if (!ok) allRemoved = false
         }
-    }
+        val dirRemoved = dir.delete() || !dir.exists()
+        allRemoved && dirRemoved
+    }.getOrDefault(false)
 
     private fun shredArtThumbs(
         context: Context,
         mediaIds: Set<String>,
         pathsOrUris: Set<String>,
         historyThumbUrl: String?
-    ) {
-        runCatching {
-            val artDir = File(context.cacheDir, "art_thumbs")
-            if (!artDir.exists() || !artDir.isDirectory) return
-            // DeviceThumbnailLoader keys: sanitized mediaId -> "<safe>.webp"
-            for (id in mediaIds) {
-                val safe = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                val f = File(artDir, "$safe.webp")
-                if (f.exists()) VaultStorage.overwriteAndDelete(f)
-            }
-            // PlaybackArtworkLoader keys: MD5(sourceKey) -> "<hex>.webp"
-            val md5 = MessageDigest.getInstance("MD5")
-            val artKeys = buildSet {
-                addAll(pathsOrUris)
-                historyThumbUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }
-            for (key in artKeys) {
-                val hex = md5.digest(key.toByteArray(StandardCharsets.UTF_8))
-                    .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
-                val f = File(artDir, "$hex.webp")
-                if (f.exists()) VaultStorage.overwriteAndDelete(f)
+    ): Boolean = shredArtThumbsInDir(
+        artDir = File(context.cacheDir, "art_thumbs"),
+        mediaIds = mediaIds,
+        pathsOrUris = pathsOrUris,
+        historyThumbUrl = historyThumbUrl,
+    )
+
+    internal fun shredArtThumbsInDir(
+        artDir: File,
+        mediaIds: Set<String>,
+        pathsOrUris: Set<String>,
+        historyThumbUrl: String?,
+        deleteFileImpl: (File) -> Boolean = { VaultStorage.overwriteAndDelete(it) },
+    ): Boolean = runCatching {
+        if (!artDir.exists()) return@runCatching true
+        if (!artDir.isDirectory) return@runCatching false
+        var allRemoved = true
+        // DeviceThumbnailLoader keys: sanitized mediaId -> "<safe>.webp"
+        for (id in mediaIds) {
+            val safe = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val f = File(artDir, "$safe.webp")
+            if (f.exists() && (!deleteFileImpl(f) || f.exists())) {
+                allRemoved = false
             }
         }
-    }
+        // PlaybackArtworkLoader keys: MD5(sourceKey) -> "<hex>.webp"
+        val md5 = MessageDigest.getInstance("MD5")
+        val artKeys = buildSet {
+            addAll(pathsOrUris)
+            historyThumbUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        for (key in artKeys) {
+            val hex = md5.digest(key.toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+            val f = File(artDir, "$hex.webp")
+            if (f.exists() && (!deleteFileImpl(f) || f.exists())) {
+                allRemoved = false
+            }
+        }
+        allRemoved
+    }.getOrDefault(false)
 
     private suspend fun removePathFromHistoryItem(
         db: DBManager,

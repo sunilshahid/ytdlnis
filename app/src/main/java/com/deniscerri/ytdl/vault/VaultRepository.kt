@@ -22,21 +22,26 @@ import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultFileCipher
+import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
 import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates envelope persistence, key derivation/rotation, settings, `.wrap.enc` reconciliation,
@@ -1098,12 +1103,45 @@ object VaultRepository {
         val snap = VaultSessionManager.snapshotOrNull() ?: return VaultSettings()
         return snap.use { session ->
             runCatching {
-                session.withActiveLease { dek ->
+                val loaded = session.withActiveLease { dek ->
                     loadSettingsSync(context, dek, decoy = session.isDecoy)
+                }
+                if (session.isDecoy) {
+                    loaded
+                } else {
+                    val env = loadEnvelopeOrNull(context)
+                    if (env != null) reconcileSettingsWithEnvelope(loaded, env) else loaded
                 }
             }.getOrDefault(VaultSettings())
         }
     }
+
+    /**
+     * Treats `vault_envelope.bin` as the authoritative source of truth for primary security and
+     * download-concurrency policy fields so UI settings and enforced policy can never diverge (M-01).
+     * Never called for decoy sessions, keeping decoy settings isolated.
+     */
+    internal fun reconcileSettingsWithEnvelope(
+        settings: VaultSettings,
+        envelope: VaultEnvelope,
+    ): VaultSettings = settings.copy(
+        autoWipeThreshold = envelope.autoWipeThreshold,
+        stealthMode = envelope.stealthEnabled,
+        biometricsEnabled = envelope.biometricEnabled,
+        passwordManagerEnabled = envelope.passwordManagerEnabled,
+        resetCooldownEnabled = envelope.resetCooldownEnabled,
+        screenshotProtectionEnabled = envelope.screenshotProtectionEnabled,
+        deviceBoundEnabled = envelope.deviceBoundEnabled,
+        keyfileEnabled = envelope.keyfileEnabled,
+        concurrentDownloads = envelope.vaultConcurrentDownloads.coerceIn(
+            VaultSettings.MIN_CONCURRENT_DOWNLOADS,
+            VaultSettings.MAX_CONCURRENT_DOWNLOADS,
+        ),
+        concurrentFragments = envelope.vaultConcurrentFragments.coerceIn(
+            VaultSettings.MIN_CONCURRENT_FRAGMENTS,
+            VaultSettings.MAX_CONCURRENT_FRAGMENTS,
+        ),
+    )
 
     /** Atomically updates Vault player/UI preferences inside encrypted `VaultSettings` (`cfg_*.bin`). */
     fun updateEncryptedPlaybackPrefs(context: Context, transform: (VaultSettings) -> VaultSettings) {
@@ -1212,6 +1250,7 @@ object VaultRepository {
         newStealthPinChars: CharArray? = null
     ) {
         try {
+            val startWipeGen = VaultStorage.wipeGeneration.get()
             val snap = VaultSessionManager.snapshotOrNull()
                 ?: throw SecurityException("Private Vault is locked")
             snap.use { session ->
@@ -1223,33 +1262,77 @@ object VaultRepository {
                     }
                     return
                 }
-                // Compute stealth KDF before committing under envelopeLock, then re-verify the
-                // active session lease right before every disk publication (M-01).
-                synchronized(envelopeLock) {
-                    if (!session.isActive()) throw SecurityException("Private Vault is locked")
-                    val env = loadEnvelopeOrNull(context) ?: return
-                    var updated = env.copy(
-                        autoWipeThreshold = newSettings.autoWipeThreshold,
-                        passwordManagerEnabled = newSettings.passwordManagerEnabled,
-                        resetCooldownEnabled = newSettings.resetCooldownEnabled,
-                        screenshotProtectionEnabled = newSettings.screenshotProtectionEnabled,
-                        vaultConcurrentDownloads = newSettings.concurrentDownloads.coerceIn(1, VaultSettings.MAX_CONCURRENT_DOWNLOADS),
-                        vaultConcurrentFragments = newSettings.concurrentFragments.coerceIn(1, VaultSettings.MAX_CONCURRENT_FRAGMENTS),
-                    )
-                    if (!newSettings.stealthMode) {
-                        updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = false, pinChars = null)
-                    } else if (newStealthPinChars != null && newStealthPinChars.isNotEmpty()) {
-                        updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = true, pinChars = newStealthPinChars)
-                    }
-                    session.withActiveLease { dek ->
-                        saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
-                        if (!session.isActive()) throw SecurityException("Private Vault is locked")
-                        saveEnvelope(context, updated)
-                    }
-                }
+                commitPrimarySettingsPair(
+                    session = session,
+                    startWipeGen = startWipeGen,
+                    hasPendingCleanup = { VaultStorage.hasPendingCleanup(context) },
+                    loadEnvelope = { loadEnvelopeOrNull(context) },
+                    transformEnvelope = { env ->
+                        var updated = env.copy(
+                            autoWipeThreshold = newSettings.autoWipeThreshold,
+                            passwordManagerEnabled = newSettings.passwordManagerEnabled,
+                            resetCooldownEnabled = newSettings.resetCooldownEnabled,
+                            screenshotProtectionEnabled = newSettings.screenshotProtectionEnabled,
+                            vaultConcurrentDownloads = newSettings.concurrentDownloads.coerceIn(
+                                VaultSettings.MIN_CONCURRENT_DOWNLOADS,
+                                VaultSettings.MAX_CONCURRENT_DOWNLOADS
+                            ),
+                            vaultConcurrentFragments = newSettings.concurrentFragments.coerceIn(
+                                VaultSettings.MIN_CONCURRENT_FRAGMENTS,
+                                VaultSettings.MAX_CONCURRENT_FRAGMENTS
+                            ),
+                        )
+                        if (!newSettings.stealthMode) {
+                            updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = false, pinChars = null)
+                        } else if (newStealthPinChars != null && newStealthPinChars.isNotEmpty()) {
+                            updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = true, pinChars = newStealthPinChars)
+                        }
+                        updated
+                    },
+                    writeEnvelope = { updated -> saveEnvelope(context, updated) },
+                    writeSettings = { aligned, dek, slot -> saveSettingsForSlot(context, aligned, dek, slot) },
+                    newSettings = newSettings,
+                )
             }
         } finally {
             newStealthPinChars?.fill('\u0000')
+        }
+    }
+
+    /**
+     * Commits authoritative `vault_envelope.bin` FIRST and reconciled `cfg_*.bin` SECOND under
+     * [envelopeLock], guarded by [startWipeGen] and `!hasPendingCleanup` so wipe/replacement-vault
+     * races are rejected without blocking `VaultSessionManager.lock` on flash I/O (M-01).
+     */
+    internal fun commitPrimarySettingsPair(
+        session: VaultSessionManager.SessionSnapshot,
+        startWipeGen: Long,
+        hasPendingCleanup: () -> Boolean,
+        loadEnvelope: () -> VaultEnvelope?,
+        transformEnvelope: (VaultEnvelope) -> VaultEnvelope,
+        writeEnvelope: (VaultEnvelope) -> Unit,
+        writeSettings: (VaultSettings, ByteArray, Int) -> Unit,
+        newSettings: VaultSettings,
+    ): VaultEnvelope? {
+        synchronized(envelopeLock) {
+            if (hasPendingCleanup() || VaultStorage.wipeGeneration.get() != startWipeGen) {
+                throw SecurityException("Vault wiped or pending cleanup")
+            }
+            if (!session.isActive()) throw SecurityException("Private Vault is locked")
+            val env = loadEnvelope() ?: return null
+            val updated = transformEnvelope(env)
+            if (hasPendingCleanup() || VaultStorage.wipeGeneration.get() != startWipeGen) {
+                throw SecurityException("Vault wiped or pending cleanup")
+            }
+            if (!session.isActive()) throw SecurityException("Private Vault is locked")
+            val alignedSettings = reconcileSettingsWithEnvelope(newSettings, updated)
+            session.withActiveLease { dek ->
+                // Publish authoritative envelope FIRST, then synced settings sidecar without
+                // aborting mid-pair; loadSettings() reconciles primary policy from the envelope.
+                writeEnvelope(updated)
+                writeSettings(alignedSettings, dek, session.slotIndex)
+            }
+            return updated
         }
     }
 
@@ -1364,6 +1447,7 @@ object VaultRepository {
      * Never opens or decrypts `{uuid}.video.enc`.
      */
     suspend fun listItems(context: Context): List<VaultUiItem> = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
         val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext emptyList()
         fun abandonAndRecycle(accumulated: MutableList<VaultUiItem>, extra: android.graphics.Bitmap? = null): List<VaultUiItem> {
             runCatching { if (extra != null && !extra.isRecycled) extra.recycle() }
@@ -1614,6 +1698,7 @@ object VaultRepository {
         }
 
     suspend fun deleteItems(context: Context, uuids: Collection<String>) = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
         val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext
         snap.use { session ->
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
@@ -1889,9 +1974,11 @@ object VaultRepository {
         onProgress: ((itemIndex: Int, itemCount: Int, written: Long, total: Long) -> Unit)? = null
     ): List<RestoredVaultItem> = withContext(Dispatchers.IO) {
         if (uuids.isEmpty()) return@withContext emptyList()
+        VaultStorage.awaitStartupRecovery(context)
         val snap = VaultSessionManager.snapshotOrNull()
             ?: throw SecurityException("Private Vault is locked")
         val results = mutableListOf<RestoredVaultItem>()
+        val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
 
         snap.use { session ->
             session.cancelOnLock()
@@ -1941,24 +2028,57 @@ object VaultRepository {
                             DocumentFile.fromTreeUri(context, Uri.parse(meta.originalDir))
                         }.getOrNull()
                         if (treeDoc != null && treeDoc.canWrite()) {
+                            val expectedBytes = VaultHeader.readAndVerify(videoFile, itemRoot).payloadLength
                             val uniqueDocName = uniqueDocumentName(treeDoc, targetName)
                             val created = treeDoc.createFile(concreteMime, uniqueDocName)
                                 ?: throw IOException("Could not create restored file in original folder")
+                            val txId = UUID.randomUUID().toString()
+                            activeExportTxIds.add(txId)
+                            var published = false
                             try {
-                                context.contentResolver.openOutputStream(created.uri)?.use { out ->
-                                    VaultFileCipher.decryptToStream(
-                                        file = videoFile,
-                                        rootKey = itemRoot,
-                                        uuid = uuid,
-                                        output = BufferedOutputStream(out, 64 * 1024),
-                                        onProgress = progressBridge,
-                                        isCancelled = { !session.isActive() }
-                                    )
-                                } ?: throw IOException("Could not open restored document stream")
+                                val writingRecord = ExportTempRecord(
+                                    txId = txId,
+                                    contentUri = created.uri.toString(),
+                                    phase = EXPORT_PHASE_WRITING,
+                                    expectedBytes = expectedBytes,
+                                )
+                                try {
+                                    persistExportTempRecord(cleanupDir, writingRecord)
+                                } catch (t: Throwable) {
+                                    runCatching { created.delete() }
+                                    throw ExportJournalException("Failed to persist SAF export recovery journal", t)
+                                }
+                                decryptToContentUriWithSync(
+                                    context = context,
+                                    uri = created.uri,
+                                    videoFile = videoFile,
+                                    itemRoot = itemRoot,
+                                    uuid = uuid,
+                                    onProgress = progressBridge,
+                                    isCancelled = { !session.isActive() },
+                                )
                                 if (!session.isActive()) throw IOException("Vault locked before export commit")
+                                published = true
+                                clearExportTempRecord(cleanupDir, txId)
                             } catch (t: Throwable) {
-                                runCatching { created.delete() }
+                                if (!published && t !is ExportJournalException) {
+                                    runCatching {
+                                        persistExportTempRecord(
+                                            cleanupDir,
+                                            ExportTempRecord(
+                                                txId = txId,
+                                                contentUri = created.uri.toString(),
+                                                phase = EXPORT_PHASE_ABORTING,
+                                                expectedBytes = expectedBytes,
+                                            )
+                                        )
+                                    }
+                                    val deleted = runCatching { created.delete() || !created.exists() }.getOrDefault(false)
+                                    if (deleted) clearExportTempRecord(cleanupDir, txId)
+                                }
                                 throw t
+                            } finally {
+                                activeExportTxIds.remove(txId)
                             }
                             restoredFilePath = created.uri.toString()
                             destinationLabel = treeDoc.name ?: FileUtil.formatPath(meta.originalDir)
@@ -1993,15 +2113,17 @@ object VaultRepository {
                         destinationLabel = written.second
                     }
 
-                    // DURABLE EXPORT COMMIT BOUNDARY (M-04):
-                    // Plaintext export is now durably published at [restoredFilePath]. Never throw a
-                    // misleading failure if the vault locked immediately after publication: report
-                    // the completed export, skip vault deletion if locked, and stop processing further items.
+                    // DURABLE EXPORT COMMIT BOUNDARY (M-04, L-01):
+                    // Plaintext export is now durably published at [restoredFilePath]. Run essential
+                    // post-publication Play Home history bookkeeping under NonCancellable, skip vault
+                    // deletion if the session locked right after publication, and stop further items.
                     val stillActiveAfterCommit = session.isActive()
                     var restoredHistory = false
                     if (!decoy && shouldRestoreToDownloadHistory(meta, restoredFilePath)) {
                         restoredHistory = runCatching {
-                            reinsertDownloadHistory(context, meta, restoredFilePath)
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                reinsertDownloadHistory(context, meta, restoredFilePath)
+                            }
                         }.getOrDefault(false)
                     }
 
@@ -2027,14 +2149,32 @@ object VaultRepository {
         }
     }
 
+    internal class ExportJournalException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+    internal enum class UriCleanupOutcome {
+        DELETED_OR_ABSENT,
+        PERMANENTLY_UNAVAILABLE,
+        RETRY_LATER,
+    }
+
     internal data class ExportTempRecord(
         val txId: String,
-        val tmpPath: String,
-        val reservedDestPath: String,
+        val tmpPath: String = "",
+        val reservedDestPath: String = "",
+        val contentUri: String = "",
+        val phase: String = EXPORT_PHASE_WRITING,
+        val expectedBytes: Long = 0L,
+        val retryCount: Int = 0,
     )
 
+    internal const val EXPORT_PHASE_WRITING = "WRITING"
+    internal const val EXPORT_PHASE_PUBLISHED = "PUBLISHED"
+    internal const val EXPORT_PHASE_ABORTING = "ABORTING"
     private const val EXPORT_TEMP_PURPOSE = "export_temp"
     private const val EXPORT_TEMP_SUFFIX = ".export.enc"
+    private const val MAX_URI_CLEANUP_RETRIES = 5
+
+    internal val activeExportTxIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     internal fun persistExportTempRecord(cleanupDir: File, record: ExportTempRecord): File {
         cleanupDir.mkdirs()
@@ -2052,15 +2192,16 @@ object VaultRepository {
                 fos.flush()
                 fos.fd.sync()
             }
-            if (!tmp.renameTo(target)) {
+            if (!VaultStorage.atomicReplaceFile(tmp, target)) {
                 tmp.delete()
                 throw IOException("Failed to persist encrypted export temp record")
             }
+            VaultStorage.syncParentDirectoryBestEffort(cleanupDir)
             VaultStorage.normalizeTimestamp(target)
             VaultStorage.normalizeTimestamp(cleanupDir)
             return target
         } catch (t: Throwable) {
-            VaultStorage.overwriteAndDelete(tmp)
+            VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
             throw t
         } finally {
             encrypted.fill(0)
@@ -2070,31 +2211,82 @@ object VaultRepository {
     internal fun clearExportTempRecord(cleanupDir: File, txId: String) {
         val target = File(cleanupDir, "$txId$EXPORT_TEMP_SUFFIX")
         if (target.exists()) {
-            VaultStorage.overwriteAndDelete(target)
+            VaultStorage.overwriteAndDelete(target, renameAfterZero = false)
         }
     }
 
     /**
-     * Startup cleanup for any plaintext export temps (`.tmp_*.part` + exclusively reserved partial
-     * or 0-byte placeholders) left behind by a mid-restore crash (M-04).
-     * Never deletes a completed export if `.tmp_*.part` is already gone and `destFile` is non-empty.
+     * Startup cleanup for any interrupted plaintext exports (local `.tmp_*.part` + exclusively
+     * reserved placeholders, plus SAF/MediaStore pending URIs) left behind by a mid-restore crash.
+     *
+     * Rules (M-06, M-07):
+     * - Skips any `txId` currently running in-process ([activeTxIds]).
+     * - `ABORTING`: unconditionally deletes `destFile` FIRST, then `tmpFile`.
+     * - `PUBLISHED`: NEVER deletes `destFile`; deletes only any leftover `tmpFile`.
+     * - `WRITING`: if `tmpFile` exists, deletes `destFile` FIRST, then `tmpFile`. Only if
+     *   `tmpFile` is absent AND `destFile.length() == expectedBytes > 0` (exact signature of a
+     *   crash right after atomic `renameTo` before clearing the journal) is `destFile` preserved.
      */
     fun cleanupInterruptedExportTemps(context: Context): Int {
         val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
-        return cleanupInterruptedExportTempsInDir(dir)
+        return cleanupInterruptedExportTempsInDir(
+            cleanupDir = dir,
+            activeTxIds = activeExportTxIds,
+            deleteUri = { uriStr -> cleanupPendingExportUri(context, uriStr) },
+        )
     }
 
-    internal fun cleanupInterruptedExportTempsInDir(cleanupDir: File): Int {
+    private fun cleanupPendingExportUri(context: Context, uriString: String): UriCleanupOutcome {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+            ?: return UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
+        return try {
+            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            if (doc != null) {
+                if (!doc.exists()) return UriCleanupOutcome.DELETED_OR_ABSENT
+                if (doc.delete() || !doc.exists()) return UriCleanupOutcome.DELETED_OR_ABSENT
+            }
+            val rows = context.contentResolver.delete(uri, null, null)
+            if (rows > 0) {
+                UriCleanupOutcome.DELETED_OR_ABSENT
+            } else {
+                // Verify whether the URI is already gone vs temporarily unreachable
+                val stillExists = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                }.getOrDefault(false)
+                if (!stillExists) UriCleanupOutcome.DELETED_OR_ABSENT else UriCleanupOutcome.RETRY_LATER
+            }
+        } catch (_: SecurityException) {
+            UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
+        } catch (_: IllegalArgumentException) {
+            UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
+        } catch (_: java.io.FileNotFoundException) {
+            UriCleanupOutcome.DELETED_OR_ABSENT
+        } catch (_: Throwable) {
+            UriCleanupOutcome.RETRY_LATER
+        }
+    }
+
+    internal fun cleanupInterruptedExportTempsInDir(
+        cleanupDir: File,
+        activeTxIds: Set<String> = activeExportTxIds,
+        deleteUri: (String) -> UriCleanupOutcome = { UriCleanupOutcome.DELETED_OR_ABSENT },
+    ): Int {
         if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
         cleanupDir.listFiles { _, name -> name.endsWith(".writing") && name.contains(EXPORT_TEMP_SUFFIX) }
-            ?.forEach { VaultStorage.overwriteAndDelete(it) }
+            ?.forEach { temp ->
+                val txId = temp.name.substringBefore(EXPORT_TEMP_SUFFIX)
+                if (txId in activeTxIds) return@forEach
+                VaultStorage.overwriteAndDelete(temp, renameAfterZero = false)
+            }
         val files = cleanupDir.listFiles { _, name -> name.endsWith(EXPORT_TEMP_SUFFIX) } ?: return 0
         var cleaned = 0
         for (file in files) {
+            val fileTxId = file.name.removeSuffix(EXPORT_TEMP_SUFFIX)
+            if (fileTxId in activeTxIds) continue
             val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
             val plain = VaultEnvelopeCodec.decryptAuxBlob(raw, EXPORT_TEMP_PURPOSE)
             if (plain == null) {
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 continue
             }
             val record = try {
@@ -2105,37 +2297,161 @@ object VaultRepository {
                 plain.fill(0)
             }
             if (record == null) {
-                VaultStorage.overwriteAndDelete(file)
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 continue
             }
-            val tmpFile = File(record.tmpPath)
-            val destFile = File(record.reservedDestPath)
-            val tmpWasPresent = tmpFile.exists()
-            var tmpRemoved = true
-            var destRemoved = true
-            if (tmpWasPresent) {
-                tmpRemoved = VaultStorage.overwriteAndDelete(tmpFile)
-                // Because tmpFile still existed, publication never committed cleanly: remove the
-                // exclusively reserved 0-byte placeholder or partially copied destFile too.
-                if (destFile.exists()) {
-                    destRemoved = VaultStorage.overwriteAndDelete(destFile)
+            if (record.txId in activeTxIds) continue
+
+            val phase = record.phase.ifBlank { EXPORT_PHASE_WRITING }
+
+            // 1) SAF / MediaStore URI export record
+            if (record.contentUri.isNotBlank()) {
+                if (phase == EXPORT_PHASE_PUBLISHED) {
+                    VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                    cleaned++
+                    continue
                 }
-            } else if (destFile.exists() && destFile.length() == 0L) {
-                // Only remove a 0-byte reserved placeholder; NEVER delete a non-empty published export.
-                destRemoved = VaultStorage.overwriteAndDelete(destFile)
+                when (deleteUri(record.contentUri)) {
+                    UriCleanupOutcome.DELETED_OR_ABSENT,
+                    UriCleanupOutcome.PERMANENTLY_UNAVAILABLE -> {
+                        VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                        cleaned++
+                    }
+                    UriCleanupOutcome.RETRY_LATER -> {
+                        val nextRetries = record.retryCount + 1
+                        if (nextRetries >= MAX_URI_CLEANUP_RETRIES) {
+                            VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                        } else {
+                            runCatching {
+                                persistExportTempRecord(cleanupDir, record.copy(retryCount = nextRetries))
+                            }
+                        }
+                    }
+                }
+                continue
             }
-            if (tmpRemoved && destRemoved) {
-                VaultStorage.overwriteAndDelete(file)
+
+            // 2) Direct filesystem export record
+            val tmpFile = record.tmpPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            val destFile = record.reservedDestPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            val done = when (phase) {
+                EXPORT_PHASE_PUBLISHED -> {
+                    // Never delete a durably published export; clean only any leftover tmpFile.
+                    val tmpClean = tmpFile == null || !tmpFile.exists() ||
+                        VaultStorage.overwriteAndDelete(tmpFile, renameAfterZero = false)
+                    tmpClean
+                }
+                EXPORT_PHASE_ABORTING -> {
+                    // Unconditionally delete destFile FIRST, then tmpFile only once destFile is gone.
+                    val destClean = destFile == null || !destFile.exists() ||
+                        VaultStorage.overwriteAndDelete(destFile)
+                    val tmpClean = if (destClean) {
+                        tmpFile == null || !tmpFile.exists() ||
+                            VaultStorage.overwriteAndDelete(tmpFile, renameAfterZero = false)
+                    } else {
+                        false
+                    }
+                    destClean && tmpClean
+                }
+                else -> { // EXPORT_PHASE_WRITING
+                    val tmpExists = tmpFile != null && tmpFile.exists()
+                    if (tmpExists) {
+                        val destClean = destFile == null || !destFile.exists() ||
+                            VaultStorage.overwriteAndDelete(destFile)
+                        val tmpClean = if (destClean) {
+                            VaultStorage.overwriteAndDelete(tmpFile, renameAfterZero = false)
+                        } else {
+                            false
+                        }
+                        destClean && tmpClean
+                    } else if (
+                        destFile != null &&
+                        destFile.exists() &&
+                        record.expectedBytes > 0L &&
+                        destFile.length() == record.expectedBytes
+                    ) {
+                        // Crash occurred right after atomic renameTo(tmpFile, destFile) before
+                        // clearing the journal: destFile has exact verified plaintext size — preserve it!
+                        true
+                    } else {
+                        // 0-byte reserved placeholder or truncated/mismatched file — remove it.
+                        destFile == null || !destFile.exists() || VaultStorage.overwriteAndDelete(destFile)
+                    }
+                }
+            }
+            if (done) {
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
                 cleaned++
             }
         }
         return cleaned
     }
 
+    private fun copyFileWithSync(src: File, dst: File) {
+        FileInputStream(src).use { input ->
+            FileOutputStream(dst).use { fos ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                }
+                fos.flush()
+                VaultStorage.syncFileDescriptor(fos.fd, allowUnsupported = false)
+            }
+        }
+    }
+
+    private fun decryptToContentUriWithSync(
+        context: Context,
+        uri: Uri,
+        videoFile: File,
+        itemRoot: ByteArray,
+        uuid: String,
+        onProgress: (Long, Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ) {
+        val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "w") }.getOrNull()
+        if (pfd != null) {
+            pfd.use { descriptor ->
+                FileOutputStream(descriptor.fileDescriptor).use { fos ->
+                    val bos = BufferedOutputStream(fos, 64 * 1024)
+                    VaultFileCipher.decryptToStream(
+                        file = videoFile,
+                        rootKey = itemRoot,
+                        uuid = uuid,
+                        output = bos,
+                        onProgress = onProgress,
+                        isCancelled = isCancelled,
+                    )
+                    bos.flush()
+                    VaultStorage.syncFileDescriptor(descriptor.fileDescriptor, allowUnsupported = true)
+                }
+            }
+        } else {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                val bos = BufferedOutputStream(out, 64 * 1024)
+                VaultFileCipher.decryptToStream(
+                    file = videoFile,
+                    rootKey = itemRoot,
+                    uuid = uuid,
+                    output = bos,
+                    onProgress = onProgress,
+                    isCancelled = isCancelled,
+                )
+                bos.flush()
+                if (out is FileOutputStream) {
+                    VaultStorage.syncFileDescriptor(out.fd, allowUnsupported = true)
+                }
+            } ?: throw IOException("Could not open destination document stream")
+        }
+    }
+
     /**
      * Exclusively reserves a destination file via atomic `File.createNewFile()` (`O_CREAT | O_EXCL`),
-     * decrypts into a sibling opaque `.tmp_*.part`, and publishes atomically while tracking all
-     * owned paths in an encrypted cleanup record (M-04).
+     * mandates an encrypted recovery journal before decrypting plaintext (M-05), flushes and fsyncs
+     * the output (H-02), and transitions deterministically across `WRITING` → `PUBLISHED`/`ABORTING`
+     * while tracking [activeExportTxIds] against startup recovery overlap (M-06, M-07).
      */
     internal fun executeDirectExportToDir(
         candidateDir: File,
@@ -2146,65 +2462,122 @@ object VaultRepository {
         preferredName: String,
         isCancelled: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
-        renameImpl: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
-        copyFallbackImpl: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
+        renameImpl: (File, File) -> Boolean = { src, dst -> VaultStorage.atomicReplaceFile(src, dst) },
+        copyFallbackImpl: (File, File) -> Unit = { src, dst -> copyFileWithSync(src, dst) },
+        persistRecordImpl: (File, ExportTempRecord) -> File = ::persistExportTempRecord,
+        syncTmpFdImpl: (FileDescriptor) -> Unit = { fd ->
+            VaultStorage.syncFileDescriptor(fd, allowUnsupported = false)
+        },
+        afterPublishBeforeJournalClear: () -> Unit = {},
+        afterDestDeletedInCatch: () -> Unit = {},
         onPublished: (File) -> Unit = {},
     ): File {
-        val destFile = reserveUniqueFile(candidateDir, preferredName)
+        val expectedBytes = VaultHeader.readAndVerify(videoFile, itemRoot).payloadLength
         val txId = UUID.randomUUID().toString()
-        val opaqueTag = VaultCryptoPrimitives.randomBytes(6).joinToString("") { "%02x".format(it) }
-        val tmpFile = File(candidateDir, ".tmp_${opaqueTag}.part")
-        val recordPersisted = runCatching {
-            persistExportTempRecord(
-                cleanupDir,
-                ExportTempRecord(
-                    txId = txId,
-                    tmpPath = tmpFile.absolutePath,
-                    reservedDestPath = destFile.absolutePath,
-                )
-            )
-            true
-        }.getOrDefault(false)
-
+        activeExportTxIds.add(txId)
+        var destFile: File? = null
+        var tmpFile: File? = null
         var published = false
         try {
-            BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { out ->
+            val reserved = reserveUniqueFile(candidateDir, preferredName)
+            destFile = reserved
+            val opaqueTag = VaultCryptoPrimitives.randomBytes(6).joinToString("") { "%02x".format(it) }
+            val tmp = File(candidateDir, ".tmp_${opaqueTag}.part")
+            tmpFile = tmp
+
+            val writingRecord = ExportTempRecord(
+                txId = txId,
+                tmpPath = tmp.absolutePath,
+                reservedDestPath = reserved.absolutePath,
+                phase = EXPORT_PHASE_WRITING,
+                expectedBytes = expectedBytes,
+            )
+            // M-05: Journal persistence is mandatory before writing any plaintext.
+            try {
+                persistRecordImpl(cleanupDir, writingRecord)
+            } catch (t: Throwable) {
+                runCatching { reserved.delete() }
+                throw ExportJournalException("Failed to persist export recovery journal", t)
+            }
+
+            FileOutputStream(tmp).use { fos ->
+                val bos = BufferedOutputStream(fos, 64 * 1024)
                 VaultFileCipher.decryptToStream(
                     file = videoFile,
                     rootKey = itemRoot,
                     uuid = uuid,
-                    output = out,
+                    output = bos,
                     onProgress = onProgress,
                     isCancelled = isCancelled,
                 )
+                bos.flush()
+                syncTmpFdImpl(fos.fd)
             }
             if (isCancelled()) {
                 throw IOException("Vault locked before export publication")
             }
-            if (!renameImpl(tmpFile, destFile)) {
-                copyFallbackImpl(tmpFile, destFile)
-                VaultStorage.overwriteAndDelete(tmpFile)
-            }
-            if (!destFile.exists() || destFile.length() <= 0L) {
-                throw IOException("Restored file verification failed")
-            }
-            // Durable publication commit point: clear temp recovery record immediately so
-            // startup recovery will never touch this completed user export.
-            published = true
-            if (recordPersisted) {
+
+            val renamedAtomically = renameImpl(tmp, reserved)
+            if (renamedAtomically) {
+                VaultStorage.syncParentDirectoryBestEffort(candidateDir)
+                if (!reserved.exists() || reserved.length() != expectedBytes || (expectedBytes > 0L && reserved.length() <= 0L)) {
+                    throw IOException("Restored file verification failed")
+                }
+                published = true
+                afterPublishBeforeJournalClear()
                 clearExportTempRecord(cleanupDir, txId)
-            }
-            runCatching { onPublished(destFile) }
-            return destFile
-        } catch (t: Throwable) {
-            if (!published) {
-                val tmpClean = VaultStorage.overwriteAndDelete(tmpFile)
-                val destClean = VaultStorage.overwriteAndDelete(destFile)
-                if (recordPersisted && tmpClean && destClean) {
+            } else {
+                copyFallbackImpl(tmp, reserved)
+                VaultStorage.syncParentDirectoryBestEffort(candidateDir)
+                if (!reserved.exists() || reserved.length() != expectedBytes || (expectedBytes > 0L && reserved.length() <= 0L)) {
+                    throw IOException("Restored file verification failed")
+                }
+                // M-06: Persist PUBLISHED before deleting tmpFile so a crash between publication
+                // and tmpFile cleanup preserves destFile and sweeps only tmpFile on next startup.
+                persistRecordImpl(cleanupDir, writingRecord.copy(phase = EXPORT_PHASE_PUBLISHED))
+                published = true
+                afterPublishBeforeJournalClear()
+                val tmpClean = VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
+                if (tmpClean) {
                     clearExportTempRecord(cleanupDir, txId)
                 }
             }
+            runCatching { onPublished(reserved) }
+            return reserved
+        } catch (t: Throwable) {
+            if (!published) {
+                val d = destFile
+                val tmp = tmpFile
+                if (d != null && tmp != null && t !is ExportJournalException) {
+                    runCatching {
+                        persistRecordImpl(
+                            cleanupDir,
+                            ExportTempRecord(
+                                txId = txId,
+                                tmpPath = tmp.absolutePath,
+                                reservedDestPath = d.absolutePath,
+                                phase = EXPORT_PHASE_ABORTING,
+                                expectedBytes = expectedBytes,
+                            )
+                        )
+                    }
+                    // M-06: Always delete partial destFile FIRST and only delete tmpFile once
+                    // destFile is confirmed gone.
+                    val destClean = VaultStorage.overwriteAndDelete(d)
+                    afterDestDeletedInCatch()
+                    val tmpClean = if (destClean) {
+                        VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
+                    } else {
+                        false
+                    }
+                    if (destClean && tmpClean) {
+                        clearExportTempRecord(cleanupDir, txId)
+                    }
+                }
+            }
             throw t
+        } finally {
+            activeExportTxIds.remove(txId)
         }
     }
 
@@ -2222,9 +2595,10 @@ object VaultRepository {
         val fallbackDir = File(FileUtil.getDefaultVideoPath())
         val candidates = listOf(dir, fallbackDir).distinctBy { it.absolutePath }
         val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
+        var lastError: Throwable? = null
 
         for (candidateDir in candidates) {
-            val exported = runCatching {
+            val result = runCatching {
                 executeDirectExportToDir(
                     candidateDir = candidateDir,
                     cleanupDir = cleanupDir,
@@ -2238,11 +2612,14 @@ object VaultRepository {
                         FileUtil.scanMedia(listOf(publishedFile.absolutePath), context)
                     },
                 )
-            }.getOrNull()
-
+            }
+            val exported = result.getOrNull()
             if (exported != null) {
                 return exported.absolutePath to candidateDir.absolutePath
             }
+            val err = result.exceptionOrNull()
+            if (err is ExportJournalException) throw err
+            if (err != null) lastError = err
             if (!session.isActive()) {
                 throw IOException("Vault locked during restore")
             }
@@ -2250,6 +2627,7 @@ object VaultRepository {
 
         // Scoped storage fallback (Android 10+ when direct File API fails on external dirs)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val expectedBytes = VaultHeader.readAndVerify(videoFile, itemRoot).payloadLength
             val relPath = computeMediaStoreRelativePath(dir)
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, preferredName)
@@ -2260,20 +2638,38 @@ object VaultRepository {
             val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val itemUri = context.contentResolver.insert(collection, values)
                 ?: throw IOException("Could not create destination file in MediaStore")
+            val txId = UUID.randomUUID().toString()
+            activeExportTxIds.add(txId)
+            var published = false
             try {
-                context.contentResolver.openOutputStream(itemUri)?.use { out ->
-                    VaultFileCipher.decryptToStream(
-                        file = videoFile,
-                        rootKey = itemRoot,
-                        uuid = uuid,
-                        output = BufferedOutputStream(out, 64 * 1024),
-                        onProgress = onProgress,
-                        isCancelled = { !session.isActive() }
-                    )
-                } ?: throw IOException("Could not open MediaStore output stream")
+                val writingRecord = ExportTempRecord(
+                    txId = txId,
+                    contentUri = itemUri.toString(),
+                    phase = EXPORT_PHASE_WRITING,
+                    expectedBytes = expectedBytes,
+                )
+                try {
+                    persistExportTempRecord(cleanupDir, writingRecord)
+                } catch (t: Throwable) {
+                    runCatching { context.contentResolver.delete(itemUri, null, null) }
+                    throw ExportJournalException("Failed to persist MediaStore export recovery journal", t)
+                }
+
+                decryptToContentUriWithSync(
+                    context = context,
+                    uri = itemUri,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    onProgress = onProgress,
+                    isCancelled = { !session.isActive() },
+                )
+                if (!session.isActive()) throw IOException("Vault locked before export commit")
 
                 val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
                 context.contentResolver.update(itemUri, publish, null, null)
+                published = true
+                clearExportTempRecord(cleanupDir, txId)
 
                 @Suppress("DEPRECATION")
                 val resolvedPath = runCatching {
@@ -2293,12 +2689,31 @@ object VaultRepository {
                 }
                 return resolvedPath to relPath
             } catch (t: Throwable) {
-                runCatching { context.contentResolver.delete(itemUri, null, null) }
+                if (!published && t !is ExportJournalException) {
+                    runCatching {
+                        persistExportTempRecord(
+                            cleanupDir,
+                            ExportTempRecord(
+                                txId = txId,
+                                contentUri = itemUri.toString(),
+                                phase = EXPORT_PHASE_ABORTING,
+                                expectedBytes = expectedBytes,
+                            )
+                        )
+                    }
+                    val deleted = runCatching { context.contentResolver.delete(itemUri, null, null) > 0 }.getOrDefault(false)
+                    if (deleted) clearExportTempRecord(cleanupDir, txId)
+                }
                 throw t
+            } finally {
+                activeExportTxIds.remove(txId)
             }
         }
 
-        throw IOException("Storage permission denied when restoring to ${dir.absolutePath}")
+        throw IOException(
+            lastError?.message ?: "Storage permission denied when restoring to ${dir.absolutePath}",
+            lastError,
+        )
     }
 
     private fun computeMediaStoreRelativePath(dir: File): String {

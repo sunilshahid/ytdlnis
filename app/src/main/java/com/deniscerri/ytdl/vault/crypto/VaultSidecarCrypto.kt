@@ -165,6 +165,7 @@ object VaultSidecarCrypto {
         targetFile.parentFile?.mkdirs()
         val blob = encryptToBytes(rootKey, itemId, purpose, plaintext, targetFileSizeBytes)
         val temp = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+        com.deniscerri.ytdl.vault.VaultStorage.markSidecarTempActive(temp.name)
         try {
             FileOutputStream(temp).use { fos ->
                 fos.write(blob)
@@ -182,6 +183,7 @@ object VaultSidecarCrypto {
             temp.delete()
             throw t
         } finally {
+            com.deniscerri.ytdl.vault.VaultStorage.markSidecarTempInactive(temp.name)
             blob.fill(0)
         }
     }

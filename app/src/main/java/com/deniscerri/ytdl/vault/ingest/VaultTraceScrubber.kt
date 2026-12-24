@@ -100,46 +100,60 @@ object VaultTraceScrubber {
 
     /**
      * Scrubs Room/cache traces for a previously downloaded History item moved into the Vault.
+     * Returns `true` only when every targeted database/cache artifact was verified absent or removed (M-08).
      */
     suspend fun scrubForHistoryItem(
         context: Context,
         url: String?,
         thumbUrl: String?,
         title: String?
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val db = DBManager.getInstance(appCtx)
+        var allOk = true
 
         val urlsToScrub = LinkedHashSet<String>()
         val cleanUrl = url?.trim().orEmpty()
         if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("vault://")) {
             urlsToScrub.add(cleanUrl)
-            runCatching { db.resultDao.deleteByUrl(cleanUrl) }
-            runCatching { db.searchHistoryDao.delete(cleanUrl) }
+            runCatching { db.resultDao.deleteByUrl(cleanUrl) }.onFailure { allOk = false }
+            runCatching { db.searchHistoryDao.delete(cleanUrl) }.onFailure { allOk = false }
             if (cleanUrl.isYoutubeURL()) {
                 cleanUrl.getIDFromYoutubeURL()?.takeIf { it.length >= 6 }?.let { vid ->
-                    runCatching { db.searchHistoryDao.deleteMatchingSubstring(vid) }
+                    runCatching { db.searchHistoryDao.deleteMatchingSubstring(vid) }.onFailure { allOk = false }
                 }
             }
         }
         val cleanTitle = title?.trim().orEmpty()
         if (cleanTitle.isNotEmpty()) {
-            runCatching { db.searchHistoryDao.delete(cleanTitle) }
+            runCatching { db.searchHistoryDao.delete(cleanTitle) }.onFailure { allOk = false }
         }
         if (urlsToScrub.isNotEmpty()) {
-            shredMatchingInfoJsons(appCtx, urlsToScrub)
+            if (!shredMatchingInfoJsons(appCtx, urlsToScrub)) {
+                allOk = false
+            }
         }
         val cleanThumb = thumbUrl?.trim().orEmpty()
         if (cleanThumb.isNotEmpty()) {
             runCatching { Picasso.get().invalidate(cleanThumb) }
             runCatching { PlaybackArtworkLoader.evict(appCtx, cleanThumb) }
-            scrubPicassoDiskCache(appCtx, setOf(cleanThumb))
+            if (!scrubPicassoDiskCache(appCtx, setOf(cleanThumb))) {
+                allOk = false
+            }
         }
+        allOk
     }
 
-    private fun shredMatchingInfoJsons(context: Context, urls: Set<String>) {
-        val infoJsonDir = File(FileUtil.getInfoJsonPath(context))
-        if (!infoJsonDir.exists() || !infoJsonDir.isDirectory) return
+    private fun shredMatchingInfoJsons(context: Context, urls: Set<String>): Boolean =
+        shredMatchingInfoJsonsInDir(File(FileUtil.getInfoJsonPath(context)), urls)
+
+    internal fun shredMatchingInfoJsonsInDir(
+        infoJsonDir: File,
+        urls: Set<String>,
+        deleteFileImpl: (File) -> Boolean = { VaultStorage.overwriteAndDelete(it) },
+    ): Boolean = runCatching {
+        if (!infoJsonDir.exists()) return@runCatching true
+        if (!infoJsonDir.isDirectory) return@runCatching false
         val prefixes = HashSet<String>()
         for (url in urls) {
             prefixes.add(crc32Hex(url))
@@ -147,14 +161,19 @@ object VaultTraceScrubber {
                 url.getIDFromYoutubeURL()?.let { prefixes.add(crc32Hex(it)) }
             }
         }
-        if (prefixes.isEmpty()) return
-        infoJsonDir.listFiles()?.forEach { file ->
-            if (!file.isFile || !file.name.endsWith(".info.json")) return@forEach
+        if (prefixes.isEmpty()) return@runCatching true
+        val files = infoJsonDir.listFiles() ?: return@runCatching false
+        var allRemoved = true
+        for (file in files) {
+            if (!file.isFile || !file.name.endsWith(".info.json")) continue
             if (prefixes.any { prefix -> file.name.startsWith(prefix) }) {
-                VaultStorage.overwriteAndDelete(file)
+                if (!deleteFileImpl(file) || file.exists()) {
+                    allRemoved = false
+                }
             }
         }
-    }
+        allRemoved
+    }.getOrDefault(false)
 
     private fun crc32Hex(text: String): String {
         val crc = CRC32()
@@ -164,27 +183,36 @@ object VaultTraceScrubber {
 
     /**
      * Scans `cacheDir/picasso-cache` (OkHttp DiskLruCache) and shreds entries whose metadata header
-     * matches any vaulted thumbnail URL, avoiding a full cache wipe unless direct match fails.
+     * matches any vaulted thumbnail URL, returning `true` iff every matched cache entry is verified gone.
      */
-    private fun scrubPicassoDiskCache(context: Context, thumbUrls: Set<String>) {
-        runCatching {
-            val cacheDir = File(context.cacheDir, "picasso-cache")
-            if (!cacheDir.exists() || !cacheDir.isDirectory) return
-            val files = cacheDir.listFiles() ?: return
-            val matchedKeys = HashSet<String>()
-            for (f in files) {
-                if (!f.isFile || !f.name.endsWith(".0")) continue
-                val firstLine = runCatching {
-                    f.bufferedReader(Charsets.UTF_8).use { it.readLine() }
-                }.getOrNull() ?: continue
-                if (firstLine in thumbUrls) {
-                    matchedKeys.add(f.name.removeSuffix(".0"))
-                }
-            }
-            for (key in matchedKeys) {
-                VaultStorage.overwriteAndDelete(File(cacheDir, "$key.0"))
-                VaultStorage.overwriteAndDelete(File(cacheDir, "$key.1"))
+    private fun scrubPicassoDiskCache(context: Context, thumbUrls: Set<String>): Boolean =
+        scrubPicassoDiskCacheInDir(File(context.cacheDir, "picasso-cache"), thumbUrls)
+
+    internal fun scrubPicassoDiskCacheInDir(
+        cacheDir: File,
+        thumbUrls: Set<String>,
+        deleteFileImpl: (File) -> Boolean = { VaultStorage.overwriteAndDelete(it) },
+    ): Boolean = runCatching {
+        if (!cacheDir.exists()) return@runCatching true
+        if (!cacheDir.isDirectory) return@runCatching false
+        val files = cacheDir.listFiles() ?: return@runCatching false
+        val matchedKeys = HashSet<String>()
+        for (f in files) {
+            if (!f.isFile || !f.name.endsWith(".0")) continue
+            val firstLine = runCatching {
+                f.bufferedReader(Charsets.UTF_8).use { it.readLine() }
+            }.getOrNull() ?: continue
+            if (firstLine in thumbUrls) {
+                matchedKeys.add(f.name.removeSuffix(".0"))
             }
         }
-    }
+        var allRemoved = true
+        for (key in matchedKeys) {
+            val meta = File(cacheDir, "$key.0")
+            val body = File(cacheDir, "$key.1")
+            if (meta.exists() && (!deleteFileImpl(meta) || meta.exists())) allRemoved = false
+            if (body.exists() && (!deleteFileImpl(body) || body.exists())) allRemoved = false
+        }
+        allRemoved
+    }.getOrDefault(false)
 }

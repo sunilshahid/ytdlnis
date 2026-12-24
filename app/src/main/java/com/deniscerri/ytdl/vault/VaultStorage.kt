@@ -1,6 +1,9 @@
 package com.deniscerri.ytdl.vault
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.preference.PreferenceManager
 import androidx.work.WorkManager
 import com.deniscerri.ytdl.database.DBManager
@@ -10,13 +13,18 @@ import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.io.SyncFailedException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -52,6 +60,11 @@ object VaultStorage {
 
     private val activeJobTempUuids = ConcurrentHashMap.newKeySet<String>()
     private val activeIngestUuids = ConcurrentHashMap.newKeySet<String>()
+    private val activeSidecarTempNames = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var startupRecoveryGate = CompletableDeferred<Unit>()
+    private val startupRecoveryStarted = AtomicBoolean(false)
 
     // Serializes registration + removal so the startup sweep can never delete a staging dir
     // between a worker registering its UUID and creating the directory (and vice versa).
@@ -269,6 +282,68 @@ object VaultStorage {
 
     fun isIngestActive(uuid: String): Boolean = activeIngestUuids.contains(uuid)
 
+    fun markSidecarTempActive(tempFileName: String) {
+        if (tempFileName.isNotBlank()) activeSidecarTempNames.add(tempFileName)
+    }
+
+    fun markSidecarTempInactive(tempFileName: String) {
+        activeSidecarTempNames.remove(tempFileName)
+    }
+
+    fun isSidecarTempActive(tempFileName: String): Boolean = activeSidecarTempNames.contains(tempFileName)
+
+    /**
+     * Runs all crash-recovery sweeps exactly once per process before completing [startupRecoveryGate].
+     * Invoked early in `App.onCreate` (ahead of `initLibraries()`) and lazily from [awaitStartupRecovery]
+     * so live exports, imports, and sidecar writes never race with startup recovery (M-07).
+     */
+    suspend fun runStartupRecoveryOnce(context: Context) {
+        val gate = startupRecoveryGate
+        if (!startupRecoveryStarted.compareAndSet(false, true)) {
+            gate.await()
+            return
+        }
+        val appCtx = context.applicationContext
+        try {
+            withContext(Dispatchers.IO) {
+                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
+                retryPendingCleanupIfNeeded(appCtx)
+                wipeOrphanedTempDirs(appCtx)
+                recoverIncompleteIngests(appCtx)
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(appCtx)
+                VaultRepository.cleanupInterruptedExportTemps(appCtx)
+            }
+        } finally {
+            gate.complete(Unit)
+        }
+    }
+
+    /** Suspends until process-startup vault recovery has completed (non-blocking, triggers lazily if needed). */
+    suspend fun awaitStartupRecovery(context: Context) {
+        if (!startupRecoveryStarted.get()) {
+            runStartupRecoveryOnce(context)
+        } else {
+            startupRecoveryGate.await()
+        }
+    }
+
+    /** Test seam exercising the startup recovery barrier without Android Context. */
+    internal fun resetStartupRecoveryGateForTest(initiallyCompleted: Boolean = false) {
+        startupRecoveryStarted.set(initiallyCompleted)
+        startupRecoveryGate = CompletableDeferred<Unit>().apply {
+            if (initiallyCompleted) complete(Unit)
+        }
+    }
+
+    internal fun completeStartupRecoveryGateForTest() {
+        startupRecoveryStarted.set(true)
+        startupRecoveryGate.complete(Unit)
+    }
+
+    internal suspend fun awaitStartupRecoveryGateForTest() {
+        startupRecoveryGate.await()
+    }
+
     /**
      * Begins a durable ingest transaction (M-03) by creating an opaque `{uuid}.ingest.tx` marker
      * before writing bulk encrypted media. Startup recovery uses this marker to reclaim partial
@@ -326,12 +401,13 @@ object VaultStorage {
         // 1) Sweep incomplete atomic-write temp files (`*.writing` / `*.tmp`) in itemsDir.
         itemsDir.listFiles { _, name -> name.endsWith(".writing") || name.endsWith(".tmp") }
             ?.forEach { temp ->
+                if (isSidecarTempActive(temp.name)) return@forEach
                 val prefixUuid = temp.name.substringBefore('.')
                 if (isValidUuid(prefixUuid) && isIngestActive(prefixUuid)) return@forEach
                 if (temp.name.contains(".video.enc.")) {
                     shredHeadAndDelete(temp)
                 } else {
-                    overwriteAndDelete(temp)
+                    overwriteAndDelete(temp, renameAfterZero = false)
                 }
                 sweptTemps++
             }
@@ -574,20 +650,103 @@ object VaultStorage {
     }
 
     /**
+     * Syncs a file descriptor to storage. When [allowUnsupported] is true (e.g. SAF or MediaStore
+     * provider streams), ignores provider-unsupported sync exceptions while still rethrowing real
+     * I/O failures (e.g. ENOSPC / EIO) so callers preserve the encrypted copy on real write errors.
+     */
+    fun syncFileDescriptor(fd: FileDescriptor, allowUnsupported: Boolean = false) {
+        try {
+            fd.sync()
+        } catch (e: SyncFailedException) {
+            if (!allowUnsupported) throw e
+        } catch (e: UnsupportedOperationException) {
+            if (!allowUnsupported) throw e
+        } catch (t: Throwable) {
+            if (allowUnsupported && isUnsupportedSyncError(t)) return
+            throw t
+        }
+    }
+
+    private fun isUnsupportedSyncError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is SyncFailedException || cur is UnsupportedOperationException) return true
+            if (cur is ErrnoException) {
+                val unsupported = runCatching {
+                    cur.errno == OsConstants.EINVAL ||
+                        cur.errno == OsConstants.EROFS ||
+                        cur.errno == OsConstants.EOPNOTSUPP ||
+                        cur.errno == OsConstants.ENOSYS ||
+                        cur.errno == OsConstants.EBADF
+                }.getOrDefault(false)
+                if (unsupported) return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    /**
+     * Atomically replaces [dst] with [src]. Uses POSIX `rename(2)` via `File.renameTo` first
+     * (atomic replace on Android/Linux), and on API 26+ or host JVM (where Windows NTFS rejects
+     * `File.renameTo` onto an existing file) falls back to `Files.move(..., REPLACE_EXISTING)`.
+     */
+    fun atomicReplaceFile(src: File, dst: File): Boolean {
+        if (src.renameTo(dst)) return true
+        val sdkInt = android.os.Build.VERSION.SDK_INT
+        if (sdkInt == 0 || sdkInt >= android.os.Build.VERSION_CODES.O) {
+            return runCatching {
+                java.nio.file.Files.move(
+                    src.toPath(),
+                    dst.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+                true
+            }.recoverCatching {
+                java.nio.file.Files.move(
+                    src.toPath(),
+                    dst.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    /** Best-effort directory fsync after POSIX rename (never fails on Android FUSE/sdcardfs or JVM). */
+    fun syncParentDirectoryBestEffort(dir: File?) {
+        if (dir == null || !dir.exists() || !dir.isDirectory) return
+        runCatching {
+            val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                runCatching { Os.close(fd) }
+            }
+        }
+    }
+
+    /**
      * Fast cryptographic head-shred (< 1 ms): overwrites the first [maxBytes] (64 KiB by default,
      * covering the entire 84-byte header + chunk 0) of a large encrypted video file with zeros,
-     * truncates, syncs, renames to an opaque random filename, and deletes.
+     * truncates to 0 bytes and syncs **in place** while the tracked path remains stable, then
+     * optionally renames the empty file to an opaque name and deletes.
      */
-    fun shredHeadAndDelete(file: File, maxBytes: Long = VIDEO_HEAD_SHRED_BYTES): Boolean {
+    fun shredHeadAndDelete(
+        file: File,
+        maxBytes: Long = VIDEO_HEAD_SHRED_BYTES,
+        renameAfterZero: Boolean = true,
+    ): Boolean {
         if (!file.exists()) return true
-        val target = renameToRandomOpaque(file)
+        if (!file.isFile) return runCatching { file.delete() || !file.exists() }.getOrDefault(false)
         runCatching {
-            if (!target.isFile) return target.delete()
-            val size = target.length()
+            val size = file.length()
             if (size > 0L && maxBytes > 0L) {
                 var remaining = minOf(size, maxBytes)
                 val zeros = ByteArray(SHRED_CHUNK_BYTES)
-                RandomAccessFile(target, "rw").use { raf ->
+                RandomAccessFile(file, "rw").use { raf ->
                     raf.seek(0L)
                     while (remaining > 0L) {
                         val chunk = minOf(zeros.size.toLong(), remaining).toInt()
@@ -599,26 +758,37 @@ object VaultStorage {
                 }
             }
         }
-        return runCatching { target.delete() || !target.exists() }.getOrDefault(false)
+        val target = if (renameAfterZero && !file.name.startsWith(".tmp_") && file.length() == 0L) {
+            renameToRandomOpaque(file)
+        } else {
+            file
+        }
+        return runCatching { (target.delete() || !target.exists()) && !file.exists() }.getOrDefault(false)
     }
 
     /**
-     * Best-effort secure removal of a plaintext temp file or small key/metadata artifact:
-     * renames to an opaque random filename, overwrites its contents with zeros in 64 KiB chunks,
-     * truncates and fsyncs, then unlinks.
+     * Best-effort secure removal of a plaintext temp file or small key/metadata artifact (M-06):
+     * overwrites its contents with zeros in 64 KiB chunks, truncates to 0 bytes, and fsyncs
+     * **in place while the tracked path stays stable**, then optionally renames the 0-byte file
+     * to an opaque random filename before unlinking.
+     *
+     * Because renaming happens only *after* truncation to 0 bytes, a crash mid-overwrite never
+     * orphans untracked plaintext under a random name.
      *
      * Note: On log-structured flash filesystems (F2FS + UFS/eMMC wear-leveling), in-place zeroing
-     * is defense-in-depth alongside Android FBE and per-item cryptographic key erasure.
+     * is defense-in-depth alongside Android FBE and cannot guarantee physical flash-cell erasure.
      */
-    fun overwriteAndDelete(file: File): Boolean {
+    fun overwriteAndDelete(
+        file: File,
+        renameAfterZero: Boolean = true,
+    ): Boolean {
         if (!file.exists()) return true
-        val target = renameToRandomOpaque(file)
+        if (!file.isFile) return runCatching { file.delete() || !file.exists() }.getOrDefault(false)
         runCatching {
-            if (!target.isFile) return target.delete()
-            val size = target.length()
+            val size = file.length()
             if (size > 0L) {
                 val zeros = ByteArray(minOf(size, SHRED_CHUNK_BYTES.toLong()).toInt())
-                RandomAccessFile(target, "rw").use { raf ->
+                RandomAccessFile(file, "rw").use { raf ->
                     var written = 0L
                     while (written < size) {
                         val chunk = minOf(zeros.size.toLong(), size - written).toInt()
@@ -630,7 +800,12 @@ object VaultStorage {
                 }
             }
         }
-        return runCatching { target.delete() || !target.exists() }.getOrDefault(false)
+        val target = if (renameAfterZero && !file.name.startsWith(".tmp_") && file.length() == 0L) {
+            renameToRandomOpaque(file)
+        } else {
+            file
+        }
+        return runCatching { (target.delete() || !target.exists()) && !file.exists() }.getOrDefault(false)
     }
 
     private fun renameToRandomOpaque(file: File): File {
