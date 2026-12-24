@@ -115,8 +115,8 @@
                 app:ad_marker_width="2dp"
                 app:bar_height="3.5dp"
                 app:buffered_color="#66FFFFFF"
-                app:played_color="?attr/colorPrimary"
-                app:scrubber_color="?attr/colorPrimary"
+                app:played_color="#2196F3"
+                app:scrubber_color="#2196F3"
                 app:scrubber_dragged_size="16dp"
                 app:scrubber_enabled_size="11dp"
                 app:unplayed_color="#40FFFFFF" />

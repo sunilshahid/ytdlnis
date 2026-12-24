@@ -167,6 +167,12 @@ class VaultImportActivity : AppCompatActivity() {
                     VaultImporter.cleanupTraces(this@VaultImportActivity, current.cleanupToken)
                     movedAndDeletedCount++
                 } else {
+                    withContext(Dispatchers.IO) {
+                        VaultImporter.clearPendingTraceCleanup(
+                            this@VaultImportActivity,
+                            current.cleanupToken.uuid,
+                        )
+                    }
                     needsManualDeleteCount++
                 }
             }
@@ -243,17 +249,21 @@ class VaultImportActivity : AppCompatActivity() {
                                 setExternalPromptInFlight(inFlight)
                             },
                             onStateChanged = {
-                                val latestEnv = VaultRepository.loadEnvelopeOrNull(this@VaultImportActivity)
-                                uiState = uiState.copy(
-                                    hasPendingReset = (latestEnv?.pendingResetAtMs ?: 0L) > 0L,
-                                    pendingResetRemainingMs = latestEnv?.let {
-                                        VaultRepository.getRemainingResetCooldownMs(this@VaultImportActivity, it)
-                                    } ?: 0L,
-                                    hasPendingAutoWipe = latestEnv?.hasPendingAutoWipe() == true,
-                                    pendingAutoWipeRemainingMs = latestEnv?.let {
-                                        VaultRepository.getRemainingAutoWipeCooldownMs(this@VaultImportActivity, it)
-                                    } ?: 0L,
-                                )
+                                lifecycleScope.launch {
+                                    val latestEnv = withContext(Dispatchers.IO) {
+                                        VaultRepository.loadEnvelopeOrNull(this@VaultImportActivity)
+                                    }
+                                    uiState = uiState.copy(
+                                        hasPendingReset = (latestEnv?.pendingResetAtMs ?: 0L) > 0L,
+                                        pendingResetRemainingMs = latestEnv?.let {
+                                            VaultRepository.getRemainingResetCooldownMs(this@VaultImportActivity, it)
+                                        } ?: 0L,
+                                        hasPendingAutoWipe = latestEnv?.hasPendingAutoWipe() == true,
+                                        pendingAutoWipeRemainingMs = latestEnv?.let {
+                                            VaultRepository.getRemainingAutoWipeCooldownMs(this@VaultImportActivity, it)
+                                        } ?: 0L,
+                                    )
+                                }
                             },
                         )
                     }

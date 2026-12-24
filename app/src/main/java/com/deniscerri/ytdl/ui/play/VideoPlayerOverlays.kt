@@ -2137,7 +2137,8 @@ object VideoPlayerOverlays {
                             title = context.getString(R.string.audio_track),
                             valueText = audioSummary,
                         ) {
-                            dialog.dismiss()
+                            // Open child sheet BEFORE dismissing parent so Vault's internalOverlayCount
+                            // stays > 0 across the transition and never triggers a blackout pause flicker.
                             showAudioTrackSheet(
                                 context = context,
                                 player = player,
@@ -2147,6 +2148,7 @@ object VideoPlayerOverlays {
                                 onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
+                            dialog.dismiss()
                         }
 
                         SettingsNavRow(
@@ -2154,7 +2156,6 @@ object VideoPlayerOverlays {
                             title = context.getString(R.string.subtitles),
                             valueText = subtitleSummary,
                         ) {
-                            dialog.dismiss()
                             showSubtitlesSheet(
                                 context = context,
                                 player = player,
@@ -2167,6 +2168,7 @@ object VideoPlayerOverlays {
                                 onDialogVisibilityChange = onDialogVisibilityChange,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
+                            dialog.dismiss()
                         }
 
                         if (showSponsorBlock) {
@@ -2175,8 +2177,8 @@ object VideoPlayerOverlays {
                                 title = context.getString(R.string.sponsorblock),
                                 valueText = if (sponsorEnabled) "On" else "Off",
                             ) {
-                                dialog.dismiss()
                                 onOpenSponsorBlock()
+                                dialog.dismiss()
                             }
                         }
 

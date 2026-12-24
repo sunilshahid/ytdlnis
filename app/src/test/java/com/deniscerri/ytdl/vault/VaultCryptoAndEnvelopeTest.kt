@@ -2422,6 +2422,69 @@ class VaultCryptoAndEnvelopeTest {
         }
     }
 
+    @Test
+    fun scrubFrameLoader_extractMjpegFramesSplitsCleanlyAndIgnoresMetadataEoiAndZeroesBuffer() {
+        fun b(vararg ints: Int): ByteArray = ByteArray(ints.size) { ints[it].toByte() }
+
+        // Frame 1: SOI + APP1 segment containing an embedded FF D9 (must NOT split prematurely!)
+        // + SOS + entropy scan containing byte-stuffed FF 00 and RST0 FF D0 + EOI.
+        val frame1 = b(
+            0xFF, 0xD8,
+            0xFF, 0xE1, 0x00, 0x06, 0x11, 0xFF, 0xD9, 0x22,
+            0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02,
+            0xAA, 0xFF, 0x00, 0xBB, 0xFF, 0xD0, 0xCC,
+            0xFF, 0xD9,
+        )
+        // Frame 2: Minimal valid JPEG after stray padding bytes between frames.
+        val frame2 = b(
+            0xFF, 0xD8,
+            0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46,
+            0xFF, 0xDA, 0x00, 0x03, 0x00,
+            0x12, 0x34, 0x56,
+            0xFF, 0xD9,
+        )
+        // Frame 3: Should not be read when maxFrames = 2.
+        val frame3 = b(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0x77, 0xFF, 0xD9)
+
+        val streamBytes = b(0x00, 0x01, 0x02) + frame1 + b(0x99, 0x88) + frame2 + frame3
+        val extracted = mutableListOf<ByteArray>()
+        var sharedBufRef: ByteArray? = null
+
+        val count = com.deniscerri.ytdl.vault.playback.VaultScrubFrameLoader.extractMjpegFramesFromStream(
+            input = ByteArrayInputStream(streamBytes),
+            maxFrameBytes = 1024,
+            maxFrames = 2,
+        ) { idx, bytes, len ->
+            assertEquals(extracted.size, idx)
+            sharedBufRef = bytes
+            extracted.add(bytes.copyOfRange(0, len))
+            true
+        }
+
+        assertEquals(2, count)
+        assertEquals(2, extracted.size)
+        assertArrayEquals(frame1, extracted[0])
+        assertArrayEquals(frame2, extracted[1])
+        val capturedBuf = sharedBufRef
+        assertTrue("Frame buffer must be captured", capturedBuf != null)
+        assertTrue("Frame buffer must be zeroed after extraction", capturedBuf!!.all { it == 0.toByte() })
+
+        // Oversized frame is dropped cleanly and following valid frame still extracts.
+        val oversized = b(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02) + ByteArray(64) { 0x55 } + b(0xFF, 0xD9)
+        val smallAfter = b(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0x33, 0xFF, 0xD9)
+        val recovered = mutableListOf<ByteArray>()
+        val recoveredCount = com.deniscerri.ytdl.vault.playback.VaultScrubFrameLoader.extractMjpegFramesFromStream(
+            input = ByteArrayInputStream(oversized + smallAfter),
+            maxFrameBytes = 32,
+            maxFrames = 5,
+        ) { _, bytes, len ->
+            recovered.add(bytes.copyOfRange(0, len))
+            true
+        }
+        assertEquals(1, recoveredCount)
+        assertArrayEquals(smallAfter, recovered[0])
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

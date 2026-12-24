@@ -1,11 +1,13 @@
 package com.deniscerri.ytdl.vault.playback
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +22,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * Strictly RAM-only seekbar frame loader for Private Vault videos.
@@ -28,23 +33,29 @@ import java.util.concurrent.ConcurrentHashMap
  * - Reads encrypted `.video.enc` containers via [VaultMediaDataSource] (zero temp files, zero disk cache).
  * - Holds at most ~4 MiB of 256x144 RGB_565 bitmaps in volatile RAM (single canonical entry per bitmap).
  * - Registered with [VaultSessionManager] so emergency lock synchronously closes/wipes all
- *   [VaultMediaDataSource] handles without concurrently calling `MediaMetadataRetriever.release()`
- *   against an in-flight JNI extraction call.
- * - Immediately detects codecs unsupported by platform [MediaMetadataRetriever] (e.g., AV1 on Android 9)
- *   so [com.deniscerri.ytdl.vault.ui.VaultVideoPlayerActivity] falls back seamlessly to RAM-only
- *   live keyframe scrubbing on its `libdav1d`-enabled ExoPlayer.
+ *   [VaultMediaDataSource] handles and terminates any piped FFmpeg fallback process without
+ *   concurrently calling `MediaMetadataRetriever.release()` against an in-flight JNI extraction call.
+ * - Automatically falls back to a strictly RAM-only piped FFmpeg storyboard (`pipe:0` -> `pipe:1`
+ *   with `-protocol_whitelist pipe`, zero disk writes) when platform [MediaMetadataRetriever]
+ *   cannot decode or seek a container/codec (e.g., AV1 on Android 9 or Cues-less piped Matroska
+ *   from Direct-to-Vault downloads).
  */
 class VaultScrubFrameLoader(
     private val itemsDir: File,
     private val vaultKeyProvider: () -> ByteArray?,
+    private val onBeforeRecycle: () -> Unit = {},
 ) : Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val retrieverLock = Mutex()
     private val retrieverStateLock = Any()
     private val sourcesLock = Any()
     private val openSources = LinkedHashSet<VaultMediaDataSource>()
+    private val processesLock = Any()
+    private val openProcesses = LinkedHashSet<Closeable>()
     private val requestChannel = Channel<PendingRequest>(Channel.CONFLATED)
     private val unsupportedUuids = ConcurrentHashMap.newKeySet<String>()
+    private val ffmpegBackedUuids = ConcurrentHashMap.newKeySet<String>()
+    private val ffmpegAttemptedUuids = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var retriever: MediaMetadataRetriever? = null
@@ -61,6 +72,9 @@ class VaultScrubFrameLoader(
 
     @Volatile
     private var prewarmIntervalMs: Long = 0L
+
+    @Volatile
+    private var prewarmSlotCount: Int = PREWARM_SLOTS
 
     @Volatile
     private var isUserScrubbing: Boolean = false
@@ -102,6 +116,18 @@ class VaultScrubFrameLoader(
                             continue
                         }
 
+                        // Piped-FFmpeg storyboard items populate cache slots asynchronously;
+                        // never overwrite them with failing MediaMetadataRetriever probes.
+                        if (request.uuid in ffmpegBackedUuids) {
+                            val nearest = findNearestCachedSlot(request.uuid, request.positionMs, 0L)
+                            withContext(Dispatchers.Main.immediate) {
+                                if (!released && request.uuid == activeUuid) {
+                                    request.onResult(nearest, false)
+                                }
+                            }
+                            continue
+                        }
+
                         var markedUnsupported = false
                         val bitmap = retrieverLock.withLock {
                             try {
@@ -119,10 +145,18 @@ class VaultScrubFrameLoader(
                                         }
                                         if (probeStart != null) {
                                             probeStart
-                                        } else if (!released && VaultSessionManager.isUnlocked.value && request.uuid == activeUuid) {
-                                            unsupportedUuids.add(request.uuid)
-                                            markedUnsupported = true
+                                        } else if (
+                                            !released &&
+                                            VaultSessionManager.isUnlocked.value &&
+                                            request.uuid == activeUuid
+                                        ) {
                                             releaseRetrieverSafely()
+                                            // Only mark unsupported if FFmpeg fallback was already attempted
+                                            // (or FFmpeg is unavailable). Otherwise prewarm() handles fallback.
+                                            if (request.uuid in ffmpegAttemptedUuids || !RuntimeManager.ffmpegLocation.isAvailable) {
+                                                unsupportedUuids.add(request.uuid)
+                                                markedUnsupported = true
+                                            }
                                             null
                                         } else {
                                             null
@@ -176,12 +210,28 @@ class VaultScrubFrameLoader(
 
     fun isUnsupported(uuid: String?): Boolean = !uuid.isNullOrBlank() && uuid in unsupportedUuids
 
+    fun hasCachedFrames(uuid: String?): Boolean {
+        if (released || uuid.isNullOrBlank() || !VaultSessionManager.isUnlocked.value) return false
+        val prefix = "$uuid|s|"
+        return synchronized(cacheLock) {
+            slotToBucket.entries.any { (k, bKey) ->
+                k.startsWith(prefix) && cache.get(bKey)?.isRecycled == false
+            }
+        }
+    }
+
     /**
      * Lazily pre-warms up to [PREWARM_SLOTS] tiny RGB_565 frames in volatile RAM (~3 MB max).
-     * Probes 1 frame first; if the codec is unsupported (e.g. AV1 on Android 9), immediately stops
-     * and zeroizes its [VaultMediaDataSource].
+     * Tries platform [MediaMetadataRetriever] first; if the codec/container cannot be decoded or
+     * seeked (e.g., AV1 on Android 9 or Cues-less piped Matroska), falls back to a strictly
+     * RAM-only piped FFmpeg storyboard (`pipe:0` -> `pipe:1`, zero disk writes).
      */
-    fun prewarm(uuid: String?, durationMs: Long, onUnsupported: () -> Unit = {}) {
+    fun prewarm(
+        uuid: String?,
+        durationMs: Long,
+        onFirstFrameReady: () -> Unit = {},
+        onUnsupported: () -> Unit = {},
+    ) {
         if (released || uuid.isNullOrBlank() || durationMs <= 0L || !VaultSessionManager.isUnlocked.value) return
         activeUuid = uuid
         if (uuid in unsupportedUuids) {
@@ -189,63 +239,332 @@ class VaultScrubFrameLoader(
             return
         }
         val key = "$uuid|$durationMs"
-        if (prewarmedKey == key) return
+        if (prewarmedKey == key) {
+            if (hasCachedFrames(uuid)) {
+                onFirstFrameReady()
+            }
+            return
+        }
         prewarmedKey = key
 
-        val intervalMs = (durationMs / PREWARM_SLOTS).coerceAtLeast(BUCKET_MS)
+        val targetSlots = ((durationMs / BUCKET_MS).toInt() + 1).coerceIn(1, PREWARM_SLOTS)
+        val intervalMs = (durationMs / targetSlots).coerceAtLeast(BUCKET_MS)
+        prewarmSlotCount = targetSlots
         prewarmIntervalMs = intervalMs
 
         prewarmJob?.cancel()
         prewarmJob = scope.launch(Dispatchers.IO) {
-            val pair = createRetriever(uuid)
-            if (pair == null) {
-                if (!released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
-                    unsupportedUuids.add(uuid)
-                    withContext(Dispatchers.Main.immediate) {
-                        if (!released && activeUuid == uuid) onUnsupported()
-                    }
-                }
+            if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) {
                 return@launch
             }
-            val (localRetriever, localDataSource) = pair
-            try {
-                if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) {
-                    return@launch
-                }
-                val probePos = minOf(1_000L, durationMs / 2L)
-                val probe = extractWithRetriever(localRetriever, probePos)
-                    ?: extractWithRetriever(localRetriever, 0L)
-                if (probe == null) {
-                    if (!released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
-                        unsupportedUuids.add(uuid)
-                        withContext(Dispatchers.Main.immediate) {
-                            if (!released && activeUuid == uuid) onUnsupported()
-                        }
-                    }
-                    return@launch
-                }
-                storeInCacheIfActive(uuid, slotKey(uuid, 0), bucketKey(uuid, probePos / BUCKET_MS), probe)
 
-                for (slot in 1 until PREWARM_SLOTS) {
-                    if (released || activeUuid != uuid || !VaultSessionManager.isUnlocked.value) break
-                    while (isUserScrubbing && !released && activeUuid == uuid) {
-                        delay(80L)
+            // Fast native MediaMetadataRetriever path (seekable H.264/VP9 MP4, etc.)
+            var platformSucceeded = false
+            if (uuid !in ffmpegBackedUuids) {
+                val pair = createRetriever(uuid)
+                if (pair != null) {
+                    val (localRetriever, localDataSource) = pair
+                    try {
+                        if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) {
+                            return@launch
+                        }
+                        val probePos = minOf(1_000L, durationMs / 2L)
+                        val probe = extractWithRetriever(localRetriever, probePos)
+                            ?: extractWithRetriever(localRetriever, 0L)
+
+                        var canSeek = probe != null
+                        var midSlot = -1
+                        var midPos = 0L
+                        var midBmp: Bitmap? = null
+                        var lateSlot = -1
+                        var latePos = 0L
+                        var lateBmp: Bitmap? = null
+
+                        if (probe != null && durationMs >= 10_000L && targetSlots >= 3) {
+                            midSlot = (targetSlots * 45) / 100
+                            midPos = (midSlot * intervalMs).coerceAtMost(durationMs)
+                            midBmp = extractWithRetriever(localRetriever, midPos)
+                            if (midBmp == null) {
+                                canSeek = false
+                            } else if (isEbmlMatroska(localDataSource)) {
+                                lateSlot = (targetSlots * 85) / 100
+                                latePos = (lateSlot * intervalMs).coerceAtMost(durationMs)
+                                lateBmp = extractWithRetriever(localRetriever, latePos)
+                                if (lateBmp == null ||
+                                    (areBitmapsSampleIdentical(probe, midBmp) &&
+                                        areBitmapsSampleIdentical(probe, lateBmp))
+                                ) {
+                                    canSeek = false
+                                }
+                            }
+                        }
+
+                        if (probe != null && canSeek) {
+                            platformSucceeded = true
+                            storeInCacheIfActive(uuid, slotKey(uuid, 0), bucketKey(uuid, probePos / BUCKET_MS), probe)
+                            midBmp?.let {
+                                storeInCacheIfActive(uuid, slotKey(uuid, midSlot), bucketKey(uuid, midPos / BUCKET_MS), it)
+                            }
+                            lateBmp?.let {
+                                storeInCacheIfActive(uuid, slotKey(uuid, lateSlot), bucketKey(uuid, latePos / BUCKET_MS), it)
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                if (!released && activeUuid == uuid) onFirstFrameReady()
+                            }
+
+                            for (slot in 1 until targetSlots) {
+                                if (released || activeUuid != uuid || !VaultSessionManager.isUnlocked.value) break
+                                while (isUserScrubbing && !released && activeUuid == uuid) {
+                                    delay(80L)
+                                }
+                                val posMs = (slot * intervalMs).coerceAtMost(durationMs)
+                                val sKey = slotKey(uuid, slot)
+                                val alreadyCached = synchronized(cacheLock) {
+                                    val bKey = slotToBucket[sKey]
+                                    bKey != null && cache.get(bKey) != null
+                                }
+                                if (alreadyCached) continue
+                                val bmp = extractWithRetriever(localRetriever, posMs) ?: continue
+                                storeInCacheIfActive(uuid, sKey, bucketKey(uuid, posMs / BUCKET_MS), bmp)
+                            }
+                        } else {
+                            probe?.let { recycleBitmapSafe(it) }
+                            midBmp?.let { recycleBitmapSafe(it) }
+                            lateBmp?.let { recycleBitmapSafe(it) }
+                        }
+                    } finally {
+                        untrackAndCloseSource(localDataSource)
+                        runCatching { localRetriever.release() }
                     }
-                    val posMs = (slot * intervalMs).coerceAtMost(durationMs)
-                    val sKey = slotKey(uuid, slot)
-                    val alreadyCached = synchronized(cacheLock) {
-                        val bKey = slotToBucket[sKey]
-                        bKey != null && cache.get(bKey) != null
-                    }
-                    if (alreadyCached) continue
-                    val bmp = extractWithRetriever(localRetriever, posMs) ?: continue
-                    storeInCacheIfActive(uuid, sKey, bucketKey(uuid, posMs / BUCKET_MS), bmp)
                 }
-            } finally {
-                untrackAndCloseSource(localDataSource)
-                runCatching { localRetriever.release() }
+            }
+
+            if (platformSucceeded) return@launch
+            if (released || !VaultSessionManager.isUnlocked.value || activeUuid != uuid) return@launch
+
+            // Strictly RAM-only piped FFmpeg storyboard fallback (AV1, Cues-less MKV, fMP4, etc.)
+            ffmpegBackedUuids.add(uuid)
+            ffmpegAttemptedUuids.add(uuid)
+            var decodedCount = prewarmWithPipedFfmpeg(
+                uuid = uuid,
+                durationMs = durationMs,
+                targetSlots = targetSlots,
+                intervalMs = intervalMs,
+                useDiscardNoKey = true,
+                onFirstFrameReady = onFirstFrameReady,
+            )
+            if (decodedCount == 0 && !released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
+                decodedCount = prewarmWithPipedFfmpeg(
+                    uuid = uuid,
+                    durationMs = durationMs,
+                    targetSlots = targetSlots,
+                    intervalMs = intervalMs,
+                    useDiscardNoKey = false,
+                    onFirstFrameReady = onFirstFrameReady,
+                )
+            }
+            if (decodedCount == 0 && !released && VaultSessionManager.isUnlocked.value && activeUuid == uuid) {
+                ffmpegBackedUuids.remove(uuid)
+                unsupportedUuids.add(uuid)
+                withContext(Dispatchers.Main.immediate) {
+                    if (!released && activeUuid == uuid) onUnsupported()
+                }
             }
         }
+    }
+
+    private fun prewarmWithPipedFfmpeg(
+        uuid: String,
+        durationMs: Long,
+        targetSlots: Int,
+        intervalMs: Long,
+        useDiscardNoKey: Boolean,
+        onFirstFrameReady: () -> Unit,
+    ): Int {
+        val generation = VaultSessionManager.generation()
+        if (released || activeUuid != uuid || !VaultSessionManager.isGenerationActive(generation)) return 0
+        val ffmpeg = RuntimeManager.ffmpegLocation
+        if (!ffmpeg.isAvailable) return 0
+
+        val dataSource = VaultMediaDataSource.openOrNull(itemsDir, uuid, vaultKeyProvider) ?: return 0
+        val sourceRegistered = synchronized(sourcesLock) {
+            if (released || activeUuid != uuid || !VaultSessionManager.isGenerationActive(generation)) {
+                false
+            } else {
+                openSources.add(dataSource)
+                true
+            }
+        }
+        if (!sourceRegistered) {
+            runCatching { dataSource.close() }
+            return 0
+        }
+
+        val cmd = ArrayList<String>(24).apply {
+            add(ffmpeg.executable.absolutePath)
+            add("-nostdin")
+            add("-hide_banner")
+            add("-loglevel"); add("quiet")
+            add("-protocol_whitelist"); add("pipe")
+            if (useDiscardNoKey) {
+                add("-discard"); add("nokey")
+            }
+            add("-threads"); add("2")
+            add("-i"); add("pipe:0")
+            add("-map"); add("0:v:0")
+            add("-an"); add("-sn"); add("-dn")
+            add("-vf"); add("fps=1000/$intervalMs,scale=$FRAME_WIDTH:$FRAME_HEIGHT:force_original_aspect_ratio=decrease")
+            add("-frames:v"); add(targetSlots.toString())
+            add("-q:v"); add("6")
+            add("-c:v"); add("mjpeg")
+            add("-f"); add("image2pipe")
+            add("pipe:1")
+        }
+
+        val process = runCatching {
+            ProcessBuilder(cmd).apply {
+                environment().putAll(RuntimeManager.getEnvironment())
+                environment().remove("FFREPORT")
+            }.start()
+        }.getOrNull()
+        if (process == null) {
+            untrackAndCloseSource(dataSource)
+            return 0
+        }
+
+        val stopFeeding = AtomicBoolean(false)
+        val stopProcess = Closeable {
+            stopFeeding.set(true)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 26) process.destroyForcibly() else process.destroy()
+            }
+        }
+
+        val processRegistered = synchronized(processesLock) {
+            if (released || activeUuid != uuid || !VaultSessionManager.isGenerationActive(generation)) {
+                false
+            } else {
+                openProcesses.add(stopProcess)
+                true
+            }
+        }
+        if (!processRegistered || !VaultSessionManager.registerActiveResource(stopProcess, generation)) {
+            synchronized(processesLock) { openProcesses.remove(stopProcess) }
+            runCatching { stopProcess.close() }
+            untrackAndCloseSource(dataSource)
+            return 0
+        }
+
+        val timeoutMs = if (useDiscardNoKey) FFMPEG_STORYBOARD_TIMEOUT_MS else FFMPEG_FALLBACK_TIMEOUT_MS
+        val maxInputBytes = if (useDiscardNoKey) Long.MAX_VALUE else FFMPEG_FALLBACK_MAX_INPUT_BYTES
+        var timeoutThread: Thread? = null
+        var decodedCount = 0
+
+        try {
+            timeoutThread = thread(isDaemon = true, name = "VaultScrubFfmpegTimeout") {
+                try {
+                    Thread.sleep(timeoutMs)
+                    stopProcess.close()
+                } catch (_: InterruptedException) {
+                    // Storyboard finished before timeout.
+                }
+            }
+
+            thread(isDaemon = true, name = "VaultScrubFfmpegErr") {
+                val errBuf = ByteArray(1024)
+                try {
+                    process.errorStream.use { err ->
+                        while (err.read(errBuf) > 0) {
+                            // Drain stderr so FFmpeg never blocks on a full pipe.
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Pipe closed.
+                } finally {
+                    errBuf.fill(0)
+                }
+            }
+
+            thread(isDaemon = true, name = "VaultScrubFfmpegIn") {
+                val buffer = ByteArray(64 * 1024)
+                try {
+                    process.outputStream.use { sink ->
+                        var position = 0L
+                        while (
+                            position < maxInputBytes &&
+                            !stopFeeding.get() &&
+                            !released &&
+                            activeUuid == uuid &&
+                            VaultSessionManager.isGenerationActive(generation)
+                        ) {
+                            val count = dataSource.readAt(position, buffer, 0, buffer.size)
+                            if (count <= 0) break
+                            sink.write(buffer, 0, count)
+                            position += count
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Broken pipe is expected once FFmpeg emits targetSlots frames or stops.
+                } finally {
+                    buffer.fill(0)
+                }
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            var notifiedFirst = false
+            process.inputStream.use { input ->
+                extractMjpegFramesFromStream(
+                    input = input,
+                    maxFrameBytes = MAX_MJPEG_FRAME_BYTES,
+                    maxFrames = targetSlots,
+                ) { frameIndex, bytes, length ->
+                    if (released || activeUuid != uuid || !VaultSessionManager.isGenerationActive(generation)) {
+                        return@extractMjpegFramesFromStream false
+                    }
+                    val bmp = runCatching {
+                        BitmapFactory.decodeByteArray(bytes, 0, length, decodeOpts)
+                    }.getOrNull()
+                    if (bmp != null) {
+                        val slot = frameIndex.coerceIn(0, (targetSlots - 1).coerceAtLeast(0))
+                        val posMs = (slot * intervalMs).coerceAtMost(durationMs)
+                        val stored = storeInCacheIfActive(
+                            uuid = uuid,
+                            sKey = slotKey(uuid, slot),
+                            bKey = bucketKey(uuid, posMs / BUCKET_MS),
+                            bitmap = bmp,
+                        )
+                        if (stored) {
+                            decodedCount++
+                            if (!notifiedFirst) {
+                                notifiedFirst = true
+                                Handler(Looper.getMainLooper()).post {
+                                    if (!released && activeUuid == uuid && VaultSessionManager.isGenerationActive(generation)) {
+                                        onFirstFrameReady()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+            }
+            runCatching { process.waitFor() }
+        } catch (_: Throwable) {
+            // Cancelled or process killed on lock/switch.
+        } finally {
+            stopFeeding.set(true)
+            timeoutThread?.interrupt()
+            runCatching { stopProcess.close() }
+            synchronized(processesLock) { openProcesses.remove(stopProcess) }
+            VaultSessionManager.unregisterActiveResource(stopProcess)
+            runCatching { process.errorStream.close() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.outputStream.close() }
+            untrackAndCloseSource(dataSource)
+        }
+        return decodedCount
     }
 
     fun request(
@@ -271,23 +590,46 @@ class VaultScrubFrameLoader(
             return
         }
 
-        val interval = prewarmIntervalMs.takeIf { it > 0L }
-            ?: if (durationMs > 0L) (durationMs / PREWARM_SLOTS).coerceAtLeast(BUCKET_MS) else 0L
-        if (interval > 0L) {
-            val slot = (safePos / interval).toInt().coerceIn(0, PREWARM_SLOTS - 1)
-            val nextSlot = (slot + 1).coerceAtMost(PREWARM_SLOTS - 1)
-            val prewarmed = synchronized(cacheLock) {
-                val b1 = slotToBucket[slotKey(uuid, slot)]
-                val b2 = slotToBucket[slotKey(uuid, nextSlot)]
-                ((if (b1 != null) cache.get(b1) else null) ?: (if (b2 != null) cache.get(b2) else null))
-                    ?.takeIf { !it.isRecycled }
-            }
-            if (prewarmed != null) {
-                onResult(prewarmed, false)
-            }
+        val nearest = findNearestCachedSlot(uuid, safePos, durationMs)
+        if (uuid in ffmpegBackedUuids) {
+            // Piped-FFmpeg storyboard items serve directly from RAM slots without touching
+            // platform MediaMetadataRetriever (which cannot decode/seek these streams).
+            onResult(nearest, false)
+            return
+        }
+
+        if (nearest != null) {
+            onResult(nearest, false)
         }
 
         requestChannel.trySend(PendingRequest(uuid, safePos, onResult))
+    }
+
+    private fun findNearestCachedSlot(uuid: String, safePos: Long, durationMs: Long): Bitmap? {
+        val slots = prewarmSlotCount.coerceIn(1, PREWARM_SLOTS)
+        val interval = prewarmIntervalMs.takeIf { it > 0L }
+            ?: if (durationMs > 0L) (durationMs / slots).coerceAtLeast(BUCKET_MS) else 0L
+        if (interval <= 0L) return null
+        val targetSlot = (safePos / interval).toInt().coerceIn(0, slots - 1)
+        return synchronized(cacheLock) {
+            for (delta in 0 until slots) {
+                val left = targetSlot - delta
+                if (left >= 0) {
+                    val bKey = slotToBucket[slotKey(uuid, left)]
+                    val bmp = if (bKey != null) cache.get(bKey)?.takeIf { !it.isRecycled } else null
+                    if (bmp != null) return@synchronized bmp
+                }
+                if (delta > 0) {
+                    val right = targetSlot + delta
+                    if (right < slots) {
+                        val bKey = slotToBucket[slotKey(uuid, right)]
+                        val bmp = if (bKey != null) cache.get(bKey)?.takeIf { !it.isRecycled } else null
+                        if (bmp != null) return@synchronized bmp
+                    }
+                }
+            }
+            null
+        }
     }
 
     /**
@@ -300,9 +642,11 @@ class VaultScrubFrameLoader(
         activeUuid = null
         prewarmedKey = null
         prewarmIntervalMs = 0L
+        prewarmSlotCount = PREWARM_SLOTS
         isUserScrubbing = false
         prewarmJob?.cancel()
         prewarmJob = null
+        closeAllOpenProcesses()
         closeAllOpenSources()
         recycleAndEvictCache()
         scope.launch(Dispatchers.IO) {
@@ -316,9 +660,8 @@ class VaultScrubFrameLoader(
 
     /**
      * Permanent panic/exit teardown: wipes all RAM bitmaps, synchronously closes & zeroizes all
-     * [VaultMediaDataSource] key/chunk buffers, and cancels all work without risking a concurrent
-     * JNI `MediaMetadataRetriever.release()` race.
-     * Callers MUST clear any `ImageView` displaying these bitmaps BEFORE calling this.
+     * [VaultMediaDataSource] key/chunk buffers, kills any piped FFmpeg fallback process, and
+     * cancels all work without risking a concurrent JNI `MediaMetadataRetriever.release()` race.
      */
     fun releaseAndZeroize() {
         if (released) return
@@ -329,8 +672,9 @@ class VaultScrubFrameLoader(
         prewarmJob?.cancel()
         prewarmJob = null
         requestChannel.close()
-        // Synchronously close all VaultMediaDataSource handles first so any in-flight JNI
-        // readAt() returns immediately and zeroizes all derived AES keys & chunk buffers.
+        // Synchronously kill FFmpeg fallbacks and close all VaultMediaDataSource handles first so
+        // any in-flight reads return immediately and zeroize all derived AES keys & chunk buffers.
+        closeAllOpenProcesses()
         closeAllOpenSources()
         scope.cancel()
         // Only release the native MediaMetadataRetriever synchronously if no IO extraction
@@ -344,17 +688,21 @@ class VaultScrubFrameLoader(
         }
         recycleAndEvictCache()
         unsupportedUuids.clear()
+        ffmpegBackedUuids.clear()
+        ffmpegAttemptedUuids.clear()
         VaultSessionManager.unregisterActiveResource(this)
     }
 
-    private fun storeInCacheIfActive(uuid: String, sKey: String, bKey: String, bitmap: Bitmap) {
-        synchronized(cacheLock) {
+    private fun storeInCacheIfActive(uuid: String, sKey: String, bKey: String, bitmap: Bitmap): Boolean {
+        return synchronized(cacheLock) {
             if (!released && activeUuid == uuid && VaultSessionManager.isUnlocked.value) {
                 cache.put(bKey, bitmap)
                 slotToBucket[sKey] = bKey
                 trackedBitmaps.add(bitmap)
+                true
             } else {
                 recycleBitmapSafe(bitmap)
+                false
             }
         }
     }
@@ -370,6 +718,9 @@ class VaultScrubFrameLoader(
         }
         if (toRecycle.isEmpty()) return
         val recycleAction = Runnable {
+            // Detach displayed bitmaps from ImageView on the UI thread BEFORE recycling them
+            // so emergency lock from a background sensor thread can never trigger a Canvas crash.
+            runCatching { onBeforeRecycle() }
             toRecycle.forEach { bmp ->
                 runCatching {
                     if (!bmp.isRecycled) bmp.recycle()
@@ -521,15 +872,283 @@ class VaultScrubFrameLoader(
         toClose.forEach { ds -> runCatching { ds.close() } }
     }
 
+    private fun closeAllOpenProcesses() {
+        val toClose = synchronized(processesLock) {
+            val copy = openProcesses.toList()
+            openProcesses.clear()
+            copy
+        }
+        toClose.forEach { p -> runCatching { p.close() } }
+    }
+
+    private fun isEbmlMatroska(ds: VaultMediaDataSource): Boolean {
+        val magic = ByteArray(4)
+        return try {
+            val n = ds.readAt(0L, magic, 0, 4)
+            n == 4 &&
+                magic[0] == 0x1A.toByte() &&
+                magic[1] == 0x45.toByte() &&
+                magic[2] == 0xDF.toByte() &&
+                magic[3] == 0xA3.toByte()
+        } catch (_: Throwable) {
+            false
+        } finally {
+            magic.fill(0)
+        }
+    }
+
+    private fun areBitmapsSampleIdentical(a: Bitmap, b: Bitmap): Boolean {
+        if (a.width != b.width || a.height != b.height || a.width <= 0 || a.height <= 0) return false
+        val cols = 8
+        val rows = 6
+        for (r in 0 until rows) {
+            val y = ((r + 0.5f) * a.height / rows).toInt().coerceIn(0, a.height - 1)
+            for (c in 0 until cols) {
+                val x = ((c + 0.5f) * a.width / cols).toInt().coerceIn(0, a.width - 1)
+                if (a.getPixel(x, y) != b.getPixel(x, y)) return false
+            }
+        }
+        return true
+    }
+
     private fun bucketKey(uuid: String, bucket: Long): String = "$uuid|b|$bucket"
     private fun slotKey(uuid: String, slot: Int): String = "$uuid|s|$slot"
 
-    private companion object {
+    internal companion object {
         const val BUCKET_MS = 1_000L
         const val PREWARM_SLOTS = 40
         const val FRAME_WIDTH = 256
         const val FRAME_HEIGHT = 144
         // Cap RAM thumbnail cache at 4 MiB (~55 RGB_565 256x144 frames).
         const val CACHE_SIZE_KB = 4 * 1024
+        const val MAX_MJPEG_FRAME_BYTES = 512 * 1024
+        private const val FFMPEG_STORYBOARD_TIMEOUT_MS = 45_000L
+        private const val FFMPEG_FALLBACK_TIMEOUT_MS = 15_000L
+        private const val FFMPEG_FALLBACK_MAX_INPUT_BYTES = 32L * 1024 * 1024
+
+        /**
+         * Incrementally extracts JPEG frames from an FFmpeg `image2pipe` MJPEG stream using a
+         * bounded, reusable RAM buffer (zeroed after every frame and in `finally`).
+         * Properly skips length-prefixed header segments (`APPn`, `COM`, `DQT`, `DHT`) so `FF D9`
+         * bytes inside metadata cannot split a frame prematurely.
+         */
+        internal fun extractMjpegFramesFromStream(
+            input: InputStream,
+            maxFrameBytes: Int = MAX_MJPEG_FRAME_BYTES,
+            maxFrames: Int = Int.MAX_VALUE,
+            onFrame: (frameIndex: Int, bytes: ByteArray, length: Int) -> Boolean,
+        ): Int {
+            if (maxFrameBytes < 4 || maxFrames <= 0) return 0
+            val readBuf = ByteArray(16 * 1024)
+            var readPos = 0
+            var readLen = 0
+            val frameBuf = ByteArray(maxFrameBytes)
+            var frameLen = 0
+            var frameCount = 0
+
+            fun nextByte(): Int {
+                if (readPos >= readLen) {
+                    readLen = input.read(readBuf)
+                    readPos = 0
+                    if (readLen <= 0) return -1
+                }
+                return readBuf[readPos++].toInt() and 0xFF
+            }
+
+            fun resetFrame() {
+                if (frameLen > 0) {
+                    frameBuf.fill(0, 0, frameLen)
+                    frameLen = 0
+                }
+            }
+
+            fun appendByte(b: Int): Boolean {
+                if (frameLen >= maxFrameBytes) {
+                    resetFrame()
+                    return false
+                }
+                frameBuf[frameLen++] = b.toByte()
+                return true
+            }
+
+            fun emitCurrentFrame(): Boolean {
+                val len = frameLen
+                val idx = frameCount
+                val keepGoing = try {
+                    onFrame(idx, frameBuf, len)
+                } finally {
+                    resetFrame()
+                }
+                frameCount++
+                return keepGoing && frameCount < maxFrames
+            }
+
+            try {
+                // State: 0 = SEEK_SOI, 1 = IN_HEADERS, 2 = IN_SCAN
+                var state = 0
+                var prevWasFF = false
+                while (true) {
+                    val b = nextByte()
+                    if (b < 0) break
+
+                    when (state) {
+                        0 -> {
+                            if (prevWasFF && b == 0xD8) {
+                                resetFrame()
+                                appendByte(0xFF)
+                                appendByte(0xD8)
+                                state = 1
+                                prevWasFF = false
+                            } else {
+                                prevWasFF = (b == 0xFF)
+                            }
+                        }
+
+                        1 -> {
+                            if (!appendByte(b)) {
+                                state = 0
+                                prevWasFF = false
+                                continue
+                            }
+                            if (!prevWasFF) {
+                                prevWasFF = (b == 0xFF)
+                                continue
+                            }
+                            if (b == 0xFF) {
+                                // Consecutive fill byte 0xFF
+                                continue
+                            }
+                            prevWasFF = false
+                            when {
+                                b == 0xD9 -> {
+                                    if (!emitCurrentFrame()) break
+                                    state = 0
+                                }
+                                b == 0xD8 -> {
+                                    // Unexpected SOI: restart frame cleanly
+                                    resetFrame()
+                                    appendByte(0xFF)
+                                    appendByte(0xD8)
+                                }
+                                b == 0x00 || b == 0x01 || b in 0xD0..0xD7 -> {
+                                    // Stuffed zero or standalone marker without length
+                                }
+                                else -> {
+                                    // Length-prefixed JPEG segment (includes the 2 length bytes)
+                                    val hi = nextByte()
+                                    val lo = nextByte()
+                                    if (hi < 0 || lo < 0) break
+                                    if (!appendByte(hi) || !appendByte(lo)) {
+                                        state = 0
+                                        continue
+                                    }
+                                    val segLen = (hi shl 8) or lo
+                                    if (segLen < 2) {
+                                        resetFrame()
+                                        state = 0
+                                        continue
+                                    }
+                                    var remaining = segLen - 2
+                                    var ok = true
+                                    while (remaining > 0) {
+                                        val segByte = nextByte()
+                                        if (segByte < 0) {
+                                            ok = false
+                                            break
+                                        }
+                                        if (!appendByte(segByte)) {
+                                            ok = false
+                                            break
+                                        }
+                                        remaining--
+                                    }
+                                    if (!ok) {
+                                        resetFrame()
+                                        if (remaining > 0 && readLen <= 0) break
+                                        state = 0
+                                        continue
+                                    }
+                                    if (b == 0xDA) {
+                                        state = 2
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            if (!appendByte(b)) {
+                                state = 0
+                                prevWasFF = false
+                                continue
+                            }
+                            if (!prevWasFF) {
+                                prevWasFF = (b == 0xFF)
+                                continue
+                            }
+                            if (b == 0xFF) {
+                                continue
+                            }
+                            prevWasFF = false
+                            when {
+                                b == 0x00 || b in 0xD0..0xD7 -> {
+                                    // Byte-stuffed 0xFF or RSTn restart marker inside entropy scan
+                                }
+                                b == 0xD9 -> {
+                                    if (!emitCurrentFrame()) break
+                                    state = 0
+                                }
+                                b == 0xD8 -> {
+                                    resetFrame()
+                                    appendByte(0xFF)
+                                    appendByte(0xD8)
+                                    state = 1
+                                }
+                                else -> {
+                                    // Marker following scan (e.g., DNL or multi-scan progressive)
+                                    val hi = nextByte()
+                                    val lo = nextByte()
+                                    if (hi < 0 || lo < 0) break
+                                    if (!appendByte(hi) || !appendByte(lo)) {
+                                        state = 0
+                                        continue
+                                    }
+                                    val segLen = (hi shl 8) or lo
+                                    if (segLen < 2) {
+                                        resetFrame()
+                                        state = 0
+                                        continue
+                                    }
+                                    var remaining = segLen - 2
+                                    var ok = true
+                                    while (remaining > 0) {
+                                        val segByte = nextByte()
+                                        if (segByte < 0) {
+                                            ok = false
+                                            break
+                                        }
+                                        if (!appendByte(segByte)) {
+                                            ok = false
+                                            break
+                                        }
+                                        remaining--
+                                    }
+                                    if (!ok) {
+                                        resetFrame()
+                                        if (remaining > 0 && readLen <= 0) break
+                                        state = 0
+                                        continue
+                                    }
+                                    state = if (b == 0xDA) 2 else 1
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                readBuf.fill(0)
+                frameBuf.fill(0)
+            }
+            return frameCount
+        }
     }
 }

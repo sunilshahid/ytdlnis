@@ -51,11 +51,10 @@ internal class VaultExtractorsFactory(
 
     private fun buildIndex(uuid: String, reportedUs: Long): SeekMap? {
         if (!VaultSessionManager.isGenerationActive(generation)) return null
-        val meta = VaultRepository.loadItemMetaSync(context, uuid) ?: return null
-        if (!meta.fromDownloadHistory || meta.originalFilePath.isNotBlank()) return null
+        val meta = VaultRepository.loadItemMetaSync(context, uuid)
         val durationUs = when {
             reportedUs > 0 -> reportedUs
-            meta.durationMs in 1..Long.MAX_VALUE / 1000 -> meta.durationMs * 1000
+            meta != null && meta.durationMs in 1..Long.MAX_VALUE / 1000 -> meta.durationMs * 1000
             else -> return null
         }
         val source = VaultMediaDataSource.openOrNull(itemsDir, uuid) {

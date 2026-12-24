@@ -175,7 +175,7 @@ fun VaultPlayerScreen(
             zoomPillVisible = state.zoomPillVisible,
             controlsVisible = state.controlsVisible,
             isLocked = state.isLocked,
-            accentColor = accent,
+            accentColor = Color(0xFF64B5F6),
             onZoomOut = onZoomOut,
             onZoomIn = onZoomIn,
             onCenterZoom = onCenterZoom,
@@ -186,7 +186,7 @@ fun VaultPlayerScreen(
         VideoResumeBanner(
             savedTimeText = state.resumeBannerText,
             isLocked = state.isLocked,
-            accentColor = accent,
+            accentColor = Color(0xFF64B5F6),
             controlsVisible = state.controlsVisible,
             onResumeClick = onResumeSavedClick,
         )
