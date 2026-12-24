@@ -72,6 +72,7 @@ object RuntimeManager {
     private var PATH: String? = null
     private var ENV_SSL_CERT_FILE: String? = null
     private var OPEN_SSL_CONF: String? = null
+    private var ENV_FONTCONFIG_PATH: String? = null
     private var ENV_PYTHONHOME: String? = null
     private var TMPDIR: String = ""
 
@@ -160,6 +161,9 @@ object RuntimeManager {
                     OPEN_SSL_CONF = resolveOpenSslConf(
                         ldDirs = listOf(nodeLocation.ldDir, pythonLocation.ldDir, ffmpegLocation.ldDir)
                     )
+
+                    ENV_FONTCONFIG_PATH = File(ffmpegLocation.ldDir, "usr/etc/fonts")
+                        .takeIf { it.isDirectory }?.absolutePath
 
                     ENV_PYTHONHOME = if (pythonLocation.isDownloaded) {
                         pythonLocation.ldDir.absolutePath + "/usr"
@@ -845,6 +849,7 @@ object RuntimeManager {
         if (!ENV_SSL_CERT_FILE.isNullOrBlank()) {
             env["SSL_CERT_FILE"] = ENV_SSL_CERT_FILE
         }
+        ENV_FONTCONFIG_PATH?.let { env["FONTCONFIG_PATH"] = it }
         env["PATH"] = PATH
         env["PYTHONHOME"] = ENV_PYTHONHOME
         env["HOME"] = ENV_PYTHONHOME

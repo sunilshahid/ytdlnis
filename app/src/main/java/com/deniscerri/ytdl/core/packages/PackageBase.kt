@@ -80,6 +80,18 @@ abstract class PackageBase {
             OkHttpClient.Builder()
                 .build()
         }
+
+        /** Part by part on digit groups so v3.14.10 > v3.14.8 and 2025-04-26 compares cleanly. */
+        fun compareVersions(a: String?, b: String?): Int {
+            fun parts(v: String?) = v.orEmpty().split(Regex("\\D+")).mapNotNull { it.toLongOrNull() }
+            val pa = parts(a)
+            val pb = parts(b)
+            for (i in 0 until maxOf(pa.size, pb.size)) {
+                val diff = pa.getOrElse(i) { 0L }.compareTo(pb.getOrElse(i) { 0L })
+                if (diff != 0) return diff
+            }
+            return 0
+        }
     }
 
     fun init(context: Context) {
@@ -160,8 +172,11 @@ abstract class PackageBase {
         val bundledLDDir = File(File(baseDir, packagesRoot), packageFolderName)
         val bundledExe = File(bundledBinDir, "lib$executableName.so")
 
-        val isPackageActive = downloadedExe.exists()
+        val hasDownloaded = downloadedExe.exists()
         val isBundleActive = bundledExe.exists()
+        // Newer version wins automatically (tie keeps downloaded package active).
+        val isPackageActive = hasDownloaded && (!isBundleActive ||
+            compareVersions(getDownloadedPackageAppVersion(context), bundledVersion) >= 0)
 
         val finalExe: File
         val binDir: File
@@ -288,11 +303,12 @@ abstract class PackageBase {
                             it.isInstalled = downloadedVersion == "v${it.version}"
                             it.isBundled = location.isBundled && bundledVersion == "v${it.version}"
 
-                            val bundledRaw = (bundledVersion ?: "0").ifEmpty{ "0" }.replace("[v.]".toRegex(), "").toInt()
-                            val downloadedRaw = (downloadedVersion ?: "0").ifEmpty{ "0" }.replace("[v.]".toRegex(), "").toInt()
-
-                            val latestVersion = bundledRaw.coerceAtLeast(downloadedRaw)
-                            it.oldVersion = latestVersion > it.version.replace(".", "").toInt()
+                            val latestVersion = if (compareVersions(downloadedVersion, bundledVersion) > 0) {
+                                downloadedVersion
+                            } else {
+                                bundledVersion
+                            }
+                            it.oldVersion = compareVersions(latestVersion, it.version) > 0
                         }
 
                     Result.success(releases)
