@@ -1446,16 +1446,20 @@ object VaultRepository {
         }
 
     suspend fun loadItemMeta(context: Context, uuid: String): VaultItemMeta? =
-        withContext(Dispatchers.IO) {
-            if (!VaultStorage.isValidUuid(uuid)) return@withContext null
-            val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext null
+        withContext(Dispatchers.IO) { loadItemMetaSync(context, uuid) }
+
+    @androidx.annotation.WorkerThread
+    internal fun loadItemMetaSync(context: Context, uuid: String): VaultItemMeta? =
+        run {
+            if (!VaultStorage.isValidUuid(uuid)) return@run null
+            val snap = VaultSessionManager.snapshotOrNull() ?: return@run null
             snap.use { session ->
                 val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
                 val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, session.dek) }.getOrNull()
                 try {
-                    if (itemRoot == null) return@withContext null
+                    if (itemRoot == null) return@run null
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
-                    if (!metaFile.exists()) return@withContext null
+                    if (!metaFile.exists()) return@run null
                     val rawBytes = VaultSidecarCrypto.readEncryptedFile(
                         sourceFile = metaFile,
                         rootKey = itemRoot,

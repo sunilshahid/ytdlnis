@@ -13,6 +13,7 @@ import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.deniscerri.ytdl.vault.crypto.VaultWordlist
 import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
+import com.deniscerri.ytdl.vault.playback.VaultStreamIndex
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -30,6 +31,42 @@ import java.io.RandomAccessFile
 import javax.crypto.AEADBadTagException
 
 class VaultCryptoAndEnvelopeTest {
+    private fun streamIndex(data: ByteArray) =
+        VaultStreamIndex(data.size.toLong()) { offset, target, size ->
+            data.copyInto(target, 0, offset.toInt(), offset.toInt() + size)
+            size
+        }.scan()
+
+    @Test fun fragmentedMp4IndexUsesVideoClockAndSkipsPayload() {
+        fun int(n: Int) = java.nio.ByteBuffer.allocate(4).putInt(n).array()
+        fun box(type: String, data: ByteArray) = int(data.size + 8) + type.toByteArray() + data
+        val track = box("tkhd", ByteArray(12) + int(1)) + box("mdia",
+            box("mdhd", ByteArray(12) + int(90000)) + box("hdlr", ByteArray(8) + "vide".toByteArray()))
+        val init = box("ftyp", "iso6".toByteArray()) + box("moov", box("trak", track))
+        fun fragment(time: Int) = box("moof", box("traf",
+            box("tfhd", int(0) + int(1)) + box("tfdt", int(1 shl 24) + int(0) + int(time)))) +
+            box("mdat", ByteArray(2048))
+        val first = fragment(0)
+        val stream = init + first + fragment(450000)
+        val index = streamIndex(stream)!!
+        assertArrayEquals(longArrayOf(0, 5_000_000), index.timesUs)
+        assertArrayEquals(longArrayOf(init.size.toLong(), (init.size + first.size).toLong()), index.positions)
+        assertNull(streamIndex(stream.dropLast(1).toByteArray()))
+        assertNull(streamIndex(init))
+    }
+
+    @Test fun streamedMatroskaHandlesUnknownSegmentSizeAndTruncatedInput() {
+        fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val init = hex("1a45dfa3801853806701ffffffffffffff")
+        val first = hex("1f43b67583e78100")
+        val stream = init + first + hex("1f43b67584e7821388")
+        val index = streamIndex(stream)!!
+        assertArrayEquals(longArrayOf(0, 5_000_000), index.timesUs)
+        assertArrayEquals(longArrayOf(init.size.toLong(), (init.size + first.size).toLong()), index.positions)
+        assertNull(streamIndex(stream.dropLast(1).toByteArray()))
+        assertNull(streamIndex(init + byteArrayOf(0)))
+        assertNull(VaultStreamIndex(100) { _, _, _ -> throw java.io.IOException("locked") }.scan())
+    }
 
     @Test fun newCredentialsRequireTwentyCodePointsAndAllFourClasses() {
         fun accepted(password: String) = VaultPasswordPolicy.accepts(password.toCharArray())

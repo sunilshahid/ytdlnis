@@ -964,7 +964,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         val built = VideoPlayerUtil.buildPlayer(
             context = this,
-            mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory),
+            mediaSourceFactory = DefaultMediaSourceFactory(
+                dataSourceFactory,
+                com.deniscerri.ytdl.vault.playback.VaultExtractorsFactory(applicationContext, itemsDir)
+            ),
             extensionsEnabled = true,
             loadControlOverride = vaultLoadControl,
         )
