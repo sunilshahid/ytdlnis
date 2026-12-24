@@ -976,6 +976,72 @@ class VaultCryptoAndEnvelopeTest {
         assertFalse(VaultStorage.markerMatches(marker, "replacement"))
     }
 
+    @Test
+    fun runtimeManagerResolvesDownloadedSslCertWithoutParentFileBug() {
+        val baseDir = tempFolder.newFolder("ytdlnis")
+        val downloadedPython = File(baseDir, "downloaded_packages/python")
+        val downloadedCert = File(downloadedPython, "usr/etc/tls/cert.pem").apply {
+            parentFile!!.mkdirs()
+            writeText("CERT")
+        }
+        val bundledPython = File(baseDir, "packages/python")
+        val bundledCert = File(bundledPython, "usr/etc/tls/cert.pem").apply {
+            parentFile!!.mkdirs()
+            writeText("BUNDLED")
+        }
+
+        // Downloaded python cert must resolve inside downloaded_packages/python/usr/etc/tls/cert.pem
+        val resolved = com.deniscerri.ytdl.core.RuntimeManager.resolveSslCertFile(
+            baseDir = baseDir,
+            ldDirs = listOf(downloadedPython, File(baseDir, "downloaded_packages/ffmpeg"))
+        )
+        assertEquals(downloadedCert.absolutePath, resolved)
+
+        // When downloaded cert is absent, fall back cleanly to bundled cert.pem
+        assertTrue(downloadedCert.delete())
+        val fallback = com.deniscerri.ytdl.core.RuntimeManager.resolveSslCertFile(
+            baseDir = baseDir,
+            ldDirs = listOf(downloadedPython)
+        )
+        assertEquals(bundledCert.absolutePath, fallback)
+
+        // OpenSSL conf resolves only when the file actually exists
+        val nodeDir = File(baseDir, "downloaded_packages/node")
+        assertEquals("", com.deniscerri.ytdl.core.RuntimeManager.resolveOpenSslConf(listOf(nodeDir)))
+        val nodeConf = File(nodeDir, "usr/etc/tls/openssl.cnf").apply {
+            parentFile!!.mkdirs()
+            writeText("OPENSSL")
+        }
+        assertEquals(nodeConf.absolutePath, com.deniscerri.ytdl.core.RuntimeManager.resolveOpenSslConf(listOf(nodeDir)))
+    }
+
+    @Test
+    fun vaultStderrClassifierMapsErrorsWithoutLeakingSecrets() {
+        val secretUrl = "https://secret.example.invalid/token=PRIVATE_SECRET_12345"
+        val tls = com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine(
+            "[tls @ 0x7341c7d000] error:0A000086:SSL routines::certificate verify failed $secretUrl"
+        )
+        assertEquals(1 to "TLS certificate verification failed while opening stream", tls)
+        assertFalse(tls!!.second.contains("PRIVATE_SECRET_12345"))
+
+        val forbidden = com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine(
+            "[https @ 0x1] HTTP error 403 Forbidden for $secretUrl"
+        )
+        assertEquals(2 to "Stream rejected by server (HTTP 403)", forbidden)
+
+        val codec = com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine(
+            "[matroska @ 0x1] Error parsing AAC extradata, unable to determine samplerate."
+        )
+        assertEquals(3 to "Selected codecs are incompatible with the output container", codec)
+
+        val net = com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine(
+            "[tcp @ 0x1] Failed to resolve hostname example.invalid: Connection timed out"
+        )
+        assertEquals(4 to "Network error while connecting to media stream", net)
+
+        assertNull(com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine("frame=25 fps=24.0"))
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

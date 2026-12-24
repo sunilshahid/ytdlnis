@@ -102,6 +102,7 @@ object VaultImporter {
         sourceUrl: String,
         durationFallbackMs: () -> Long = { 0L },
         originalFileName: String = "",
+        originalFileNameFallback: (() -> String)? = null,
         originalDir: String = "",
         fromDownloadHistory: Boolean = false,
         author: String = "",
@@ -134,10 +135,12 @@ object VaultImporter {
             if (cancelled()) throw IOException("Cancelled download")
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
 
+            val effectiveFileName = originalFileNameFallback?.invoke()?.takeIf { it.isNotBlank() }
+                ?: originalFileName
             val resolvedTitle = preferredTitle.trim()
-                .ifEmpty { File(originalFileName).nameWithoutExtension.ifEmpty { "Private Video" } }
+                .ifEmpty { File(effectiveFileName).nameWithoutExtension.ifEmpty { "Private Video" } }
 
-            val resolvedFileName = originalFileName.trim().ifEmpty { "video.mkv" }
+            val resolvedFileName = effectiveFileName.trim().ifEmpty { "video.mkv" }
             val meta = VaultItemMeta(
                 id = uuid,
                 title = resolvedTitle,

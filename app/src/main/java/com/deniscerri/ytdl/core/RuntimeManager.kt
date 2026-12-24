@@ -135,7 +135,8 @@ object RuntimeManager {
                         denoLocation,
                     )
 
-                    val ldPaths = mutableListOf<String>()
+                    val ldPaths = locations.filter { it.isDownloaded && it.binDir.exists() }
+                        .map { it.binDir.absolutePath }.toMutableList()
                     locations.forEach {
                         val usrLib = File(it.ldDir, "usr/lib")
                         if (usrLib.exists()) {
@@ -151,20 +152,14 @@ object RuntimeManager {
                     binPaths.add(System.getenv("PATH") ?: "/system/bin")
                     PATH = binPaths.distinct().joinToString(":")
 
-                    ENV_SSL_CERT_FILE = if (pythonLocation.isDownloaded) {
-                        File(pythonLocation.ldDir.parentFile, "usr/etc/tls/cert.pem").absolutePath
-                    } else {
-                        pythonLocation.ldDir.absolutePath + "/usr/etc/tls/cert.pem"
-                    }
+                    ENV_SSL_CERT_FILE = resolveSslCertFile(
+                        baseDir = baseDir,
+                        ldDirs = listOf(pythonLocation.ldDir, ffmpegLocation.ldDir, nodeLocation.ldDir)
+                    )
 
-                    OPEN_SSL_CONF = ""
-                    if (nodeLocation.ldDir.exists()) {
-                        OPEN_SSL_CONF = if (nodeLocation.isDownloaded) {
-                            File(nodeLocation.ldDir.parentFile, "usr/etc/tls/openssl.cnf").absolutePath
-                        } else {
-                            nodeLocation.ldDir.absolutePath + "/usr/etc/tls/openssl.cnf"
-                        }
-                    }
+                    OPEN_SSL_CONF = resolveOpenSslConf(
+                        ldDirs = listOf(nodeLocation.ldDir, pythonLocation.ldDir, ffmpegLocation.ldDir)
+                    )
 
                     ENV_PYTHONHOME = if (pythonLocation.isDownloaded) {
                         pythonLocation.ldDir.absolutePath + "/usr"
@@ -419,7 +414,7 @@ object RuntimeManager {
             request.addOption("--js-runtimes", "quickjs:${quickJsLocation.executable.absolutePath}")
         }
 
-        if (request.buildCommand().contains("libaria2c.so")) {
+        if (request.buildCommand().contains("libaria2c.so") && !ENV_SSL_CERT_FILE.isNullOrBlank()) {
             request.addOption(
                 "--external-downloader-args",
                 "aria2c:--ca-certificate=$ENV_SSL_CERT_FILE"
@@ -610,6 +605,85 @@ object RuntimeManager {
         return process
     }
 
+    internal class VaultStreamStartException(message: String) : IOException(message)
+
+    internal fun resolveSslCertFile(baseDir: File, ldDirs: List<File>): String? {
+        val candidates = buildList {
+            ldDirs.forEach { add(File(it, "usr/etc/tls/cert.pem")) }
+            add(File(baseDir, "packages/python/usr/etc/tls/cert.pem"))
+            ldDirs.forEach { dir ->
+                File(dir, "usr/lib").listFiles()?.forEach { child ->
+                    if (child.isDirectory && child.name.startsWith("python")) {
+                        add(File(child, "site-packages/certifi/cacert.pem"))
+                    }
+                }
+            }
+        }
+        return candidates.firstOrNull { it.isFile }?.absolutePath
+    }
+
+    internal fun resolveOpenSslConf(ldDirs: List<File>): String {
+        return ldDirs
+            .map { File(it, "usr/etc/tls/openssl.cnf") }
+            .firstOrNull { it.isFile }
+            ?.absolutePath
+            .orEmpty()
+    }
+
+    internal fun sslCertFilePath(): String? =
+        ENV_SSL_CERT_FILE?.takeIf { it.isNotBlank() && File(it).isFile }
+
+    /**
+     * Maps known FFmpeg/TLS/HTTP stderr signatures to static, privacy-safe categories.
+     * Never returns or retains raw stderr text, URLs, headers, cookies, or IP addresses.
+     */
+    internal fun classifyVaultStderrLine(rawLine: String): Pair<Int, String>? {
+        val lower = rawLine.lowercase(java.util.Locale.ROOT)
+        return when {
+            lower.contains("certificate verify failed") ||
+                lower.contains("ssl routines") ||
+                lower.contains("unable to get local issuer certificate") ||
+                lower.contains("tls handshake") ||
+                lower.contains("x509") ->
+                1 to "TLS certificate verification failed while opening stream"
+
+            lower.contains("403 forbidden") || lower.contains("server returned 403") ->
+                2 to "Stream rejected by server (HTTP 403)"
+
+            lower.contains("429 too many requests") || lower.contains("server returned 429") ->
+                2 to "Rate limited by server (HTTP 429)"
+
+            lower.contains("404 not found") || lower.contains("server returned 404") ||
+                lower.contains("410 gone") || lower.contains("server returned 410") ->
+                2 to "Stream URL expired or unavailable"
+
+            lower.contains("401 unauthorized") || lower.contains("server returned 401") ->
+                2 to "Authentication required for media stream (HTTP 401)"
+
+            lower.contains("could not find tag for codec") ||
+                lower.contains("codec not currently supported in container") ||
+                lower.contains("error parsing aac extradata") ||
+                lower.contains("malformed aac bitstream") ||
+                lower.contains("not supported by the bitstream filter") ->
+                3 to "Selected codecs are incompatible with the output container"
+
+            lower.contains("failed to resolve hostname") ||
+                lower.contains("name or service not known") ||
+                lower.contains("temporary failure in name resolution") ||
+                lower.contains("network is unreachable") ||
+                lower.contains("no route to host") ||
+                lower.contains("connection refused") ||
+                lower.contains("connection timed out") ||
+                lower.contains("connection reset") ->
+                4 to "Network error while connecting to media stream"
+
+            lower.contains("could not write header") ->
+                5 to "FFmpeg could not initialize the output container"
+
+            else -> null
+        }
+    }
+
     /** Vault-only binary channel. Never route URLs, cookies or extractor arguments through argv or logs. */
     internal fun <T> streamVault(
         request: YTDLRequest,
@@ -618,6 +692,7 @@ object RuntimeManager {
         script: String,
         cookies: String,
         cancelled: () -> Boolean,
+        extraPayload: Map<String, Any?> = emptyMap(),
         consume: (InputStream) -> T
     ): T {
         val command = buildYTDLCommand(request, usingCacheDir = false)
@@ -626,6 +701,8 @@ object RuntimeManager {
             mapOf("TMPDIR" to directory.absolutePath)
         )
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val bestErrorPriority = java.util.concurrent.atomic.AtomicInteger(Int.MAX_VALUE)
+        val classifiedError = java.util.concurrent.atomic.AtomicReference<String?>(null)
         // A blocked stdout read must also be interrupted when WorkManager cancels the job.
         val watcher = kotlin.concurrent.thread(isDaemon = true, name = "Vault cancellation") {
             while (!done.get()) {
@@ -638,18 +715,68 @@ object RuntimeManager {
         }
         val drain = kotlin.concurrent.thread(isDaemon = true, name = "Vault diagnostics") {
             val bytes = ByteArray(4096)
+            val lineBuf = CharArray(512)
+            var lineLen = 0
+            fun flushLine() {
+                if (lineLen <= 0) return
+                val match = classifyVaultStderrLine(String(lineBuf, 0, lineLen))
+                lineBuf.fill('\u0000', 0, lineLen)
+                lineLen = 0
+                if (match != null) {
+                    val (priority, message) = match
+                    while (true) {
+                        val current = bestErrorPriority.get()
+                        if (priority >= current) break
+                        if (bestErrorPriority.compareAndSet(current, priority)) {
+                            classifiedError.set(message)
+                            break
+                        }
+                    }
+                }
+            }
             try {
-                runCatching { process.errorStream.use { while (it.read(bytes) >= 0) Unit } }
-            } finally { bytes.fill(0) }
+                runCatching {
+                    process.errorStream.use { err ->
+                        while (true) {
+                            val read = err.read(bytes)
+                            if (read < 0) break
+                            for (i in 0 until read) {
+                                val ch = (bytes[i].toInt() and 0xFF).toChar()
+                                if (ch == '\n' || ch == '\r') {
+                                    flushLine()
+                                } else if (lineLen < lineBuf.size) {
+                                    lineBuf[lineLen++] = ch
+                                }
+                            }
+                        }
+                        flushLine()
+                    }
+                }
+            } finally {
+                bytes.fill(0)
+                lineBuf.fill('\u0000')
+            }
         }
         try {
-            val input = org.json.JSONObject()
+            val payloadObj = org.json.JSONObject()
                 .put("args", org.json.JSONArray(command.drop(2)))
-                .put("cookies", cookies).toString().toByteArray()
+                .put("cookies", cookies)
+            extraPayload.forEach { (k, v) -> if (v != null) payloadObj.put(k, v) }
+            val input = payloadObj.toString().toByteArray()
             try { process.outputStream.use { it.write(input) } } finally { input.fill(0) }
-            val result = process.inputStream.use(consume)
+            val result = try {
+                process.inputStream.use(consume)
+            } catch (startErr: VaultStreamStartException) {
+                runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+                runCatching { drain.join(500) }
+                throw IOException(classifiedError.get() ?: startErr.message)
+            }
             if (process.waitFor() != 0 || cancelled() || idProcessMap[processId] !== process) {
-                throw IOException("Vault media stream did not complete")
+                runCatching { drain.join(500) }
+                throw IOException(
+                    if (cancelled()) "Cancelled download"
+                    else classifiedError.get() ?: "Vault media stream did not complete"
+                )
             }
             return result
         } finally {
@@ -712,10 +839,12 @@ object RuntimeManager {
         val env = mutableMapOf<String, String?>()
 
         env["LD_LIBRARY_PATH"] = ENV_LD_LIBRARY_PATH
-        if (OPEN_SSL_CONF != "") {
+        if (!OPEN_SSL_CONF.isNullOrBlank()) {
             env["OPENSSL_CONF"] = OPEN_SSL_CONF
         }
-        env["SSL_CERT_FILE"] = ENV_SSL_CERT_FILE
+        if (!ENV_SSL_CERT_FILE.isNullOrBlank()) {
+            env["SSL_CERT_FILE"] = ENV_SSL_CERT_FILE
+        }
         env["PATH"] = PATH
         env["PYTHONHOME"] = ENV_PYTHONHOME
         env["HOME"] = ENV_PYTHONHOME

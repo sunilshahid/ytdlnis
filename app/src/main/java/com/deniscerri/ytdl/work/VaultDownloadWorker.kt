@@ -161,10 +161,24 @@ class VaultDownloadWorker(
                 videoId.matches(Regex("[0-9]{2,5}p")) -> "bv[height<=${videoId.dropLast(1)}]"
                 else -> videoId.also { require(it.matches(Regex("[a-zA-Z0-9._-]+"))) { "Unsupported vault video selection" } }
             }
-            val audio = prefs.audioFormatIDs.singleOrNull()?.takeUnless { it.contains("kbps_ytdlnisgeneric") || it.isBlank() }
-                ?: if (video == "wv") "wa" else "ba"
+            val rawAudioId = prefs.audioFormatIDs.singleOrNull()
+                ?.takeUnless { it.contains("kbps_ytdlnisgeneric") || it.isBlank() }
+            val audio = rawAudioId ?: if (video == "wv") "wa" else "ba"
             require(prefs.audioFormatIDs.size <= 1 && audio.matches(Regex("[a-zA-Z0-9._-]+"))) {
                 "Select one audio stream for Vault"
+            }
+            val audioLangSelector = rawAudioId?.takeIf { it.matches(Regex(".*-[0-9]+")) }?.let { id ->
+                val lang = item.allFormats.find { it.format_id == id }?.lang?.trim()
+                    ?.takeIf {
+                        it.isNotBlank() && !it.equals("none", ignoreCase = true) &&
+                            it.matches(Regex("[a-zA-Z0-9_-]+"))
+                    }
+                val baseId = id.substringBefore("-")
+                if (lang != null && baseId.matches(Regex("[a-zA-Z0-9._]+"))) {
+                    "ba[format_id~='^($baseId)'][language^=$lang]"
+                } else {
+                    null
+                }
             }
             val fallback = when {
                 video == "bv" -> "b"
@@ -182,13 +196,21 @@ class VaultDownloadWorker(
             val selector = if (prefs.removeAudio) {
                 listOf(video, alternate, combined).distinct().joinToString("/")
             } else {
-                listOf("$video+$audio", "$video+ba", "$alternate+$audio", "$alternate+ba",
-                    "$fallback[acodec!=none]", combined).distinct().joinToString("/")
+                buildList {
+                    if (audioLangSelector != null) add("$video+$audioLangSelector")
+                    add("$video+$audio")
+                    add("$video+ba")
+                    if (audioLangSelector != null) add("$alternate+$audioLangSelector")
+                    add("$alternate+$audio")
+                    add("$alternate+ba")
+                    add("$fallback[acodec!=none]")
+                    add(combined)
+                }.distinct().joinToString("/")
             }
-            val mp4 = item.container.equals("mp4", ignoreCase = true)
-            val extension = if (mp4) "mp4" else "mkv"
-            val mux = if (mp4) "-f mp4 -movflags +empty_moov+frag_keyframe+default_base_moof" else "-f matroska"
+            val wantMp4 = item.container.equals("mp4", ignoreCase = true)
+            var actualMp4 = wantMp4
             var duration = 0L
+            val noCheckCertificates = sharedPreferences.getBoolean("no_check_certificates", false)
             val request = YTDLRequest(emptyList())
                 .addOption("--ignore-config").addOption("--no-playlist")
                 .addOption("--no-part").addOption("--no-continue").addOption("--no-progress")
@@ -196,13 +218,37 @@ class VaultDownloadWorker(
                 .addOption("--quiet").addOption("--no-warnings")
                 .addOption("-f", selector)
                 .addOption("--downloader", "ffmpeg")
-                .addOption("--downloader-args", "ffmpeg_o:-xerror $mux" + if (prefs.removeAudio) " -an" else "")
                 .addOption("-o", "-")
+            if (noCheckCertificates) {
+                request.addOption("--no-check-certificates")
+            }
+            if (sharedPreferences.getBoolean("force_ipv4", false)) {
+                request.addOption("-4")
+            }
+            val proxy = sharedPreferences.getString("proxy", "").orEmpty().trim()
+            if (proxy.isNotBlank()) {
+                request.addOption("--proxy", proxy)
+            }
+            val socketTimeout = sharedPreferences.getString("socket_timeout", "").orEmpty().trim()
+            if (socketTimeout.isNotBlank() && socketTimeout.toDoubleOrNull()?.let { it > 0.0 } == true) {
+                request.addOption("--socket-timeout", socketTimeout)
+            }
+            val retries = sharedPreferences.getString("retries", "").orEmpty().trim()
+            if (retries.isNotBlank() && (retries.equals("infinite", ignoreCase = true) || retries.toIntOrNull()?.let { it >= 0 } == true)) {
+                request.addOption("--retries", retries)
+            }
             if (youtube) ytdlpUtil.prepareVaultExtractor(request, url)
             request.addCommands(listOf("--", url))
             if (cancelled()) throw IOException("Cancelled download")
             val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }
             val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
+            val extraPayload = mapOf<String, Any?>(
+                "want_mp4" to wantMp4,
+                "remove_audio" to prefs.removeAudio,
+                "no_check_certs" to noCheckCertificates,
+                "ca_file" to RuntimeManager.sslCertFilePath().orEmpty(),
+                "ffmpeg_threads" to recommendedFfmpegThreads(),
+            )
             var lastUpdate = 0L
             VaultImporter.ingestStream(
                 progress = { bytes ->
@@ -214,11 +260,25 @@ class VaultDownloadWorker(
                 },
                 context = context,
                 produce = { consume ->
-                    RuntimeManager.streamVault(request, processId, tempFileDir, VAULT_PIPE, cookies, cancelled) { input ->
+                    RuntimeManager.streamVault(
+                        request = request,
+                        processId = processId,
+                        directory = tempFileDir,
+                        script = VAULT_PIPE,
+                        cookies = cookies,
+                        cancelled = cancelled,
+                        extraPayload = extraPayload,
+                    ) { input ->
                         val stream = java.io.BufferedInputStream(input, 8192)
                         val framed = java.io.DataInputStream(stream)
                         when (framed.readInt()) {
-                            0x56535431 -> Unit
+                            0x56535432 -> { // VST2: durationMs (8B) + containerFlag (1B: 1=mp4, 0=mkv)
+                                duration = framed.readLong().coerceAtLeast(0L)
+                                actualMp4 = framed.readUnsignedByte() == 1
+                            }
+                            0x56535431 -> { // VST1 legacy framing
+                                duration = framed.readLong().coerceAtLeast(0L)
+                            }
                             0x56455252 -> throw IOException(when (framed.readUnsignedByte()) {
                                 1 -> "Vault could not resolve the video formats"
                                 2 -> "Vault requires a non-live video"
@@ -227,12 +287,18 @@ class VaultDownloadWorker(
                             })
                             else -> throw IOException("Invalid vault stream header")
                         }
-                        duration = framed.readLong().coerceAtLeast(0L)
                         stream.mark(8)
                         val first = try { framed.readInt() } catch (_: java.io.EOFException) {
-                            throw IOException("FFmpeg could not start the selected video and audio streams")
+                            throw RuntimeManager.VaultStreamStartException(
+                                "FFmpeg could not start the selected video and audio streams"
+                            )
                         }
-                        val valid = if (mp4) framed.readInt() == 0x66747970 else first == 0x1a45dfa3
+                        val second = try { framed.readInt() } catch (_: java.io.EOFException) {
+                            throw RuntimeManager.VaultStreamStartException(
+                                "FFmpeg could not start the selected video and audio streams"
+                            )
+                        }
+                        val valid = if (actualMp4) second == 0x66747970 else first == 0x1a45dfa3
                         stream.reset()
                         if (!valid) throw IOException("Unexpected video container")
                         consume(stream)
@@ -241,7 +307,8 @@ class VaultDownloadWorker(
                 cancelled = cancelled,
                 preferredTitle = cleanTitle,
                 sourceUrl = url,
-                originalFileName = "$safeName.$extension",
+                originalFileName = "$safeName.${if (wantMp4) "mp4" else "mkv"}",
+                originalFileNameFallback = { "$safeName.${if (actualMp4) "mp4" else "mkv"}" },
                 durationFallbackMs = { duration },
                 originalDir = job.originalDownloadPath.ifBlank { FileUtil.getDefaultVideoPath() },
                 fromDownloadHistory = true,
@@ -273,23 +340,53 @@ class VaultDownloadWorker(
         return rows.joinToString("\n", prefix = "# Netscape HTTP Cookie File\n", postfix = "\n") { it.content.trim() }
     }
 
+    private fun recommendedFfmpegThreads(): Int {
+        val halfCores = (Runtime.getRuntime().availableProcessors().coerceAtLeast(2) / 2).coerceAtLeast(1)
+        val totalMemGb = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val info = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        }.getOrDefault(4.0)
+        val ramCap = when {
+            totalMemGb <= 4.5 -> 2
+            totalMemGb <= 8.5 -> 3
+            else -> 4
+        }
+        return minOf(halfCores, ramCap).coerceAtLeast(1)
+    }
+
     companion object {
         // Resolve only. Calling FFmpegFD directly excludes native fragment downloaders,
         // the normal merger and all file-based post-processors.
         private val VAULT_PIPE = """
-            import io, json, sys
+            import io, json, struct, sys, urllib.parse
             sys.path.insert(0, sys.argv[1])
             import yt_dlp
             from yt_dlp.downloader.external import FFmpegFD
+
             def fail(code):
                 sys.stdout.buffer.write(b'VERR' + bytes([code]))
                 sys.stdout.buffer.flush()
                 raise SystemExit(code)
 
             def compatible(f):
-                return (not f.get('has_drm')
-                        and f.get('protocol') in ('http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments')
-                        and (f.get('url') or '').startswith(('http://', 'https://')))
+                proto = f.get('protocol')
+                url = f.get('url') or ''
+                if f.get('has_drm') or not url.startswith(('http://', 'https://')):
+                    return False
+                if proto in ('http', 'https', 'm3u8', 'm3u8_native'):
+                    if (f.get('hls_aes') or f.get('extra_param_to_segment_url')
+                            or f.get('extra_param_to_key_url')):
+                        return False
+                    return True
+                if proto == 'http_dash_segments':
+                    manifest = f.get('manifest_url') or ''
+                    return manifest.startswith(('http://', 'https://')) and url == manifest
+                return False
+
+            def codec_prefix(val):
+                return (val or '').strip().lower().split('.')[0]
 
             class VaultResolver(yt_dlp.YoutubeDL):
                 def _select_formats(self, formats, selector):
@@ -299,17 +396,66 @@ class VaultDownloadWorker(
                     if not eligible:
                         fail(3)
                     return super()._select_formats(eligible, selector)
+
+                def _probe_http(self, url, headers, read_bytes=64):
+                    req_cls = getattr(getattr(yt_dlp, 'networking', None), 'Request', None)
+                    req = req_cls(url, headers=headers) if req_cls is not None else url
+                    with self.urlopen(req) as resp:
+                        status = getattr(resp, 'status', 200)
+                        if status is not None and not (200 <= status < 300):
+                            return None
+                        return resp.read(read_bytes)
+
+                def _check_formats(self, formats, warning=True):
+                    # Zero-disk in-RAM probe for __needs_testing formats (e.g. YouTube 616
+                    # Premium or newly-uploaded HLS) so 403/broken streams fall back cleanly
+                    # without ever creating a temporary file.
+                    for f in formats:
+                        working = f.get('__working')
+                        if working is not None:
+                            if working:
+                                yield f
+                            continue
+                        ok = False
+                        try:
+                            url = f.get('url') or ''
+                            proto = f.get('protocol') or ''
+                            hdrs = dict(f.get('http_headers') or {})
+                            if proto in ('m3u8', 'm3u8_native'):
+                                data = self._probe_http(url, hdrs, read_bytes=65536)
+                                if data and b'#EXTM3U' in data:
+                                    text = data.decode('utf-8', 'ignore')
+                                    seg = next(
+                                        (ln.strip() for ln in text.splitlines()
+                                         if ln.strip() and not ln.strip().startswith('#')),
+                                        None,
+                                    )
+                                    if seg:
+                                        seg_url = urllib.parse.urljoin(url, seg)
+                                        if seg_url.startswith(('http://', 'https://')):
+                                            ok = bool(self._probe_http(seg_url, hdrs, read_bytes=64))
+                            else:
+                                probe_hdrs = dict(hdrs)
+                                probe_hdrs['Range'] = 'bytes=0-63'
+                                ok = bool(self._probe_http(url, probe_hdrs, read_bytes=64))
+                        except Exception:
+                            ok = False
+                        f['__working'] = ok
+                        if ok:
+                            f.pop('__needs_testing', None)
+                            yield f
+
             payload = json.load(sys.stdin)
             _, _, urls, opts = yt_dlp.parse_options(payload['args'])
             if len(urls) != 1:
                 raise SystemExit(2)
-            if payload['cookies']:
+            if payload.get('cookies'):
                 opts['cookiefile'] = io.StringIO(payload['cookies'])
-            # Even download=False can probe a format by downloading media into a .tmp
-            # file. False (unlike None) disables automatic __needs_testing probes.
+            # check_formats=None delegates __needs_testing formats to VaultResolver._check_formats
+            # (purely in RAM, zero .tmp files on disk).
             opts.update(
                 logtostderr=True, cachedir=False, allow_playlist_files=False,
-                check_formats=False, writesubtitles=False, writeautomaticsub=False,
+                check_formats=None, writesubtitles=False, writeautomaticsub=False,
                 writethumbnail=False, write_all_thumbnails=False, writeinfojson=False,
                 writedescription=False, writeannotations=False, writelink=False,
             )
@@ -323,8 +469,61 @@ class VaultDownloadWorker(
                 formats = info.get('requested_formats') or [info]
                 if not all(map(compatible, formats)) or not any(f.get('vcodec') != 'none' for f in formats):
                     fail(3)
-                import struct
-                sys.stdout.buffer.write(struct.pack('>4sq', b'VST1', int((info.get('duration') or 0) * 1000)))
+
+                want_mp4 = bool(payload.get('want_mp4'))
+                remove_audio = bool(payload.get('remove_audio'))
+                no_check_certs = bool(payload.get('no_check_certs'))
+                ca_file = payload.get('ca_file') or ''
+                ff_threads = int(payload.get('ffmpeg_threads') or 0)
+
+                # YouTube HLS audio (e.g. 233/234) is raw ADTS AAC without extradata:
+                # Matroska rejects it even with aac_adtstoasc, whereas fMP4 + aac_adtstoasc succeeds.
+                audio_formats = [
+                    f for f in formats
+                    if f.get('acodec') != 'none' and (len(formats) == 1 or f.get('vcodec') in ('none', '', None))
+                ]
+                has_hls_aac_audio = (not remove_audio) and bool(audio_formats) and all(
+                    f.get('protocol') in ('m3u8', 'm3u8_native')
+                    and codec_prefix(f.get('acodec')) in ('', 'unknown', 'aac', 'mp4a')
+                    for f in audio_formats
+                )
+                mp4_incompatible = any(
+                    codec_prefix(f.get('vcodec')) in ('vp8', 'theora', 'wmv1', 'wmv2', 'wmv3', 'rv10', 'rv20', 'rv30', 'rv40', 'flv1')
+                    or ((not remove_audio) and codec_prefix(f.get('acodec')) in ('vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'wmav1', 'wmav2'))
+                    for f in formats
+                )
+                use_mp4 = (has_hls_aac_audio or want_mp4) and not mp4_incompatible
+
+                ext_args = dict(opts.get('external_downloader_args') or {})
+                for idx, fmt in enumerate(formats, 1):
+                    in_args = list(ext_args.get(f'ffmpeg_i{idx}', []))
+                    f_url = fmt.get('url') or ''
+                    f_proto = fmt.get('protocol') or ''
+                    if f_url.startswith('https://'):
+                        if no_check_certs:
+                            in_args.extend(['-tls_verify', '0'])
+                        elif ca_file:
+                            in_args.extend(['-tls_verify', '1', '-ca_file', ca_file])
+                    if f_proto in ('http', 'https'):
+                        in_args.extend(['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'])
+                    if in_args:
+                        ext_args[f'ffmpeg_i{idx}'] = in_args
+
+                out_args = ['-loglevel', 'error', '-xerror']
+                if ff_threads > 0:
+                    out_args.extend(['-threads', str(ff_threads)])
+                if remove_audio:
+                    out_args.append('-an')
+                elif has_hls_aac_audio and use_mp4:
+                    out_args.extend(['-bsf:a', 'aac_adtstoasc'])
+                if use_mp4:
+                    out_args.extend(['-f', 'mp4', '-movflags', '+empty_moov+frag_keyframe+default_base_moof'])
+                else:
+                    out_args.extend(['-f', 'matroska'])
+                ext_args['ffmpeg_o'] = out_args
+                opts['external_downloader_args'] = ext_args
+
+                sys.stdout.buffer.write(struct.pack('>4sqB', b'VST2', int((info.get('duration') or 0) * 1000), 1 if use_mp4 else 0))
                 sys.stdout.buffer.flush()
                 info['ext'] = 'mkv'
                 ok, _ = FFmpegFD(ydl, opts).download('-', info)

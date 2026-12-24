@@ -200,7 +200,7 @@ object VaultDownloadQueue {
         } ?: Format()
         val sp = PreferenceManager.getDefaultSharedPreferences(appCtx)
         val container = parsedFormat.container.ifBlank {
-            sp.getString("video_format", "mp4").orEmpty().ifBlank { "mp4" }
+            sp.getString("video_format", "").orEmpty().ifBlank { "mkv" }
         }
         val item = DownloadItem(
             id = 0L,
