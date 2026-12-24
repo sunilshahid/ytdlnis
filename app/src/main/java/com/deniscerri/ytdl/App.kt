@@ -50,7 +50,9 @@ class App : Application() {
                 com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
                 com.deniscerri.ytdl.vault.VaultStorage.retryPendingCleanupIfNeeded(this@App)
                 com.deniscerri.ytdl.vault.VaultStorage.wipeOrphanedTempDirs(this@App)
+                com.deniscerri.ytdl.vault.VaultStorage.recoverIncompleteIngests(this@App)
                 com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(this@App)
+                com.deniscerri.ytdl.vault.VaultRepository.cleanupInterruptedExportTemps(this@App)
 
                 val appVer = sharedPreferences.getString("version", "")!!
                 if(appVer.isEmpty() || appVer != BuildConfig.VERSION_NAME){

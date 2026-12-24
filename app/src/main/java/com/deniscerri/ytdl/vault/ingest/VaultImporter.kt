@@ -169,8 +169,10 @@ object VaultImporter {
         val metaFile = VaultStorage.metaFile(itemsDir, uuid)
         val thumbFile = VaultStorage.thumbFile(itemsDir, uuid)
         val wrapFile = VaultStorage.wrappedKeyFile(itemsDir, uuid)
+        var committed = false
 
         try {
+            VaultStorage.beginIngestTransaction(itemsDir, uuid)
             val length = produce { input ->
                 VaultFileCipher.encryptStream(
                     input, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
@@ -255,16 +257,22 @@ object VaultImporter {
             }
             VaultStorage.normalizeTimestamp(wrapFile)
             VaultStorage.normalizeTimestamp(itemsDir)
+            committed = true
+            VaultStorage.commitIngestTransaction(itemsDir, uuid)
 
             VaultRepository.reconcilePendingIfUnlocked(context)
             uuid
         } catch (t: Throwable) {
-            VaultStorage.shredHeadAndDelete(videoFile)
-            VaultStorage.overwriteAndDelete(metaFile)
-            VaultStorage.overwriteAndDelete(thumbFile)
-            VaultStorage.overwriteAndDelete(wrapFile)
+            if (!committed) {
+                VaultStorage.shredHeadAndDelete(videoFile)
+                VaultStorage.overwriteAndDelete(metaFile)
+                VaultStorage.overwriteAndDelete(thumbFile)
+                VaultStorage.overwriteAndDelete(wrapFile)
+                VaultStorage.commitIngestTransaction(itemsDir, uuid)
+            }
             throw t
         } finally {
+            VaultStorage.markIngestInactive(uuid)
             itemSeed.fill(0)
         }
     }
@@ -295,6 +303,7 @@ object VaultImporter {
 
         try {
             session.cancelOnLock()
+            VaultStorage.beginIngestTransaction(itemsDir, uuid)
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
                 ?: request.contentUri?.let { resolveLocalFilePath(context, it) }
             val localFile = resolvedFilePath?.let(::File)?.takeIf { it.exists() && it.isFile && it.canRead() }
@@ -421,11 +430,13 @@ object VaultImporter {
             // Final pre-commit session check BEFORE touching the plaintext original.
             if (!session.isActive()) throw IOException("Expired import session")
 
-            // DURABLE COMMIT BOUNDARY (H-01):
-            // Once the encrypted bundle is durably written and we are about to delete the original,
-            // never roll back or delete the committed vault files even if source deletion or trace
-            // cleanup throws or the vault locks immediately afterward.
+            // DURABLE COMMIT BOUNDARY (H-01 & M-03):
+            // Once the complete 4-file encrypted bundle is durably written, clear the ingest
+            // transaction marker BEFORE touching the plaintext original so neither a post-commit
+            // exception, lock cancellation, nor a crash during cleanup can ever roll back or
+            // delete the committed vault copy.
             committed = true
+            VaultStorage.commitIngestTransaction(itemsDir, uuid)
             val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
             finalizeCommittedMove(
                 uuid = uuid,
@@ -441,9 +452,11 @@ object VaultImporter {
                 VaultStorage.overwriteAndDelete(metaFile)
                 VaultStorage.overwriteAndDelete(thumbFile)
                 VaultStorage.overwriteAndDelete(itemKeyFile)
+                VaultStorage.commitIngestTransaction(itemsDir, uuid)
             }
             throw t
         } finally {
+            VaultStorage.markIngestInactive(uuid)
             extracted?.thumbnailWebp?.fill(0)
             itemSeed.fill(0)
             session.close()

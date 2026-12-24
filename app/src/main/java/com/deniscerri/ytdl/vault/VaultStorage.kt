@@ -51,6 +51,7 @@ object VaultStorage {
     val wipeGeneration = AtomicLong(0L)
 
     private val activeJobTempUuids = ConcurrentHashMap.newKeySet<String>()
+    private val activeIngestUuids = ConcurrentHashMap.newKeySet<String>()
 
     // Serializes registration + removal so the startup sweep can never delete a staging dir
     // between a worker registering its UUID and creating the directory (and vice versa).
@@ -250,6 +251,133 @@ object VaultStorage {
     fun wrappedKeyFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.wrap.enc")
     fun failedNoticeFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.fail.enc")
     fun inFlightStubFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.inflight.enc")
+    fun ingestTxFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.ingest.tx")
+
+    data class IngestRecoverySummary(
+        val reclaimedIncompleteUuids: Int,
+        val preservedCommittedUuids: Int,
+        val sweptTempFiles: Int,
+    )
+
+    fun markIngestActive(uuid: String) {
+        if (uuid.isNotBlank()) activeIngestUuids.add(uuid)
+    }
+
+    fun markIngestInactive(uuid: String) {
+        activeIngestUuids.remove(uuid)
+    }
+
+    fun isIngestActive(uuid: String): Boolean = activeIngestUuids.contains(uuid)
+
+    /**
+     * Begins a durable ingest transaction (M-03) by creating an opaque `{uuid}.ingest.tx` marker
+     * before writing bulk encrypted media. Startup recovery uses this marker to reclaim partial
+     * files left behind by a mid-ingest crash without ever touching chaff, legacy, or committed items.
+     */
+    fun beginIngestTransaction(itemsDir: File, uuid: String): File {
+        markIngestActive(uuid)
+        itemsDir.mkdirs()
+        val txFile = ingestTxFile(itemsDir, uuid)
+        FileOutputStream(txFile).use { fos ->
+            fos.write(VaultCryptoPrimitives.randomBytes(16))
+            fos.flush()
+            fos.fd.sync()
+        }
+        normalizeTimestamp(txFile)
+        normalizeTimestamp(itemsDir)
+        return txFile
+    }
+
+    /** Marks a durable ingest transaction complete by removing `{uuid}.ingest.tx`. */
+    fun commitIngestTransaction(itemsDir: File, uuid: String) {
+        val txFile = ingestTxFile(itemsDir, uuid)
+        if (txFile.exists()) {
+            overwriteAndDelete(txFile)
+        }
+        normalizeTimestamp(itemsDir)
+    }
+
+    /**
+     * Startup recovery for interrupted Flow A / Flow B vault ingests (M-03).
+     *
+     * Rules:
+     * 1. Sweeps leftover `*.writing` and `*.tmp` staging files inside `itemsDir` (never used by
+     *    committed, legacy, or chaff entries), skipping any UUID actively running in-process.
+     * 2. For every leftover `{uuid}.ingest.tx`:
+     *    - If the full 4-file committed bundle (`video.enc`, `meta.enc`, `thumb.enc`, plus
+     *      `wrap.enc` or `itemkey.enc`) already exists on disk, the crash happened right before
+     *      marker deletion: **preserve all 4 committed files** and remove only `.ingest.tx`.
+     *    - Otherwise, the bundle is genuinely incomplete: securely delete only that UUID's
+     *      partial files and `.ingest.tx`.
+     */
+    fun recoverIncompleteIngests(context: Context): IngestRecoverySummary {
+        val itemsDir = itemsDir(context, createIfMissing = false)
+        return recoverIncompleteIngestsInDir(itemsDir)
+    }
+
+    internal fun recoverIncompleteIngestsInDir(itemsDir: File): IngestRecoverySummary {
+        if (!itemsDir.exists() || !itemsDir.isDirectory) {
+            return IngestRecoverySummary(0, 0, 0)
+        }
+        var sweptTemps = 0
+        var preserved = 0
+        var reclaimed = 0
+
+        // 1) Sweep incomplete atomic-write temp files (`*.writing` / `*.tmp`) in itemsDir.
+        itemsDir.listFiles { _, name -> name.endsWith(".writing") || name.endsWith(".tmp") }
+            ?.forEach { temp ->
+                val prefixUuid = temp.name.substringBefore('.')
+                if (isValidUuid(prefixUuid) && isIngestActive(prefixUuid)) return@forEach
+                if (temp.name.contains(".video.enc.")) {
+                    shredHeadAndDelete(temp)
+                } else {
+                    overwriteAndDelete(temp)
+                }
+                sweptTemps++
+            }
+
+        // 2) Reconcile leftover `{uuid}.ingest.tx` transaction markers.
+        itemsDir.listFiles { _, name -> name.endsWith(".ingest.tx") }
+            ?.forEach { txFile ->
+                val uuid = txFile.name.removeSuffix(".ingest.tx")
+                if (!isValidUuid(uuid) || isIngestActive(uuid)) return@forEach
+
+                val video = videoFile(itemsDir, uuid)
+                val meta = metaFile(itemsDir, uuid)
+                val thumb = thumbFile(itemsDir, uuid)
+                val wrap = wrappedKeyFile(itemsDir, uuid)
+                val itemKey = itemKeyFile(itemsDir, uuid)
+
+                val bundleComplete =
+                    video.exists() && video.length() > VaultHeader.HEADER_SIZE &&
+                        meta.exists() && meta.length() > 0L &&
+                        thumb.exists() && thumb.length() > 0L &&
+                        ((wrap.exists() && wrap.length() > 0L) || (itemKey.exists() && itemKey.length() > 0L))
+
+                if (bundleComplete) {
+                    // Crash occurred after final key commit and before txFile unlink — NEVER delete valid data!
+                    overwriteAndDelete(txFile)
+                    preserved++
+                } else {
+                    shredHeadAndDelete(video)
+                    overwriteAndDelete(meta)
+                    overwriteAndDelete(thumb)
+                    overwriteAndDelete(wrap)
+                    overwriteAndDelete(itemKey)
+                    overwriteAndDelete(txFile)
+                    reclaimed++
+                }
+            }
+
+        if (sweptTemps > 0 || preserved > 0 || reclaimed > 0) {
+            normalizeTimestamp(itemsDir)
+        }
+        return IngestRecoverySummary(
+            reclaimedIncompleteUuids = reclaimed,
+            preservedCommittedUuids = preserved,
+            sweptTempFiles = sweptTemps,
+        )
+    }
 
     fun pendingCleanupDir(context: Context, createIfMissing: Boolean = true): File {
         val dir = File(vaultDir(context, createIfMissing), "pending_cleanup")

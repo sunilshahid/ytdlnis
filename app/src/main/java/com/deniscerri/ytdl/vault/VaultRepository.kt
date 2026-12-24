@@ -36,6 +36,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Coordinates envelope persistence, key derivation/rotation, settings, `.wrap.enc` reconciliation,
@@ -1302,6 +1303,7 @@ object VaultRepository {
         try {
             for (wrapFile in wrapFiles) {
                 val uuid = wrapFile.name.removeSuffix(".wrap.enc")
+                if (VaultStorage.isIngestActive(uuid)) continue
                 runCatching {
                     val sealedBytes = wrapFile.readBytes()
                     val itemSeed = VaultIngestSeal.unsealSecret(
@@ -1895,11 +1897,13 @@ object VaultRepository {
             session.cancelOnLock()
             val decoy = session.isDecoy
             val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
-            uuids.forEachIndexed { index, uuid ->
+            for (index in uuids.indices) {
+                val uuid = uuids[index]
                 if (!session.isActive()) {
-                    throw IOException("Vault locked during restore")
+                    if (results.isEmpty()) throw IOException("Vault locked during restore")
+                    break
                 }
-                if (!VaultStorage.isValidUuid(uuid)) return@forEachIndexed
+                if (!VaultStorage.isValidUuid(uuid)) continue
                 val itemRoot = session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
                 try {
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -1951,6 +1955,7 @@ object VaultRepository {
                                         isCancelled = { !session.isActive() }
                                     )
                                 } ?: throw IOException("Could not open restored document stream")
+                                if (!session.isActive()) throw IOException("Vault locked before export commit")
                             } catch (t: Throwable) {
                                 runCatching { created.delete() }
                                 throw t
@@ -1988,14 +1993,20 @@ object VaultRepository {
                         destinationLabel = written.second
                     }
 
-                    if (!session.isActive()) throw IOException("Expired restore session")
+                    // DURABLE EXPORT COMMIT BOUNDARY (M-04):
+                    // Plaintext export is now durably published at [restoredFilePath]. Never throw a
+                    // misleading failure if the vault locked immediately after publication: report
+                    // the completed export, skip vault deletion if locked, and stop processing further items.
+                    val stillActiveAfterCommit = session.isActive()
                     var restoredHistory = false
                     if (!decoy && shouldRestoreToDownloadHistory(meta, restoredFilePath)) {
-                        restoredHistory = reinsertDownloadHistory(context, meta, restoredFilePath)
+                        restoredHistory = runCatching {
+                            reinsertDownloadHistory(context, meta, restoredFilePath)
+                        }.getOrDefault(false)
                     }
 
-                    if (deleteFromVaultAfter) {
-                        deleteItems(context, listOf(uuid))
+                    if (deleteFromVaultAfter && stillActiveAfterCommit) {
+                        runCatching { deleteItems(context, listOf(uuid)) }
                     }
 
                     results += RestoredVaultItem(
@@ -2004,11 +2015,196 @@ object VaultRepository {
                         destinationLabel = destinationLabel,
                         restoredToDownloadsHistory = restoredHistory
                     )
+
+                    if (!stillActiveAfterCommit) {
+                        break
+                    }
                 } finally {
                     itemRoot.fill(0)
                 }
             }
             results
+        }
+    }
+
+    internal data class ExportTempRecord(
+        val txId: String,
+        val tmpPath: String,
+        val reservedDestPath: String,
+    )
+
+    private const val EXPORT_TEMP_PURPOSE = "export_temp"
+    private const val EXPORT_TEMP_SUFFIX = ".export.enc"
+
+    internal fun persistExportTempRecord(cleanupDir: File, record: ExportTempRecord): File {
+        cleanupDir.mkdirs()
+        val target = File(cleanupDir, "${record.txId}$EXPORT_TEMP_SUFFIX")
+        val tmp = File(cleanupDir, "${record.txId}$EXPORT_TEMP_SUFFIX.${System.nanoTime()}.writing")
+        val jsonBytes = Gson().toJson(record).toByteArray(StandardCharsets.UTF_8)
+        val encrypted = try {
+            VaultEnvelopeCodec.encryptAuxBlob(jsonBytes, EXPORT_TEMP_PURPOSE)
+        } finally {
+            jsonBytes.fill(0)
+        }
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(encrypted)
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw IOException("Failed to persist encrypted export temp record")
+            }
+            VaultStorage.normalizeTimestamp(target)
+            VaultStorage.normalizeTimestamp(cleanupDir)
+            return target
+        } catch (t: Throwable) {
+            VaultStorage.overwriteAndDelete(tmp)
+            throw t
+        } finally {
+            encrypted.fill(0)
+        }
+    }
+
+    internal fun clearExportTempRecord(cleanupDir: File, txId: String) {
+        val target = File(cleanupDir, "$txId$EXPORT_TEMP_SUFFIX")
+        if (target.exists()) {
+            VaultStorage.overwriteAndDelete(target)
+        }
+    }
+
+    /**
+     * Startup cleanup for any plaintext export temps (`.tmp_*.part` + exclusively reserved partial
+     * or 0-byte placeholders) left behind by a mid-restore crash (M-04).
+     * Never deletes a completed export if `.tmp_*.part` is already gone and `destFile` is non-empty.
+     */
+    fun cleanupInterruptedExportTemps(context: Context): Int {
+        val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+        return cleanupInterruptedExportTempsInDir(dir)
+    }
+
+    internal fun cleanupInterruptedExportTempsInDir(cleanupDir: File): Int {
+        if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
+        cleanupDir.listFiles { _, name -> name.endsWith(".writing") && name.contains(EXPORT_TEMP_SUFFIX) }
+            ?.forEach { VaultStorage.overwriteAndDelete(it) }
+        val files = cleanupDir.listFiles { _, name -> name.endsWith(EXPORT_TEMP_SUFFIX) } ?: return 0
+        var cleaned = 0
+        for (file in files) {
+            val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
+            val plain = VaultEnvelopeCodec.decryptAuxBlob(raw, EXPORT_TEMP_PURPOSE)
+            if (plain == null) {
+                VaultStorage.overwriteAndDelete(file)
+                continue
+            }
+            val record = try {
+                runCatching {
+                    Gson().fromJson(String(plain, StandardCharsets.UTF_8), ExportTempRecord::class.java)
+                }.getOrNull()
+            } finally {
+                plain.fill(0)
+            }
+            if (record == null) {
+                VaultStorage.overwriteAndDelete(file)
+                continue
+            }
+            val tmpFile = File(record.tmpPath)
+            val destFile = File(record.reservedDestPath)
+            val tmpWasPresent = tmpFile.exists()
+            var tmpRemoved = true
+            var destRemoved = true
+            if (tmpWasPresent) {
+                tmpRemoved = VaultStorage.overwriteAndDelete(tmpFile)
+                // Because tmpFile still existed, publication never committed cleanly: remove the
+                // exclusively reserved 0-byte placeholder or partially copied destFile too.
+                if (destFile.exists()) {
+                    destRemoved = VaultStorage.overwriteAndDelete(destFile)
+                }
+            } else if (destFile.exists() && destFile.length() == 0L) {
+                // Only remove a 0-byte reserved placeholder; NEVER delete a non-empty published export.
+                destRemoved = VaultStorage.overwriteAndDelete(destFile)
+            }
+            if (tmpRemoved && destRemoved) {
+                VaultStorage.overwriteAndDelete(file)
+                cleaned++
+            }
+        }
+        return cleaned
+    }
+
+    /**
+     * Exclusively reserves a destination file via atomic `File.createNewFile()` (`O_CREAT | O_EXCL`),
+     * decrypts into a sibling opaque `.tmp_*.part`, and publishes atomically while tracking all
+     * owned paths in an encrypted cleanup record (M-04).
+     */
+    internal fun executeDirectExportToDir(
+        candidateDir: File,
+        cleanupDir: File,
+        videoFile: File,
+        itemRoot: ByteArray,
+        uuid: String,
+        preferredName: String,
+        isCancelled: () -> Boolean,
+        onProgress: (Long, Long) -> Unit,
+        renameImpl: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+        copyFallbackImpl: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
+        onPublished: (File) -> Unit = {},
+    ): File {
+        val destFile = reserveUniqueFile(candidateDir, preferredName)
+        val txId = UUID.randomUUID().toString()
+        val opaqueTag = VaultCryptoPrimitives.randomBytes(6).joinToString("") { "%02x".format(it) }
+        val tmpFile = File(candidateDir, ".tmp_${opaqueTag}.part")
+        val recordPersisted = runCatching {
+            persistExportTempRecord(
+                cleanupDir,
+                ExportTempRecord(
+                    txId = txId,
+                    tmpPath = tmpFile.absolutePath,
+                    reservedDestPath = destFile.absolutePath,
+                )
+            )
+            true
+        }.getOrDefault(false)
+
+        var published = false
+        try {
+            BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { out ->
+                VaultFileCipher.decryptToStream(
+                    file = videoFile,
+                    rootKey = itemRoot,
+                    uuid = uuid,
+                    output = out,
+                    onProgress = onProgress,
+                    isCancelled = isCancelled,
+                )
+            }
+            if (isCancelled()) {
+                throw IOException("Vault locked before export publication")
+            }
+            if (!renameImpl(tmpFile, destFile)) {
+                copyFallbackImpl(tmpFile, destFile)
+                VaultStorage.overwriteAndDelete(tmpFile)
+            }
+            if (!destFile.exists() || destFile.length() <= 0L) {
+                throw IOException("Restored file verification failed")
+            }
+            // Durable publication commit point: clear temp recovery record immediately so
+            // startup recovery will never touch this completed user export.
+            published = true
+            if (recordPersisted) {
+                clearExportTempRecord(cleanupDir, txId)
+            }
+            runCatching { onPublished(destFile) }
+            return destFile
+        } catch (t: Throwable) {
+            if (!published) {
+                val tmpClean = VaultStorage.overwriteAndDelete(tmpFile)
+                val destClean = VaultStorage.overwriteAndDelete(destFile)
+                if (recordPersisted && tmpClean && destClean) {
+                    clearExportTempRecord(cleanupDir, txId)
+                }
+            }
+            throw t
         }
     }
 
@@ -2025,41 +2221,30 @@ object VaultRepository {
     ): Pair<String, String> {
         val fallbackDir = File(FileUtil.getDefaultVideoPath())
         val candidates = listOf(dir, fallbackDir).distinctBy { it.absolutePath }
+        val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
 
         for (candidateDir in candidates) {
-            val destFile = pickUniqueFile(candidateDir, preferredName)
-            val opaqueTag = VaultCryptoPrimitives.randomBytes(6).joinToString("") { "%02x".format(it) }
-            val tmpFile = File(candidateDir, ".tmp_${opaqueTag}.part")
-            val directOk = runCatching {
-                candidateDir.mkdirs()
-                if (!candidateDir.exists() || !candidateDir.isDirectory) {
-                    throw IOException("Directory unavailable: ${candidateDir.absolutePath}")
-                }
-                BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { out ->
-                    VaultFileCipher.decryptToStream(
-                        file = videoFile,
-                        rootKey = itemRoot,
-                        uuid = uuid,
-                        output = out,
-                        onProgress = onProgress,
-                        isCancelled = { !session.isActive() }
-                    )
-                }
-                if (destFile.exists()) destFile.delete()
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    VaultStorage.overwriteAndDelete(tmpFile)
-                }
-                if (!destFile.exists() || destFile.length() <= 0L) {
-                    throw IOException("Restored file verification failed")
-                }
-                FileUtil.scanMedia(listOf(destFile.absolutePath), context)
-            }.isSuccess
+            val exported = runCatching {
+                executeDirectExportToDir(
+                    candidateDir = candidateDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = preferredName,
+                    isCancelled = { !session.isActive() },
+                    onProgress = onProgress,
+                    onPublished = { publishedFile ->
+                        FileUtil.scanMedia(listOf(publishedFile.absolutePath), context)
+                    },
+                )
+            }.getOrNull()
 
-            if (directOk) {
-                return destFile.absolutePath to candidateDir.absolutePath
-            } else {
-                VaultStorage.overwriteAndDelete(tmpFile)
+            if (exported != null) {
+                return exported.absolutePath to candidateDir.absolutePath
+            }
+            if (!session.isActive()) {
+                throw IOException("Vault locked during restore")
             }
         }
 
@@ -2180,19 +2365,30 @@ object VaultRepository {
         }
     }
 
-    private fun pickUniqueFile(dir: File, preferredName: String): File {
+    /**
+     * Atomically reserves a unique destination file using `File.createNewFile()` (`O_CREAT | O_EXCL`)
+     * so concurrent operations can never collide and failure cleanup only ever removes files
+     * exclusively owned by this export transaction (M-04).
+     */
+    internal fun reserveUniqueFile(dir: File, preferredName: String): File {
+        dir.mkdirs()
+        if (!dir.exists() || !dir.isDirectory) {
+            throw IOException("Directory unavailable: ${dir.absolutePath}")
+        }
         val candidate = File(dir, preferredName)
-        if (!candidate.exists()) return candidate
+        if (runCatching { candidate.createNewFile() }.getOrDefault(false)) return candidate
         val dot = preferredName.lastIndexOf('.')
         val base = if (dot > 0) preferredName.substring(0, dot) else preferredName
         val ext = if (dot > 0) preferredName.substring(dot) else ""
         var counter = 1
         while (counter < 10_000) {
             val next = File(dir, "$base ($counter)$ext")
-            if (!next.exists()) return next
+            if (runCatching { next.createNewFile() }.getOrDefault(false)) return next
             counter++
         }
-        return File(dir, "${base}_${System.currentTimeMillis()}$ext")
+        val fallback = File(dir, "${base}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}$ext")
+        if (runCatching { fallback.createNewFile() }.getOrDefault(false)) return fallback
+        throw IOException("Could not reserve exclusive export file in ${dir.absolutePath}")
     }
 
     private fun uniqueDocumentName(dir: DocumentFile, preferredName: String): String {

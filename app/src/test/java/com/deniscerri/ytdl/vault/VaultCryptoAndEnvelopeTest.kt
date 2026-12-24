@@ -198,6 +198,7 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun vaultFileCipher_ctr_isRejected() {
         val rootKey = VaultCryptoPrimitives.randomBytes(32)
         val uuid = "99999999-8888-4777-8666-555555555555"
@@ -1265,6 +1266,172 @@ class VaultCryptoAndEnvelopeTest {
         } finally {
             VaultSessionManager.lockAndZeroize()
             dek.fill(0)
+        }
+    }
+
+    @Test
+    fun m03_importTransactionRecoveryReclaimsIncompletePreservesCommittedAndIgnoresChaff() {
+        val itemsDir = tempFolder.newFolder("m03_items")
+        val incompleteUuid = java.util.UUID.randomUUID().toString()
+        val committedUuid = java.util.UUID.randomUUID().toString()
+        val activeUuid = java.util.UUID.randomUUID().toString()
+        val chaffUuid = java.util.UUID.randomUUID().toString()
+
+        try {
+            // 1) Incomplete ingest (crashed after writing video.enc + meta.enc, BEFORE wrap.enc/itemkey.enc)
+            VaultStorage.beginIngestTransaction(itemsDir, incompleteUuid)
+            VaultStorage.markIngestInactive(incompleteUuid)
+            VaultStorage.videoFile(itemsDir, incompleteUuid).writeBytes(ByteArray(VaultHeader.HEADER_SIZE + 512) { 0x11 })
+            VaultStorage.metaFile(itemsDir, incompleteUuid).writeBytes(ByteArray(128) { 0x22 })
+            val orphanWriting = File(itemsDir, "$incompleteUuid.video.enc.12345.writing").apply { writeBytes(ByteArray(256)) }
+            val orphanTmp = File(itemsDir, "$incompleteUuid.meta.enc.99999.tmp").apply { writeBytes(ByteArray(64)) }
+
+            // 2) Committed ingest where crash occurred right before deleting .ingest.tx (all 4 files exist!)
+            VaultStorage.beginIngestTransaction(itemsDir, committedUuid)
+            VaultStorage.markIngestInactive(committedUuid)
+            val committedVideo = VaultStorage.videoFile(itemsDir, committedUuid).apply { writeBytes(ByteArray(VaultHeader.HEADER_SIZE + 512) { 0x33 }) }
+            val committedMeta = VaultStorage.metaFile(itemsDir, committedUuid).apply { writeBytes(ByteArray(128) { 0x44 }) }
+            val committedThumb = VaultStorage.thumbFile(itemsDir, committedUuid).apply { writeBytes(ByteArray(128) { 0x55 }) }
+            val committedWrap = VaultStorage.wrappedKeyFile(itemsDir, committedUuid).apply { writeBytes(ByteArray(256) { 0x66 }) }
+
+            // 3) Actively running in-process ingest (MUST be skipped!)
+            VaultStorage.beginIngestTransaction(itemsDir, activeUuid)
+            val activeWriting = File(itemsDir, "$activeUuid.video.enc.777.writing").apply { writeBytes(ByteArray(256)) }
+
+            // 4) Unrelated chaff / legacy bundle without .ingest.tx (MUST NEVER be touched!)
+            val chaffVideo = VaultStorage.videoFile(itemsDir, chaffUuid).apply { writeBytes(ByteArray(VaultHeader.HEADER_SIZE + 512) { 0x77 }) }
+            val chaffMeta = VaultStorage.metaFile(itemsDir, chaffUuid).apply { writeBytes(ByteArray(128) { 0x88.toByte() }) }
+
+            val summary = VaultStorage.recoverIncompleteIngestsInDir(itemsDir)
+            assertEquals(1, summary.reclaimedIncompleteUuids)
+            assertEquals(1, summary.preservedCommittedUuids)
+            assertEquals(2, summary.sweptTempFiles)
+
+            // Incomplete UUID and stale temps reclaimed
+            assertFalse(VaultStorage.videoFile(itemsDir, incompleteUuid).exists())
+            assertFalse(VaultStorage.metaFile(itemsDir, incompleteUuid).exists())
+            assertFalse(VaultStorage.ingestTxFile(itemsDir, incompleteUuid).exists())
+            assertFalse(orphanWriting.exists())
+            assertFalse(orphanTmp.exists())
+
+            // Committed UUID preserved 100% intact; only its leftover .ingest.tx removed
+            assertTrue(committedVideo.exists())
+            assertTrue(committedMeta.exists())
+            assertTrue(committedThumb.exists())
+            assertTrue(committedWrap.exists())
+            assertFalse(VaultStorage.ingestTxFile(itemsDir, committedUuid).exists())
+
+            // Active ingest and unrelated chaff/legacy items completely untouched
+            assertTrue(VaultStorage.ingestTxFile(itemsDir, activeUuid).exists())
+            assertTrue(activeWriting.exists())
+            assertTrue(chaffVideo.exists())
+            assertTrue(chaffMeta.exists())
+        } finally {
+            VaultStorage.markIngestInactive(activeUuid)
+        }
+    }
+
+    @Test
+    fun m04_exportReservesExclusivelyCleansFailedCopyAndRecoversInterruptedTempsSafely() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 31).toByte() } }
+        val itemRoot = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val exportDir = tempFolder.newFolder("m04_export")
+            val cleanupDir = tempFolder.newFolder("m04_cleanup")
+            val itemsDir = tempFolder.newFolder("m04_items")
+
+            // Pre-existing user file with the same name MUST NEVER be overwritten or deleted
+            val bystander = File(exportDir, "vacation.mp4").apply { writeBytes("DO_NOT_DELETE".toByteArray()) }
+
+            val uuid = java.util.UUID.randomUUID().toString()
+            val plaintext = ByteArray(140_000) { idx -> ((idx * 13 + 9) and 0xFF).toByte() }
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(plaintext),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                videoFile,
+                itemRoot,
+                uuid,
+            )
+
+            // 1) Inject rename failure + partial copyTo failure -> BOTH tmpFile and reserved destFile cleaned,
+            //    bystander "vacation.mp4" untouched!
+            var failedDest: File? = null
+            assertThrows(java.io.IOException::class.java) {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = exportDir,
+                    cleanupDir = cleanupDir,
+                    videoFile = videoFile,
+                    itemRoot = itemRoot,
+                    uuid = uuid,
+                    preferredName = "vacation.mp4",
+                    isCancelled = { false },
+                    onProgress = { _, _ -> },
+                    renameImpl = { _, _ -> false },
+                    copyFallbackImpl = { _, dst ->
+                        failedDest = dst
+                        dst.writeBytes(ByteArray(4096) { 0x55 }) // partial plaintext written
+                        throw java.io.IOException("Simulated disk full mid-copy")
+                    },
+                )
+            }
+            assertTrue("Bystander file must remain intact", bystander.exists())
+            assertEquals("DO_NOT_DELETE", bystander.readText())
+            assertEquals("vacation (1).mp4", failedDest?.name)
+            assertFalse("Partially copied reserved destination must be deleted on failure", failedDest!!.exists())
+            assertEquals("No leftover .tmp_*.part files allowed", 0, exportDir.listFiles { _, n -> n.startsWith(".tmp_") }!!.size)
+            assertEquals("Cleanup record cleared after clean failure rollback", 0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 2) Normal export succeeds to exclusive "vacation (1).mp4", bystander stays intact, record cleared
+            val published = VaultRepository.executeDirectExportToDir(
+                candidateDir = exportDir,
+                cleanupDir = cleanupDir,
+                videoFile = videoFile,
+                itemRoot = itemRoot,
+                uuid = uuid,
+                preferredName = "vacation.mp4",
+                isCancelled = { false },
+                onProgress = { _, _ -> },
+            )
+            assertEquals("vacation (1).mp4", published.name)
+            assertArrayEquals(plaintext, published.readBytes())
+            assertEquals("DO_NOT_DELETE", bystander.readText())
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 3) Simulated process crash mid-export (both .tmp_*.part and reserved partial dest present)
+            val crashedTmp = File(exportDir, ".tmp_deadbeef0102.part").apply { writeBytes(ByteArray(2048) { 0x21 }) }
+            val crashedDest = File(exportDir, "secret_crashed_video.mp4").apply { writeBytes(ByteArray(512) { 0x22 }) }
+            val txCrash = java.util.UUID.randomUUID().toString()
+            val encRecord = VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(txCrash, crashedTmp.absolutePath, crashedDest.absolutePath),
+            )
+            // Verify zero plaintext filename leak inside encrypted export record
+            assertFalse(encRecord.readBytes().toString(Charsets.ISO_8859_1).contains("secret_crashed_video"))
+
+            // 4) Simulated crash AFTER commit (tmp already gone, dest non-empty) -> MUST preserve completed export!
+            val postCommitDest = File(exportDir, "completed_export.mp4").apply { writeBytes(plaintext) }
+            val txPostCommit = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txPostCommit,
+                    File(exportDir, ".tmp_already_renamed.part").absolutePath,
+                    postCommitDest.absolutePath,
+                ),
+            )
+
+            val cleaned = VaultRepository.cleanupInterruptedExportTempsInDir(cleanupDir)
+            assertEquals(2, cleaned)
+            assertFalse(crashedTmp.exists())
+            assertFalse(crashedDest.exists())
+            assertTrue("Completed export must NEVER be deleted by startup cleanup", postCommitDest.exists())
+            assertArrayEquals(plaintext, postCommitDest.readBytes())
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+        } finally {
+            codec.testWrapKeyProvider = null
+            itemRoot.fill(0)
         }
     }
 
