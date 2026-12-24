@@ -57,6 +57,7 @@ class ObserveSourcesViewModel(private val application: Application) : AndroidVie
         item.status = ObserveSourcesRepository.SourceStatus.STOPPED
         repository.update(item)
         alarmScheduler.cancel(item.id)
+        com.deniscerri.ytdl.util.ObserveNetworkGuard.clearPendingWifiCheck(application, item.id)
     }
 
     fun delete(item: ObserveSourcesItem) = viewModelScope.launch(Dispatchers.IO) {

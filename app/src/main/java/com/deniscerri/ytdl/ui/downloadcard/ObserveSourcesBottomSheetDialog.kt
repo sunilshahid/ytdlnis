@@ -6,10 +6,6 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
@@ -17,11 +13,11 @@ import com.deniscerri.ytdl.database.viewmodel.ObserveSourcesViewModel
 import com.deniscerri.ytdl.ui.compose.host.ComposeSheetFragment
 import com.deniscerri.ytdl.ui.compose.observesources.ObserveSourceConfigContent
 import com.deniscerri.ytdl.util.ObserveNetworkGuard
-import com.deniscerri.ytdl.work.background.ObserveSourceWorker
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 /**
  * Observe sources bottom sheet dialog.
@@ -55,6 +51,14 @@ class ObserveSourcesBottomSheetDialog : ComposeSheetFragment() {
             ?: ObserveNetworkGuard.getDefaultDownloadType(requireContext())
     }
 
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            state = BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
+    }
+
     @Composable
     override fun Content() {
         ObserveSourceConfigContent(
@@ -86,25 +90,16 @@ class ObserveSourcesBottomSheetDialog : ComposeSheetFragment() {
                     if (payload.runImmediately && savedId > 0L) {
                         val gate = ObserveNetworkGuard.evaluateNetworkForRun(ctx, savedId)
                         if (!gate.allowed) {
-                            ObserveNetworkGuard.setLastSkipReason(ctx, savedId, gate.reason)
+                            ObserveNetworkGuard.markPendingWifiCheck(ctx, savedId, gate.reason)
+                            ObserveNetworkGuard.enqueueObserveWork(ctx, savedId, initialDelayMs = 800L, replaceExisting = true)
                             Toast.makeText(
                                 requireContext(),
-                                gate.reason ?: "Waiting for allowed network",
+                                "${gate.reason ?: "Waiting for Wi-Fi"} — will check when connected",
                                 Toast.LENGTH_LONG
                             ).show()
                         } else {
-                            val req = OneTimeWorkRequestBuilder<ObserveSourceWorker>()
-                                .addTag("observeSources")
-                                .addTag(savedId.toString())
-                                .setConstraints(ObserveNetworkGuard.buildWorkConstraints(ctx, savedId))
-                                .setInitialDelay(800L, TimeUnit.MILLISECONDS)
-                                .setInputData(Data.Builder().putLong("id", savedId).build())
-                                .build()
-                            WorkManager.getInstance(ctx).enqueueUniqueWork(
-                                "OBSERVE$savedId",
-                                ExistingWorkPolicy.REPLACE,
-                                req,
-                            )
+                            ObserveNetworkGuard.clearPendingWifiCheck(ctx, savedId)
+                            ObserveNetworkGuard.enqueueObserveWork(ctx, savedId, initialDelayMs = 800L, replaceExisting = true)
                         }
                     }
                     dismiss()

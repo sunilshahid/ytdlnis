@@ -79,6 +79,8 @@ fun ObserveSourceCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isQueued: Boolean = false,
+    networkTick: Long = 0L,
     shape: Shape = RoundedCornerShape(20.dp),
 ) {
     val context = LocalContext.current
@@ -99,6 +101,28 @@ fun ObserveSourceCard(
 
     val titleText = if (item.name.length > 100) item.name.substring(0, 40) + "..." else item.name
     val status = item.displayStatus()
+    val waitLabel = remember(item.id, status, isRunning, isQueued, networkTick) {
+        if (status == Extensions.ObserveSourceDisplayStatus.ACTIVE && !isRunning) {
+            ObserveNetworkGuard.buildCardWaitLabel(context, item.id)
+        } else null
+    }
+    val hasPendingCheck = remember(item.id, status, isRunning, isQueued, networkTick) {
+        status == Extensions.ObserveSourceDisplayStatus.ACTIVE &&
+            !isRunning &&
+            (isQueued || ObserveNetworkGuard.isPendingWifiCheck(context, item.id))
+    }
+    val nextRunText = remember(
+        item.id,
+        item.startsTime,
+        item.everyNr,
+        item.everyCategory,
+        item.everyTime,
+        item.runCount,
+        isRunning,
+        networkTick,
+    ) {
+        nextRunLabel(context, item)
+    }
 
     val chipText: String
     @DrawableRes val chipIcon: Int
@@ -109,10 +133,26 @@ fun ObserveSourceCard(
 
     when (status) {
         Extensions.ObserveSourceDisplayStatus.ACTIVE -> {
-            chipText = nextRunLabel(context, item)
-            chipIcon = R.drawable.baseline_loop_24
-            chipContainer = MaterialTheme.colorScheme.tertiaryContainer
-            chipContent = MaterialTheme.colorScheme.onTertiaryContainer
+            when {
+                isRunning -> {
+                    chipText = "Checking…"
+                    chipIcon = R.drawable.baseline_loop_24
+                    chipContainer = MaterialTheme.colorScheme.primaryContainer
+                    chipContent = MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                waitLabel != null -> {
+                    chipText = waitLabel
+                    chipIcon = R.drawable.metered_networks
+                    chipContainer = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                    chipContent = MaterialTheme.colorScheme.onErrorContainer
+                }
+                else -> {
+                    chipText = nextRunText
+                    chipIcon = R.drawable.baseline_loop_24
+                    chipContainer = MaterialTheme.colorScheme.tertiaryContainer
+                    chipContent = MaterialTheme.colorScheme.onTertiaryContainer
+                }
+            }
             titleAlpha = 1f
             urlAlpha = 0.7f
         }
@@ -186,7 +226,7 @@ fun ObserveSourceCard(
                 Spacer(Modifier.height(10.dp))
 
                 val isWatchLater = remember(item.url) { ObserveNetworkGuard.isWatchLaterUrl(item.url) }
-                val skipReason = remember(item.id, isRunning) {
+                val skipReason = remember(item.id, isRunning, networkTick) {
                     if (isRunning) null else ObserveNetworkGuard.getLastSkipReason(context, item.id)
                 }
 
@@ -200,6 +240,23 @@ fun ObserveSourceCard(
                         container = chipContainer,
                         content = chipContent,
                     )
+                    if (status == Extensions.ObserveSourceDisplayStatus.ACTIVE && !isRunning && waitLabel != null) {
+                        if (hasPendingCheck) {
+                            ObserveChip(
+                                text = "Checks on connect",
+                                iconRes = R.drawable.baseline_loop_24,
+                                container = MaterialTheme.colorScheme.tertiaryContainer,
+                                content = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        } else {
+                            ObserveChip(
+                                text = nextRunText,
+                                iconRes = R.drawable.baseline_loop_24,
+                                container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                content = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (isWatchLater) {
                         ObserveChip(
                             text = "Watch Later",
@@ -216,7 +273,7 @@ fun ObserveSourceCard(
                             content = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-                    if (!skipReason.isNullOrBlank()) {
+                    if (waitLabel == null && !skipReason.isNullOrBlank()) {
                         ObserveChip(
                             text = skipReason,
                             iconRes = R.drawable.metered_networks,

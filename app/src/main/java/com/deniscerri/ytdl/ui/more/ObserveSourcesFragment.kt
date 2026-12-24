@@ -21,9 +21,6 @@ import androidx.lifecycle.asFlow
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.preference.PreferenceManager
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.deniscerri.ytdl.MainActivity
@@ -43,12 +40,10 @@ import com.deniscerri.ytdl.ui.compose.settings.SettingsRoute
 import com.deniscerri.ytdl.ui.more.settings.SettingsActivity
 import com.deniscerri.ytdl.util.ObserveNetworkGuard
 import com.deniscerri.ytdl.util.UiUtil
-import com.deniscerri.ytdl.work.background.ObserveSourceWorker
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 /**
  * Observe sources screen (Phase 3).
@@ -89,12 +84,24 @@ class ObserveSourcesFragment : ComposeFragment() {
         val items by itemsFlow.collectAsState(initial = emptyList())
 
         var runningIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-        var settingsSummary by remember { mutableStateOf(ObserveNetworkGuard.buildSettingsSummary(requireContext())) }
+        var enqueuedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        val networkTick by ObserveNetworkGuard.networkChangeTicks.collectAsState()
+        var refreshTick by remember { mutableStateOf(0L) }
+        val effectiveTick = networkTick + refreshTick
+        val settingsSummary = remember(effectiveTick) {
+            ObserveNetworkGuard.buildSettingsSummary(requireContext())
+        }
+        val (isWaitingForNetwork, networkStatusText) = remember(effectiveTick) {
+            ObserveNetworkGuard.buildLiveBannerStatus(requireContext())
+        }
 
         DisposableEffect(viewLifecycleOwner) {
+            ObserveNetworkGuard.registerWifiReconnectMonitor(requireContext())
             val lifecycleObserver = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    settingsSummary = ObserveNetworkGuard.buildSettingsSummary(requireContext())
+                    ObserveNetworkGuard.notifyNetworkStateRefresh(requireContext())
+                    ObserveNetworkGuard.dispatchPendingWifiChecksIfAllowed(requireContext())
+                    refreshTick++
                 }
             }
             viewLifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -111,14 +118,23 @@ class ObserveSourcesFragment : ComposeFragment() {
                     .flatMap { it.tags }
                     .mapNotNull { it.toLongOrNull() }
                     .toSet()
+                val enqueued = infos
+                    .filter { it.state == WorkInfo.State.ENQUEUED }
+                    .flatMap { it.tags }
+                    .mapNotNull { it.toLongOrNull() }
+                    .toSet()
 
-                (previousRunning - running).forEach { _ ->
-                    view?.let { v ->
-                        Snackbar.make(v, getString(R.string.check_complete), Snackbar.LENGTH_SHORT).show()
+                if ((previousRunning - running).isNotEmpty()) {
+                    refreshTick++
+                    (previousRunning - running).forEach { _ ->
+                        view?.let { v ->
+                            Snackbar.make(v, getString(R.string.check_complete), Snackbar.LENGTH_SHORT).show()
+                        }
                     }
                 }
                 previousRunning = running
                 runningIds = running
+                enqueuedIds = enqueued
             }
             liveData.observe(viewLifecycleOwner, observer)
             onDispose {
@@ -129,7 +145,11 @@ class ObserveSourcesFragment : ComposeFragment() {
         ObserveSourcesScreen(
             items = items,
             runningIds = runningIds,
+            enqueuedIds = enqueuedIds,
+            networkTick = effectiveTick,
             networkPolicySummary = settingsSummary,
+            isWaitingForNetwork = isWaitingForNetwork,
+            networkStatusText = networkStatusText,
             onBack = {
                 mainActivity.onBackPressedDispatcher.onBackPressed()
             },
@@ -161,6 +181,9 @@ class ObserveSourcesFragment : ComposeFragment() {
             val latestItem = items.find { it.id == item.id } ?: item
             ObserveSourceDetailsSheet(
                 item = latestItem,
+                isRunning = runningIds.contains(latestItem.id),
+                isQueued = enqueuedIds.contains(latestItem.id),
+                networkTick = effectiveTick,
                 onDismiss = { selectedDetailsItem = null },
                 onOpenSettings = {
                     settingsItem = latestItem
@@ -286,28 +309,25 @@ class ObserveSourcesFragment : ComposeFragment() {
     private fun onItemSearch(item: ObserveSourcesItem) {
         runCatching {
             val ctx = requireContext()
-            // Check network & Trusted Home Wi-Fi policy FIRST before scheduling fetch
+            // Check network & Trusted Home Wi-Fi policy FIRST before running immediately;
+            // if off-network, mark pending and enqueue a Wi-Fi-constrained check so it fires automatically on connect.
             val gate = ObserveNetworkGuard.evaluateNetworkForRun(ctx, item.id)
             if (!gate.allowed) {
-                ObserveNetworkGuard.setLastSkipReason(ctx, item.id, gate.reason)
+                ObserveNetworkGuard.markPendingWifiCheck(ctx, item.id, gate.reason)
+                ObserveNetworkGuard.enqueueObserveWork(ctx, item.id, initialDelayMs = 800L, replaceExisting = true)
+                ObserveNetworkGuard.notifyNetworkStateRefresh(ctx)
                 view?.let { v ->
-                    Snackbar.make(v, gate.reason ?: "Waiting for allowed network", Snackbar.LENGTH_LONG).show()
+                    Snackbar.make(
+                        v,
+                        "${gate.reason ?: "Waiting for Wi-Fi"} — will check when connected",
+                        Snackbar.LENGTH_LONG
+                    ).show()
                 }
                 return
             }
 
-            val workRequest = OneTimeWorkRequestBuilder<ObserveSourceWorker>()
-                .addTag("observeSources")
-                .addTag(item.id.toString())
-                .setConstraints(ObserveNetworkGuard.buildWorkConstraints(ctx, item.id))
-                .setInitialDelay(1000L, TimeUnit.MILLISECONDS)
-                .setInputData(Data.Builder().putLong("id", item.id).build())
-
-            WorkManager.getInstance(ctx).enqueueUniqueWork(
-                "OBSERVE${item.id}",
-                ExistingWorkPolicy.REPLACE,
-                workRequest.build()
-            )
+            ObserveNetworkGuard.clearPendingWifiCheck(ctx, item.id)
+            ObserveNetworkGuard.enqueueObserveWork(ctx, item.id, initialDelayMs = 500L, replaceExisting = true)
         }.onFailure {
             view?.let { v ->
                 Snackbar.make(v, it.message.toString(), Snackbar.LENGTH_SHORT).show()

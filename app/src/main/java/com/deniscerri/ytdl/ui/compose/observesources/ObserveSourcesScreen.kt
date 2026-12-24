@@ -75,7 +75,11 @@ fun ObserveSourcesScreen(
     onItemClick: (ObserveSourcesItem) -> Unit,
     onItemLongClick: (ObserveSourcesItem) -> Unit,
     modifier: Modifier = Modifier,
+    enqueuedIds: Set<Long> = emptySet(),
+    networkTick: Long = 0L,
     networkPolicySummary: String = "",
+    isWaitingForNetwork: Boolean = false,
+    networkStatusText: String = "",
     onWatchLaterQuickAdd: () -> Unit = {},
     onOpenObserveSettings: () -> Unit = {},
 ) {
@@ -107,6 +111,8 @@ fun ObserveSourcesScreen(
                 item(key = "new_source_bar") {
                     ObserveTopActionBar(
                         networkPolicySummary = networkPolicySummary,
+                        isWaitingForNetwork = isWaitingForNetwork,
+                        networkStatusText = networkStatusText,
                         onNewSource = onNewSource,
                         onWatchLaterQuickAdd = onWatchLaterQuickAdd,
                         onOpenObserveSettings = onOpenObserveSettings,
@@ -118,6 +124,8 @@ fun ObserveSourcesScreen(
                     ObserveSourceCard(
                         item = item,
                         isRunning = runningIds.contains(item.id),
+                        isQueued = enqueuedIds.contains(item.id),
+                        networkTick = networkTick,
                         onClick = { onItemClick(item) },
                         onLongClick = { onItemLongClick(item) },
                         shape = segmentedItemShape(idx, items.size),
@@ -140,6 +148,8 @@ fun ObserveSourcesScreen(
                 item(span = { GridItemSpan(gridSize) }) {
                     ObserveTopActionBar(
                         networkPolicySummary = networkPolicySummary,
+                        isWaitingForNetwork = isWaitingForNetwork,
+                        networkStatusText = networkStatusText,
                         onNewSource = onNewSource,
                         onWatchLaterQuickAdd = onWatchLaterQuickAdd,
                         onOpenObserveSettings = onOpenObserveSettings,
@@ -151,6 +161,8 @@ fun ObserveSourcesScreen(
                     ObserveSourceCard(
                         item = item,
                         isRunning = runningIds.contains(item.id),
+                        isQueued = enqueuedIds.contains(item.id),
+                        networkTick = networkTick,
                         onClick = { onItemClick(item) },
                         onLongClick = { onItemLongClick(item) },
                     )
@@ -215,6 +227,8 @@ fun ObserveSourcesScreen(
 @Composable
 private fun ObserveTopActionBar(
     networkPolicySummary: String,
+    isWaitingForNetwork: Boolean,
+    networkStatusText: String,
     onNewSource: () -> Unit,
     onWatchLaterQuickAdd: () -> Unit,
     onOpenObserveSettings: () -> Unit,
@@ -293,7 +307,7 @@ private fun ObserveTopActionBar(
                     Icon(
                         painter = painterResource(R.drawable.metered_networks),
                         contentDescription = null,
-                        tint = cs.primary,
+                        tint = if (isWaitingForNetwork) cs.error else cs.primary,
                         modifier = Modifier.size(18.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -310,6 +324,16 @@ private fun ObserveTopActionBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (networkStatusText.isNotBlank()) {
+                            Text(
+                                text = networkStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isWaitingForNetwork) cs.error else cs.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     Icon(
                         painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),

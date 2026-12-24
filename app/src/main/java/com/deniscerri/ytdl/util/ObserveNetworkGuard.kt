@@ -6,7 +6,9 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -16,20 +18,31 @@ import androidx.core.content.edit
 import androidx.core.location.LocationManagerCompat
 import androidx.preference.PreferenceManager
 import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.deniscerri.ytdl.auth.YouTubeSessionEngine
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.enums.DownloadType
+import com.deniscerri.ytdl.database.models.observeSources.ObserveSourcesItem
 import com.deniscerri.ytdl.database.repository.ObserveSourcesRepository
 import com.deniscerri.ytdl.util.Extensions.getIDFromYoutubeURL
 import com.deniscerri.ytdl.util.Extensions.hasReachedEnd
+import com.deniscerri.ytdl.work.background.ObserveSourceWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class ObserveNetworkMode(val prefValue: String, val label: String) {
     ANY("any", "Any network"),
@@ -88,11 +101,163 @@ object ObserveNetworkGuard {
     private const val INVALID_BSSID_ZERO = "00:00:00:00:00:00"
     private const val INVALID_BSSID_PLACEHOLDER = "02:00:00:00:00:00"
     private const val OBSERVE_NOTIFICATION_ID_BASE = 410_000
+    private const val DISPATCH_DEBOUNCE_MS = 10_000L
     private val reconcileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wifiMonitorRegistered = AtomicBoolean(false)
+    private val lastAutoDispatchMs = ConcurrentHashMap<Long, Long>()
+
+    private val _networkChangeTicks = MutableStateFlow(0L)
+    val networkChangeTicks: StateFlow<Long> = _networkChangeTicks.asStateFlow()
+
+    @Volatile
+    private var lastWifiSignature: String? = null
 
     /** Deterministic notification ID per Observe source so notifications never orphan across runs. */
     fun notificationIdForSource(sourceId: Long): Int =
         OBSERVE_NOTIFICATION_ID_BASE + (sourceId.toInt() and 0x7FFF)
+
+    /**
+     * Registers a single app-wide [ConnectivityManager.NetworkCallback] that:
+     * 1. Emits [networkChangeTicks] whenever internet/Wi-Fi/SSID state changes so Observe UI updates live.
+     * 2. Automatically dispatches pending/overdue Observe checks the moment an allowed Wi-Fi connects
+     *    (including switching from another Wi-Fi onto the saved Home Wi-Fi).
+     */
+    fun registerWifiReconnectMonitor(context: Context) {
+        if (!wifiMonitorRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: run {
+            wifiMonitorRegistered.set(false)
+            return
+        }
+
+        fun onNetworkStateChanged(checkDispatch: Boolean) {
+            val snap = readCurrentWifi(appCtx)
+            val sig = "${snap.hasInternet}|${snap.isWifiConnected}|${snap.isUnmetered}|${snap.ssid}|${snap.bssid}|${snap.locationEnabled}"
+            val changed = sig != lastWifiSignature
+            if (changed) {
+                lastWifiSignature = sig
+                _networkChangeTicks.value = _networkChangeTicks.value + 1L
+            }
+            if (checkDispatch && snap.hasInternet && snap.isWifiConnected) {
+                dispatchPendingWifiChecksIfAllowed(appCtx)
+            }
+        }
+
+        val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onNetworkStateChanged(checkDispatch = true)
+            override fun onLost(network: Network) = onNetworkStateChanged(checkDispatch = false)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                onNetworkStateChanged(checkDispatch = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+        }
+
+        val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onNetworkStateChanged(checkDispatch = true)
+            override fun onLost(network: Network) = onNetworkStateChanged(checkDispatch = false)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                onNetworkStateChanged(checkDispatch = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+        }
+
+        val defaultRegistered = runCatching {
+            cm.registerDefaultNetworkCallback(defaultCallback)
+            true
+        }.getOrDefault(false)
+
+        val wifiRegistered = runCatching {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, wifiCallback)
+            true
+        }.getOrDefault(false)
+
+        if (!defaultRegistered && !wifiRegistered) {
+            wifiMonitorRegistered.set(false)
+        }
+    }
+
+    /** Manually bumps [networkChangeTicks] (e.g. after Location or Observe settings change). */
+    fun notifyNetworkStateRefresh(context: Context) {
+        val snap = readCurrentWifi(context.applicationContext)
+        lastWifiSignature =
+            "${snap.hasInternet}|${snap.isWifiConnected}|${snap.isUnmetered}|${snap.ssid}|${snap.bssid}|${snap.locationEnabled}"
+        _networkChangeTicks.value = _networkChangeTicks.value + 1L
+    }
+
+    fun enqueueObserveWork(
+        context: Context,
+        sourceId: Long,
+        initialDelayMs: Long = 800L,
+        replaceExisting: Boolean = false,
+    ) {
+        val appCtx = context.applicationContext
+        val builder = OneTimeWorkRequestBuilder<ObserveSourceWorker>()
+            .addTag("observeSources")
+            .addTag(sourceId.toString())
+            .setConstraints(buildWorkConstraints(appCtx, sourceId))
+            .setInputData(Data.Builder().putLong("id", sourceId).build())
+        if (initialDelayMs > 0L) {
+            builder.setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+        }
+        WorkManager.getInstance(appCtx).enqueueUniqueWork(
+            "OBSERVE$sourceId",
+            if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            builder.build(),
+        )
+    }
+
+    /**
+     * Checks all active Observe sources and immediately enqueues any that were waiting for Wi-Fi
+     * (or became overdue while off-network) if the current network satisfies their policy.
+     */
+    fun dispatchPendingWifiChecksIfAllowed(context: Context) {
+        val appCtx = context.applicationContext
+        reconcileScope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val sources = DBManager.getInstance(appCtx).observeSourcesDao.getAllSources()
+                for (src in sources) {
+                    if (src.status != ObserveSourcesRepository.SourceStatus.ACTIVE || src.hasReachedEnd(now)) {
+                        continue
+                    }
+                    if (!isSourcePendingOrOverdue(appCtx, src, now)) continue
+                    val gate = evaluateNetworkForRun(appCtx, src.id)
+                    if (!gate.allowed) continue
+                    val prevDispatch = lastAutoDispatchMs[src.id] ?: 0L
+                    if (now - prevDispatch < DISPATCH_DEBOUNCE_MS) continue
+                    lastAutoDispatchMs[src.id] = now
+                    enqueueObserveWork(appCtx, src.id, initialDelayMs = 500L, replaceExisting = false)
+                }
+            }
+        }
+    }
+
+    fun isSourcePendingOrOverdue(
+        context: Context,
+        item: ObserveSourcesItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (isPendingWifiCheck(context, item.id)) return true
+        val lastCheck = getLastCheckTimeMs(context, item.id)
+        if (lastCheck > 0L) {
+            val intervalMs = estimateIntervalMillis(item)
+            if (nowMs - lastCheck >= intervalMs) return true
+        } else if (item.runCount == 0 && item.startsTime in 1L..nowMs) {
+            return true
+        }
+        return false
+    }
+
+    private fun estimateIntervalMillis(item: ObserveSourcesItem): Long {
+        val n = item.everyNr.coerceAtLeast(1).toLong()
+        return when (item.everyCategory) {
+            ObserveSourcesRepository.EveryCategory.MINUTE -> n * TimeUnit.MINUTES.toMillis(1)
+            ObserveSourcesRepository.EveryCategory.HOUR -> n * TimeUnit.HOURS.toMillis(1)
+            ObserveSourcesRepository.EveryCategory.DAY -> n * TimeUnit.DAYS.toMillis(1)
+            ObserveSourcesRepository.EveryCategory.WEEK -> n * TimeUnit.DAYS.toMillis(7)
+            ObserveSourcesRepository.EveryCategory.MONTH -> n * TimeUnit.DAYS.toMillis(30)
+        }
+    }
 
     /**
      * Cancels any queued Observe WorkManager jobs holding stale network constraints and
@@ -113,6 +278,8 @@ object ObserveNetworkGuard {
                         scheduler.schedule(src)
                     }
                 }
+                notifyNetworkStateRefresh(appCtx)
+                dispatchPendingWifiChecksIfAllowed(appCtx)
             }
         }
     }
@@ -318,12 +485,50 @@ object ObserveNetworkGuard {
         }
     }
 
+    fun isPendingWifiCheck(context: Context, sourceId: Long): Boolean {
+        if (sourceId <= 0L) return false
+        return metaPrefs(context).getBoolean("pending_wifi_$sourceId", false)
+    }
+
+    fun markPendingWifiCheck(context: Context, sourceId: Long, reason: String? = null) {
+        if (sourceId <= 0L) return
+        metaPrefs(context).edit {
+            putBoolean("pending_wifi_$sourceId", true)
+            if (!reason.isNullOrBlank()) {
+                putString("last_skip_$sourceId", reason)
+            }
+        }
+    }
+
+    fun clearPendingWifiCheck(context: Context, sourceId: Long) {
+        if (sourceId <= 0L) return
+        metaPrefs(context).edit {
+            remove("pending_wifi_$sourceId")
+        }
+    }
+
+    fun getLastCheckTimeMs(context: Context, sourceId: Long): Long {
+        if (sourceId <= 0L) return 0L
+        return metaPrefs(context).getLong("last_check_ms_$sourceId", 0L)
+    }
+
+    fun markCheckedNow(context: Context, sourceId: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (sourceId <= 0L) return
+        metaPrefs(context).edit {
+            putLong("last_check_ms_$sourceId", nowMs)
+            remove("pending_wifi_$sourceId")
+            remove("last_skip_$sourceId")
+        }
+    }
+
     fun clearSourceMeta(context: Context, sourceId: Long) {
         if (sourceId <= 0L) return
         metaPrefs(context).edit {
             remove("net_mode_$sourceId")
             remove("use_cookies_$sourceId")
             remove("last_skip_$sourceId")
+            remove("pending_wifi_$sourceId")
+            remove("last_check_ms_$sourceId")
         }
         syncedIdsPrefs(context).edit { remove("src_$sourceId") }
     }
@@ -362,6 +567,62 @@ object ObserveNetworkGuard {
         val intervalLabel = if (hours >= 24) "Daily" else "Every ${hours}h"
         val targetLabel = if (isDefaultVaultTarget(context)) " · Private Vault" else ""
         return "$netLabel · $intervalLabel$targetLabel"
+    }
+
+    /**
+     * Live connection status for the top "Observe Network & Defaults" banner.
+     * Returns `(isWaiting, statusText)`.
+     */
+    fun buildLiveBannerStatus(context: Context): Pair<Boolean, String> {
+        val gate = evaluateNetworkForRun(context, sourceId = 0L)
+        if (!gate.allowed) {
+            val mode = getDefaultNetworkMode(context)
+            val snap = readCurrentWifi(context)
+            val waitText = when {
+                mode == ObserveNetworkMode.HOME_WIFI && (!snap.isWifiConnected || !snap.isUnmetered) -> {
+                    val ssid = getHomeWifiSsid(context)
+                    if (ssid.isNotBlank()) "Waiting for Wi-Fi ($ssid) · checks on connect"
+                    else "Waiting for Home Wi-Fi · checks on connect"
+                }
+                mode == ObserveNetworkMode.UNMETERED_WIFI && (!snap.isWifiConnected || !snap.isUnmetered) ->
+                    "Waiting for Wi-Fi · checks on connect"
+                else -> gate.reason ?: "Waiting for Wi-Fi"
+            }
+            return true to waitText
+        }
+        val mode = getDefaultNetworkMode(context)
+        val readyText = when (mode) {
+            ObserveNetworkMode.HOME_WIFI -> {
+                val ssid = getHomeWifiSsid(context)
+                if (ssid.isNotBlank()) "Connected to $ssid · ready to check" else "Connected to Wi-Fi · ready to check"
+            }
+            ObserveNetworkMode.UNMETERED_WIFI -> "Connected to Wi-Fi · ready to check"
+            ObserveNetworkMode.ANY -> "Connected · ready to check"
+        }
+        return false to readyText
+    }
+
+    /**
+     * Short live waiting label for an individual Observe source card when the current network does
+     * not satisfy that source's Wi-Fi/network policy, or `null` when allowed to check right now.
+     */
+    fun buildCardWaitLabel(context: Context, sourceId: Long): String? {
+        val gate = evaluateNetworkForRun(context, sourceId)
+        if (gate.allowed) return null
+        val mode = getEffectiveNetworkMode(context, sourceId)
+        val snap = readCurrentWifi(context)
+        return when (mode) {
+            ObserveNetworkMode.HOME_WIFI -> {
+                if (!snap.isWifiConnected || !snap.isUnmetered) {
+                    val ssid = getHomeWifiSsid(context)
+                    if (ssid.isNotBlank()) "Waiting for Wi-Fi ($ssid)" else "Waiting for Home Wi-Fi"
+                } else {
+                    gate.reason ?: "Waiting for Home Wi-Fi"
+                }
+            }
+            ObserveNetworkMode.UNMETERED_WIFI -> "Waiting for Wi-Fi"
+            ObserveNetworkMode.ANY -> "Waiting for internet"
+        }
     }
 
     // -------------------------------------------------------------------------

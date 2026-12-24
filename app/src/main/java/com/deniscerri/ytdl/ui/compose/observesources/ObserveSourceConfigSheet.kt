@@ -189,6 +189,10 @@ fun ObserveSourceConfigContent(
             val lp = parentView.layoutParams as? CoordinatorLayout.LayoutParams
             val behavior = lp?.behavior as? BottomSheetBehavior<*>
             if (behavior != null) {
+                if (behavior.state != BottomSheetBehavior.STATE_EXPANDED) {
+                    behavior.skipCollapsed = true
+                    behavior.state = BottomSheetBehavior.STATE_EXPANDED
+                }
                 behavior.isDraggable = !scrollState.canScrollBackward
                 break
             }
@@ -553,8 +557,19 @@ fun ObserveSourceConfigContent(
                 .fillMaxWidth()
                 .nestedScroll(nestedScrollInterop)
                 .verticalScroll(scrollState)
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 112.dp)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp)
         ) {
+            // Drag handle bar matching DownloadConfigSheet
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 12.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(cs.onSurfaceVariant.copy(alpha = 0.32f))
+            )
+
             // Header
             Text(
                 text = stringResource(R.string.observe_sources),

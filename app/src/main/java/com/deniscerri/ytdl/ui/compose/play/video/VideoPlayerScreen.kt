@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.ui.compose.play.video
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -30,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -136,6 +139,7 @@ fun VideoPlayerScreen(
             text = state.levelText,
             progress = state.levelProgress,
             maxProgress = state.levelMaxProgress,
+            controlsVisible = state.controlsVisible,
         )
 
         // Tap-and-hold speed boost pill (compact tick strip collapsing to small "2x" pill)
@@ -144,6 +148,7 @@ fun VideoPlayerScreen(
             showTicks = state.showBoostTicks,
             currentIndex = state.currentBoostIndex,
             speedLabel = state.speedBoostLabel,
+            controlsVisible = state.controlsVisible,
         )
 
         // Floating unlock button when screen is locked
@@ -173,10 +178,15 @@ fun VideoPlayerScreen(
 
         // Gesture seek preview overlay
         if (state.seekPreviewText != null) {
+            val seekPreviewTopPadding by animateDpAsState(
+                targetValue = if (state.controlsVisible) 68.dp else 20.dp,
+                animationSpec = tween(durationMillis = 160),
+                label = "seek_preview_top_padding",
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 20.dp)
+                    .padding(top = seekPreviewTopPadding)
                     .clip(CircleShape)
                     .background(Color(0xA6000000))
                     .padding(horizontal = 14.dp, vertical = 7.dp),

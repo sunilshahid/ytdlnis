@@ -134,6 +134,7 @@ fun VaultPlayerScreen(
             text = state.levelText,
             progress = state.levelProgress,
             maxProgress = state.levelMaxProgress,
+            controlsVisible = state.controlsVisible,
         )
 
         // Tap-and-Hold Speed Boost Bar (compact tick strip collapsing to small "2x" pill)
@@ -143,6 +144,7 @@ fun VaultPlayerScreen(
             currentIndex = state.currentBoostIndex,
             speedLabel = state.speedBoostLabel,
             speeds = state.boostSpeeds,
+            controlsVisible = state.controlsVisible,
         )
 
         // Floating Unlock Button (frosted glass circle with palette border)

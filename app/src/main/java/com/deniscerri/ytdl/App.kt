@@ -14,6 +14,7 @@ import com.deniscerri.ytdl.util.EphemeralCookieExporter
 import com.deniscerri.ytdl.util.Extensions.hasReachedEnd
 import com.deniscerri.ytdl.util.NotificationUtil
 import com.deniscerri.ytdl.util.ObserveAlarmScheduler
+import com.deniscerri.ytdl.util.ObserveNetworkGuard
 import com.deniscerri.ytdl.util.ThemeUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,8 @@ class App : Application() {
                 db.observeSourcesDao.getAllSources()
                     .filter { it.status == ObserveSourcesRepository.SourceStatus.ACTIVE && !it.hasReachedEnd() }
                     .forEach { scheduler.schedule(it) }         // idempotent: FLAG_UPDATE_CURRENT updates in place
+                ObserveNetworkGuard.registerWifiReconnectMonitor(this@App)
+                ObserveNetworkGuard.dispatchPendingWifiChecksIfAllowed(this@App)
 
                 // Quietly verify or rotate the persistent YouTube session if the user enabled it.
                 // The orchestrator performs the cookie check, status bookkeeping and throttling;

@@ -57,7 +57,7 @@ class ObserveSourceWorker(
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
             Log.i("observe", "Skipping observe run for $logLabel: ${gate.reason}")
-            ObserveNetworkGuard.setLastSkipReason(context, sourceID, gate.reason)
+            ObserveNetworkGuard.markPendingWifiCheck(context, sourceID, gate.reason)
             runCatching {
                 NotificationManagerCompat.from(context)
                     .cancel(ObserveNetworkGuard.notificationIdForSource(sourceID))
@@ -73,6 +73,7 @@ class ObserveSourceWorker(
         ObserveNetworkGuard.setLastSkipReason(context, sourceID, null)
         if (ObserveNetworkGuard.isWatchLaterUrl(item.url) && !ObserveNetworkGuard.hasCookiesConfigured(context)) {
             Log.w("observe", "Skipping Watch Later observe run for $logLabel: no cookies configured")
+            ObserveNetworkGuard.clearPendingWifiCheck(context, sourceID)
             ObserveNetworkGuard.setLastSkipReason(context, sourceID, "Sign in or import YouTube cookies for Watch Later")
             if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
                 !item.hasReachedEnd(System.currentTimeMillis())
@@ -140,7 +141,7 @@ class ObserveSourceWorker(
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
             Log.i("observe", "Skipping observe run for $logLabel: ${gate.reason}")
-            ObserveNetworkGuard.setLastSkipReason(context, sourceID, gate.reason)
+            ObserveNetworkGuard.markPendingWifiCheck(context, sourceID, gate.reason)
             if (item.status == ObserveSourcesRepository.SourceStatus.ACTIVE &&
                 !item.hasReachedEnd(System.currentTimeMillis())
             ) {
@@ -349,6 +350,7 @@ class ObserveSourceWorker(
             finished = item.hasReachedEnd(currentTime)
             if (finished) item.status = ObserveSourcesRepository.SourceStatus.STOPPED
             withContext(Dispatchers.IO) { repo.update(item) }
+            ObserveNetworkGuard.markCheckedNow(context, sourceID, currentTime)
 
         } catch (ce: CancellationException) {
             throw ce

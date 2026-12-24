@@ -74,14 +74,20 @@ fun BoxScope.VideoHudFeedbackPill(
     text: String,
     progress: Int?,
     maxProgress: Int = 100,
+    controlsVisible: Boolean = false,
 ) {
+    val topPadding by animateDpAsState(
+        targetValue = if (controlsVisible) 68.dp else 20.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "hud_pill_top_padding",
+    )
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(animationSpec = tween(durationMillis = 90)),
         exit = fadeOut(animationSpec = tween(durationMillis = 150)),
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = 20.dp, start = 16.dp, end = 16.dp),
+            .padding(top = topPadding, start = 16.dp, end = 16.dp),
     ) {
         val hasBar = progress != null
         Row(
@@ -156,14 +162,20 @@ fun BoxScope.VideoSpeedBoostPill(
     currentIndex: Int,
     speedLabel: String,
     speeds: List<Float> = DefaultBoostSpeeds,
+    controlsVisible: Boolean = false,
 ) {
+    val topPadding by animateDpAsState(
+        targetValue = if (controlsVisible) 68.dp else 20.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "speed_boost_pill_top_padding",
+    )
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(animationSpec = tween(durationMillis = 90)),
         exit = fadeOut(animationSpec = tween(durationMillis = 150)),
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = 20.dp, start = 12.dp, end = 12.dp),
+            .padding(top = topPadding, start = 12.dp, end = 12.dp),
     ) {
         Column(
             modifier = Modifier
@@ -246,13 +258,19 @@ fun BoxScope.VideoZoomControlOverlay(
     val isZoomed = zoomScale > 1.01f
     val showPill = !isLocked && zoomPillVisible
 
+    val topPadding by animateDpAsState(
+        targetValue = if (controlsVisible) 68.dp else 16.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "zoom_pill_top_padding",
+    )
+
     AnimatedVisibility(
         visible = showPill,
         enter = fadeIn() + slideInVertically { -it / 2 },
         exit = fadeOut() + slideOutVertically { -it / 2 },
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = if (controlsVisible) 56.dp else 16.dp, start = 12.dp, end = 12.dp),
+            .padding(top = topPadding, start = 12.dp, end = 12.dp),
     ) {
         Row(
             modifier = Modifier

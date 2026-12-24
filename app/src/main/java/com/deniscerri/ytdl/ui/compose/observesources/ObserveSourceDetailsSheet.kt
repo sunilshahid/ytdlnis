@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,7 @@ import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.util.Extensions
 import com.deniscerri.ytdl.util.Extensions.displayStatus
 import com.deniscerri.ytdl.util.Extensions.scheduleSummary
+import com.deniscerri.ytdl.util.ObserveNetworkGuard
 
 /**
  * Source details sheet. Replaces `observe_sources_details_bottom_sheet.xml` and the imperative
@@ -64,9 +66,17 @@ fun ObserveSourceDetailsSheet(
     onOpenLink: (String) -> Unit,
     onCopyLink: (String) -> Unit,
     onShowLinkList: (title: String, links: List<String>) -> Unit,
+    isRunning: Boolean = false,
+    isQueued: Boolean = false,
+    networkTick: Long = 0L,
 ) {
     val context = LocalContext.current
     val status = item.displayStatus()
+    val waitLabel = remember(item.id, status, isRunning, isQueued, networkTick) {
+        if (status == Extensions.ObserveSourceDisplayStatus.ACTIVE && !isRunning) {
+            ObserveNetworkGuard.buildCardWaitLabel(context, item.id)
+        } else null
+    }
 
     YtdlBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(bottom = 8.dp)) {
@@ -131,12 +141,34 @@ fun ObserveSourceDetailsSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val statusText = when (status) {
-                    Extensions.ObserveSourceDisplayStatus.ACTIVE ->
+                val hasPendingCheck = remember(item.id, status, isRunning, isQueued, networkTick) {
+                    status == Extensions.ObserveSourceDisplayStatus.ACTIVE &&
+                        !isRunning &&
+                        (isQueued || ObserveNetworkGuard.isPendingWifiCheck(context, item.id))
+                }
+                if (waitLabel != null) {
+                    ObserveChip(
+                        text = waitLabel,
+                        iconRes = R.drawable.metered_networks,
+                        container = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        content = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    if (hasPendingCheck) {
+                        ObserveChip(
+                            text = "Checks on connect",
+                            iconRes = R.drawable.baseline_loop_24,
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                }
+                val statusText = when {
+                    isRunning -> "Checking…"
+                    status == Extensions.ObserveSourceDisplayStatus.ACTIVE ->
                         "${item.scheduleSummary(context)} · ${nextRunDate(item)}"
 
-                    Extensions.ObserveSourceDisplayStatus.PAUSED -> stringResource(R.string.paused)
-                    Extensions.ObserveSourceDisplayStatus.FINISHED ->
+                    status == Extensions.ObserveSourceDisplayStatus.PAUSED -> stringResource(R.string.paused)
+                    else ->
                         context.resources.getQuantityString(
                             R.plurals.finished_runs,
                             item.runCount,
