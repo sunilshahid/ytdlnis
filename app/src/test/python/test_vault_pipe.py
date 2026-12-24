@@ -43,7 +43,10 @@ class VaultPipeTest(unittest.TestCase):
 
             def extract_info(self, url, download):
                 test.assertFalse(download)
-                return dict(requested_formats=formats, duration=5)
+                return dict(requested_formats=self._select_formats(formats, None), duration=5)
+
+            def _select_formats(self, candidates, selector):
+                return candidates
 
         class Pipe:
             def __init__(self, ydl, opts):
@@ -79,6 +82,10 @@ class VaultPipeTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as error:
             self.run_pipe([VIDEO], success=False)
         self.assertEqual(error.exception.code, 5)
+
+    def test_filter_before_selecting_without_disk_probes(self):
+        self.run_pipe([dict(VIDEO, protocol="file"), dict(VIDEO, has_drm=True), VIDEO, AUDIO])
+        self.assertEqual(self.calls, [("-", [VIDEO, AUDIO])])
 
 
 if __name__ == "__main__":

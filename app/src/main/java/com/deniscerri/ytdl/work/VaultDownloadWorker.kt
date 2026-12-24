@@ -158,6 +158,7 @@ class VaultDownloadWorker(
                 videoId.isBlank() || videoId == "best" || videoId == context.getString(com.deniscerri.ytdl.R.string.best_quality) -> "bv"
                 videoId == "worst" || videoId == context.getString(com.deniscerri.ytdl.R.string.worst_quality) -> "wv"
                 limit != null && videoId.contains("p_") -> "bv[height<=$limit]"
+                videoId.matches(Regex("[0-9]{2,5}p")) -> "bv[height<=${videoId.dropLast(1)}]"
                 else -> videoId.also { require(it.matches(Regex("[a-zA-Z0-9._-]+"))) { "Unsupported vault video selection" } }
             }
             val audio = prefs.audioFormatIDs.singleOrNull()?.takeUnless { it.contains("kbps_ytdlnisgeneric") || it.isBlank() }
@@ -171,7 +172,19 @@ class VaultDownloadWorker(
                 video.startsWith("bv[") -> video.removePrefix("bv").let { "b$it" }
                 else -> video
             }
-            val selector = if (prefs.removeAudio) video else "$video+$audio/$fallback"
+            // Extracting again can change format IDs. Keep the selected resolution
+            // as a ceiling, and never silently drop audio when an audio ID expires.
+            val height = item.format.height?.takeIf { it > 0 }
+                ?: Regex("""(\d{2,5})p""").find(item.format.format_note)?.groupValues?.get(1)?.toIntOrNull()
+            val alternate = if (video.startsWith("bv[") || video == "wv" || video == "bv") video
+                else height?.let { "bv[height<=$it]" } ?: "bv"
+            val combined = alternate.replaceFirst("bv", "b").replaceFirst("wv", "w")
+            val selector = if (prefs.removeAudio) {
+                listOf(video, alternate, combined).distinct().joinToString("/")
+            } else {
+                listOf("$video+$audio", "$video+ba", "$alternate+$audio", "$alternate+ba",
+                    "$fallback[acodec!=none]", combined).distinct().joinToString("/")
+            }
             val mp4 = item.container.equals("mp4", ignoreCase = true)
             val extension = if (mp4) "mp4" else "mkv"
             val mux = if (mp4) "-f mp4 -movflags +empty_moov+frag_keyframe+default_base_moof" else "-f matroska"
@@ -204,10 +217,21 @@ class VaultDownloadWorker(
                     RuntimeManager.streamVault(request, processId, tempFileDir, VAULT_PIPE, cookies, cancelled) { input ->
                         val stream = java.io.BufferedInputStream(input, 8192)
                         val framed = java.io.DataInputStream(stream)
-                        if (framed.readInt() != 0x56535431) throw IOException("No compatible FFmpeg stream")
+                        when (framed.readInt()) {
+                            0x56535431 -> Unit
+                            0x56455252 -> throw IOException(when (framed.readUnsignedByte()) {
+                                1 -> "Vault could not resolve the video formats"
+                                2 -> "Vault requires a non-live video"
+                                3 -> "No compatible unprotected video stream"
+                                else -> "Vault extraction failed"
+                            })
+                            else -> throw IOException("Invalid vault stream header")
+                        }
                         duration = framed.readLong().coerceAtLeast(0L)
                         stream.mark(8)
-                        val first = framed.readInt()
+                        val first = try { framed.readInt() } catch (_: java.io.EOFException) {
+                            throw IOException("FFmpeg could not start the selected video and audio streams")
+                        }
                         val valid = if (mp4) framed.readInt() == 0x66747970 else first == 0x1a45dfa3
                         stream.reset()
                         if (!valid) throw IOException("Unexpected video container")
@@ -257,6 +281,24 @@ class VaultDownloadWorker(
             sys.path.insert(0, sys.argv[1])
             import yt_dlp
             from yt_dlp.downloader.external import FFmpegFD
+            def fail(code):
+                sys.stdout.buffer.write(b'VERR' + bytes([code]))
+                sys.stdout.buffer.flush()
+                raise SystemExit(code)
+
+            def compatible(f):
+                return (not f.get('has_drm')
+                        and f.get('protocol') in ('http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments')
+                        and (f.get('url') or '').startswith(('http://', 'https://')))
+
+            class VaultResolver(yt_dlp.YoutubeDL):
+                def _select_formats(self, formats, selector):
+                    # Filter before selection so a rejected candidate can fall back
+                    # without making a second network request or testing on disk.
+                    eligible = [f for f in formats if compatible(f)]
+                    if not eligible:
+                        fail(3)
+                    return super()._select_formats(eligible, selector)
             payload = json.load(sys.stdin)
             _, _, urls, opts = yt_dlp.parse_options(payload['args'])
             if len(urls) != 1:
@@ -271,18 +313,16 @@ class VaultDownloadWorker(
                 writethumbnail=False, write_all_thumbnails=False, writeinfojson=False,
                 writedescription=False, writeannotations=False, writelink=False,
             )
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(urls[0], download=False)
+            with VaultResolver(opts) as ydl:
+                try:
+                    info = ydl.extract_info(urls[0], download=False)
+                except Exception:
+                    fail(1)
                 if not info or info.get('_type', 'video') != 'video' or info.get('is_live'):
-                    raise SystemExit(3)
+                    fail(2)
                 formats = info.get('requested_formats') or [info]
-                if any(f.get('protocol') not in ('http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments')
-                       or not f.get('url', '').startswith(('http://', 'https://')) for f in formats):
-                    raise SystemExit(4)
-                if any(f.get('has_drm') for f in formats):
-                    raise SystemExit(7)
-                if not any(f.get('vcodec') != 'none' for f in formats):
-                    raise SystemExit(6)
+                if not all(map(compatible, formats)) or not any(f.get('vcodec') != 'none' for f in formats):
+                    fail(3)
                 import struct
                 sys.stdout.buffer.write(struct.pack('>4sq', b'VST1', int((info.get('duration') or 0) * 1000)))
                 sys.stdout.buffer.flush()
