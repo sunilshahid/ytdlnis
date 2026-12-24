@@ -187,11 +187,16 @@ object VaultRepository {
         snap.use { session ->
             if (!session.isDecoy) {
                 synchronized(envelopeLock) {
+                    if (!session.isActive()) return@withContext false
                     VaultStorage.wipeEntireVault(context).allClean
                 }
             } else {
-                wipeDecoySessionInternal(context, session.dek, session.slotIndex)
-                true
+                runCatching {
+                    session.withActiveLease { dek ->
+                        wipeDecoySessionInternal(context, dek, session.slotIndex)
+                    }
+                    true
+                }.getOrDefault(false)
             }
         }
     }
@@ -669,8 +674,12 @@ object VaultRepository {
         }
         VaultSessionManager.snapshotOrNull()?.use { snap ->
             if (!snap.isDecoy) {
-                val settings = loadSettingsSync(context, snap.dek).copy(biometricsEnabled = false)
-                saveSettingsForSlot(context, settings, snap.dek, snap.slotIndex)
+                runCatching {
+                    snap.withActiveLease { dek ->
+                        val settings = loadSettingsSync(context, dek).copy(biometricsEnabled = false)
+                        saveSettingsForSlot(context, settings, dek, snap.slotIndex)
+                    }
+                }
             }
         }
     }
@@ -678,21 +687,26 @@ object VaultRepository {
     fun finishBiometricEnrollment(context: Context, ivB64: String, ctB64: String) {
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
-            if (session.isDecoy) return
-            synchronized(envelopeLock) {
-                val env = loadEnvelopeOrNull(context) ?: return
-                saveEnvelope(
-                    context,
-                    env.copy(
-                        biometricEnabled = true,
-                        biometricInvalidated = false,
-                        biometricWrappedDekIvB64 = ivB64,
-                        biometricWrappedDekCtB64 = ctB64
-                    )
-                )
+            if (session.isDecoy || !session.isActive()) return
+            runCatching {
+                synchronized(envelopeLock) {
+                    if (!session.isActive()) return
+                    val env = loadEnvelopeOrNull(context) ?: return
+                    session.withActiveLease { dek ->
+                        saveEnvelope(
+                            context,
+                            env.copy(
+                                biometricEnabled = true,
+                                biometricInvalidated = false,
+                                biometricWrappedDekIvB64 = ivB64,
+                                biometricWrappedDekCtB64 = ctB64
+                            )
+                        )
+                        val settings = loadSettingsSync(context, dek).copy(biometricsEnabled = true)
+                        saveSettingsForSlot(context, settings, dek, session.slotIndex)
+                    }
+                }
             }
-            val settings = loadSettingsSync(context, session.dek).copy(biometricsEnabled = true)
-            saveSettingsForSlot(context, settings, session.dek, session.slotIndex)
         }
     }
 
@@ -959,19 +973,22 @@ object VaultRepository {
                 if (!VaultPasswordPolicy.accepts(decoyPasswordChars)) return@withContext false
                 val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
                 snap.use { session ->
-                    if (session.isDecoy) return@withContext false
+                    if (session.isDecoy || !session.isActive()) return@withContext false
                     synchronized(envelopeLock) {
                         val env = loadEnvelopeOrNull(context) ?: return@withContext false
                         val primarySlot = session.slotIndex
                         if (env.slots.size != 2 || (env.keyfileEnabled && keyfile == null)) return@withContext false
-                        val cur = loadSettingsSync(context, session.dek)
-                        if (cur.decoyConfigured != (current != null)) return@withContext false
-                        // Missing settings must not turn a rotation into a destructive replacement.
-                        val settings = VaultSidecarCrypto.readEncryptedFile(
-                            VaultStorage.settingsSlotFile(context, primarySlot), session.dek,
-                            SETTINGS_ITEM_ID, VaultSidecarCrypto.PURPOSE_SETTINGS
-                        )
-                        settings.fill(0)
+                        val cur = session.withActiveLease { dek ->
+                            val loaded = loadSettingsSync(context, dek)
+                            if (loaded.decoyConfigured != (current != null)) return@withContext false
+                            // Missing settings must not turn a rotation into a destructive replacement.
+                            val settings = VaultSidecarCrypto.readEncryptedFile(
+                                VaultStorage.settingsSlotFile(context, primarySlot), dek,
+                                SETTINGS_ITEM_ID, VaultSidecarCrypto.PURPOSE_SETTINGS
+                            )
+                            settings.fill(0)
+                            loaded
+                        }
                         fun verify(chars: CharArray) = VaultEnvelopeEngine.unlockWithPassword(
                             envelope = env, passwordChars = chars, nowMs = System.currentTimeMillis(),
                             nowElapsedMs = SystemClock.elapsedRealtime(), bootCount = currentBootCount(context),
@@ -984,7 +1001,10 @@ object VaultRepository {
                             val proof = verify(master ?: return@withContext false) as? VaultEnvelopeEngine.UnlockOutcome.Success
                                 ?: return@withContext false
                             try {
-                                if (proof.isDecoy || !proof.dek.contentEquals(session.dek)) return@withContext false
+                                val matchedPrimary = session.withActiveLease { dek ->
+                                    !proof.isDecoy && proof.dek.contentEquals(dek)
+                                }
+                                if (!matchedPrimary) return@withContext false
                             } finally { proof.dek.fill(0) }
                         }
                         when (val match = verify(decoyPasswordChars)) {
@@ -1011,9 +1031,11 @@ object VaultRepository {
                                         old.matchedSlotIndex, decoySalt, decoyPepper)
                                 } finally { old.dek.fill(0) }
                             }
-                            if (current == null) saveSettingsForSlot(context, cur.copy(decoyConfigured = true), session.dek, primarySlot)
-                            check(session.isActive())
-                            saveEnvelope(context, updated)
+                            session.withActiveLease { dek ->
+                                if (current == null) saveSettingsForSlot(context, cur.copy(decoyConfigured = true), dek, primarySlot)
+                                check(session.isActive())
+                                saveEnvelope(context, updated)
+                            }
                             true
                         } finally {
                             decoyPepper?.fill(0)
@@ -1033,14 +1055,19 @@ object VaultRepository {
     fun clearDecoyPassword(context: Context) {
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
-            if (session.isDecoy) return
+            if (session.isDecoy || !session.isActive()) return
             val primarySlot = session.slotIndex
-            synchronized(envelopeLock) {
-                val env = loadEnvelopeOrNull(context) ?: return
-                saveEnvelope(context, VaultEnvelopeEngine.clearDecoyWithChaff(env, primarySlotIndex = primarySlot))
-            }
-            val cur = loadSettingsSync(context, session.dek, decoy = false)
-            saveSettingsForSlot(context, cur.copy(decoyConfigured = false), session.dek, primarySlot)
+            runCatching {
+                synchronized(envelopeLock) {
+                    if (!session.isActive()) return
+                    val env = loadEnvelopeOrNull(context) ?: return
+                    session.withActiveLease { dek ->
+                        saveEnvelope(context, VaultEnvelopeEngine.clearDecoyWithChaff(env, primarySlotIndex = primarySlot))
+                        val cur = loadSettingsSync(context, dek, decoy = false)
+                        saveSettingsForSlot(context, cur.copy(decoyConfigured = false), dek, primarySlot)
+                    }
+                }
+            }.onFailure { return }
             val decoySlotFile = VaultStorage.settingsSlotFile(context, 1 - primarySlot, createIfMissing = true)
             runCatching {
                 val chaff = VaultCryptoPrimitives.randomBytes(VaultSidecarCrypto.TARGET_SETTINGS_BYTES)
@@ -1069,7 +1096,11 @@ object VaultRepository {
     fun loadSettings(context: Context): VaultSettings {
         val snap = VaultSessionManager.snapshotOrNull() ?: return VaultSettings()
         return snap.use { session ->
-            loadSettingsSync(context, session.dek, decoy = session.isDecoy)
+            runCatching {
+                session.withActiveLease { dek ->
+                    loadSettingsSync(context, dek, decoy = session.isDecoy)
+                }
+            }.getOrDefault(VaultSettings())
         }
     }
 
@@ -1077,8 +1108,12 @@ object VaultRepository {
     fun updateEncryptedPlaybackPrefs(context: Context, transform: (VaultSettings) -> VaultSettings) {
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
-            val current = loadSettingsSync(context, session.dek, decoy = session.isDecoy)
-            saveSettingsForSlot(context, transform(current), session.dek, session.slotIndex)
+            runCatching {
+                session.withActiveLease { dek ->
+                    val current = loadSettingsSync(context, dek, decoy = session.isDecoy)
+                    saveSettingsForSlot(context, transform(current), dek, session.slotIndex)
+                }
+            }
         }
     }
 
@@ -1179,10 +1214,18 @@ object VaultRepository {
             val snap = VaultSessionManager.snapshotOrNull()
                 ?: throw SecurityException("Private Vault is locked")
             snap.use { session ->
-                saveSettingsForSlot(context, newSettings, session.dek, session.slotIndex)
-                // In decoy mode, save realistic decoy settings locally without touching the real envelope!
-                if (session.isDecoy) return
+                if (!session.isActive()) throw SecurityException("Private Vault is locked")
+                if (session.isDecoy) {
+                    // In decoy mode, save realistic decoy settings locally without touching the real envelope!
+                    session.withActiveLease { dek ->
+                        saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                    }
+                    return
+                }
+                // Compute stealth KDF before committing under envelopeLock, then re-verify the
+                // active session lease right before every disk publication (M-01).
                 synchronized(envelopeLock) {
+                    if (!session.isActive()) throw SecurityException("Private Vault is locked")
                     val env = loadEnvelopeOrNull(context) ?: return
                     var updated = env.copy(
                         autoWipeThreshold = newSettings.autoWipeThreshold,
@@ -1197,7 +1240,11 @@ object VaultRepository {
                     } else if (newStealthPinChars != null && newStealthPinChars.isNotEmpty()) {
                         updated = VaultEnvelopeEngine.withStealthTrigger(updated, enabled = true, pinChars = newStealthPinChars)
                     }
-                    saveEnvelope(context, updated)
+                    session.withActiveLease { dek ->
+                        saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                        if (!session.isActive()) throw SecurityException("Private Vault is locked")
+                        saveEnvelope(context, updated)
+                    }
                 }
             }
         } finally {
@@ -1208,7 +1255,11 @@ object VaultRepository {
     fun updateViewSettings(context: Context, newSettings: VaultSettings) {
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
-            saveSettingsForSlot(context, newSettings, session.dek, session.slotIndex)
+            runCatching {
+                session.withActiveLease { dek ->
+                    saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                }
+            }
         }
     }
 
@@ -1279,13 +1330,15 @@ object VaultRepository {
 
     /** If the real vault is currently unlocked in memory, unwraps any Flow A `.wrap.enc` items now. */
     fun reconcilePendingIfUnlocked(context: Context) {
-        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
-        val dek = VaultSessionManager.getKeyCopyOrNull() ?: return
-        try {
+        val snap = VaultSessionManager.snapshotOrNull() ?: return
+        snap.use { session ->
+            if (session.isDecoy || !session.isActive()) return
             val env = loadEnvelopeOrNull(context) ?: return
-            reconcilePendingSealedItems(context, env, dek)
-        } finally {
-            dek.fill(0)
+            runCatching {
+                session.withActiveLease { dek ->
+                    reconcilePendingSealedItems(context, env, dek)
+                }
+            }
         }
     }
 
@@ -1310,13 +1363,24 @@ object VaultRepository {
      */
     suspend fun listItems(context: Context): List<VaultUiItem> = withContext(Dispatchers.IO) {
         val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext emptyList()
+        fun abandonAndRecycle(accumulated: MutableList<VaultUiItem>, extra: android.graphics.Bitmap? = null): List<VaultUiItem> {
+            runCatching { if (extra != null && !extra.isRecycled) extra.recycle() }
+            for (entry in accumulated) {
+                runCatching { entry.thumbnail?.takeIf { !it.isRecycled }?.recycle() }
+            }
+            accumulated.clear()
+            return emptyList()
+        }
         snap.use { session ->
-            val dek = session.dek
             val decoy = session.isDecoy
             val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
             if (!decoy) {
                 loadEnvelopeOrNull(context)?.let { env ->
-                    reconcilePendingSealedItems(context, env, dek)
+                    runCatching {
+                        session.withActiveLease { dek ->
+                            reconcilePendingSealedItems(context, env, dek)
+                        }
+                    }
                 }
             }
             val metaFiles = itemsDir.listFiles { _, name -> name.endsWith(".meta.enc") }
@@ -1324,11 +1388,13 @@ object VaultRepository {
 
             val items = mutableListOf<VaultUiItem>()
             for (metaFile in metaFiles) {
-                if (!session.isActive()) return@withContext emptyList()
+                if (!session.isActive()) return@withContext abandonAndRecycle(items)
                 val uuid = metaFile.name.removeSuffix(".meta.enc")
                 if (!VaultStorage.isValidUuid(uuid)) continue
                 if (!VaultStorage.videoFile(itemsDir, uuid).exists()) continue
-                val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, dek) }.getOrNull() ?: continue
+                val itemRoot = runCatching {
+                    session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                }.getOrNull() ?: continue
                 try {
                     val metaBytes = VaultSidecarCrypto.readEncryptedFile(
                         sourceFile = metaFile,
@@ -1352,8 +1418,8 @@ object VaultRepository {
                                 purpose = VaultSidecarCrypto.PURPOSE_THUMB
                             )
                             try {
-                                BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)?.also {
-                                    VaultSessionManager.registerBitmap(it)
+                                BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)?.takeIf { decoded ->
+                                    VaultSessionManager.registerBitmap(decoded, session.generation)
                                 }
                             } finally {
                                 thumbBytes.fill(0)
@@ -1365,7 +1431,7 @@ object VaultRepository {
                     val preview = bitmap ?: runCatching {
                         if (!session.isActive()) return@runCatching null
                         fun openSource() = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
-                            if (session.isActive()) dek.copyOf() else null
+                            runCatching { session.withActiveLease { it.copyOf() } }.getOrNull()
                         }
                         val frame = runCatching {
                             openSource()?.use {
@@ -1374,11 +1440,9 @@ object VaultRepository {
                         }.getOrNull() ?: openSource()?.use {
                             com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readPipedPreview(it, session.generation)
                         } ?: return@runCatching null
-                        if (!session.isActive()) {
-                            frame.recycle()
+                        if (!VaultSessionManager.registerBitmap(frame, session.generation)) {
                             return@runCatching null
                         }
-                        VaultSessionManager.registerBitmap(frame)
                         val encoded = encodeThumbnailWebp(frame)
                         try {
                             synchronized(envelopeLock) {
@@ -1389,7 +1453,7 @@ object VaultRepository {
                         } finally { encoded.fill(0) }
                         frame
                     }.getOrNull()
-                    if (!session.isActive()) return@withContext emptyList()
+                    if (!session.isActive()) return@withContext abandonAndRecycle(items, preview)
                     items.add(VaultUiItem(meta = meta, thumbnail = preview))
                 } catch (_: Throwable) {
                     // Skip unreadable / tampered entry cleanly rather than crashing listing.
@@ -1397,6 +1461,7 @@ object VaultRepository {
                     itemRoot.fill(0)
                 }
             }
+            if (!session.isActive()) return@withContext abandonAndRecycle(items)
             items.sortedByDescending { it.meta.dateAddedMs }
         }
     }
@@ -1408,9 +1473,11 @@ object VaultRepository {
             val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
             snap.use { session ->
                 val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
-                val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, session.dek) }.getOrNull()
+                val itemRoot = runCatching {
+                    session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                }.getOrNull()
                 try {
-                    if (itemRoot == null) return@withContext false
+                    if (itemRoot == null || !session.isActive()) return@withContext false
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                     val oldBytes = VaultSidecarCrypto.readEncryptedFile(
                         sourceFile = metaFile,
@@ -1426,13 +1493,15 @@ object VaultRepository {
                     }
                     val newBytes = updatedMeta.toJsonString().toByteArray(StandardCharsets.UTF_8)
                     try {
-                        VaultSidecarCrypto.writeEncryptedFile(
-                            targetFile = metaFile,
-                            rootKey = itemRoot,
-                            itemId = uuid,
-                            purpose = VaultSidecarCrypto.PURPOSE_META,
-                            plaintext = newBytes
-                        )
+                        session.withActiveLease { _ ->
+                            VaultSidecarCrypto.writeEncryptedFile(
+                                targetFile = metaFile,
+                                rootKey = itemRoot,
+                                itemId = uuid,
+                                purpose = VaultSidecarCrypto.PURPOSE_META,
+                                plaintext = newBytes
+                            )
+                        }
                     } finally {
                         newBytes.fill(0)
                     }
@@ -1455,7 +1524,9 @@ object VaultRepository {
             val snap = VaultSessionManager.snapshotOrNull() ?: return@run null
             snap.use { session ->
                 val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
-                val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, session.dek) }.getOrNull()
+                val itemRoot = runCatching {
+                    session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                }.getOrNull()
                 try {
                     if (itemRoot == null) return@run null
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
@@ -1488,9 +1559,11 @@ object VaultRepository {
         val snap = VaultSessionManager.snapshotOrNull() ?: return false
         return snap.use { session ->
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
-            val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, session.dek) }.getOrNull()
+            val itemRoot = runCatching {
+                session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+            }.getOrNull()
             try {
-                if (itemRoot == null) return false
+                if (itemRoot == null || !session.isActive()) return false
                 val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                 if (!metaFile.exists()) return false
                 val savedPosition = when {
@@ -1512,13 +1585,15 @@ object VaultRepository {
                 }
                 val newBytes = updatedMeta.toJsonString().toByteArray(StandardCharsets.UTF_8)
                 try {
-                    VaultSidecarCrypto.writeEncryptedFile(
-                        targetFile = metaFile,
-                        rootKey = itemRoot,
-                        itemId = uuid,
-                        purpose = VaultSidecarCrypto.PURPOSE_META,
-                        plaintext = newBytes
-                    )
+                    session.withActiveLease { _ ->
+                        VaultSidecarCrypto.writeEncryptedFile(
+                            targetFile = metaFile,
+                            rootKey = itemRoot,
+                            itemId = uuid,
+                            purpose = VaultSidecarCrypto.PURPOSE_META,
+                            plaintext = newBytes
+                        )
+                    }
                 } finally {
                     newBytes.fill(0)
                 }
@@ -1542,12 +1617,15 @@ object VaultRepository {
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
             if (!itemsDir.exists()) return@withContext
             for (uuid in uuids) {
+                if (!session.isActive()) return@withContext
                 if (!VaultStorage.isValidUuid(uuid)) continue
                 // Verify the item belongs to the active session before deleting so a decoy session
                 // can never delete Primary Vault entries by UUID.
                 val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                 if (metaFile.exists()) {
-                    val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, session.dek) }.getOrNull() ?: continue
+                    val itemRoot = runCatching {
+                        session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                    }.getOrNull() ?: continue
                     val owned = try {
                         val plain = VaultSidecarCrypto.readEncryptedFile(
                             sourceFile = metaFile,
@@ -1562,7 +1640,7 @@ object VaultRepository {
                     } finally {
                         itemRoot.fill(0)
                     }
-                    if (!owned) continue
+                    if (!owned || !session.isActive()) continue
                 }
                 VaultStorage.overwriteAndDelete(VaultStorage.itemKeyFile(itemsDir, uuid))
                 VaultStorage.overwriteAndDelete(VaultStorage.wrappedKeyFile(itemsDir, uuid))
@@ -1621,42 +1699,36 @@ object VaultRepository {
         context: Context,
         activeJobUuids: Set<String> = emptySet(),
     ): List<VaultFailedDownload> = withContext(Dispatchers.IO) {
-        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) {
-            return@withContext emptyList()
-        }
-        val dek = VaultSessionManager.getKeyCopyOrNull() ?: return@withContext emptyList()
-        val env = loadEnvelopeOrNull(context) ?: run {
-            dek.fill(0)
-            return@withContext emptyList()
-        }
-        val itemsDir = VaultStorage.itemsDir(context)
-        val privKeyDer = runCatching {
-            VaultEnvelopeEngine.decryptIngestPrivateKey(env, dek)
-        }.getOrNull() ?: run {
-            dek.fill(0)
-            return@withContext emptyList()
-        }
-        try {
-            val result = mutableListOf<VaultFailedDownload>()
-            val failFiles = itemsDir.listFiles { _, name ->
-                name.endsWith(".fail.enc") || name.endsWith(".inflight.enc")
-            }.orEmpty()
-            for (f in failFiles) {
-                val isInFlight = f.name.endsWith(".inflight.enc")
-                val uuid = f.name.removeSuffix(".fail.enc").removeSuffix(".inflight.enc")
-                if (isInFlight && uuid in activeJobUuids) continue
-                val decoded = runCatching { readSealedNoticeFile(privKeyDer, f) }.getOrNull()
-                if (decoded != null) {
-                    val item = if (isInFlight && decoded.errorReason.isBlank()) {
-                        decoded.copy(errorReason = "Interrupted before completion")
-                    } else decoded
-                    result.add(item)
+        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext emptyList()
+        snap.use { session ->
+            if (session.isDecoy || !session.isActive()) return@withContext emptyList()
+            val env = loadEnvelopeOrNull(context) ?: return@withContext emptyList()
+            val itemsDir = VaultStorage.itemsDir(context)
+            val privKeyDer = runCatching {
+                session.withActiveLease { dek -> VaultEnvelopeEngine.decryptIngestPrivateKey(env, dek) }
+            }.getOrNull() ?: return@withContext emptyList()
+            try {
+                val result = mutableListOf<VaultFailedDownload>()
+                val failFiles = itemsDir.listFiles { _, name ->
+                    name.endsWith(".fail.enc") || name.endsWith(".inflight.enc")
+                }.orEmpty()
+                for (f in failFiles) {
+                    if (!session.isActive()) return@withContext emptyList()
+                    val isInFlight = f.name.endsWith(".inflight.enc")
+                    val uuid = f.name.removeSuffix(".fail.enc").removeSuffix(".inflight.enc")
+                    if (isInFlight && uuid in activeJobUuids) continue
+                    val decoded = runCatching { readSealedNoticeFile(privKeyDer, f) }.getOrNull()
+                    if (decoded != null) {
+                        val item = if (isInFlight && decoded.errorReason.isBlank()) {
+                            decoded.copy(errorReason = "Interrupted before completion")
+                        } else decoded
+                        result.add(item)
+                    }
                 }
+                result.sortedByDescending { it.failedAtMs }
+            } finally {
+                privKeyDer.fill(0)
             }
-            result.sortedByDescending { it.failedAtMs }
-        } finally {
-            privKeyDer.fill(0)
-            dek.fill(0)
         }
     }
 
@@ -1783,7 +1855,7 @@ object VaultRepository {
         snap.use { session ->
             session.cancelOnLock()
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
-            val itemRoot = resolveItemRootKey(itemsDir, uuid, session.dek)
+            val itemRoot = session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
             try {
                 val videoFile = VaultStorage.videoFile(itemsDir, uuid)
                 context.contentResolver.openOutputStream(destUri)?.use { out ->
@@ -1821,7 +1893,6 @@ object VaultRepository {
 
         snap.use { session ->
             session.cancelOnLock()
-            val dek = session.dek
             val decoy = session.isDecoy
             val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
             uuids.forEachIndexed { index, uuid ->
@@ -1829,7 +1900,7 @@ object VaultRepository {
                     throw IOException("Vault locked during restore")
                 }
                 if (!VaultStorage.isValidUuid(uuid)) return@forEachIndexed
-                val itemRoot = resolveItemRootKey(itemsDir, uuid, dek)
+                val itemRoot = session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
                 try {
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                     val metaBytes = VaultSidecarCrypto.readEncryptedFile(

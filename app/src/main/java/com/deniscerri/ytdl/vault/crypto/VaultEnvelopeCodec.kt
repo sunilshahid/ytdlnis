@@ -142,6 +142,72 @@ object VaultEnvelopeCodec {
             !ks.containsAlias(WRAP_KEY_ALIAS)
         }.getOrDefault(false)
 
+    /**
+     * Encrypts an auxiliary durable Vault record (such as pending trace cleanup or export-temp
+     * recovery metadata) under the non-exportable AndroidKeyStore AES-256-GCM key with strict
+     * domain-separated AAD (`ytdlnis-vault-aux-v1:<purpose>`) so zero plaintext paths or titles
+     * ever touch flash storage.
+     */
+    fun encryptAuxBlob(plaintext: ByteArray, purpose: String): ByteArray {
+        val aad = "ytdlnis-vault-aux-v1:$purpose".toByteArray(StandardCharsets.UTF_8)
+        val testProvider = testWrapKeyProvider
+        return if (testProvider != null) {
+            val testKey = testProvider()
+            try {
+                val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+                val ct = VaultCryptoPrimitives.encryptGcm(testKey, iv, plaintext, aad)
+                ByteArray(iv.size + ct.size).apply {
+                    System.arraycopy(iv, 0, this, 0, iv.size)
+                    System.arraycopy(ct, 0, this, iv.size, ct.size)
+                }
+            } finally {
+                testKey.fill(0)
+            }
+        } else {
+            val ksKey = getOrCreateKeystoreKey()
+                ?: throw IllegalStateException("AndroidKeyStore aux wrap key unavailable")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, ksKey)
+            cipher.updateAAD(aad)
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plaintext)
+            ByteArray(iv.size + ct.size).apply {
+                System.arraycopy(iv, 0, this, 0, iv.size)
+                System.arraycopy(ct, 0, this, iv.size, ct.size)
+            }
+        }
+    }
+
+    /** Decrypts a blob produced by [encryptAuxBlob] with matching [purpose], or returns `null`. */
+    fun decryptAuxBlob(blob: ByteArray, purpose: String): ByteArray? {
+        if (blob.size < VaultCryptoPrimitives.GCM_IV_BYTES + VaultCryptoPrimitives.GCM_TAG_BYTES) {
+            return null
+        }
+        val aad = "ytdlnis-vault-aux-v1:$purpose".toByteArray(StandardCharsets.UTF_8)
+        val iv = blob.copyOfRange(0, VaultCryptoPrimitives.GCM_IV_BYTES)
+        val ct = blob.copyOfRange(VaultCryptoPrimitives.GCM_IV_BYTES, blob.size)
+        val testProvider = testWrapKeyProvider
+        return if (testProvider != null) {
+            runCatching {
+                val key = testProvider()
+                try {
+                    VaultCryptoPrimitives.decryptGcm(key, iv, ct, aad)
+                } finally {
+                    key.fill(0)
+                }
+            }.getOrNull()
+        } else {
+            runCatching {
+                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+                val key = ks.getKey(WRAP_KEY_ALIAS, null) as? SecretKey ?: return null
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(VaultCryptoPrimitives.GCM_TAG_BITS, iv))
+                cipher.updateAAD(aad)
+                cipher.doFinal(ct)
+            }.getOrNull()
+        }
+    }
+
     private fun tryDecryptKeystore(iv: ByteArray, ct: ByteArray): ByteArray? = runCatching {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val key = ks.getKey(WRAP_KEY_ALIAS, null) as? SecretKey ?: return null

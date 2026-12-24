@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
 import java.lang.ref.WeakReference
-import java.util.Collections
 import java.util.UUID
 
 /**
@@ -22,14 +21,29 @@ import java.util.UUID
  */
 object VaultSessionManager {
 
-    /** Atomic snapshot of the active session captured under [lock]. Always close/wipe [dek] in `use`. */
-    class SessionSnapshot(
-        val dek: ByteArray,
+    /**
+     * Atomic snapshot of the active session captured under [lock] with coordinated lease lifetime.
+     *
+     * On [lockAndZeroize]:
+     * - Idle snapshots (`inUseCount == 0`) have [dek] wiped synchronously under [lock].
+     * - Snapshots currently inside [withActiveLease] are marked revoked so no further leases can
+     *   be acquired, and [dek] is wiped synchronously the instant the active lease exits — avoiding
+     *   both lingering key copies and unsafe concurrent zeroing during an active encryption write.
+     */
+    class SessionSnapshot internal constructor(
+        @PublishedApi internal val dekBytes: ByteArray,
         val isDecoy: Boolean,
         val generation: Long,
         val slotIndex: Int,
     ) : Closeable {
         private var cancellation: Closeable? = null
+        internal var inUseCount: Int = 0
+        internal var revoked: Boolean = false
+        internal var wiped: Boolean = false
+
+        @androidx.annotation.VisibleForTesting
+        internal fun peekDekForTest(): ByteArray = dekBytes
+
         suspend fun cancelOnLock() {
             val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job] ?: return
             val hook = Closeable { job.cancel() }
@@ -39,10 +53,67 @@ object VaultSessionManager {
                 throw java.util.concurrent.CancellationException("Vault locked")
             }
         }
-        fun isActive() = isGenerationActive(generation)
+
+        fun isActive(): Boolean = synchronized(lock) {
+            !revoked && !wiped && _isUnlocked.value && VaultSessionManager.generation == generation
+        }
+
+        /**
+         * Acquires a short-lived crypto/mutation lease under [VaultSessionManager.lock].
+         * Returns `false` if the session has locked or been revoked.
+         */
+        fun tryAcquireLease(): Boolean = synchronized(lock) {
+            if (revoked || wiped || !_isUnlocked.value || VaultSessionManager.generation != generation) {
+                false
+            } else {
+                inUseCount++
+                true
+            }
+        }
+
+        /** Releases a lease acquired via [tryAcquireLease] and immediately wipes [dekBytes] if revoked. */
+        fun releaseLease() {
+            synchronized(lock) {
+                if (inUseCount > 0) inUseCount--
+                if (inUseCount == 0 && revoked && !wiped) {
+                    dekBytes.fill(0)
+                    wiped = true
+                    activeSnapshots.remove(this)
+                }
+            }
+        }
+
+        /** Runs [block] while holding an active lease on [dekBytes]; throws [SecurityException] if locked. */
+        inline fun <T> withActiveLease(block: (dek: ByteArray) -> T): T {
+            if (!tryAcquireLease()) throw SecurityException("Private Vault is locked")
+            return try {
+                block(dekBytes)
+            } finally {
+                releaseLease()
+            }
+        }
+
+        internal fun revokeUnderLock() {
+            revoked = true
+            if (inUseCount == 0 && !wiped) {
+                dekBytes.fill(0)
+                wiped = true
+            }
+        }
+
         override fun close() {
             cancellation?.let { unregisterActiveResource(it) }
-            dek.fill(0)
+            cancellation = null
+            synchronized(lock) {
+                revoked = true
+                if (inUseCount == 0) {
+                    if (!wiped) {
+                        dekBytes.fill(0)
+                        wiped = true
+                    }
+                    activeSnapshots.remove(this)
+                }
+            }
         }
     }
 
@@ -70,6 +141,26 @@ object VaultSessionManager {
         val height: Int = 0,
     )
 
+    private interface TrackedGraphic {
+        fun recycleIfLive()
+    }
+
+    private class TrackedBitmap(private val ref: WeakReference<Bitmap>) : TrackedGraphic {
+        override fun recycleIfLive() {
+            ref.get()?.let { bmp ->
+                runCatching {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+        }
+    }
+
+    private class TrackedRecycleCallback(private val onRecycle: () -> Unit) : TrackedGraphic {
+        override fun recycleIfLive() {
+            runCatching { onRecycle() }
+        }
+    }
+
     private val lock = Any()
 
     @Volatile
@@ -86,8 +177,11 @@ object VaultSessionManager {
     @Volatile
     private var activePlayer: ExoPlayer? = null
 
-    private val decryptedBitmaps =
-        Collections.synchronizedList(mutableListOf<WeakReference<Bitmap>>())
+    /** Guarded exclusively by [lock] so registration and lock-time draining are strictly atomic (M-02). */
+    private val decryptedGraphics = mutableListOf<TrackedGraphic>()
+
+    /** Guarded exclusively by [lock] for coordinated snapshot key revocation (M-01). */
+    private val activeSnapshots = LinkedHashSet<SessionSnapshot>()
 
     private val activeResources = LinkedHashSet<Closeable>()
     private val playbackHandoffs = LinkedHashMap<String, PlaybackHandoff>()
@@ -118,17 +212,19 @@ object VaultSessionManager {
         }
     }
 
-    /** Atomically captures `(dekCopy, isDecoy, slotIndex)` under [lock], or returns `null` if locked. */
+    /** Atomically captures and registers a coordinated [SessionSnapshot] under [lock], or returns `null` if locked. */
     fun snapshotOrNull(): SessionSnapshot? {
         synchronized(lock) {
             val k = vaultKeyBytes ?: return null
             if (!_isUnlocked.value) return null
-            return SessionSnapshot(
+            val snapshot = SessionSnapshot(
                 generation = generation,
-                dek = k.copyOf(),
+                dekBytes = k.copyOf(),
                 isDecoy = isDecoySession,
                 slotIndex = activeSlotIndex.coerceIn(0, 1),
             )
+            activeSnapshots.add(snapshot)
+            return snapshot
         }
     }
 
@@ -143,9 +239,33 @@ object VaultSessionManager {
     fun requireKeyCopy(): ByteArray =
         getKeyCopyOrNull() ?: throw SecurityException("Private Vault is locked")
 
-    fun registerBitmap(bitmap: Bitmap?) {
-        if (bitmap == null) return
-        decryptedBitmaps.add(WeakReference(bitmap))
+    /**
+     * Generation-aware atomic bitmap registration (M-02).
+     * Registers [bitmap] under [lock] only when [expectedGeneration] is still the active unlocked
+     * session; otherwise immediately recycles [bitmap] and returns `false`.
+     */
+    fun registerBitmap(bitmap: Bitmap?, expectedGeneration: Long = generation()): Boolean {
+        if (bitmap == null) return false
+        return registerTrackedGraphic(TrackedBitmap(WeakReference(bitmap)), expectedGeneration)
+    }
+
+    /** Test seam exercising the exact same single-monitor atomic graphic registration & lock-drain path. */
+    internal fun registerBitmapHandleForTest(expectedGeneration: Long, onRecycle: () -> Unit): Boolean =
+        registerTrackedGraphic(TrackedRecycleCallback(onRecycle), expectedGeneration)
+
+    private fun registerTrackedGraphic(graphic: TrackedGraphic, expectedGeneration: Long): Boolean {
+        val accepted = synchronized(lock) {
+            if (_isUnlocked.value && generation == expectedGeneration) {
+                decryptedGraphics.add(graphic)
+                true
+            } else {
+                false
+            }
+        }
+        if (!accepted) {
+            dispatchRecycle(listOf(graphic))
+        }
+        return accepted
     }
 
     /**
@@ -184,11 +304,7 @@ object VaultSessionManager {
             }
         }
         if (releaseImmediately && player != null) {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                releasePlayer(player)
-            } else {
-                Handler(Looper.getMainLooper()).post { releasePlayer(player) }
-            }
+            runOnMainOrImmediate { releasePlayer(player) }
         }
     }
 
@@ -224,14 +340,17 @@ object VaultSessionManager {
     }
 
     /**
-     * Synchronously closes all active decrypting resources, stops any vault player, recycles
-     * decrypted bitmaps, zeroes all key bytes, clears handoffs, and marks the vault locked.
-     * Safe to call from any thread or crash handler.
+     * Synchronously revokes all active session snapshots (immediately wiping idle key copies and
+     * flagging in-flight leases for wipe-on-release), closes all active decrypting resources, stops
+     * any vault player, atomically drains and recycles all decrypted bitmaps, zeroes all master
+     * key bytes, clears handoffs, and marks the vault locked.
+     * Safe to call from any thread, crash handler, or pure JVM test.
      */
     fun lockAndZeroize() {
         val playerToRelease: ExoPlayer?
         val resourcesToClose: List<Closeable>
-        val isOnMainThread = Looper.myLooper() == Looper.getMainLooper()
+        val graphicsToRecycle: List<TrackedGraphic>
+
         synchronized(lock) {
             generation++
             _isUnlocked.value = false
@@ -239,10 +358,22 @@ object VaultSessionManager {
             activeSlotIndex = 0
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = null
+
+            val iterator = activeSnapshots.iterator()
+            while (iterator.hasNext()) {
+                val snap = iterator.next()
+                snap.revokeUnderLock()
+                if (snap.wiped) {
+                    iterator.remove()
+                }
+            }
+
             playerToRelease = activePlayer
             activePlayer = null
             resourcesToClose = activeResources.toList()
             activeResources.clear()
+            graphicsToRecycle = decryptedGraphics.toList()
+            decryptedGraphics.clear()
             playbackHandoffs.clear()
             importHandoffs.clear()
         }
@@ -256,38 +387,30 @@ object VaultSessionManager {
         runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
 
         if (playerToRelease != null) {
-            val player = playerToRelease
-            if (isOnMainThread) {
-                releasePlayer(player)
-            } else {
-                Handler(Looper.getMainLooper()).post {
-                    releasePlayer(player)
-                }
-            }
+            runOnMainOrImmediate { releasePlayer(playerToRelease) }
         }
 
-        val bitmapsToRecycle = mutableListOf<Bitmap>()
-        synchronized(decryptedBitmaps) {
-            for (ref in decryptedBitmaps) {
-                ref.get()?.let { bmp ->
-                    if (!bmp.isRecycled) bitmapsToRecycle.add(bmp)
-                }
-            }
-            decryptedBitmaps.clear()
+        if (graphicsToRecycle.isNotEmpty()) {
+            dispatchRecycle(graphicsToRecycle)
         }
-        if (bitmapsToRecycle.isNotEmpty()) {
-            val recycleAction = Runnable {
-                for (bmp in bitmapsToRecycle) {
-                    runCatching {
-                        if (!bmp.isRecycled) bmp.recycle()
-                    }
-                }
+    }
+
+    private fun dispatchRecycle(graphics: List<TrackedGraphic>) {
+        runOnMainOrImmediate {
+            for (g in graphics) {
+                g.recycleIfLive()
             }
-            if (isOnMainThread) {
-                recycleAction.run()
-            } else {
-                Handler(Looper.getMainLooper()).post(recycleAction)
-            }
+        }
+    }
+
+    private fun runOnMainOrImmediate(action: () -> Unit) {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        val myLooper = runCatching { Looper.myLooper() }.getOrNull()
+        if (mainLooper == null || myLooper == mainLooper) {
+            action()
+        } else {
+            val posted = runCatching { Handler(mainLooper).post(action) }.getOrDefault(false)
+            if (!posted) action()
         }
     }
 

@@ -251,6 +251,16 @@ object VaultStorage {
     fun failedNoticeFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.fail.enc")
     fun inFlightStubFile(itemsDir: File, uuid: String): File = File(itemsDir, "$uuid.inflight.enc")
 
+    fun pendingCleanupDir(context: Context, createIfMissing: Boolean = true): File {
+        val dir = File(vaultDir(context, createIfMissing), "pending_cleanup")
+        if (createIfMissing && !dir.exists()) {
+            dir.mkdirs()
+            ensureNoMedia(dir)
+            normalizeTimestamp(dir)
+        }
+        return dir
+    }
+
     /**
      * Sweeps any orphaned `noBackupFilesDir/vault_tmp/<uuid>` staging folders left behind by a kill
      * or crash while skipping any job currently running in-process.

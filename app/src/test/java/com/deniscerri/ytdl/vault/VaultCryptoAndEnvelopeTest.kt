@@ -14,6 +14,8 @@ import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.deniscerri.ytdl.vault.crypto.VaultWordlist
 import com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore
 import com.deniscerri.ytdl.vault.playback.VaultStreamIndex
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -1040,6 +1042,230 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals(4 to "Network error while connecting to media stream", net)
 
         assertNull(com.deniscerri.ytdl.core.RuntimeManager.classifyVaultStderrLine("frame=25 fps=24.0"))
+    }
+
+    @Test
+    fun h01_committedImportPreservesEncryptedBundleWhenCleanupThrowsOrVaultLocks() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 7).toByte() } }
+        val dek = VaultCryptoPrimitives.randomBytes(32)
+        val itemSeed = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            val itemsDir = tempFolder.newFolder("h01_items")
+            val cleanupDir = tempFolder.newFolder("h01_pending_cleanup")
+            val sourceFile = tempFolder.newFile("secret_vacation_clip.mp4")
+            val plaintext = ByteArray(150_000) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+            sourceFile.writeBytes(plaintext)
+
+            val uuid = java.util.UUID.randomUUID().toString()
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            val metaFile = VaultStorage.metaFile(itemsDir, uuid)
+            val thumbFile = VaultStorage.thumbFile(itemsDir, uuid)
+            val itemKeyFile = VaultStorage.itemKeyFile(itemsDir, uuid)
+
+            // Build & verify committed encrypted bundle on isolated temp storage
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(plaintext),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                videoFile,
+                itemSeed,
+                uuid,
+            )
+            VaultSidecarCrypto.writeEncryptedFile(itemKeyFile, dek, uuid, VaultSidecarCrypto.PURPOSE_ITEM_KEY, itemSeed)
+            VaultSidecarCrypto.writeEncryptedFile(
+                metaFile,
+                itemSeed,
+                uuid,
+                VaultSidecarCrypto.PURPOSE_META,
+                VaultItemMeta(
+                    id = uuid,
+                    title = "Secret Vacation Clip",
+                    originalFileName = "secret_vacation_clip.mp4",
+                    durationMs = 10_000L,
+                    filesizeBytes = plaintext.size.toLong(),
+                    width = 1280,
+                    height = 720,
+                    mimeType = "video/mp4",
+                    dateAddedMs = 1_700_000_000_000L,
+                ).toJsonString().toByteArray(Charsets.UTF_8),
+            )
+            VaultStorage.writeChaffThumb(itemsDir, uuid)
+
+            val token = com.deniscerri.ytdl.vault.ingest.VaultImporter.PendingTraceCleanup(
+                uuid = uuid,
+                filePath = sourceFile.absolutePath,
+                contentUri = null,
+                playbackMediaId = "local:${sourceFile.absolutePath}",
+                historyId = 99L,
+                fileLength = sourceFile.length(),
+                fileLastModified = sourceFile.lastModified(),
+                historyUrl = "https://private.example/secret-url",
+                historyTitle = "Secret Vacation Clip",
+            )
+
+            // Unlock session, then trigger lock + cleanup exception immediately after source deletion.
+            // Mirrors moveVideoToVault()'s commit boundary: once committed=true before deleteSource(),
+            // neither cleanup exceptions nor lock-induced CancellationException may roll back the bundle.
+            val gen = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = gen, decoy = false, slotIndex = 0)
+            var cleanupAttempts = 0
+            var outcomeFromInside: com.deniscerri.ytdl.vault.ingest.VaultImporter.MoveOutcome? = null
+            var rolledBack = false
+            runBlocking {
+                val job = async {
+                    val snap = VaultSessionManager.snapshotOrNull()!!
+                    var committed = false
+                    snap.use { s ->
+                        try {
+                            s.cancelOnLock()
+                            committed = true
+                            outcomeFromInside = com.deniscerri.ytdl.vault.ingest.VaultImporter.finalizeCommittedMove(
+                                uuid = uuid,
+                                resolvedTitle = "Secret Vacation Clip",
+                                cleanupDir = cleanupDir,
+                                cleanupToken = token,
+                                deleteSource = {
+                                    assertTrue(sourceFile.delete())
+                                    // Immediately lock vault right after source deletion to trigger cancellation
+                                    VaultSessionManager.lockAndZeroize()
+                                    com.deniscerri.ytdl.vault.ingest.VaultImporter.SourceDeleteResult.Deleted
+                                },
+                                runCleanup = {
+                                    cleanupAttempts++
+                                    throw java.io.IOException("Simulated DB cleanup failure")
+                                },
+                            )
+                        } catch (t: Throwable) {
+                            if (!committed) {
+                                rolledBack = true
+                                VaultStorage.shredHeadAndDelete(videoFile)
+                                VaultStorage.overwriteAndDelete(metaFile)
+                                VaultStorage.overwriteAndDelete(thumbFile)
+                                VaultStorage.overwriteAndDelete(itemKeyFile)
+                            }
+                            throw t
+                        }
+                    }
+                }
+                // Lock cancelled the outer async job; await() may propagate CancellationException.
+                runCatching { job.await() }
+            }
+
+            assertFalse("Committed vault copy must NEVER be rolled back", rolledBack)
+            assertTrue(outcomeFromInside is com.deniscerri.ytdl.vault.ingest.VaultImporter.MoveOutcome.MovedAndDeleted)
+            assertEquals(1, cleanupAttempts)
+            assertFalse("Original source was deleted", sourceFile.exists())
+
+            // CRITICAL H-01 ASSERTION: Encrypted vault bundle MUST survive intact & fully decryptable!
+            assertTrue(videoFile.exists())
+            assertTrue(metaFile.exists())
+            assertTrue(thumbFile.exists())
+            assertTrue(itemKeyFile.exists())
+            val recoveredSeed = VaultSidecarCrypto.readEncryptedFile(itemKeyFile, dek, uuid, VaultSidecarCrypto.PURPOSE_ITEM_KEY)
+            assertArrayEquals(itemSeed, recoveredSeed)
+            val decrypted = ByteArrayOutputStream()
+            VaultFileCipher.decryptToStream(videoFile, recoveredSeed, uuid, decrypted)
+            assertArrayEquals(plaintext, decrypted.toByteArray())
+            recoveredSeed.fill(0)
+
+            // Durable encrypted retry record must remain on disk with ZERO plaintext path/title leak
+            val traceFile = File(cleanupDir, "$uuid.trace.enc")
+            assertTrue(traceFile.exists())
+            val rawBytes = traceFile.readBytes().toString(Charsets.ISO_8859_1)
+            assertFalse(rawBytes.contains("secret_vacation_clip"))
+            assertFalse(rawBytes.contains("Secret Vacation Clip"))
+            assertFalse(rawBytes.contains("private.example"))
+
+            // Startup retry decrypts the record, completes cleanup, and removes the record
+            var retriedUuid: String? = null
+            val completed = kotlinx.coroutines.runBlocking {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsInDir(
+                    cleanupDir = cleanupDir,
+                    isSourceStillPresent = { path -> !path.isNullOrBlank() && File(path).exists() },
+                    runCleanup = { rec ->
+                        retriedUuid = rec.uuid
+                        assertEquals(sourceFile.absolutePath, rec.filePath)
+                        true
+                    },
+                )
+            }
+            assertEquals(1, completed)
+            assertEquals(uuid, retriedUuid)
+            assertFalse(traceFile.exists())
+        } finally {
+            VaultSessionManager.lockAndZeroize()
+            codec.testWrapKeyProvider = null
+            dek.fill(0)
+            itemSeed.fill(0)
+        }
+    }
+
+    @Test
+    fun m01_sessionLeasesWipeIdleCopiesImmediatelyAndDeferInFlightSafely() {
+        val dek = ByteArray(32) { (it + 11).toByte() }
+        try {
+            val gen0 = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = gen0, decoy = false, slotIndex = 0)
+
+            val idleSnap = VaultSessionManager.snapshotOrNull()!!
+            val busySnap = VaultSessionManager.snapshotOrNull()!!
+            assertTrue(idleSnap.peekDekForTest().contentEquals(dek))
+            assertTrue(busySnap.peekDekForTest().contentEquals(dek))
+
+            // Hold an active lease on busySnap while locking the vault
+            assertTrue(busySnap.tryAcquireLease())
+            VaultSessionManager.lockAndZeroize()
+
+            // Idle snapshot key copy MUST be wiped synchronously by lockAndZeroize()
+            assertTrue("Idle snapshot DEK must be zeroed immediately on lock", idleSnap.peekDekForTest().all { it == 0.toByte() })
+            assertFalse(idleSnap.isActive())
+            assertFalse(busySnap.isActive())
+            assertFalse("Revoked snapshot must reject new leases", busySnap.tryAcquireLease())
+
+            // In-flight leased snapshot MUST stay intact until its active crypto step releases the lease
+            assertTrue("In-flight leased DEK must not be corrupted mid-crypto", busySnap.peekDekForTest().contentEquals(dek))
+            busySnap.releaseLease()
+            assertTrue("Leased DEK must be wiped synchronously upon release after lock", busySnap.peekDekForTest().all { it == 0.toByte() })
+
+            idleSnap.close()
+            busySnap.close()
+        } finally {
+            VaultSessionManager.lockAndZeroize()
+            dek.fill(0)
+        }
+    }
+
+    @Test
+    fun m02_atomicBitmapRegistrationRecyclesOnLockAndRejectsStaleGenerations() {
+        val dek = ByteArray(32) { (it + 23).toByte() }
+        try {
+            val gen0 = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = gen0, decoy = false, slotIndex = 0)
+            val activeGen = VaultSessionManager.generation()
+
+            var activeRecycled = 0
+            assertTrue(VaultSessionManager.registerBitmapHandleForTest(activeGen) { activeRecycled++ })
+            assertEquals(0, activeRecycled)
+
+            // Locking drains & recycles all registered graphics atomically under the same lock
+            VaultSessionManager.lockAndZeroize()
+            assertEquals(1, activeRecycled)
+
+            // Late background decode arriving after lock is rejected and recycled immediately
+            var lateAfterLockRecycled = 0
+            assertFalse(VaultSessionManager.registerBitmapHandleForTest(activeGen) { lateAfterLockRecycled++ })
+            assertEquals(1, lateAfterLockRecycled)
+
+            // Even after a NEW session unlocks, a stale decode from the previous generation is rejected & recycled
+            val genBeforeReunlock = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(dek.copyOf(), expectedGeneration = genBeforeReunlock, decoy = false, slotIndex = 0)
+            var staleGenRecycled = 0
+            assertFalse(VaultSessionManager.registerBitmapHandleForTest(activeGen) { staleGenRecycled++ })
+            assertEquals(1, staleGenRecycled)
+        } finally {
+            VaultSessionManager.lockAndZeroize()
+            dek.fill(0)
+        }
     }
 
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
