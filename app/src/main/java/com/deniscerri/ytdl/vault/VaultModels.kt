@@ -871,9 +871,19 @@ sealed class VaultEnvelopeLoadState {
     data class Corrupted(val reason: String) : VaultEnvelopeLoadState()
 }
 
-/** Structured verification outcome for Vault wipe operations. */
+/**
+ * Structured verification outcome for Vault wipe operations.
+ *
+ * - [allClean] verifies full cryptographic erasure of internal Vault keys, files, and directories.
+ * - [unresolvedExternalCount] tracks any unpublished external export/trace artifacts that could
+ *   not be verified removed before wipe (e.g. disconnected removable storage), keeping internal
+ *   cryptographic erasure distinct from external plaintext verification (R-06).
+ */
 data class VaultWipeResult(
     val allClean: Boolean,
     val remainingPaths: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
-)
+    val unresolvedExternalCount: Int = 0,
+) {
+    val allExternalVerifiedRemoved: Boolean get() = allClean && unresolvedExternalCount == 0
+}

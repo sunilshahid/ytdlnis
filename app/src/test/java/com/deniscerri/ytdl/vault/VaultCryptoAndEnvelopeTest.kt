@@ -1904,24 +1904,38 @@ class VaultCryptoAndEnvelopeTest {
             assertTrue("Active sidecar temp must survive ingest sweep", liveSidecarTmp.exists())
             assertFalse("Stale sidecar temp must be swept", staleSidecarTmp.exists())
 
-            // 3) Async startup recovery barrier suspends until completed
-            VaultStorage.resetStartupRecoveryGateForTest(initiallyCompleted = false)
+            // 3) Async startup recovery barrier suspends concurrent caller until running job finishes
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = false)
+            val gateSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
             var passedBarrier = false
             runBlocking {
+                val runner = async {
+                    VaultStorage.runStartupRecoveryInternal(
+                        stages = listOf(
+                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to { gateSignal.await() },
+                        ),
+                    )
+                }
                 val waiter = async {
-                    VaultStorage.awaitStartupRecoveryGateForTest()
+                    kotlinx.coroutines.delay(30L)
+                    VaultStorage.runStartupRecoveryInternal(
+                        stages = listOf(
+                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to { fail("Must await running recovery job") },
+                        ),
+                    )
                     passedBarrier = true
                 }
-                kotlinx.coroutines.yield()
+                kotlinx.coroutines.delay(80L)
                 assertFalse("Operation must wait on startup recovery barrier", passedBarrier)
-                VaultStorage.completeStartupRecoveryGateForTest()
+                gateSignal.complete(Unit)
+                runner.await()
                 waiter.await()
             }
             assertTrue(passedBarrier)
         } finally {
             VaultRepository.activeExportTxIds.remove(activeTx)
             VaultStorage.markSidecarTempInactive(activeSidecarTmpName)
-            VaultStorage.resetStartupRecoveryGateForTest(initiallyCompleted = true)
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = true)
             codec.testWrapKeyProvider = null
         }
     }
@@ -2035,16 +2049,376 @@ class VaultCryptoAndEnvelopeTest {
             assertEquals("Failed sync must remove both dest and tmp", 0, exportDir.listFiles()!!.size)
             assertEquals("Journal cleared after clean abort", 0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
 
-            // 2) Unsupported sync (SyncFailedException) is tolerated when allowUnsupported=true,
-            //    but rethrown when allowUnsupported=false (strict local file sync)
-            val invalidFd = java.io.FileDescriptor()
-            VaultStorage.syncFileDescriptor(invalidFd, allowUnsupported = true)
+            // 2) R-02: Strict errno classification via Os.fsync contract:
+            //    ONLY positively identified unsupported errnos (EINVAL, EOPNOTSUPP, ENOSYS) are
+            //    tolerated when allowUnsupported=true; EROFS, EBADF, EIO, ENOSPC, unknown errnos,
+            //    and bare SyncFailedException MUST ALL fail so encrypted vault copy is preserved!
+            class FakeErrnoException(val code: Int) : RuntimeException("errno=$code")
+            val einval = 22
+            val eopnotsupp = 95
+            val enosys = 38
+            val erofs = 30
+            val ebadf = 9
+            val eio = 5
+            val enospc = 28
+            val unsupportedSet = setOf(einval, eopnotsupp, enosys)
+            val dummyFd = java.io.FileDescriptor()
+
+            for (okErrno in unsupportedSet) {
+                VaultStorage.syncFileDescriptorInternal(
+                    fd = dummyFd,
+                    allowUnsupported = true,
+                    invokeOsFsync = { throw FakeErrnoException(okErrno) },
+                    extractErrno = { (it as? FakeErrnoException)?.code },
+                    isUnsupportedErrno = { it in unsupportedSet },
+                )
+                assertThrows(java.io.IOException::class.java) {
+                    VaultStorage.syncFileDescriptorInternal(
+                        fd = dummyFd,
+                        allowUnsupported = false,
+                        invokeOsFsync = { throw FakeErrnoException(okErrno) },
+                        extractErrno = { (it as? FakeErrnoException)?.code },
+                        isUnsupportedErrno = { it in unsupportedSet },
+                    )
+                }
+            }
+
+            for (fatalErrno in listOf(erofs, ebadf, eio, enospc, 999)) {
+                assertThrows(java.io.IOException::class.java) {
+                    VaultStorage.syncFileDescriptorInternal(
+                        fd = dummyFd,
+                        allowUnsupported = true,
+                        invokeOsFsync = { throw FakeErrnoException(fatalErrno) },
+                        extractErrno = { (it as? FakeErrnoException)?.code },
+                        isUnsupportedErrno = { it in unsupportedSet },
+                    )
+                }
+            }
+
+            // Indeterminate SyncFailedException (no errno) MUST NEVER be swallowed even with allowUnsupported=true
             assertThrows(java.io.SyncFailedException::class.java) {
-                VaultStorage.syncFileDescriptor(invalidFd, allowUnsupported = false)
+                VaultStorage.syncFileDescriptor(dummyFd, allowUnsupported = true)
+            }
+            assertThrows(java.io.SyncFailedException::class.java) {
+                VaultStorage.syncFileDescriptor(dummyFd, allowUnsupported = false)
             }
         } finally {
             codec.testWrapKeyProvider = null
             itemRoot.fill(0)
+        }
+    }
+
+    @Test
+    fun r01_legacyV1ExportJournalsParseWithoutNpeAndPreserveConservatively() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 83).toByte() } }
+        try {
+            val exportDir = tempFolder.newFolder("r01_export")
+            val cleanupDir = tempFolder.newFolder("r01_cleanup")
+
+            // 1) Actual raw v1 3-field JSON (no schemaVersion, no phase, no contentUri, no expectedBytes)
+            //    where tmpFile is absent and destFile is non-empty -> must parse without NPE,
+            //    preserve destFile conservatively (reported in preservedLegacy, NOT cleaned!).
+            val legacyPreservedDest = File(exportDir, "legacy_video.mp4").apply {
+                writeBytes(ByteArray(32_768) { 0x5A })
+            }
+            val txLegacy1 = java.util.UUID.randomUUID().toString()
+            val v1Json1 = """{"txId":"$txLegacy1","tmpPath":"${File(exportDir, ".tmp_old1.part").absolutePath.replace("\\", "\\\\")}","reservedDestPath":"${legacyPreservedDest.absolutePath.replace("\\", "\\\\")}"}"""
+            val enc1 = codec.encryptAuxBlob(v1Json1.toByteArray(Charsets.UTF_8), "export_temp")
+            File(cleanupDir, "$txLegacy1.export.enc").writeBytes(enc1)
+
+            // 2) Actual raw v1 3-field JSON where tmpFile IS still present -> delete both partial files
+            val legacyTmp = File(exportDir, ".tmp_old2.part").apply { writeBytes(ByteArray(4096) { 0x22 }) }
+            val legacyPartialDest = File(exportDir, "legacy_partial.mp4").apply { writeBytes(ByteArray(1024) { 0x33 }) }
+            val txLegacy2 = java.util.UUID.randomUUID().toString()
+            val v1Json2 = """{"txId":"$txLegacy2","tmpPath":"${legacyTmp.absolutePath.replace("\\", "\\\\")}","reservedDestPath":"${legacyPartialDest.absolutePath.replace("\\", "\\\\")}"}"""
+            val enc2 = codec.encryptAuxBlob(v1Json2.toByteArray(Charsets.UTF_8), "export_temp")
+            File(cleanupDir, "$txLegacy2.export.enc").writeBytes(enc2)
+
+            val summary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(cleanupDir)
+            assertEquals("Legacy with missing tmp must be preserved conservatively", 1, summary.preservedLegacy)
+            assertEquals("Legacy with present tmp must be cleaned", 1, summary.cleaned)
+            assertEquals(0, summary.preservedPublished)
+            assertEquals(0, summary.pendingRetry)
+            assertTrue("Legacy non-empty dest must survive", legacyPreservedDest.exists())
+            assertEquals(32_768L, legacyPreservedDest.length())
+            assertFalse("Legacy partial dest must be deleted", legacyPartialDest.exists())
+            assertFalse("Legacy tmp must be deleted", legacyTmp.exists())
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+        } finally {
+            codec.testWrapKeyProvider = null
+        }
+    }
+
+    @Test
+    fun r03_r04_uriExportPersistsPublishedBeforeClearAndHandlesUnavailableStorageSafely() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 89).toByte() } }
+        try {
+            val cleanupDir = tempFolder.newFolder("r03_r04_cleanup")
+
+            // 1) R-03: Complete URI export, force journal removal to fail without altering journal contents.
+            //    Journal MUST already contain phase=PUBLISHED so startup recovery NEVER deletes the document!
+            val txId = VaultRepository.executeUriExport(
+                cleanupDir = cleanupDir,
+                contentUri = "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fvid.mp4",
+                expectedBytes = 65_536L,
+                isCancelled = { false },
+                writePayload = {},
+                publishUri = {},
+                deleteUri = { fail("deleteUri must not be called on success") ; false },
+                clearRecordImpl = { _, _ -> false }, // simulate journal unlink failure!
+            )
+            val survivingJournal = File(cleanupDir, "$txId.export.enc")
+            assertTrue("Journal remains on disk after simulated unlink failure", survivingJournal.exists())
+            val decryptedJson = String(codec.decryptAuxBlob(survivingJournal.readBytes(), "export_temp")!!, Charsets.UTF_8)
+            val parsed = VaultRepository.ExportTempRecord.fromJsonString(decryptedJson)!!
+            assertEquals(VaultRepository.EXPORT_PHASE_PUBLISHED, parsed.phase)
+
+            // Startup recovery sees PUBLISHED -> preserves document (never invokes deleteUri) & removes journal
+            val pubSummary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = cleanupDir,
+                deleteUri = { fail("Recovery MUST NOT delete a PUBLISHED URI export") ; VaultRepository.UriCleanupOutcome.DELETED_OR_ABSENT },
+            )
+            assertEquals(1, pubSummary.preservedPublished)
+            assertEquals(0, pubSummary.cleaned)
+            assertFalse(survivingJournal.exists())
+
+            // 2) R-03: MediaStore publishUri fails (e.g. update() == 0) -> deletes URI & throws (preserving vault copy)
+            var deletedOnPublishFail = false
+            assertThrows(java.io.IOException::class.java) {
+                VaultRepository.executeUriExport(
+                    cleanupDir = cleanupDir,
+                    contentUri = "content://media/external_primary/video/media/999",
+                    expectedBytes = 65_536L,
+                    isCancelled = { false },
+                    writePayload = {},
+                    publishUri = { throw java.io.IOException("MediaStore update returned 0") },
+                    deleteUri = { deletedOnPublishFail = true; true },
+                )
+            }
+            assertTrue(deletedOnPublishFail)
+            assertEquals(0, cleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+
+            // 3) R-03: Crash right after MediaStore IS_PENDING=0 before PUBLISHED persisted ->
+            //    recovery detects ALREADY_PUBLISHED and preserves document!
+            val msCrashTx = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = msCrashTx,
+                    contentUri = "content://media/external_primary/video/media/777",
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                    expectedBytes = 50_000L,
+                ),
+            )
+            val msSummary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = cleanupDir,
+                deleteUri = { VaultRepository.UriCleanupOutcome.ALREADY_PUBLISHED },
+            )
+            assertEquals(1, msSummary.preservedPublished)
+            assertEquals(0, msSummary.cleaned)
+
+            // 4) R-04: Disconnect storage -> restart 10 times over 2 days -> reconnect -> cleanup succeeds!
+            val t0 = 1_700_000_000_000L
+            val sdTx = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = sdTx,
+                    contentUri = "content://com.android.externalstorage.documents/document/sdcard%3Apartial.mp4",
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                    expectedBytes = 10_000L,
+                    createdAtMs = t0,
+                ),
+            )
+            for (restart in 1..10) {
+                val s = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                    cleanupDir = cleanupDir,
+                    deleteUri = { VaultRepository.UriCleanupOutcome.RETRY_LATER },
+                    nowMs = { t0 + restart * 3_600_000L },
+                )
+                assertEquals(1, s.pendingRetry)
+                assertEquals(0, s.abandonedByTtl)
+                assertEquals(0, s.cleaned)
+                assertTrue("Record must survive repeated restarts while storage disconnected", File(cleanupDir, "$sdTx.export.enc").exists())
+            }
+            // Storage reconnected on restart #11 -> cleanup succeeds!
+            val reconnected = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = cleanupDir,
+                deleteUri = { VaultRepository.UriCleanupOutcome.DELETED_OR_ABSENT },
+                nowMs = { t0 + 11 * 3_600_000L },
+            )
+            assertEquals(1, reconnected.cleaned)
+            assertFalse(File(cleanupDir, "$sdTx.export.enc").exists())
+
+            // 5) R-04: Bounded TTL retirement reports abandonedByTtl (NEVER cleaned!)
+            val ttlTx = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                cleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = ttlTx,
+                    contentUri = "content://com.android.externalstorage.documents/document/lost_usb%3Apartial.mp4",
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                    retryCount = VaultRepository.MAX_URI_CLEANUP_RETRIES - 1,
+                    createdAtMs = t0,
+                ),
+            )
+            val ttlSummary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = cleanupDir,
+                deleteUri = { VaultRepository.UriCleanupOutcome.RETRY_LATER },
+                nowMs = { t0 + VaultRepository.MAX_URI_CLEANUP_AGE_MS + 1_000L },
+            )
+            assertEquals(1, ttlSummary.abandonedByTtl)
+            assertEquals("Abandoned TTL tracking must NEVER be reported as confirmed deleted", 0, ttlSummary.cleaned)
+            assertFalse(File(cleanupDir, "$ttlTx.export.enc").exists())
+        } finally {
+            codec.testWrapKeyProvider = null
+        }
+    }
+
+    @Test
+    fun r05_startupRecoveryIsolatesStageFailuresSurvivesCallerCancellationAndRetriesSelectively() {
+        try {
+            // 1) Stage failure isolation + selective retry of ONLY failed stages
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = false)
+            val runs = mutableMapOf<VaultStorage.RecoveryStage, Int>()
+            var failSelected = true
+            val stages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Unit>> = listOf(
+                VaultStorage.RecoveryStage.WIPE_HOOK to {
+                    runs[VaultStorage.RecoveryStage.WIPE_HOOK] = (runs[VaultStorage.RecoveryStage.WIPE_HOOK] ?: 0) + 1
+                    Unit
+                },
+                VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS to {
+                    runs[VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS] = (runs[VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS] ?: 0) + 1
+                    if (failSelected) throw java.io.IOException("Transient temp dir error")
+                },
+                VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
+                    runs[VaultStorage.RecoveryStage.INCOMPLETE_INGESTS] = (runs[VaultStorage.RecoveryStage.INCOMPLETE_INGESTS] ?: 0) + 1
+                    Unit
+                },
+                VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
+                    runs[VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS] = (runs[VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS] ?: 0) + 1
+                    if (failSelected) throw java.io.IOException("Transient export recovery error")
+                },
+            )
+
+            val firstResult = runBlocking {
+                VaultStorage.runStartupRecoveryInternal(forceRetryFailed = false, stages = stages)
+            }
+            assertFalse("Partial failure must NOT report succeeded", firstResult.succeeded)
+            assertEquals(setOf(VaultStorage.RecoveryStage.WIPE_HOOK, VaultStorage.RecoveryStage.INCOMPLETE_INGESTS), firstResult.completedStages)
+            assertEquals(setOf(VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS, VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS), firstResult.failedStages.keys)
+
+            // Selective retry runs ONLY the failed stages and marks succeeded
+            failSelected = false
+            val secondResult = runBlocking {
+                VaultStorage.runStartupRecoveryInternal(forceRetryFailed = true, stages = stages)
+            }
+            assertTrue(secondResult.succeeded)
+            assertEquals(1, runs[VaultStorage.RecoveryStage.WIPE_HOOK])
+            assertEquals(1, runs[VaultStorage.RecoveryStage.INCOMPLETE_INGESTS])
+            assertEquals(2, runs[VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS])
+            assertEquals(2, runs[VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS])
+
+            // 2) Cancelling the initiating caller does NOT cancel the app-owned recovery job
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = false)
+            val stageStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val allowFinish = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var recoveryCompleted = false
+            val cancelStages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Unit>> = listOf(
+                VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
+                    stageStarted.complete(Unit)
+                    allowFinish.await()
+                    recoveryCompleted = true
+                },
+            )
+            runBlocking {
+                val callerA = async {
+                    VaultStorage.runStartupRecoveryInternal(stages = cancelStages)
+                }
+                stageStarted.await()
+                callerA.cancel()
+                allowFinish.complete(Unit)
+                val callerBResult = VaultStorage.runStartupRecoveryInternal(stages = cancelStages)
+                assertTrue("App-owned recovery job must complete even if initiating caller cancelled", recoveryCompleted)
+                assertTrue(callerBResult.succeeded)
+            }
+        } finally {
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = true)
+        }
+    }
+
+    @Test
+    fun r06_wipeBlocksStaleJournalKeyRecreationDrainsRollbacksAndReportsUnresolvedExternal() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        var keyProviderCalls = 0
+        codec.testWrapKeyProvider = {
+            keyProviderCalls++
+            ByteArray(32) { (it + 97).toByte() }
+        }
+        val activeTx = java.util.UUID.randomUUID().toString()
+        try {
+            val cleanupDir = tempFolder.newFolder("r06_cleanup")
+
+            // 1) Stale export & trace journal writes after wipeGeneration bump MUST fail inside
+            //    journalWriteLock BEFORE touching VaultEnvelopeCodec (zero Keystore key recreation!)
+            val staleWipeGen = VaultStorage.wipeGeneration.get()
+            VaultStorage.wipeGeneration.incrementAndGet()
+
+            assertThrows(java.io.IOException::class.java) {
+                VaultRepository.persistExportTempRecord(
+                    cleanupDir = cleanupDir,
+                    record = VaultRepository.ExportTempRecord(txId = "stale-exp", contentUri = "content://test/1"),
+                    expectedWipeGen = staleWipeGen,
+                )
+            }
+            assertThrows(java.io.IOException::class.java) {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.persistPendingTraceCleanup(
+                    cleanupDir = cleanupDir,
+                    record = com.deniscerri.ytdl.vault.ingest.VaultImporter.SerializedTraceCleanup(uuid = "stale-trace"),
+                    expectedWipeGen = staleWipeGen,
+                )
+            }
+            assertEquals("Stale journal write must NEVER invoke Keystore key provider after wipe", 0, keyProviderCalls)
+            assertEquals("Stale journal write must create ZERO files", 0, cleanupDir.listFiles()!!.size)
+
+            // 2) Bounded shutdown drains active export rollback (which briefly acquires journalWriteLock)
+            //    without deadlocking!
+            VaultRepository.activeExportTxIds.add(activeTx)
+            val rollbackThread = Thread {
+                Thread.sleep(60L)
+                synchronized(VaultStorage.journalWriteLock) {
+                    // Simulates rollback checking wipeGeneration under journalWriteLock
+                }
+                VaultRepository.activeExportTxIds.remove(activeTx)
+            }
+            rollbackThread.start()
+            val drained = VaultStorage.awaitActiveTransactionsDrain(
+                timeoutMs = 1_500L,
+                isIdle = { VaultRepository.activeExportTxIds.isEmpty() },
+            )
+            rollbackThread.join(1_000L)
+            assertTrue("Bounded shutdown must wait cleanly for active rollback without deadlock", drained)
+
+            // Hung operation respects timeout bound rather than blocking wipe indefinitely
+            VaultRepository.activeExportTxIds.add(activeTx)
+            val timedOut = VaultStorage.awaitActiveTransactionsDrain(
+                timeoutMs = 60L,
+                isIdle = { VaultRepository.activeExportTxIds.isEmpty() },
+            )
+            assertFalse(timedOut)
+
+            // 3) VaultWipeResult distinguishes internal cryptographic erasure from unresolved external artifacts
+            val erasedWithUnreachableSd = VaultWipeResult(allClean = true, unresolvedExternalCount = 2)
+            assertTrue(erasedWithUnreachableSd.allClean)
+            assertFalse(erasedWithUnreachableSd.allExternalVerifiedRemoved)
+            val failedInternalKey = VaultWipeResult(allClean = false, errors = listOf("envelope_key:IOException"), unresolvedExternalCount = 0)
+            assertFalse(failedInternalKey.allClean)
+            assertFalse(failedInternalKey.allExternalVerifiedRemoved)
+        } finally {
+            VaultRepository.activeExportTxIds.remove(activeTx)
+            codec.testWrapKeyProvider = null
         }
     }
 

@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.documentfile.provider.DocumentFile
 import com.deniscerri.ytdl.database.DBManager
@@ -27,6 +29,8 @@ import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
 import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -2032,54 +2036,35 @@ object VaultRepository {
                             val uniqueDocName = uniqueDocumentName(treeDoc, targetName)
                             val created = treeDoc.createFile(concreteMime, uniqueDocName)
                                 ?: throw IOException("Could not create restored file in original folder")
-                            val txId = UUID.randomUUID().toString()
-                            activeExportTxIds.add(txId)
-                            var published = false
-                            try {
-                                val writingRecord = ExportTempRecord(
-                                    txId = txId,
-                                    contentUri = created.uri.toString(),
-                                    phase = EXPORT_PHASE_WRITING,
-                                    expectedBytes = expectedBytes,
-                                )
-                                try {
-                                    persistExportTempRecord(cleanupDir, writingRecord)
-                                } catch (t: Throwable) {
-                                    runCatching { created.delete() }
-                                    throw ExportJournalException("Failed to persist SAF export recovery journal", t)
-                                }
-                                decryptToContentUriWithSync(
-                                    context = context,
-                                    uri = created.uri,
-                                    videoFile = videoFile,
-                                    itemRoot = itemRoot,
-                                    uuid = uuid,
-                                    onProgress = progressBridge,
-                                    isCancelled = { !session.isActive() },
-                                )
-                                if (!session.isActive()) throw IOException("Vault locked before export commit")
-                                published = true
-                                clearExportTempRecord(cleanupDir, txId)
-                            } catch (t: Throwable) {
-                                if (!published && t !is ExportJournalException) {
+                            val startWipeGen = VaultStorage.wipeGeneration.get()
+                            executeUriExport(
+                                cleanupDir = cleanupDir,
+                                contentUri = created.uri.toString(),
+                                expectedBytes = expectedBytes,
+                                isCancelled = { !session.isActive() },
+                                writePayload = {
+                                    decryptToContentUriWithSync(
+                                        context = context,
+                                        uri = created.uri,
+                                        videoFile = videoFile,
+                                        itemRoot = itemRoot,
+                                        uuid = uuid,
+                                        onProgress = progressBridge,
+                                        isCancelled = { !session.isActive() },
+                                    )
+                                },
+                                publishUri = {},
+                                deleteUri = {
                                     runCatching {
-                                        persistExportTempRecord(
-                                            cleanupDir,
-                                            ExportTempRecord(
-                                                txId = txId,
-                                                contentUri = created.uri.toString(),
-                                                phase = EXPORT_PHASE_ABORTING,
-                                                expectedBytes = expectedBytes,
-                                            )
-                                        )
-                                    }
-                                    val deleted = runCatching { created.delete() || !created.exists() }.getOrDefault(false)
-                                    if (deleted) clearExportTempRecord(cleanupDir, txId)
-                                }
-                                throw t
-                            } finally {
-                                activeExportTxIds.remove(txId)
-                            }
+                                        DocumentsContract.deleteDocument(context.contentResolver, created.uri)
+                                    }.recoverCatching {
+                                        created.delete()
+                                    }.getOrDefault(false)
+                                },
+                                persistRecordImpl = { dir, rec ->
+                                    persistExportTempRecord(dir, rec, context = context, expectedWipeGen = startWipeGen)
+                                },
+                            )
                             restoredFilePath = created.uri.toString()
                             destinationLabel = treeDoc.name ?: FileUtil.formatPath(meta.originalDir)
                         } else {
@@ -2153,8 +2138,19 @@ object VaultRepository {
 
     internal enum class UriCleanupOutcome {
         DELETED_OR_ABSENT,
+        ALREADY_PUBLISHED,
         PERMANENTLY_UNAVAILABLE,
         RETRY_LATER,
+    }
+
+    internal data class ExportCleanupSummary(
+        val cleaned: Int = 0,
+        val preservedPublished: Int = 0,
+        val preservedLegacy: Int = 0,
+        val pendingRetry: Int = 0,
+        val abandonedByTtl: Int = 0,
+    ) {
+        val resolvedRecords: Int get() = cleaned + preservedPublished + preservedLegacy
     }
 
     internal data class ExportTempRecord(
@@ -2165,22 +2161,89 @@ object VaultRepository {
         val phase: String = EXPORT_PHASE_WRITING,
         val expectedBytes: Long = 0L,
         val retryCount: Int = 0,
-    )
+        val schemaVersion: Int = CURRENT_EXPORT_RECORD_SCHEMA,
+        val createdAtMs: Long = System.currentTimeMillis(),
+    ) {
+        fun toJsonString(): String = JsonObject().apply {
+            addProperty("schemaVersion", schemaVersion)
+            addProperty("txId", txId)
+            addProperty("tmpPath", tmpPath)
+            addProperty("reservedDestPath", reservedDestPath)
+            addProperty("contentUri", contentUri)
+            addProperty("phase", phase)
+            addProperty("expectedBytes", expectedBytes)
+            addProperty("retryCount", retryCount)
+            addProperty("createdAtMs", createdAtMs)
+        }.toString()
+
+        companion object {
+            const val CURRENT_EXPORT_RECORD_SCHEMA = 2
+
+            /**
+             * Explicit version-aware JSON parsing (avoids Gson UnsafeAllocator null-bypass of
+             * Kotlin non-null default values when deserializing legacy v1 export records, R-01).
+             */
+            fun fromJsonString(raw: String): ExportTempRecord? = runCatching {
+                val obj = JsonParser.parseString(raw).asJsonObject
+                fun optStr(key: String, def: String = ""): String =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asString ?: def
+                fun optLong(key: String, def: Long = 0L): Long =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asLong ?: def
+                fun optInt(key: String, def: Int = 0): Int =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asInt ?: def
+
+                val txId = optStr("txId")
+                if (txId.isBlank()) return@runCatching null
+                val hasSchema = obj.has("schemaVersion") && !obj.get("schemaVersion").isJsonNull
+                val hasPhase = obj.has("phase") && !obj.get("phase").isJsonNull
+                val version = if (hasSchema) {
+                    optInt("schemaVersion", 1)
+                } else if (hasPhase) {
+                    CURRENT_EXPORT_RECORD_SCHEMA
+                } else {
+                    1
+                }
+                ExportTempRecord(
+                    txId = txId,
+                    tmpPath = optStr("tmpPath", ""),
+                    reservedDestPath = optStr("reservedDestPath", ""),
+                    contentUri = optStr("contentUri", ""),
+                    phase = optStr("phase", EXPORT_PHASE_WRITING).ifBlank { EXPORT_PHASE_WRITING },
+                    expectedBytes = optLong("expectedBytes", 0L),
+                    retryCount = optInt("retryCount", 0),
+                    schemaVersion = version,
+                    createdAtMs = optLong("createdAtMs", 0L),
+                )
+            }.getOrNull()
+        }
+    }
 
     internal const val EXPORT_PHASE_WRITING = "WRITING"
     internal const val EXPORT_PHASE_PUBLISHED = "PUBLISHED"
     internal const val EXPORT_PHASE_ABORTING = "ABORTING"
     private const val EXPORT_TEMP_PURPOSE = "export_temp"
     private const val EXPORT_TEMP_SUFFIX = ".export.enc"
-    private const val MAX_URI_CLEANUP_RETRIES = 5
+    internal const val MAX_URI_CLEANUP_RETRIES = 20
+    internal const val MAX_URI_CLEANUP_AGE_MS = 30L * 24L * 60L * 60L * 1000L
 
     internal val activeExportTxIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    internal fun persistExportTempRecord(cleanupDir: File, record: ExportTempRecord): File {
+    /**
+     * Atomically encrypts and persists an [ExportTempRecord] while holding [VaultStorage.journalWriteLock]
+     * and validating [expectedWipeGen] + `!hasPendingCleanup` so a stale operation can never recreate
+     * the Keystore key or a journal file after [VaultStorage.wipeEntireVault] (R-06).
+     */
+    internal fun persistExportTempRecord(
+        cleanupDir: File,
+        record: ExportTempRecord,
+        context: Context? = null,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
+    ): File = synchronized(VaultStorage.journalWriteLock) {
+        VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
         cleanupDir.mkdirs()
         val target = File(cleanupDir, "${record.txId}$EXPORT_TEMP_SUFFIX")
         val tmp = File(cleanupDir, "${record.txId}$EXPORT_TEMP_SUFFIX.${System.nanoTime()}.writing")
-        val jsonBytes = Gson().toJson(record).toByteArray(StandardCharsets.UTF_8)
+        val jsonBytes = record.toJsonString().toByteArray(StandardCharsets.UTF_8)
         val encrypted = try {
             VaultEnvelopeCodec.encryptAuxBlob(jsonBytes, EXPORT_TEMP_PURPOSE)
         } finally {
@@ -2192,6 +2255,7 @@ object VaultRepository {
                 fos.flush()
                 fos.fd.sync()
             }
+            VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
             if (!VaultStorage.atomicReplaceFile(tmp, target)) {
                 tmp.delete()
                 throw IOException("Failed to persist encrypted export temp record")
@@ -2199,7 +2263,7 @@ object VaultRepository {
             VaultStorage.syncParentDirectoryBestEffort(cleanupDir)
             VaultStorage.normalizeTimestamp(target)
             VaultStorage.normalizeTimestamp(cleanupDir)
-            return target
+            target
         } catch (t: Throwable) {
             VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
             throw t
@@ -2208,59 +2272,96 @@ object VaultRepository {
         }
     }
 
-    internal fun clearExportTempRecord(cleanupDir: File, txId: String) {
+    /** Removes the export journal and returns `true` iff the journal file is confirmed absent (R-03). */
+    internal fun clearExportTempRecord(cleanupDir: File, txId: String): Boolean {
         val target = File(cleanupDir, "$txId$EXPORT_TEMP_SUFFIX")
-        if (target.exists()) {
-            VaultStorage.overwriteAndDelete(target, renameAfterZero = false)
-        }
+        if (!target.exists()) return true
+        return VaultStorage.overwriteAndDelete(target, renameAfterZero = false) && !target.exists()
     }
 
     /**
      * Startup cleanup for any interrupted plaintext exports (local `.tmp_*.part` + exclusively
      * reserved placeholders, plus SAF/MediaStore pending URIs) left behind by a mid-restore crash.
      *
-     * Rules (M-06, M-07):
+     * Rules (R-01, R-03, R-04, M-06, M-07):
      * - Skips any `txId` currently running in-process ([activeTxIds]).
      * - `ABORTING`: unconditionally deletes `destFile` FIRST, then `tmpFile`.
-     * - `PUBLISHED`: NEVER deletes `destFile`; deletes only any leftover `tmpFile`.
-     * - `WRITING`: if `tmpFile` exists, deletes `destFile` FIRST, then `tmpFile`. Only if
-     *   `tmpFile` is absent AND `destFile.length() == expectedBytes > 0` (exact signature of a
-     *   crash right after atomic `renameTo` before clearing the journal) is `destFile` preserved.
+     * - `PUBLISHED`: NEVER deletes `destFile` or URI; deletes only any leftover `tmpFile`.
+     * - `WRITING` (v2): if `tmpFile` exists, deletes `destFile` FIRST, then `tmpFile`. Only if
+     *   `tmpFile` is absent AND `destFile.length() == expectedBytes > 0` is `destFile` preserved.
+     * - `WRITING` (legacy v1 without `expectedBytes`/`phase`): if `tmpFile` is absent and
+     *   `destFile` is non-empty, preserves `destFile` conservatively (reported in `preservedLegacy`).
      */
-    fun cleanupInterruptedExportTemps(context: Context): Int {
+    fun cleanupInterruptedExportTemps(context: Context): Int =
+        cleanupInterruptedExportTempsDetailed(context).resolvedRecords
+
+    internal fun cleanupInterruptedExportTempsDetailed(
+        context: Context,
+        persistRetryUpdates: Boolean = true,
+    ): ExportCleanupSummary {
         val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
-        return cleanupInterruptedExportTempsInDir(
+        val startWipeGen = VaultStorage.wipeGeneration.get()
+        return cleanupInterruptedExportTempsInDirDetailed(
             cleanupDir = dir,
             activeTxIds = activeExportTxIds,
             deleteUri = { uriStr -> cleanupPendingExportUri(context, uriStr) },
+            persistRetryUpdates = persistRetryUpdates,
+            persistUpdate = { d, r ->
+                persistExportTempRecord(d, r, context = context, expectedWipeGen = startWipeGen)
+            },
         )
     }
 
+    /**
+     * Queries the provider explicitly rather than trusting `DocumentFile.exists()` or
+     * `openFileDescriptor`'s `FileNotFoundException`/null descriptor (R-04), and checks MediaStore
+     * `IS_PENDING == 0` so an already-published row is never deleted on crash recovery (R-03).
+     */
     private fun cleanupPendingExportUri(context: Context, uriString: String): UriCleanupOutcome {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull()
             ?: return UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
         return try {
-            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
-            if (doc != null) {
-                if (!doc.exists()) return UriCleanupOutcome.DELETED_OR_ABSENT
-                if (doc.delete() || !doc.exists()) return UriCleanupOutcome.DELETED_OR_ABSENT
-            }
-            val rows = context.contentResolver.delete(uri, null, null)
-            if (rows > 0) {
-                UriCleanupOutcome.DELETED_OR_ABSENT
+            val isMediaStore = uri.authority == MediaStore.AUTHORITY
+            val projection = if (isMediaStore && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_PENDING)
             } else {
-                // Verify whether the URI is already gone vs temporarily unreachable
-                val stillExists = runCatching {
-                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-                }.getOrDefault(false)
-                if (!stillExists) UriCleanupOutcome.DELETED_OR_ABSENT else UriCleanupOutcome.RETRY_LATER
+                arrayOf(OpenableColumns.DISPLAY_NAME)
+            }
+            val cursor = context.contentResolver.query(uri, projection, null, null, null)
+                ?: return UriCleanupOutcome.RETRY_LATER
+
+            val rowState = cursor.use { c ->
+                if (!c.moveToFirst()) {
+                    return UriCleanupOutcome.DELETED_OR_ABSENT
+                }
+                if (isMediaStore && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val idx = c.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                    if (idx >= 0 && !c.isNull(idx) && c.getInt(idx) == 0) {
+                        return UriCleanupOutcome.ALREADY_PUBLISHED
+                    }
+                }
+                true
+            }
+            if (!rowState) return UriCleanupOutcome.DELETED_OR_ABSENT
+
+            // Confirmed unpublished row exists — attempt provider deletion.
+            val deleted = if (!isMediaStore && DocumentsContract.isDocumentUri(context, uri)) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+            } else {
+                context.contentResolver.delete(uri, null, null) > 0
+            }
+            if (deleted) return UriCleanupOutcome.DELETED_OR_ABSENT
+
+            // Re-query to distinguish confirmed absence from rejection/unavailability.
+            val verifyCursor = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?: return UriCleanupOutcome.RETRY_LATER
+            verifyCursor.use { c ->
+                if (!c.moveToFirst()) UriCleanupOutcome.DELETED_OR_ABSENT else UriCleanupOutcome.RETRY_LATER
             }
         } catch (_: SecurityException) {
             UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
         } catch (_: IllegalArgumentException) {
             UriCleanupOutcome.PERMANENTLY_UNAVAILABLE
-        } catch (_: java.io.FileNotFoundException) {
-            UriCleanupOutcome.DELETED_OR_ABSENT
         } catch (_: Throwable) {
             UriCleanupOutcome.RETRY_LATER
         }
@@ -2270,16 +2371,34 @@ object VaultRepository {
         cleanupDir: File,
         activeTxIds: Set<String> = activeExportTxIds,
         deleteUri: (String) -> UriCleanupOutcome = { UriCleanupOutcome.DELETED_OR_ABSENT },
-    ): Int {
-        if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
+    ): Int = cleanupInterruptedExportTempsInDirDetailed(
+        cleanupDir = cleanupDir,
+        activeTxIds = activeTxIds,
+        deleteUri = deleteUri,
+    ).resolvedRecords
+
+    internal fun cleanupInterruptedExportTempsInDirDetailed(
+        cleanupDir: File,
+        activeTxIds: Set<String> = activeExportTxIds,
+        deleteUri: (String) -> UriCleanupOutcome = { UriCleanupOutcome.DELETED_OR_ABSENT },
+        nowMs: () -> Long = { System.currentTimeMillis() },
+        persistRetryUpdates: Boolean = true,
+        persistUpdate: (File, ExportTempRecord) -> File = { d, r -> persistExportTempRecord(d, r) },
+    ): ExportCleanupSummary {
+        if (!cleanupDir.exists() || !cleanupDir.isDirectory) return ExportCleanupSummary()
         cleanupDir.listFiles { _, name -> name.endsWith(".writing") && name.contains(EXPORT_TEMP_SUFFIX) }
             ?.forEach { temp ->
                 val txId = temp.name.substringBefore(EXPORT_TEMP_SUFFIX)
                 if (txId in activeTxIds) return@forEach
                 VaultStorage.overwriteAndDelete(temp, renameAfterZero = false)
             }
-        val files = cleanupDir.listFiles { _, name -> name.endsWith(EXPORT_TEMP_SUFFIX) } ?: return 0
+        val files = cleanupDir.listFiles { _, name -> name.endsWith(EXPORT_TEMP_SUFFIX) }
+            ?: return ExportCleanupSummary()
         var cleaned = 0
+        var preservedPublished = 0
+        var preservedLegacy = 0
+        var pendingRetry = 0
+        var abandonedByTtl = 0
         for (file in files) {
             val fileTxId = file.name.removeSuffix(EXPORT_TEMP_SUFFIX)
             if (fileTxId in activeTxIds) continue
@@ -2290,9 +2409,7 @@ object VaultRepository {
                 continue
             }
             val record = try {
-                runCatching {
-                    Gson().fromJson(String(plain, StandardCharsets.UTF_8), ExportTempRecord::class.java)
-                }.getOrNull()
+                ExportTempRecord.fromJsonString(String(plain, StandardCharsets.UTF_8))
             } finally {
                 plain.fill(0)
             }
@@ -2307,24 +2424,54 @@ object VaultRepository {
             // 1) SAF / MediaStore URI export record
             if (record.contentUri.isNotBlank()) {
                 if (phase == EXPORT_PHASE_PUBLISHED) {
-                    VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
-                    cleaned++
+                    if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
+                        preservedPublished++
+                    } else {
+                        pendingRetry++
+                    }
                     continue
                 }
                 when (deleteUri(record.contentUri)) {
-                    UriCleanupOutcome.DELETED_OR_ABSENT,
+                    UriCleanupOutcome.DELETED_OR_ABSENT -> {
+                        if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
+                            cleaned++
+                        } else {
+                            pendingRetry++
+                        }
+                    }
+                    UriCleanupOutcome.ALREADY_PUBLISHED -> {
+                        if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
+                            preservedPublished++
+                        } else {
+                            pendingRetry++
+                        }
+                    }
                     UriCleanupOutcome.PERMANENTLY_UNAVAILABLE -> {
-                        VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
-                        cleaned++
+                        // Permission revoked / invalid URI — tracking abandoned, never claimed deleted.
+                        if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
+                            abandonedByTtl++
+                        } else {
+                            pendingRetry++
+                        }
                     }
                     UriCleanupOutcome.RETRY_LATER -> {
                         val nextRetries = record.retryCount + 1
-                        if (nextRetries >= MAX_URI_CLEANUP_RETRIES) {
+                        val anchorCreated = if (record.createdAtMs > 0L) record.createdAtMs else nowMs()
+                        val ageMs = (nowMs() - anchorCreated).coerceAtLeast(0L)
+                        if (nextRetries >= MAX_URI_CLEANUP_RETRIES && ageMs >= MAX_URI_CLEANUP_AGE_MS) {
+                            // Bounded retention reached: abandon tracking explicitly (NEVER counted as cleaned!).
                             VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                            abandonedByTtl++
                         } else {
-                            runCatching {
-                                persistExportTempRecord(cleanupDir, record.copy(retryCount = nextRetries))
+                            if (persistRetryUpdates) {
+                                runCatching {
+                                    persistUpdate(
+                                        cleanupDir,
+                                        record.copy(retryCount = nextRetries, createdAtMs = anchorCreated),
+                                    )
+                                }
                             }
+                            pendingRetry++
                         }
                     }
                 }
@@ -2334,15 +2481,14 @@ object VaultRepository {
             // 2) Direct filesystem export record
             val tmpFile = record.tmpPath.takeIf { it.isNotBlank() }?.let { File(it) }
             val destFile = record.reservedDestPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            var outcomeType = 0 // 0=cleaned, 1=preservedPublished, 2=preservedLegacy
             val done = when (phase) {
                 EXPORT_PHASE_PUBLISHED -> {
-                    // Never delete a durably published export; clean only any leftover tmpFile.
-                    val tmpClean = tmpFile == null || !tmpFile.exists() ||
+                    outcomeType = 1
+                    tmpFile == null || !tmpFile.exists() ||
                         VaultStorage.overwriteAndDelete(tmpFile, renameAfterZero = false)
-                    tmpClean
                 }
                 EXPORT_PHASE_ABORTING -> {
-                    // Unconditionally delete destFile FIRST, then tmpFile only once destFile is gone.
                     val destClean = destFile == null || !destFile.exists() ||
                         VaultStorage.overwriteAndDelete(destFile)
                     val tmpClean = if (destClean) {
@@ -2364,6 +2510,15 @@ object VaultRepository {
                             false
                         }
                         destClean && tmpClean
+                    } else if (record.schemaVersion < ExportTempRecord.CURRENT_EXPORT_RECORD_SCHEMA) {
+                        // R-01: Legacy v1 journal has no expectedBytes/phase to prove completion.
+                        // If tmpFile is absent and destFile is non-empty, preserve conservatively.
+                        if (destFile != null && destFile.exists() && destFile.length() > 0L) {
+                            outcomeType = 2
+                            true
+                        } else {
+                            destFile == null || !destFile.exists() || VaultStorage.overwriteAndDelete(destFile)
+                        }
                     } else if (
                         destFile != null &&
                         destFile.exists() &&
@@ -2371,7 +2526,8 @@ object VaultRepository {
                         destFile.length() == record.expectedBytes
                     ) {
                         // Crash occurred right after atomic renameTo(tmpFile, destFile) before
-                        // clearing the journal: destFile has exact verified plaintext size — preserve it!
+                        // clearing the journal: destFile matches exact verified plaintext size.
+                        outcomeType = 1
                         true
                     } else {
                         // 0-byte reserved placeholder or truncated/mismatched file — remove it.
@@ -2380,11 +2536,94 @@ object VaultRepository {
                 }
             }
             if (done) {
-                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
-                cleaned++
+                if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
+                    when (outcomeType) {
+                        1 -> preservedPublished++
+                        2 -> preservedLegacy++
+                        else -> cleaned++
+                    }
+                } else {
+                    pendingRetry++
+                }
+            } else {
+                pendingRetry++
             }
         }
-        return cleaned
+        return ExportCleanupSummary(
+            cleaned = cleaned,
+            preservedPublished = preservedPublished,
+            preservedLegacy = preservedLegacy,
+            pendingRetry = pendingRetry,
+            abandonedByTtl = abandonedByTtl,
+        )
+    }
+
+    /**
+     * Unified SAF / MediaStore URI export state machine (R-03, R-06):
+     * 1. Persists `WRITING` journal before writing any plaintext.
+     * 2. Decrypts & syncs payload, verifies active session, invokes provider publication ([publishUri]).
+     * 3. Durably persists `PUBLISHED` BEFORE returning (preventing subsequent recovery from ever
+     *    deleting a completed export even if journal removal fails!).
+     * 4. Attempts verified journal removal via [clearRecordImpl].
+     */
+    internal fun executeUriExport(
+        cleanupDir: File,
+        contentUri: String,
+        expectedBytes: Long,
+        isCancelled: () -> Boolean,
+        writePayload: () -> Unit,
+        publishUri: () -> Unit,
+        deleteUri: () -> Boolean,
+        persistRecordImpl: (File, ExportTempRecord) -> File = { d, r -> persistExportTempRecord(d, r) },
+        clearRecordImpl: (File, String) -> Boolean = ::clearExportTempRecord,
+    ): String {
+        val txId = UUID.randomUUID().toString()
+        activeExportTxIds.add(txId)
+        var published = false
+        try {
+            val writingRecord = ExportTempRecord(
+                txId = txId,
+                contentUri = contentUri,
+                phase = EXPORT_PHASE_WRITING,
+                expectedBytes = expectedBytes,
+            )
+            try {
+                persistRecordImpl(cleanupDir, writingRecord)
+            } catch (t: Throwable) {
+                runCatching { deleteUri() }
+                throw ExportJournalException("Failed to persist URI export recovery journal", t)
+            }
+
+            writePayload()
+            if (isCancelled()) throw IOException("Vault locked before export commit")
+            publishUri()
+
+            // R-03: Persist PUBLISHED BEFORE returning so failed journal deletion or a crash right
+            // before deletion can never cause startup recovery to delete the user's completed export.
+            persistRecordImpl(cleanupDir, writingRecord.copy(phase = EXPORT_PHASE_PUBLISHED))
+            published = true
+            runCatching { clearRecordImpl(cleanupDir, txId) }
+            return txId
+        } catch (t: Throwable) {
+            if (!published && t !is ExportJournalException) {
+                runCatching {
+                    persistRecordImpl(
+                        cleanupDir,
+                        ExportTempRecord(
+                            txId = txId,
+                            contentUri = contentUri,
+                            phase = EXPORT_PHASE_ABORTING,
+                            expectedBytes = expectedBytes,
+                        )
+                    )
+                }
+                val deleted = runCatching { deleteUri() }.getOrDefault(false)
+                if (deleted) clearRecordImpl(cleanupDir, txId)
+            }
+            throw t
+        } finally {
+            activeExportTxIds.remove(txId)
+        }
     }
 
     private fun copyFileWithSync(src: File, dst: File) {
@@ -2464,7 +2703,7 @@ object VaultRepository {
         onProgress: (Long, Long) -> Unit,
         renameImpl: (File, File) -> Boolean = { src, dst -> VaultStorage.atomicReplaceFile(src, dst) },
         copyFallbackImpl: (File, File) -> Unit = { src, dst -> copyFileWithSync(src, dst) },
-        persistRecordImpl: (File, ExportTempRecord) -> File = ::persistExportTempRecord,
+        persistRecordImpl: (File, ExportTempRecord) -> File = { d, r -> persistExportTempRecord(d, r) },
         syncTmpFdImpl: (FileDescriptor) -> Unit = { fd ->
             VaultStorage.syncFileDescriptor(fd, allowUnsupported = false)
         },
@@ -2598,6 +2837,7 @@ object VaultRepository {
         var lastError: Throwable? = null
 
         for (candidateDir in candidates) {
+            val startWipeGen = VaultStorage.wipeGeneration.get()
             val result = runCatching {
                 executeDirectExportToDir(
                     candidateDir = candidateDir,
@@ -2608,6 +2848,9 @@ object VaultRepository {
                     preferredName = preferredName,
                     isCancelled = { !session.isActive() },
                     onProgress = onProgress,
+                    persistRecordImpl = { d, r ->
+                        persistExportTempRecord(d, r, context = context, expectedWipeGen = startWipeGen)
+                    },
                     onPublished = { publishedFile ->
                         FileUtil.scanMedia(listOf(publishedFile.absolutePath), context)
                     },
@@ -2638,76 +2881,55 @@ object VaultRepository {
             val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val itemUri = context.contentResolver.insert(collection, values)
                 ?: throw IOException("Could not create destination file in MediaStore")
-            val txId = UUID.randomUUID().toString()
-            activeExportTxIds.add(txId)
-            var published = false
-            try {
-                val writingRecord = ExportTempRecord(
-                    txId = txId,
-                    contentUri = itemUri.toString(),
-                    phase = EXPORT_PHASE_WRITING,
-                    expectedBytes = expectedBytes,
-                )
-                try {
-                    persistExportTempRecord(cleanupDir, writingRecord)
-                } catch (t: Throwable) {
-                    runCatching { context.contentResolver.delete(itemUri, null, null) }
-                    throw ExportJournalException("Failed to persist MediaStore export recovery journal", t)
-                }
-
-                decryptToContentUriWithSync(
-                    context = context,
-                    uri = itemUri,
-                    videoFile = videoFile,
-                    itemRoot = itemRoot,
-                    uuid = uuid,
-                    onProgress = onProgress,
-                    isCancelled = { !session.isActive() },
-                )
-                if (!session.isActive()) throw IOException("Vault locked before export commit")
-
-                val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                context.contentResolver.update(itemUri, publish, null, null)
-                published = true
-                clearExportTempRecord(cleanupDir, txId)
-
-                @Suppress("DEPRECATION")
-                val resolvedPath = runCatching {
-                    context.contentResolver.query(
-                        itemUri,
-                        arrayOf(MediaStore.Video.Media.DATA),
-                        null,
-                        null,
-                        null
-                    )?.use { c ->
-                        if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            val startWipeGen = VaultStorage.wipeGeneration.get()
+            executeUriExport(
+                cleanupDir = cleanupDir,
+                contentUri = itemUri.toString(),
+                expectedBytes = expectedBytes,
+                isCancelled = { !session.isActive() },
+                writePayload = {
+                    decryptToContentUriWithSync(
+                        context = context,
+                        uri = itemUri,
+                        videoFile = videoFile,
+                        itemRoot = itemRoot,
+                        uuid = uuid,
+                        onProgress = onProgress,
+                        isCancelled = { !session.isActive() },
+                    )
+                },
+                publishUri = {
+                    val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    val updated = context.contentResolver.update(itemUri, publish, null, null)
+                    if (updated <= 0) {
+                        throw IOException("MediaStore failed to publish restored video (updated=$updated)")
                     }
-                }.getOrNull() ?: itemUri.toString()
+                },
+                deleteUri = {
+                    context.contentResolver.delete(itemUri, null, null) > 0
+                },
+                persistRecordImpl = { d, r ->
+                    persistExportTempRecord(d, r, context = context, expectedWipeGen = startWipeGen)
+                },
+            )
 
-                if (!resolvedPath.startsWith("content://")) {
-                    runCatching { MediaScannerConnection.scanFile(context, arrayOf(resolvedPath), arrayOf(mimeType), null) }
+            @Suppress("DEPRECATION")
+            val resolvedPath = runCatching {
+                context.contentResolver.query(
+                    itemUri,
+                    arrayOf(MediaStore.Video.Media.DATA),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
                 }
-                return resolvedPath to relPath
-            } catch (t: Throwable) {
-                if (!published && t !is ExportJournalException) {
-                    runCatching {
-                        persistExportTempRecord(
-                            cleanupDir,
-                            ExportTempRecord(
-                                txId = txId,
-                                contentUri = itemUri.toString(),
-                                phase = EXPORT_PHASE_ABORTING,
-                                expectedBytes = expectedBytes,
-                            )
-                        )
-                    }
-                    val deleted = runCatching { context.contentResolver.delete(itemUri, null, null) > 0 }.getOrDefault(false)
-                    if (deleted) clearExportTempRecord(cleanupDir, txId)
-                }
-                throw t
-            } finally {
-                activeExportTxIds.remove(txId)
+            }.getOrNull() ?: itemUri.toString()
+
+            if (!resolvedPath.startsWith("content://")) {
+                runCatching { MediaScannerConnection.scanFile(context, arrayOf(resolvedPath), arrayOf(mimeType), null) }
             }
+            return resolvedPath to relPath
         }
 
         throw IOException(

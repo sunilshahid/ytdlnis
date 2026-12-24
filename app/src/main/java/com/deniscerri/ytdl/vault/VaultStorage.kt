@@ -13,18 +13,20 @@ import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
-import java.io.SyncFailedException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -62,13 +64,43 @@ object VaultStorage {
     private val activeIngestUuids = ConcurrentHashMap.newKeySet<String>()
     private val activeSidecarTempNames = ConcurrentHashMap.newKeySet<String>()
 
-    @Volatile
-    private var startupRecoveryGate = CompletableDeferred<Unit>()
-    private val startupRecoveryStarted = AtomicBoolean(false)
+    /**
+     * Serializes auxiliary journal writes (`*.export.enc`, `*.trace.enc`) against Keystore key
+     * deletion and directory erasure in [wipeEntireVault] so a stale operation can never recreate
+     * a Keystore key or journal after wipe (R-06).
+     *
+     * Strict lock hierarchy (never reversed): `envelopeLock` -> `journalWriteLock` -> `tempDirLock`.
+     */
+    internal val journalWriteLock = Any()
 
     // Serializes registration + removal so the startup sweep can never delete a staging dir
     // between a worker registering its UUID and creating the directory (and vice versa).
     private val tempDirLock = Any()
+
+    enum class RecoveryStage {
+        WIPE_HOOK,
+        PENDING_WIPE_CLEANUP,
+        ORPHAN_TEMP_DIRS,
+        INCOMPLETE_INGESTS,
+        PENDING_TRACE_CLEANUPS,
+        INTERRUPTED_EXPORT_TEMPS,
+    }
+
+    data class StartupRecoveryResult(
+        val completedStages: Set<RecoveryStage>,
+        val failedStages: Map<RecoveryStage, String>,
+    ) {
+        val succeeded: Boolean get() = failedStages.isEmpty()
+        val wipeCleanupFailed: Boolean get() = RecoveryStage.PENDING_WIPE_CLEANUP in failedStages
+    }
+
+    private const val RECOVERY_RETRY_COOLDOWN_MS = 3_000L
+    private val recoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recoveryLock = Any()
+    private val completedRecoveryStages = LinkedHashSet<RecoveryStage>()
+    private var activeRecoveryJob: Deferred<StartupRecoveryResult>? = null
+    private var lastRecoveryResult: StartupRecoveryResult? = null
+    private var lastRecoveryAttemptMs: Long = 0L
 
     /** Optional hook registered by VaultDownloadQueue so wipeEntireVault cancels vault downloads cleanly. */
     @Volatile
@@ -293,56 +325,168 @@ object VaultStorage {
     fun isSidecarTempActive(tempFileName: String): Boolean = activeSidecarTempNames.contains(tempFileName)
 
     /**
-     * Runs all crash-recovery sweeps exactly once per process before completing [startupRecoveryGate].
-     * Invoked early in `App.onCreate` (ahead of `initLibraries()`) and lazily from [awaitStartupRecovery]
-     * so live exports, imports, and sidecar writes never race with startup recovery (M-07).
+     * Must be called while holding [journalWriteLock]. Rejects auxiliary journal persistence or
+     * Keystore key access if a wipe has occurred or is pending since [expectedWipeGen] (R-06).
      */
-    suspend fun runStartupRecoveryOnce(context: Context) {
-        val gate = startupRecoveryGate
-        if (!startupRecoveryStarted.compareAndSet(false, true)) {
-            gate.await()
-            return
+    internal fun assertJournalWriteAllowed(context: Context?, expectedWipeGen: Long) {
+        check(Thread.holdsLock(journalWriteLock))
+        if (wipeGeneration.get() != expectedWipeGen) {
+            throw IOException("Vault wiped during operation; refusing to persist recovery journal")
         }
-        val appCtx = context.applicationContext
-        try {
-            withContext(Dispatchers.IO) {
-                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
-                retryPendingCleanupIfNeeded(appCtx)
-                wipeOrphanedTempDirs(appCtx)
-                recoverIncompleteIngests(appCtx)
-                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(appCtx)
-                VaultRepository.cleanupInterruptedExportTemps(appCtx)
+        if (context != null && hasPendingCleanup(context)) {
+            throw IOException("Vault wipe cleanup pending; refusing to persist recovery journal")
+        }
+    }
+
+    /**
+     * Bounded wait for in-flight exports/trace cleanups to finish abort rollback during wipe.
+     * Callers MUST NOT hold [journalWriteLock] while waiting (R-06).
+     */
+    internal fun awaitActiveTransactionsDrain(
+        timeoutMs: Long = 2_000L,
+        pollIntervalMs: Long = 15L,
+        isIdle: () -> Boolean,
+    ): Boolean {
+        check(!Thread.holdsLock(journalWriteLock))
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (!isIdle()) {
+            if (System.nanoTime() >= deadline) return false
+            try {
+                Thread.sleep(pollIntervalMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return isIdle()
             }
-        } finally {
-            gate.complete(Unit)
+        }
+        return true
+    }
+
+    /**
+     * Runs all crash-recovery stages inside an application-owned coroutine scope (immune to caller
+     * cancellation), isolating each stage so a single failure never skips later stages, and allowing
+     * controlled selective retry of only failed stages on subsequent calls (R-05, M-07).
+     */
+    suspend fun runStartupRecoveryOnce(
+        context: Context,
+        forceRetryFailed: Boolean = false,
+    ): StartupRecoveryResult {
+        val appCtx = context.applicationContext
+        return runStartupRecoveryInternal(
+            forceRetryFailed = forceRetryFailed,
+            stages = listOf(
+                RecoveryStage.WIPE_HOOK to {
+                    com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
+                },
+                RecoveryStage.PENDING_WIPE_CLEANUP to {
+                    val res = retryPendingCleanupIfNeeded(appCtx)
+                    if (res != null && !res.allClean) {
+                        throw IOException("Pending vault wipe incomplete: ${res.errors.joinToString()}")
+                    }
+                },
+                RecoveryStage.ORPHAN_TEMP_DIRS to {
+                    wipeOrphanedTempDirs(appCtx)
+                },
+                RecoveryStage.INCOMPLETE_INGESTS to {
+                    recoverIncompleteIngests(appCtx)
+                },
+                RecoveryStage.PENDING_TRACE_CLEANUPS to {
+                    com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(appCtx)
+                },
+                RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
+                    VaultRepository.cleanupInterruptedExportTemps(appCtx)
+                },
+            ),
+        )
+    }
+
+    /**
+     * Suspends until startup recovery completes (triggering recovery lazily on an app-owned scope
+     * if needed). Fails closed if critical pending-wipe cleanup did not succeed; non-wipe stage
+     * failures do not permanently brick Vault access and are selectively retried on later calls.
+     */
+    suspend fun awaitStartupRecovery(context: Context): StartupRecoveryResult {
+        val res = runStartupRecoveryOnce(context, forceRetryFailed = false)
+        if (res.wipeCleanupFailed || hasPendingCleanup(context)) {
+            throw IllegalStateException("Vault wipe cleanup is incomplete and must finish before vault operations")
+        }
+        return res
+    }
+
+    internal suspend fun runStartupRecoveryInternal(
+        forceRetryFailed: Boolean = false,
+        nowMs: () -> Long = { System.currentTimeMillis() },
+        stages: List<Pair<RecoveryStage, suspend () -> Unit>>,
+    ): StartupRecoveryResult {
+        val jobToAwait: Deferred<StartupRecoveryResult> = synchronized(recoveryLock) {
+            val running = activeRecoveryJob
+            if (running != null && running.isActive) {
+                running
+            } else {
+                val previous = lastRecoveryResult
+                if (previous != null && previous.succeeded) {
+                    return previous
+                }
+                if (
+                    !forceRetryFailed &&
+                    previous != null &&
+                    !previous.wipeCleanupFailed &&
+                    (nowMs() - lastRecoveryAttemptMs) < RECOVERY_RETRY_COOLDOWN_MS
+                ) {
+                    return previous
+                }
+                val pendingStages = stages.filter { (stage, _) -> stage !in completedRecoveryStages }
+                val started = recoveryScope.async {
+                    val failed = LinkedHashMap<RecoveryStage, String>()
+                    for ((stage, action) in pendingStages) {
+                        try {
+                            action()
+                            synchronized(recoveryLock) {
+                                completedRecoveryStages.add(stage)
+                            }
+                        } catch (t: Throwable) {
+                            failed[stage] = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        }
+                    }
+                    synchronized(recoveryLock) {
+                        val result = StartupRecoveryResult(
+                            completedStages = completedRecoveryStages.toSet(),
+                            failedStages = failed.toMap(),
+                        )
+                        lastRecoveryResult = result
+                        lastRecoveryAttemptMs = nowMs()
+                        activeRecoveryJob = null
+                        result
+                    }
+                }
+                activeRecoveryJob = started
+                started
+            }
+        }
+        // Cancelling a caller's await() cancels ONLY the caller, never the app-owned recovery job.
+        return jobToAwait.await()
+    }
+
+    /** Test seam resetting startup recovery state for isolated JVM boundary tests. */
+    internal fun resetStartupRecoveryForTest(markSucceeded: Boolean = false) {
+        synchronized(recoveryLock) {
+            activeRecoveryJob?.cancel()
+            activeRecoveryJob = null
+            completedRecoveryStages.clear()
+            if (markSucceeded) {
+                completedRecoveryStages.addAll(RecoveryStage.entries)
+                lastRecoveryResult = StartupRecoveryResult(
+                    completedStages = RecoveryStage.entries.toSet(),
+                    failedStages = emptyMap(),
+                )
+            } else {
+                lastRecoveryResult = null
+            }
+            lastRecoveryAttemptMs = 0L
         }
     }
 
-    /** Suspends until process-startup vault recovery has completed (non-blocking, triggers lazily if needed). */
-    suspend fun awaitStartupRecovery(context: Context) {
-        if (!startupRecoveryStarted.get()) {
-            runStartupRecoveryOnce(context)
-        } else {
-            startupRecoveryGate.await()
-        }
-    }
-
-    /** Test seam exercising the startup recovery barrier without Android Context. */
-    internal fun resetStartupRecoveryGateForTest(initiallyCompleted: Boolean = false) {
-        startupRecoveryStarted.set(initiallyCompleted)
-        startupRecoveryGate = CompletableDeferred<Unit>().apply {
-            if (initiallyCompleted) complete(Unit)
-        }
-    }
-
-    internal fun completeStartupRecoveryGateForTest() {
-        startupRecoveryStarted.set(true)
-        startupRecoveryGate.complete(Unit)
-    }
-
-    internal suspend fun awaitStartupRecoveryGateForTest() {
-        startupRecoveryGate.await()
-    }
+    internal fun currentStartupRecoveryResultForTest(): StartupRecoveryResult? =
+        synchronized(recoveryLock) { lastRecoveryResult }
 
     /**
      * Begins a durable ingest transaction (M-03) by creating an opaque `{uuid}.ingest.tx` marker
@@ -579,51 +723,85 @@ object VaultStorage {
         }
         runCatching { onWipeCancelQueue?.invoke(appCtx) }
             .onFailure { errors.add("cancel_queue:${it.javaClass.simpleName}") }
-        runCatching { check(VaultBiometrics.deleteKey(appCtx)) }
-            .onFailure { errors.add("bio_key:${it.javaClass.simpleName}") }
-        runCatching { check(VaultDevicePepper.deleteKey()) }
-            .onFailure { errors.add("pepper_key:${it.javaClass.simpleName}") }
-        runCatching { check(VaultEnvelopeCodec.deleteKey()) }
-            .onFailure { errors.add("envelope_key:${it.javaClass.simpleName}") }
-        runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
 
-        // Purge default prefs markers linking Observe Sources to the Private Vault.
-        runCatching {
-            PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
-                .remove("observe_default_vault_target")
-                .remove("observe_synced_ids")
-                .commit().also { check(it) }
-        }.onFailure { errors.add("prefs:${it.javaClass.simpleName}") }
+        // R-06: Bounded shutdown wait (without holding journalWriteLock) so in-flight export/trace
+        // rollbacks triggered by lockAndZeroize() can finish cleanly before we sweep journals and
+        // destroy the auxiliary Keystore key.
+        awaitActiveTransactionsDrain(
+            timeoutMs = 2_000L,
+            isIdle = {
+                VaultRepository.activeExportTxIds.isEmpty() &&
+                    com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.isEmpty()
+            },
+        )
 
-        // Purge vault-related Room rows synchronously when off main thread, plus checkpoint WAL.
-        val dbPurge: suspend () -> Unit = {
-            val db = DBManager.getInstance(appCtx)
-            runCatching { db.downloadDao.deleteAllVaultDownloads() }
-                .onFailure { errors.add("db_downloads:${it.javaClass.simpleName}") }
+        // Best-effort pre-key-deletion sweep of unpublished external export temps and trace records
+        // (never deletes PUBLISHED user exports). Unreachable external storage does NOT block
+        // cryptographic erasure, but is reported separately via unresolvedExternalCount (R-06).
+        val exportSweep = runCatching {
+            VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx, persistRetryUpdates = false)
+        }.getOrNull()
+        val traceRemaining = runCatching {
+            runBlocking(Dispatchers.IO) {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsReturningRemaining(appCtx)
+            }
+        }.getOrDefault(0)
+        val unresolvedExternal = (exportSweep?.pendingRetry ?: 0) +
+            (exportSweep?.abandonedByTtl ?: 0) +
+            VaultRepository.activeExportTxIds.size +
+            com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.size +
+            traceRemaining
+
+        // Coordinate Keystore key destruction + vault directory wipe under journalWriteLock so no
+        // stale operation can recreate a Keystore key or journal after erasure (R-06).
+        val dirResult = synchronized(journalWriteLock) {
+            wipeGeneration.incrementAndGet()
+            runCatching { check(VaultBiometrics.deleteKey(appCtx)) }
+                .onFailure { errors.add("bio_key:${it.javaClass.simpleName}") }
+            runCatching { check(VaultDevicePepper.deleteKey()) }
+                .onFailure { errors.add("pepper_key:${it.javaClass.simpleName}") }
+            runCatching { check(VaultEnvelopeCodec.deleteKey()) }
+                .onFailure { errors.add("envelope_key:${it.javaClass.simpleName}") }
+            runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+
+            // Purge default prefs markers linking Observe Sources to the Private Vault.
             runCatching {
-                val vaultSources = db.observeSourcesDao.getAllSources()
-                    .filter { it.downloadItemTemplate.vaultMode }
-                for (src in vaultSources) {
-                    db.observeSourcesDao.delete(src.id)
-                }
-            }.onFailure { errors.add("db_observe:${it.javaClass.simpleName}") }
-            runCatching {
-                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-            }.onFailure { errors.add("db_wal:${it.javaClass.simpleName}") }
-        }
-        runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
-            .onFailure { errors.add("db_purge") }
+                PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
+                    .remove("observe_default_vault_target")
+                    .remove("observe_synced_ids")
+                    .commit().also { check(it) }
+            }.onFailure { errors.add("prefs:${it.javaClass.simpleName}") }
 
-        runCatching { WorkManager.getInstance(appCtx).pruneWork() }
+            // Purge vault-related Room rows synchronously when off main thread, plus checkpoint WAL.
+            val dbPurge: suspend () -> Unit = {
+                val db = DBManager.getInstance(appCtx)
+                runCatching { db.downloadDao.deleteAllVaultDownloads() }
+                    .onFailure { errors.add("db_downloads:${it.javaClass.simpleName}") }
+                runCatching {
+                    val vaultSources = db.observeSourcesDao.getAllSources()
+                        .filter { it.downloadItemTemplate.vaultMode }
+                    for (src in vaultSources) {
+                        db.observeSourcesDao.delete(src.id)
+                    }
+                }.onFailure { errors.add("db_observe:${it.javaClass.simpleName}") }
+                runCatching {
+                    db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                }.onFailure { errors.add("db_wal:${it.javaClass.simpleName}") }
+            }
+            runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
+                .onFailure { errors.add("db_purge") }
 
-        // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
-        val dirResult = synchronized(tempDirLock) {
-            val res = wipeDirectoriesAndVerify(
-                vaultDir = File(appCtx.noBackupFilesDir, VAULT_DIR_NAME),
-                tmpDir = File(appCtx.noBackupFilesDir, TMP_DIR_NAME),
-            )
-            activeJobTempUuids.clear()
-            res
+            runCatching { WorkManager.getInstance(appCtx).pruneWork() }
+
+            // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
+            synchronized(tempDirLock) {
+                val res = wipeDirectoriesAndVerify(
+                    vaultDir = File(appCtx.noBackupFilesDir, VAULT_DIR_NAME),
+                    tmpDir = File(appCtx.noBackupFilesDir, TMP_DIR_NAME),
+                )
+                activeJobTempUuids.clear()
+                res
+            }
         }
 
         val allErrors = errors.apply { addAll(dirResult.errors) }
@@ -636,6 +814,7 @@ object VaultStorage {
             allClean = verifiedClean,
             remainingPaths = dirResult.remainingPaths,
             errors = allErrors,
+            unresolvedExternalCount = unresolvedExternal,
         )
     }
 
@@ -650,40 +829,65 @@ object VaultStorage {
     }
 
     /**
-     * Syncs a file descriptor to storage. When [allowUnsupported] is true (e.g. SAF or MediaStore
-     * provider streams), ignores provider-unsupported sync exceptions while still rethrowing real
-     * I/O failures (e.g. ENOSPC / EIO) so callers preserve the encrypted copy on real write errors.
+     * Syncs a file descriptor to storage using `Os.fsync(fd)` on Android so the exact kernel
+     * `ErrnoException.errno` is preserved (R-02).
+     *
+     * When [allowUnsupported] is true (SAF/MediaStore provider FDs), ONLY positively identified
+     * unsupported-operation errnos (`EINVAL`, `EOPNOTSUPP`, `ENOSYS`) are tolerated; real or
+     * indeterminate failures (`EIO`, `ENOSPC`, `EDQUOT`, `EROFS`, `EBADF`, `SyncFailedException`,
+     * or unknown errnos) ALWAYS throw so the caller preserves the encrypted vault copy.
      */
     fun syncFileDescriptor(fd: FileDescriptor, allowUnsupported: Boolean = false) {
+        syncFileDescriptorInternal(
+            fd = fd,
+            allowUnsupported = allowUnsupported,
+            invokeOsFsync = { targetFd ->
+                if (android.os.Build.VERSION.SDK_INT > 0) {
+                    Os.fsync(targetFd)
+                } else {
+                    targetFd.sync()
+                }
+            },
+        )
+    }
+
+    internal fun syncFileDescriptorInternal(
+        fd: FileDescriptor,
+        allowUnsupported: Boolean,
+        invokeOsFsync: (FileDescriptor) -> Unit,
+        extractErrno: (Throwable) -> Int? = ::extractErrnoFromThrowable,
+        isUnsupportedErrno: (Int) -> Boolean = ::isUnsupportedSyncErrno,
+    ) {
         try {
-            fd.sync()
-        } catch (e: SyncFailedException) {
-            if (!allowUnsupported) throw e
-        } catch (e: UnsupportedOperationException) {
-            if (!allowUnsupported) throw e
+            invokeOsFsync(fd)
         } catch (t: Throwable) {
-            if (allowUnsupported && isUnsupportedSyncError(t)) return
-            throw t
+            val errno = extractErrno(t)
+            if (allowUnsupported && errno != null && isUnsupportedErrno(errno)) {
+                return
+            }
+            if (t is IOException) throw t
+            throw IOException(
+                if (errno != null) "fsync failed (errno=$errno): ${t.message}" else "fsync failed: ${t.message}",
+                t,
+            )
         }
     }
 
-    private fun isUnsupportedSyncError(t: Throwable): Boolean {
+    internal fun extractErrnoFromThrowable(t: Throwable): Int? {
         var cur: Throwable? = t
         while (cur != null) {
-            if (cur is SyncFailedException || cur is UnsupportedOperationException) return true
-            if (cur is ErrnoException) {
-                val unsupported = runCatching {
-                    cur.errno == OsConstants.EINVAL ||
-                        cur.errno == OsConstants.EROFS ||
-                        cur.errno == OsConstants.EOPNOTSUPP ||
-                        cur.errno == OsConstants.ENOSYS ||
-                        cur.errno == OsConstants.EBADF
-                }.getOrDefault(false)
-                if (unsupported) return true
-            }
+            if (cur is ErrnoException) return cur.errno
             cur = cur.cause
         }
-        return false
+        return null
+    }
+
+    internal fun isUnsupportedSyncErrno(errno: Int): Boolean {
+        return runCatching {
+            errno == OsConstants.EINVAL ||
+                errno == OsConstants.EOPNOTSUPP ||
+                errno == OsConstants.ENOSYS
+        }.getOrDefault(false)
     }
 
     /**

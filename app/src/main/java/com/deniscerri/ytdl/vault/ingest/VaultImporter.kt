@@ -28,6 +28,8 @@ import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
 import com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto
 import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -88,8 +90,23 @@ object VaultImporter {
         val fileLastModified: Long = -1L,
         val historyUrl: String? = null,
         val historyThumbUrl: String? = null,
-        val historyTitle: String? = null
+        val historyTitle: String? = null,
+        val schemaVersion: Int = CURRENT_TRACE_SCHEMA,
     ) {
+        fun toJsonString(): String = JsonObject().apply {
+            addProperty("schemaVersion", schemaVersion)
+            addProperty("uuid", uuid)
+            filePath?.let { addProperty("filePath", it) }
+            contentUriString?.let { addProperty("contentUriString", it) }
+            playbackMediaId?.let { addProperty("playbackMediaId", it) }
+            historyId?.let { addProperty("historyId", it) }
+            addProperty("fileLength", fileLength)
+            addProperty("fileLastModified", fileLastModified)
+            historyUrl?.let { addProperty("historyUrl", it) }
+            historyThumbUrl?.let { addProperty("historyThumbUrl", it) }
+            historyTitle?.let { addProperty("historyTitle", it) }
+        }.toString()
+
         fun toPending(): PendingTraceCleanup = PendingTraceCleanup(
             uuid = uuid,
             filePath = filePath,
@@ -104,6 +121,36 @@ object VaultImporter {
         )
 
         companion object {
+            const val CURRENT_TRACE_SCHEMA = 1
+
+            fun fromJsonString(raw: String): SerializedTraceCleanup? = runCatching {
+                val obj = JsonParser.parseString(raw).asJsonObject
+                fun optNullableStr(key: String): String? =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asString
+                fun optLong(key: String, def: Long): Long =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asLong ?: def
+                fun optNullableLong(key: String): Long? =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asLong
+                fun optInt(key: String, def: Int): Int =
+                    obj.get(key)?.takeIf { !it.isJsonNull }?.asInt ?: def
+
+                val uuid = optNullableStr("uuid")
+                if (uuid.isNullOrBlank()) return@runCatching null
+                SerializedTraceCleanup(
+                    uuid = uuid,
+                    filePath = optNullableStr("filePath"),
+                    contentUriString = optNullableStr("contentUriString"),
+                    playbackMediaId = optNullableStr("playbackMediaId"),
+                    historyId = optNullableLong("historyId"),
+                    fileLength = optLong("fileLength", -1L),
+                    fileLastModified = optLong("fileLastModified", -1L),
+                    historyUrl = optNullableStr("historyUrl"),
+                    historyThumbUrl = optNullableStr("historyThumbUrl"),
+                    historyTitle = optNullableStr("historyTitle"),
+                    schemaVersion = optInt("schemaVersion", 1),
+                )
+            }.getOrNull()
+
             fun fromPending(token: PendingTraceCleanup): SerializedTraceCleanup = SerializedTraceCleanup(
                 uuid = token.uuid,
                 filePath = token.filePath,
@@ -442,6 +489,7 @@ object VaultImporter {
             committed = true
             VaultStorage.commitIngestTransaction(itemsDir, uuid)
             val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
+            val startWipeGen = VaultStorage.wipeGeneration.get()
             finalizeCommittedMove(
                 uuid = uuid,
                 resolvedTitle = resolvedTitle,
@@ -449,6 +497,9 @@ object VaultImporter {
                 cleanupToken = cleanupToken,
                 deleteSource = { attemptSourceDeletion(context, resolvedFilePath, request.contentUri) },
                 runCleanup = { cleanupTracesTracked(context, it) },
+                persistRecordImpl = { d, r ->
+                    persistPendingTraceCleanup(d, r, context = context, expectedWipeGen = startWipeGen)
+                },
             )
         } catch (t: Throwable) {
             if (!committed) {
@@ -481,7 +532,7 @@ object VaultImporter {
         cleanupToken: PendingTraceCleanup,
         deleteSource: () -> SourceDeleteResult,
         runCleanup: suspend (PendingTraceCleanup) -> Boolean,
-        persistRecordImpl: (File, SerializedTraceCleanup) -> File = ::persistPendingTraceCleanup,
+        persistRecordImpl: (File, SerializedTraceCleanup) -> File = { d, r -> persistPendingTraceCleanup(d, r) },
     ): MoveOutcome {
         activeTraceCleanupUuids.add(uuid)
         try {
@@ -563,11 +614,17 @@ object VaultImporter {
         }
     }
 
-    internal fun persistPendingTraceCleanup(cleanupDir: File, record: SerializedTraceCleanup): File {
+    internal fun persistPendingTraceCleanup(
+        cleanupDir: File,
+        record: SerializedTraceCleanup,
+        context: Context? = null,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
+    ): File = synchronized(VaultStorage.journalWriteLock) {
+        VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
         cleanupDir.mkdirs()
         val target = File(cleanupDir, "${record.uuid}$TRACE_CLEANUP_SUFFIX")
         val tmp = File(cleanupDir, "${record.uuid}$TRACE_CLEANUP_SUFFIX.${System.nanoTime()}.writing")
-        val jsonBytes = Gson().toJson(record).toByteArray(StandardCharsets.UTF_8)
+        val jsonBytes = record.toJsonString().toByteArray(StandardCharsets.UTF_8)
         val encrypted = try {
             VaultEnvelopeCodec.encryptAuxBlob(jsonBytes, TRACE_CLEANUP_PURPOSE)
         } finally {
@@ -579,6 +636,7 @@ object VaultImporter {
                 fos.flush()
                 fos.fd.sync()
             }
+            VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
             if (!VaultStorage.atomicReplaceFile(tmp, target)) {
                 tmp.delete()
                 throw IOException("Failed to persist encrypted trace cleanup record")
@@ -586,7 +644,7 @@ object VaultImporter {
             VaultStorage.syncParentDirectoryBestEffort(cleanupDir)
             VaultStorage.normalizeTimestamp(target)
             VaultStorage.normalizeTimestamp(cleanupDir)
-            return target
+            target
         } catch (t: Throwable) {
             VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
             throw t
@@ -600,45 +658,76 @@ object VaultImporter {
         clearPendingTraceCleanup(dir, uuid)
     }
 
-    internal fun clearPendingTraceCleanup(cleanupDir: File, uuid: String) {
+    internal fun clearPendingTraceCleanup(cleanupDir: File, uuid: String): Boolean {
         val target = File(cleanupDir, "$uuid$TRACE_CLEANUP_SUFFIX")
-        if (target.exists()) {
-            VaultStorage.overwriteAndDelete(target, renameAfterZero = false)
-        }
+        if (!target.exists()) return true
+        return VaultStorage.overwriteAndDelete(target, renameAfterZero = false) && !target.exists()
     }
 
     /** Retries any persisted encrypted trace-cleanup records left behind by a crash or lock error. */
     suspend fun retryPendingTraceCleanups(context: Context) {
+        retryPendingTraceCleanupsReturningRemaining(context)
+    }
+
+    internal enum class SourcePresence {
+        PRESENT,
+        ABSENT,
+        UNKNOWN_RETRY,
+    }
+
+    internal suspend fun retryPendingTraceCleanupsReturningRemaining(context: Context): Int {
         val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
         retryPendingTraceCleanupsInDir(
             cleanupDir = dir,
             activeUuids = activeTraceCleanupUuids,
-            isSourceStillPresent = { path, uriStr -> isSourceStillPresentOnDevice(context, path, uriStr) },
+            probeSourcePresence = { path, uriStr -> probeSourcePresenceOnDevice(context, path, uriStr) },
             runCleanup = { record -> cleanupTracesTracked(context, record.toPending()) },
         )
+        return if (dir.exists() && dir.isDirectory) {
+            dir.listFiles { _, name -> name.endsWith(TRACE_CLEANUP_SUFFIX) }?.size ?: 0
+        } else {
+            0
+        }
     }
 
-    private fun isSourceStillPresentOnDevice(
+    private fun probeSourcePresenceOnDevice(
         context: Context,
         filePath: String?,
         contentUriString: String?,
-    ): Boolean {
+    ): SourcePresence {
         if (!filePath.isNullOrBlank()) {
-            return File(filePath).exists()
+            return if (File(filePath).exists()) SourcePresence.PRESENT else SourcePresence.ABSENT
         }
         if (!contentUriString.isNullOrBlank()) {
-            val uri = runCatching { Uri.parse(contentUriString) }.getOrNull() ?: return false
-            return runCatching {
-                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-            }.getOrDefault(false)
+            val uri = runCatching { Uri.parse(contentUriString) }.getOrNull() ?: return SourcePresence.ABSENT
+            // Query provider metadata explicitly rather than trusting openAssetFileDescriptor errors (R-04).
+            return try {
+                val cursor = context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                ) ?: return SourcePresence.UNKNOWN_RETRY
+                cursor.use { c ->
+                    if (c.moveToFirst()) SourcePresence.PRESENT else SourcePresence.ABSENT
+                }
+            } catch (_: SecurityException) {
+                SourcePresence.ABSENT
+            } catch (_: IllegalArgumentException) {
+                SourcePresence.ABSENT
+            } catch (_: Throwable) {
+                SourcePresence.UNKNOWN_RETRY
+            }
         }
-        return false
+        return SourcePresence.ABSENT
     }
 
     internal suspend fun retryPendingTraceCleanupsInDir(
         cleanupDir: File,
         activeUuids: Set<String> = activeTraceCleanupUuids,
-        isSourceStillPresent: (filePath: String?, contentUriString: String?) -> Boolean,
+        isSourceStillPresent: ((filePath: String?, contentUriString: String?) -> Boolean)? = null,
+        probeSourcePresence: ((filePath: String?, contentUriString: String?) -> SourcePresence)? = null,
         runCleanup: suspend (SerializedTraceCleanup) -> Boolean,
     ): Int {
         if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
@@ -664,9 +753,7 @@ object VaultImporter {
                 continue
             }
             val record = try {
-                runCatching {
-                    Gson().fromJson(String(plain, StandardCharsets.UTF_8), SerializedTraceCleanup::class.java)
-                }.getOrNull()
+                SerializedTraceCleanup.fromJsonString(String(plain, StandardCharsets.UTF_8))
             } finally {
                 plain.fill(0)
             }
@@ -675,10 +762,27 @@ object VaultImporter {
                 continue
             }
             if (record.uuid in activeUuids) continue
-            if (isSourceStillPresent(record.filePath, record.contentUriString)) {
-                // Source file was never actually deleted before the crash — do not scrub history traces.
-                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
-                continue
+            val presence = when {
+                probeSourcePresence != null -> probeSourcePresence(record.filePath, record.contentUriString)
+                isSourceStillPresent != null ->
+                    if (isSourceStillPresent(record.filePath, record.contentUriString)) {
+                        SourcePresence.PRESENT
+                    } else {
+                        SourcePresence.ABSENT
+                    }
+                else -> SourcePresence.ABSENT
+            }
+            when (presence) {
+                SourcePresence.PRESENT -> {
+                    // Source file was never actually deleted before the crash — do not scrub history traces.
+                    VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                    continue
+                }
+                SourcePresence.UNKNOWN_RETRY -> {
+                    // Provider unavailable — neither scrub nor discard; retry on a later startup.
+                    continue
+                }
+                SourcePresence.ABSENT -> Unit
             }
             val ok = runCatching {
                 withContext(NonCancellable + Dispatchers.IO) { runCleanup(record) }
@@ -699,11 +803,17 @@ object VaultImporter {
      */
     suspend fun cleanupTraces(context: Context, token: PendingTraceCleanup) {
         val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         activeTraceCleanupUuids.add(token.uuid)
         try {
             val existingRecord = File(cleanupDir, "${token.uuid}$TRACE_CLEANUP_SUFFIX")
             val persisted = existingRecord.exists() || runCatching {
-                persistPendingTraceCleanup(cleanupDir, SerializedTraceCleanup.fromPending(token))
+                persistPendingTraceCleanup(
+                    cleanupDir,
+                    SerializedTraceCleanup.fromPending(token),
+                    context = context,
+                    expectedWipeGen = startWipeGen,
+                )
                 true
             }.getOrDefault(false)
             val ok = runCatching { cleanupTracesTracked(context, token) }.getOrDefault(false)
