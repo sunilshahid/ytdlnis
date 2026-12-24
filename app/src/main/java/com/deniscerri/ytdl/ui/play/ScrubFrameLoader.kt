@@ -36,8 +36,16 @@ class ScrubFrameLoader(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val retrieverLock = Mutex()
     private val requestChannel = Channel<PendingRequest>(Channel.CONFLATED)
-    private val thumbnailStore = ScrubThumbnailStore(appContext)
     private val retrieverUnsupportedUris = ConcurrentHashMap.newKeySet<String>()
+    private val firstFrameCallbacks = ConcurrentHashMap<String, () -> Unit>()
+    private val thumbnailStore = ScrubThumbnailStore(appContext) { readyUri ->
+        val cb = firstFrameCallbacks.remove(readyUri)
+        if (cb != null && !released && activeUri == readyUri) {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (!released && activeUri == readyUri) cb()
+            }
+        }
+    }
 
     private var retriever: MediaMetadataRetriever? = null
     private var retrieverSource: String? = null
@@ -87,16 +95,34 @@ class ScrubFrameLoader(context: Context) {
         isUserScrubbing = scrubbing
     }
 
+    fun hasCachedFrames(localUri: String?): Boolean {
+        if (released || localUri.isNullOrBlank()) return false
+        if (thumbnailStore.hasFrames(localUri)) return true
+        val prefix = "$localUri|s|"
+        return cache.snapshot().keys.any { it.startsWith(prefix) }
+    }
+
     /**
      * Pre-warms ~80 evenly spaced RGB_565 thumbnails (256x144) in the background when playback is ready
-     * and Mini Scrubber is active. Uses a separate retriever and yields while the user is dragging
-     * so live scrub frames are never blocked.
+     * and Mini Scrubber is active. Uses progressive spread order so the entire timeline gets previews
+     * quickly, and falls back to [ScrubThumbnailStore] for codecs unsupported by platform retriever.
      */
-    fun prewarm(localUri: String?, durationMs: Long = 0L) {
+    fun prewarm(
+        localUri: String?,
+        durationMs: Long = 0L,
+        onFirstFrameReady: () -> Unit = {},
+    ) {
         if (released || localUri.isNullOrBlank() || durationMs <= 0L) return
         activeUri = localUri
+        firstFrameCallbacks[localUri] = onFirstFrameReady
         val key = "$localUri|$durationMs"
-        if (prewarmedKey == key) return
+        if (prewarmedKey == key) {
+            if (hasCachedFrames(localUri)) {
+                firstFrameCallbacks.remove(localUri)
+                onFirstFrameReady()
+            }
+            return
+        }
         prewarmedKey = key
 
         val intervalMs = (durationMs / PREWARM_SLOTS).coerceAtLeast(BUCKET_MS)
@@ -116,7 +142,7 @@ class ScrubFrameLoader(context: Context) {
             }
             try {
                 // Probe one early frame first; if platform MediaMetadataRetriever cannot decode
-                // the codec (e.g., AV1 WebM on Android 9), immediately hand off to ffmpeg strip.
+                // the codec (e.g., AV1 WebM/MP4 on Android 9), immediately hand off to ffmpeg strip.
                 val probePos = minOf(1_000L, durationMs / 2L)
                 val probe = extractWithRetriever(prewarmRetriever, probePos)
                     ?: extractWithRetriever(prewarmRetriever, 0L)
@@ -127,8 +153,18 @@ class ScrubFrameLoader(context: Context) {
                 }
                 cache.put(slotKey(localUri, 0), probe)
                 cache.put(bucketKey(localUri, probePos / BUCKET_MS), probe)
+                val cb = firstFrameCallbacks.remove(localUri)
+                if (cb != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!released && activeUri == localUri) cb()
+                    }
+                }
 
-                for (slot in 1 until PREWARM_SLOTS) {
+                // Fill remaining slots in progressive spread order (50%, 25%, 75%, ...) so
+                // scrubbing anywhere on a long video gets nearby thumbnails immediately.
+                val slotOrder = progressiveSlotOrder(PREWARM_SLOTS)
+                for (slot in slotOrder) {
+                    if (slot == 0) continue
                     if (released || activeUri != localUri) break
                     while (isUserScrubbing && !released) {
                         delay(80L)
@@ -145,6 +181,35 @@ class ScrubFrameLoader(context: Context) {
                 runCatching { prewarmRetriever.release() }
             }
         }
+    }
+
+    private fun progressiveSlotOrder(count: Int): IntArray {
+        if (count <= 0) return IntArray(0)
+        val out = IntArray(count)
+        val visited = BooleanArray(count)
+        var written = 0
+        fun add(idx: Int) {
+            if (idx in 0 until count && !visited[idx]) {
+                visited[idx] = true
+                out[written++] = idx
+            }
+        }
+        add(0)
+        if (count > 1) add(count - 1)
+        var step = count / 2
+        while (step >= 1 && written < count) {
+            var idx = step
+            while (idx < count && written < count) {
+                add(idx)
+                idx += step
+            }
+            step /= 2
+        }
+        for (i in 0 until count) {
+            if (written >= count) break
+            add(i)
+        }
+        return out
     }
 
     /**
@@ -191,6 +256,7 @@ class ScrubFrameLoader(context: Context) {
         releaseRetriever()
         thumbnailStore.release()
         retrieverUnsupportedUris.clear()
+        firstFrameCallbacks.clear()
         cache.evictAll()
     }
 

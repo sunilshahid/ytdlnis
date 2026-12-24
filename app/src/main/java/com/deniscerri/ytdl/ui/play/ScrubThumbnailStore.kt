@@ -35,7 +35,10 @@ import kotlin.math.roundToLong
  * Batches are published as they finish, so the first drag is instant after a couple of seconds
  * even while the rest of the strip is still being written.
  */
-class ScrubThumbnailStore(context: Context) {
+class ScrubThumbnailStore(
+    context: Context,
+    private val onFramesPublished: (localUri: String) -> Unit = {},
+) {
 
     data class Thumbnail(val timestampMs: Long, val file: File)
 
@@ -44,7 +47,7 @@ class ScrubThumbnailStore(context: Context) {
     private val byUri = ConcurrentHashMap<String, Source>()
     private val lock = Any()
 
-    private class Source(val path: String, val directory: File) {
+    private class Source(val localUri: String, val path: String, val directory: File) {
         @Volatile var frames: Array<Frame>? = null
         @Volatile var failed = false
         @Volatile var job: Job? = null
@@ -52,6 +55,12 @@ class ScrubThumbnailStore(context: Context) {
     }
 
     private data class Frame(val timestampMs: Long, val fileName: String)
+
+    fun hasFrames(localUri: String?): Boolean {
+        if (localUri.isNullOrBlank()) return false
+        val frames = byUri[localUri]?.frames ?: return false
+        return frames.isNotEmpty()
+    }
 
     /** Starts strip generation for [localUri] if it is not cached yet. Safe to call repeatedly. */
     fun prepare(localUri: String?) {
@@ -70,6 +79,7 @@ class ScrubThumbnailStore(context: Context) {
             val cached = readIndex(source.directory)
             if (cached != null) {
                 source.frames = cached
+                onFramesPublished(localUri)
                 return@launch
             }
 
@@ -138,21 +148,41 @@ class ScrubThumbnailStore(context: Context) {
                 return
             }
 
+            // Extract a small evenly-spaced seed batch across the entire video first so the
+            // full seekbar gets instant mini-card coverage in ~1s, then backfill remaining frames.
+            val indexedWanted = wanted.mapIndexed { idx, ts -> idx to ts }
+            val seedCount = minOf(INITIAL_SEED_FRAMES, indexedWanted.size)
+            val seedIndices = LinkedHashSet<Int>(seedCount)
+            if (seedCount == 1) {
+                seedIndices.add(0)
+            } else if (seedCount > 1) {
+                val lastIdx = indexedWanted.lastIndex
+                for (i in 0 until seedCount) {
+                    seedIndices.add(((i.toLong() * lastIdx) / (seedCount - 1)).toInt())
+                }
+            }
+            val batches = ArrayList<List<Pair<Int, Long>>>()
+            if (seedIndices.isNotEmpty()) {
+                batches.add(seedIndices.map { indexedWanted[it] })
+            }
+            val remaining = indexedWanted.filterNot { it.first in seedIndices }
+            if (remaining.isNotEmpty()) {
+                batches.addAll(remaining.chunked(BATCH_FRAMES))
+            }
+
             val published = ArrayList<Frame>(wanted.size)
-            var offset = 0
             var emptyBatches = 0
-            for (batch in wanted.chunked(BATCH_FRAMES)) {
+            for (batch in batches) {
                 currentCoroutineContext().ensureActive()
-                extractBatch(ffmpeg, source.path, batch, offset, source.directory, source)
+                extractBatch(ffmpeg, source.path, batch, source.directory, source)
                 var added = 0
-                for (i in batch.indices) {
-                    val name = fileNameFor(offset + i)
+                for ((slotIdx, tsMs) in batch) {
+                    val name = fileNameFor(slotIdx)
                     if (File(source.directory, name).isFile) {
-                        published.add(Frame(batch[i], name))
+                        published.add(Frame(tsMs, name))
                         added++
                     }
                 }
-                offset += batch.size
                 // Nothing at all from three batches in a row means the file cannot be decoded
                 // with this build; stop instead of spinning through the whole movie.
                 emptyBatches = if (added == 0) emptyBatches + 1 else 0
@@ -164,10 +194,11 @@ class ScrubThumbnailStore(context: Context) {
                 }
                 if (published.isEmpty()) continue
 
-                // Publish what exists so far so dragging is already instant for this range.
-                val snapshot = published.toTypedArray()
+                // Publish sorted snapshot so binary search works across the entire timeline immediately.
+                val snapshot = published.sortedBy { it.timestampMs }.toTypedArray()
                 writeIndex(source.directory, snapshot, complete = false)
                 source.frames = snapshot
+                onFramesPublished(source.localUri)
                 Log.d(TAG, "published ${snapshot.size}/${wanted.size} thumbnails for ${source.path}")
             }
 
@@ -177,9 +208,11 @@ class ScrubThumbnailStore(context: Context) {
                 source.directory.deleteRecursively()
                 return
             }
-            writeIndex(source.directory, published.toTypedArray(), complete = true)
-            source.frames = published.toTypedArray()
-            Log.d(TAG, "prepared ${published.size} scrub thumbnails for ${source.path}")
+            val finalSnapshot = published.sortedBy { it.timestampMs }.toTypedArray()
+            writeIndex(source.directory, finalSnapshot, complete = true)
+            source.frames = finalSnapshot
+            onFramesPublished(source.localUri)
+            Log.d(TAG, "prepared ${finalSnapshot.size} scrub thumbnails for ${source.path}")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -196,29 +229,29 @@ class ScrubThumbnailStore(context: Context) {
     private fun extractBatch(
         ffmpeg: File,
         path: String,
-        times: List<Long>,
-        offset: Int,
+        batch: List<Pair<Int, Long>>,
         directory: File,
         source: Source
     ) {
-        val arguments = ArrayList<String>(times.size * 10 + 4)
+        val arguments = ArrayList<String>(batch.size * 12 + 4)
         arguments.add("-nostdin")
         arguments.add("-v")
         arguments.add("error")
-        times.forEachIndexed { index, timeMs ->
+        batch.forEach { (slotIdx, timeMs) ->
             arguments.add("-ss")
             arguments.add(String.format(Locale.ROOT, "%.3f", timeMs / 1000.0))
             arguments.add("-i")
             arguments.add(path)
             arguments.add("-frames:v")
             arguments.add("1")
-            arguments.add("-vsync")
-            arguments.add("0")
+            // FFmpeg 9 removed deprecated -vsync; -fps_mode passthrough works across FFmpeg 5.1–9.x.
+            arguments.add("-fps_mode")
+            arguments.add("passthrough")
             arguments.add("-vf")
             arguments.add("scale=$THUMB_WIDTH:-2")
             arguments.add("-q:v")
             arguments.add("5")
-            arguments.add(File(directory, fileNameFor(offset + index)).absolutePath)
+            arguments.add(File(directory, fileNameFor(slotIdx)).absolutePath)
         }
 
         val result = BundledMediaTools.run(
@@ -299,7 +332,7 @@ class ScrubThumbnailStore(context: Context) {
         byUri[localUri]?.let { return it }
         val file = BundledMediaTools.localFile(appContext, localUri) ?: return null
         val directory = File(File(appContext.cacheDir, CACHE_DIR), cacheKey(file))
-        val source = Source(file.absolutePath, directory)
+        val source = Source(localUri, file.absolutePath, directory)
         return byUri.putIfAbsent(localUri, source) ?: source
     }
 
@@ -363,8 +396,11 @@ class ScrubThumbnailStore(context: Context) {
         /** Upper bound on stored frames; longer files keep every n-th keyframe instead. */
         const val MAX_FRAMES = 900
 
+        /** First fast spread batch covering the entire timeline for instant mini-card response. */
+        const val INITIAL_SEED_FRAMES = 10
+
         /** Seeked inputs per ffmpeg run: enough to amortise start-up, few enough for file limits. */
-        const val BATCH_FRAMES = 48
+        const val BATCH_FRAMES = 32
 
         /** How far past the published strip a lookup may go while batches are still landing. */
         const val EDGE_TOLERANCE_MS = 4_000L

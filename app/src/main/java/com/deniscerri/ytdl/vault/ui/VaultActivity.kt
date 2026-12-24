@@ -2906,6 +2906,13 @@ class VaultActivity : AppCompatActivity() {
     private fun shouldAllowPasswordManagerPause(): Boolean =
         !VaultSessionManager.isUnlocked.value && isPasswordManagerEnabled()
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::theftDetector.isInitialized) {
+            theftDetector.notifyOrientationChanged()
+        }
+    }
+
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
         if (isInMultiWindowMode) {

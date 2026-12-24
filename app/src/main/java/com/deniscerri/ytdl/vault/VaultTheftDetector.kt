@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -16,18 +17,32 @@ import kotlin.math.sqrt
  * Activates ONLY while the Vault is unlocked and unregisters all sensor listeners the instant
  * the Vault locks. Never touches the camera or network.
  *
- * Requires a 2-signal match to prevent false locks during normal walking/bus bumps:
- * - Stage 1 (Sudden Yank): Linear acceleration spike > threshold (Balanced: 20.5 m/s², Strict: 15.0 m/s²)
- * - Stage 2 (Rapid Twist): Gyroscope rotation spike within 650 ms of Stage 1
- * - Stage 3 (Pocket / Face-Down Reflex): Proximity sensor covered within 900 ms of Stage 1
+ * Requires a 2-signal match designed to ignore normal portrait <-> landscape rotations and
+ * single-sample hand bumps:
+ * - Stage 1 (Sustained Yank): Multi-sample linear acceleration burst with real velocity change
+ *   (`Delta-v`), rejecting single 20 ms wrist stop-jerks.
+ * - Stage 2 (3D Out-of-Plane Tumble): X/Y tilt gyroscope spike within 650 ms of Stage 1,
+ *   ignoring pure flat in-plane Z-axis portrait <-> landscape turns.
+ * - Stage 3 (Fresh Pocket / Face-Down Reflex): A *new* proximity sensor cover transition within
+ *   900 ms *after* Stage 1 (never firing solely because a finger was already resting over the
+ *   top bezel while holding the phone in landscape).
  */
-class VaultTheftDetector(
-    context: Context,
+class VaultTheftDetector internal constructor(
+    private val sensorManager: SensorManager?,
+    private val mainHandler: Handler?,
     private val onSnatchDetected: () -> Unit,
+    private val lockSessionOnSnatch: Boolean = true,
 ) : SensorEventListener {
 
-    private val sensorManager = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val mainHandler = Handler(Looper.getMainLooper())
+    constructor(
+        context: Context,
+        onSnatchDetected: () -> Unit,
+    ) : this(
+        sensorManager = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager,
+        mainHandler = Handler(Looper.getMainLooper()),
+        onSnatchDetected = onSnatchDetected,
+        lockSessionOnSnatch = true,
+    )
 
     private var linearAccelSensor: Sensor? = null
     private var rawAccelSensor: Sensor? = null
@@ -39,37 +54,41 @@ class VaultTheftDetector(
     private var sensitivity = VaultTheftSensitivity.BALANCED
 
     // Thresholds tuned per sensitivity
-    private var yankThresholdMs2 = 20.5f
-    private var gyroThresholdRadS = 3.8f
+    private var yankSampleThresholdMs2 = 18.0f
+    private var yankMinSamples = 3
+    private var yankMinDeltaV = 1.45f
+    private var yankExtremePeakMs2 = 28.0f
+    private var yankExtremeDeltaV = 1.00f
+    private var tiltGyroThresholdRadS = 3.6f
     private var proximityNearCm = 3.0f
 
     // Low-pass gravity filter for devices without virtual TYPE_LINEAR_ACCELERATION
     private val gravity = FloatArray(3)
     private var gravityInit = false
 
+    // Sustained-yank impulse accumulator
+    private var lastAccelAtMs = 0L
+    private var yankBurstStartMs = 0L
+    private var yankBurstLastSampleMs = 0L
+    private var yankBurstSamples = 0
+    private var yankBurstDeltaV = 0f
+    private var yankBurstPeak = 0f
+
     // Fusion timestamps (uptimeMillis)
     private var lastYankAtMs = 0L
-    private var lastGyroSpikeAtMs = 0L
+    private var lastTiltGyroSpikeAtMs = 0L
+    private var proximityInitialized = false
     private var isProximityCovered = false
     private var startedAtMs = 0L
+    @Volatile
+    private var suppressUntilMs = 0L
 
     fun start(mode: VaultTheftSensitivity) {
         stop()
         if (mode == VaultTheftSensitivity.OFF) return
         val sm = sensorManager ?: return
 
-        sensitivity = mode
-        when (mode) {
-            VaultTheftSensitivity.STRICT -> {
-                yankThresholdMs2 = 15.0f
-                gyroThresholdRadS = 2.6f
-            }
-            VaultTheftSensitivity.BALANCED -> {
-                yankThresholdMs2 = 20.5f
-                gyroThresholdRadS = 3.8f
-            }
-            VaultTheftSensitivity.OFF -> return
-        }
+        configureThresholds(mode)
 
         linearAccelSensor = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         rawAccelSensor = if (linearAccelSensor == null) sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
@@ -81,13 +100,7 @@ class VaultTheftDetector(
         // Need at least one secondary confirming sensor (gyro or proximity) to enforce 2-signal fusion
         if (gyroSensor == null && proximitySensor == null) return
 
-        triggered = false
-        gravityInit = false
-        lastYankAtMs = 0L
-        lastGyroSpikeAtMs = 0L
-        isProximityCovered = false
-        startedAtMs = SystemClock.uptimeMillis()
-
+        resetRuntimeState(SystemClock.uptimeMillis())
         active = true
         runCatching {
             sm.registerListener(this, primaryMotion, SensorManager.SENSOR_DELAY_GAME)
@@ -96,6 +109,16 @@ class VaultTheftDetector(
         }.onFailure {
             stop()
         }
+    }
+
+    /**
+     * Suppresses false snatch triggers across an intentional portrait <-> landscape rotation.
+     */
+    fun notifyOrientationChanged(nowMs: Long = SystemClock.uptimeMillis()) {
+        suppressUntilMs = maxOf(suppressUntilMs, nowMs + ORIENTATION_GRACE_MS)
+        resetYankBurst()
+        lastYankAtMs = 0L
+        lastTiltGyroSpikeAtMs = 0L
     }
 
     fun stop() {
@@ -108,18 +131,65 @@ class VaultTheftDetector(
         proximitySensor = null
     }
 
+    internal fun startForTest(mode: VaultTheftSensitivity, nowMs: Long = 10_000L) {
+        configureThresholds(mode)
+        proximityNearCm = 3.0f
+        resetRuntimeState(nowMs)
+        active = mode != VaultTheftSensitivity.OFF
+    }
+
+    private fun configureThresholds(mode: VaultTheftSensitivity) {
+        sensitivity = mode
+        when (mode) {
+            VaultTheftSensitivity.STRICT -> {
+                yankSampleThresholdMs2 = 14.0f
+                yankMinSamples = 3
+                yankMinDeltaV = 1.05f
+                yankExtremePeakMs2 = 24.0f
+                yankExtremeDeltaV = 0.80f
+                tiltGyroThresholdRadS = 2.5f
+            }
+            VaultTheftSensitivity.BALANCED -> {
+                yankSampleThresholdMs2 = 18.0f
+                yankMinSamples = 3
+                yankMinDeltaV = 1.45f
+                yankExtremePeakMs2 = 28.0f
+                yankExtremeDeltaV = 1.00f
+                tiltGyroThresholdRadS = 3.6f
+            }
+            VaultTheftSensitivity.OFF -> Unit
+        }
+    }
+
+    private fun resetRuntimeState(nowMs: Long) {
+        triggered = false
+        gravityInit = false
+        lastAccelAtMs = 0L
+        resetYankBurst()
+        lastYankAtMs = 0L
+        lastTiltGyroSpikeAtMs = 0L
+        proximityInitialized = false
+        isProximityCovered = false
+        startedAtMs = nowMs
+        suppressUntilMs = nowMs + STARTUP_WARMUP_MS
+    }
+
+    private fun resetYankBurst() {
+        yankBurstStartMs = 0L
+        yankBurstLastSampleMs = 0L
+        yankBurstSamples = 0
+        yankBurstDeltaV = 0f
+        yankBurstPeak = 0f
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
         if (!active || triggered) return
         val now = SystemClock.uptimeMillis()
-        // Ignore the initial 700 ms warmup window right after unlock/screen transition
-        if (now - startedAtMs < 700L) return
 
         when (event.sensor.type) {
             Sensor.TYPE_LINEAR_ACCELERATION -> {
                 val mag = magnitude3(event.values[0], event.values[1], event.values[2])
-                if (mag >= yankThresholdMs2) {
-                    handleYankSpike(now)
-                }
+                onLinearAccelSample(mag, now)
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (!gravityInit) {
@@ -137,36 +207,102 @@ class VaultTheftDetector(
                 val ly = event.values[1] - gravity[1]
                 val lz = event.values[2] - gravity[2]
                 val mag = magnitude3(lx, ly, lz)
-                if (mag >= yankThresholdMs2) {
-                    handleYankSpike(now)
-                }
+                onLinearAccelSample(mag, now)
             }
             Sensor.TYPE_GYROSCOPE -> {
-                val omega = magnitude3(event.values[0], event.values[1], event.values[2])
-                if (omega >= gyroThresholdRadS) {
-                    lastGyroSpikeAtMs = now
-                    if (lastYankAtMs > 0L && (now - lastYankAtMs) <= 650L) {
-                        fireSnatchLock()
-                    }
-                }
+                onGyroSample(event.values[0], event.values[1], event.values[2], now)
             }
             Sensor.TYPE_PROXIMITY -> {
-                val near = event.values[0] < proximityNearCm
-                val newlyCovered = near && !isProximityCovered
-                isProximityCovered = near
-                if (newlyCovered && lastYankAtMs > 0L && (now - lastYankAtMs) <= 900L) {
-                    fireSnatchLock()
-                }
+                onProximitySample(event.values[0], now)
             }
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun handleYankSpike(now: Long) {
+    internal fun onLinearAccelSample(mag: Float, now: Long) {
+        if (!active || triggered) return
+        val dtSec = if (lastAccelAtMs > 0L) {
+            ((now - lastAccelAtMs) / 1000f).coerceIn(0.005f, 0.060f)
+        } else {
+            0.020f
+        }
+        lastAccelAtMs = now
+
+        if (now < suppressUntilMs) {
+            resetYankBurst()
+            return
+        }
+
+        if (mag >= yankSampleThresholdMs2) {
+            if (yankBurstStartMs == 0L ||
+                (now - yankBurstLastSampleMs) > YANK_SAMPLE_GAP_MS ||
+                (now - yankBurstStartMs) > YANK_BURST_WINDOW_MS
+            ) {
+                yankBurstStartMs = now
+                yankBurstSamples = 1
+                yankBurstDeltaV = mag * dtSec
+                yankBurstPeak = mag
+            } else {
+                yankBurstSamples++
+                yankBurstDeltaV += mag * dtSec
+                if (mag > yankBurstPeak) yankBurstPeak = mag
+            }
+            yankBurstLastSampleMs = now
+
+            val sustainedYank =
+                (yankBurstSamples >= yankMinSamples && yankBurstDeltaV >= yankMinDeltaV) ||
+                    (yankBurstSamples >= 2 && yankBurstPeak >= yankExtremePeakMs2 && yankBurstDeltaV >= yankExtremeDeltaV)
+            if (sustainedYank) {
+                handleSustainedYank(now)
+            }
+        } else if (yankBurstLastSampleMs > 0L && (now - yankBurstLastSampleMs) > YANK_SAMPLE_GAP_MS) {
+            resetYankBurst()
+        }
+    }
+
+    internal fun onGyroSample(gx: Float, gy: Float, gz: Float, now: Long) {
+        if (!active || triggered || now < suppressUntilMs) return
+        // Pure Z-axis rotation is turning the phone flat in-plane (portrait <-> landscape).
+        // Require genuine out-of-plane X/Y tilt velocity for a snatch wrench/tumble.
+        val tiltOmega = sqrt(gx * gx + gy * gy)
+        val absGz = abs(gz)
+        if (absGz > tiltOmega * IN_PLANE_Z_DOMINANCE_RATIO && tiltOmega < tiltGyroThresholdRadS * 1.25f) {
+            return
+        }
+        if (tiltOmega >= tiltGyroThresholdRadS) {
+            lastTiltGyroSpikeAtMs = now
+            if (lastYankAtMs > 0L && (now - lastYankAtMs) <= GYRO_AFTER_YANK_WINDOW_MS) {
+                fireSnatchLock()
+            }
+        }
+    }
+
+    internal fun onProximitySample(distanceCm: Float, now: Long) {
+        if (!active || triggered) return
+        val near = distanceCm < proximityNearCm
+        if (!proximityInitialized) {
+            proximityInitialized = true
+            isProximityCovered = near
+            return
+        }
+        val newlyCovered = near && !isProximityCovered
+        isProximityCovered = near
+        if (now < suppressUntilMs) return
+        if (newlyCovered &&
+            lastYankAtMs > 0L &&
+            now >= lastYankAtMs &&
+            (now - lastYankAtMs) <= PROXIMITY_AFTER_YANK_WINDOW_MS
+        ) {
+            fireSnatchLock()
+        }
+    }
+
+    private fun handleSustainedYank(now: Long) {
         lastYankAtMs = now
-        // Match if a sharp rotation already occurred within the last 350 ms or proximity is covered
-        if ((lastGyroSpikeAtMs > 0L && (now - lastGyroSpikeAtMs) <= 350L) || isProximityCovered) {
+        // Match ONLY if a genuine out-of-plane 3D tilt occurred just before this sustained yank.
+        // Steady-state proximity cover (e.g. holding the top bezel in landscape) never triggers here.
+        if (lastTiltGyroSpikeAtMs > 0L && (now - lastTiltGyroSpikeAtMs) <= YANK_AFTER_GYRO_WINDOW_MS) {
             fireSnatchLock()
         }
     }
@@ -175,11 +311,28 @@ class VaultTheftDetector(
         if (triggered) return
         triggered = true
         stop()
-        // Immediately wipe master key in RAM before even hopping to the main thread
-        VaultSessionManager.lockAndZeroize()
-        mainHandler.post { onSnatchDetected() }
+        if (lockSessionOnSnatch) {
+            // Immediately wipe master key in RAM before even hopping to the main thread
+            VaultSessionManager.lockAndZeroize()
+        }
+        if (mainHandler != null) {
+            mainHandler.post { onSnatchDetected() }
+        } else {
+            onSnatchDetected()
+        }
     }
 
     private fun magnitude3(x: Float, y: Float, z: Float): Float =
         sqrt(x * x + y * y + z * z)
+
+    private companion object {
+        const val STARTUP_WARMUP_MS = 700L
+        const val ORIENTATION_GRACE_MS = 900L
+        const val YANK_SAMPLE_GAP_MS = 120L
+        const val YANK_BURST_WINDOW_MS = 220L
+        const val GYRO_AFTER_YANK_WINDOW_MS = 650L
+        const val YANK_AFTER_GYRO_WINDOW_MS = 350L
+        const val PROXIMITY_AFTER_YANK_WINDOW_MS = 900L
+        const val IN_PLANE_Z_DOMINANCE_RATIO = 1.4f
+    }
 }

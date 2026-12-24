@@ -487,6 +487,7 @@ class VideoPlayerActivity : BaseActivity() {
     private var isScrubbingSeekBar = false
     private var controllerVisible = false
     private var pendingPreviewFraction = 0.5f
+    private var lastScrubPositionMs = 0L
     private var lastLiveSeekElapsedMs = 0L
     private var pendingLiveSeekPosMs = 0L
     private var lastControllerPingElapsedMs = 0L
@@ -1104,6 +1105,7 @@ class VideoPlayerActivity : BaseActivity() {
         chapterTimeBar.addListener(object : TimeBar.OnScrubListener {
             override fun onScrubStart(timeBar: TimeBar, position: Long) {
                 isScrubbingSeekBar = true
+                lastScrubPositionMs = position
                 scrubOriginPositionMs = currentPlaybackPositionMs()
                 uiHandler.removeCallbacks(hideScrubPreviewRunnable)
                 uiHandler.removeCallbacks(liveSeekRunnable)
@@ -1121,13 +1123,16 @@ class VideoPlayerActivity : BaseActivity() {
                 }
 
                 if (miniScrubPreview) {
+                    if (!hasScrubThumbForCurrentVideo && scrubFrameLoader.hasCachedFrames(item?.localUri)) {
+                        hasScrubThumbForCurrentVideo = true
+                    }
                     val durationMs = currentDuration()
                     if (!item?.localUri.isNullOrBlank() && durationMs > 0L) {
-                        scrubFrameLoader.prewarm(item.localUri, durationMs)
+                        triggerExternalScrubPrewarm(item.mediaId, item.localUri, durationMs)
                     }
                     if (!hasScrubThumbForCurrentVideo) {
                         // Until the first mini-card bitmap lands (e.g. first drag on AV1 while ffmpeg
-                        // prepares batch 1), live-seek the video surface so dragging stays responsive.
+                        // prepares seed batch), live-seek the video surface so dragging stays responsive.
                         holdPlaybackForPreview()
                         PlaybackController.setScrubSeekMode(closestSync = true)
                         lastLiveSeekElapsedMs = SystemClock.elapsedRealtime()
@@ -1149,6 +1154,7 @@ class VideoPlayerActivity : BaseActivity() {
 
             override fun onScrubMove(timeBar: TimeBar, position: Long) {
                 if (!isScrubbingSeekBar) return
+                lastScrubPositionMs = position
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastControllerPingElapsedMs >= 300L) {
                     lastControllerPingElapsedMs = now
@@ -1177,6 +1183,18 @@ class VideoPlayerActivity : BaseActivity() {
                 uiHandler.postDelayed(hideScrubPreviewRunnable, 140L)
             }
         })
+    }
+
+    private fun triggerExternalScrubPrewarm(mediaId: String?, localUri: String, durationMs: Long) {
+        scrubFrameLoader.prewarm(localUri, durationMs) {
+            if (isFinishing || isDestroyed) return@prewarm
+            val currentId = PlaybackController.state.value.currentItem?.mediaId
+            if (mediaId != null && currentId != mediaId) return@prewarm
+            hasScrubThumbForCurrentVideo = true
+            if (isScrubbingSeekBar && miniScrubPreview) {
+                showScrubPreview(lastScrubPositionMs)
+            }
+        }
     }
 
     private fun scheduleLiveSeek(positionMs: Long, nowMs: Long) {
@@ -1479,7 +1497,10 @@ class VideoPlayerActivity : BaseActivity() {
         scrubPreviewThumb.setImageDrawable(null)
         if (prefs().getBoolean(PREF_SCRUB_PREVIEW_MINI, false)) {
             val duration = currentDuration()
-            scrubFrameLoader.prewarm(item.localUri, duration)
+            val uri = item.localUri
+            if (!uri.isNullOrBlank() && duration > 0L) {
+                triggerExternalScrubPrewarm(item.mediaId, uri, duration)
+            }
         }
 
         val localUri = item.localUri

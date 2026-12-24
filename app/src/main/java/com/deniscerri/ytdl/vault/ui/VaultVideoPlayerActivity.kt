@@ -358,6 +358,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         PlaybackController.pause()
 
         theftDetector = VaultTheftDetector(this) {
+            Toast.makeText(this, R.string.vault_locked_toast, Toast.LENGTH_SHORT).show()
             triggerPanicLockAndExit()
         }
         inactivityWatchdog = VaultRuntimeGuard.InactivityWatchdog {
@@ -1756,6 +1757,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (::theftDetector.isInitialized) {
+            theftDetector.notifyOrientationChanged()
+        }
         if (::playerView.isInitialized) {
             playerView.resizeMode = resizeMode
             zoomController.syncAspectRatio(player?.videoSize)

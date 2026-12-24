@@ -2485,6 +2485,183 @@ class VaultCryptoAndEnvelopeTest {
         assertArrayEquals(smallAfter, recovered[0])
     }
 
+    @Test
+    fun sparseKeyframePipe_scansMatroskaAndStreamsOnlyVideoKeyframesInProgressiveMonotonicOrder() {
+        fun vintSize(len: Int): ByteArray {
+            return when {
+                len < 0x7F -> byteArrayOf((0x80 or len).toByte())
+                len < 0x3FFF -> byteArrayOf((0x40 or (len shr 8)).toByte(), (len and 0xFF).toByte())
+                else -> byteArrayOf(
+                    (0x20 or (len shr 16)).toByte(),
+                    ((len shr 8) and 0xFF).toByte(),
+                    (len and 0xFF).toByte(),
+                )
+            }
+        }
+        fun elem(idBytes: ByteArray, body: ByteArray): ByteArray = idBytes + vintSize(body.size) + body
+        fun uintBody(v: Long): ByteArray {
+            if (v == 0L) return byteArrayOf(0)
+            val tmp = ArrayList<Byte>(8)
+            var x = v
+            while (x > 0L) {
+                tmp.add((x and 0xFF).toByte())
+                x = x ushr 8
+            }
+            return tmp.reversed().toByteArray()
+        }
+        fun simpleBlock(trackNum: Int, relTc: Int, flags: Int, payload: ByteArray): ByteArray {
+            val header = byteArrayOf(
+                (0x80 or trackNum).toByte(),
+                ((relTc shr 8) and 0xFF).toByte(),
+                (relTc and 0xFF).toByte(),
+                (flags and 0xFF).toByte(),
+            )
+            return elem(byteArrayOf(0xA3.toByte()), header + payload)
+        }
+
+        val ebml = elem(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val seekHead = elem(byteArrayOf(0x11, 0x4D, 0x9B.toByte(), 0x74), ByteArray(16) { 0xEE.toByte() })
+        val info = elem(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            elem(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), uintBody(1_000_000L)),
+        )
+        val audioTrack = elem(
+            byteArrayOf(0xAE.toByte()),
+            elem(byteArrayOf(0xD7.toByte()), uintBody(1L)) +
+                elem(byteArrayOf(0x83.toByte()), uintBody(2L)),
+        )
+        val videoTrack = elem(
+            byteArrayOf(0xAE.toByte()),
+            elem(byteArrayOf(0xD7.toByte()), uintBody(2L)) +
+                elem(byteArrayOf(0x83.toByte()), uintBody(1L)),
+        )
+        val tracks = elem(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), audioTrack + videoTrack)
+
+        val clustersBuf = java.io.ByteArrayOutputStream()
+        for (i in 0 until 8) {
+            val clusterTs = elem(byteArrayOf(0xE7.toByte()), uintBody(i * 10_000L))
+            val audioBlk = simpleBlock(trackNum = 1, relTc = 0, flags = 0x80, payload = ByteArray(12) { 0x11 })
+            val deltaVideo = simpleBlock(trackNum = 2, relTc = 15, flags = 0x00, payload = ByteArray(20) { 0x22 })
+            val keyVideo = simpleBlock(trackNum = 2, relTc = 33, flags = 0x80, payload = ByteArray(24) { (0x40 + i).toByte() })
+            val trailingBulk = simpleBlock(trackNum = 2, relTc = 66, flags = 0x00, payload = ByteArray(200) { 0x77 })
+            clustersBuf.write(
+                elem(
+                    byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75),
+                    clusterTs + audioBlk + deltaVideo + keyVideo + trailingBulk,
+                )
+            )
+        }
+        val segmentBody = seekHead + info + tracks + clustersBuf.toByteArray()
+        val segment = elem(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), segmentBody)
+        val fullMkv = ebml + segment
+
+        fun readFn(offset: Long, buf: ByteArray, size: Int): Int {
+            if (offset < 0 || offset >= fullMkv.size) return -1
+            val n = minOf(size, fullMkv.size - offset.toInt())
+            System.arraycopy(fullMkv, offset.toInt(), buf, 0, n)
+            return n
+        }
+
+        val parsed = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.scanIndex(
+            length = fullMkv.size.toLong(),
+            read = ::readFn,
+        )
+        assertTrue("Sparse index must parse valid Matroska", parsed != null)
+        assertEquals(2L, parsed!!.videoTrackNumber)
+        assertEquals(8, parsed.clusters.size)
+
+        val syntheticOut = java.io.ByteArrayOutputStream()
+        val emittedTs = mutableListOf<Long>()
+        val emittedCount = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.streamSparseKeyframes(
+            index = parsed,
+            length = fullMkv.size.toLong(),
+            maxFrames = 4,
+            sink = syntheticOut,
+            shouldContinue = { true },
+            read = ::readFn,
+            onClusterEmitted = { _, realTsMs -> emittedTs.add(realTsMs) },
+        )
+        assertEquals(4, emittedCount)
+        assertEquals(4, emittedTs.size)
+        // Progressive spread order emits start (0s) and end (70s) first!
+        assertEquals(33L, emittedTs[0])
+        assertEquals(70_033L, emittedTs[1])
+
+        // Re-parse the emitted synthetic stream to confirm it is valid Matroska with
+        // strictly monotonic synthetic timestamps (0ms, 1000ms, 2000ms, 3000ms) and much smaller size!
+        val syntheticBytes = syntheticOut.toByteArray()
+        assertTrue("Synthetic keyframe stream must be much smaller than full file", syntheticBytes.size < fullMkv.size / 2)
+        val reparsed = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.scanIndex(
+            length = syntheticBytes.size.toLong(),
+        ) { off, buf, sz ->
+            if (off < 0 || off >= syntheticBytes.size) -1
+            else {
+                val n = minOf(sz, syntheticBytes.size - off.toInt())
+                System.arraycopy(syntheticBytes, off.toInt(), buf, 0, n)
+                n
+            }
+        }
+        assertTrue("Emitted synthetic stream must be valid Matroska", reparsed != null)
+        assertEquals(4, reparsed!!.clusters.size)
+        assertEquals(listOf(0L, 1000L, 2000L, 3000L), reparsed.clusters.map { it.timestampMs })
+    }
+
+    @Test
+    fun theftDetector_ignoresHorizontalRotationAndLandscapeGripButCatchesRealSnatches() {
+        var triggers = 0
+        val detector = com.deniscerri.ytdl.vault.VaultTheftDetector(
+            sensorManager = null,
+            mainHandler = null,
+            onSnatchDetected = { triggers++ },
+            lockSessionOnSnatch = false,
+        )
+
+        // 1) Brisk horizontal 90-degree phone flip (dominant Z-axis gyro + 1-sample wrist stop-jerk
+        //    + left thumb already resting over top-bezel proximity sensor) MUST NOT lock!
+        detector.startForTest(VaultTheftSensitivity.BALANCED, nowMs = 1_000L)
+        detector.onProximitySample(0.0f, now = 1_100L) // already covered at start / landscape grip
+        detector.onGyroSample(gx = 0.7f, gy = 0.5f, gz = 6.2f, now = 2_000L) // flat Z-axis screen turn
+        detector.onLinearAccelSample(mag = 22.0f, now = 2_020L) // brief 1-sample stop-jerk
+        detector.onLinearAccelSample(mag = 3.0f, now = 2_040L)
+        assertEquals("Normal horizontal flip must NOT trigger theft lock", 0, triggers)
+
+        // 2) Orientation-change grace window suppresses even strong transients right during rotation
+        detector.notifyOrientationChanged(nowMs = 3_000L)
+        for (i in 0 until 5) {
+            detector.onLinearAccelSample(mag = 24.0f, now = 3_100L + i * 20L)
+        }
+        detector.onGyroSample(gx = 4.5f, gy = 1.0f, gz = 0.5f, now = 3_220L)
+        assertEquals("Orientation grace window must suppress lock", 0, triggers)
+
+        // 3) Single-sample bump + 3D tilt MUST NOT trigger (not a sustained yank)
+        detector.onLinearAccelSample(mag = 22.0f, now = 5_000L)
+        detector.onLinearAccelSample(mag = 2.0f, now = 5_020L)
+        detector.onGyroSample(gx = 4.5f, gy = 1.0f, gz = 0.2f, now = 5_060L)
+        assertEquals("Single-sample bump must NOT trigger theft lock", 0, triggers)
+
+        // 4) Genuine sustained snatch yank + out-of-plane 3D tilt wrench MUST trigger!
+        detector.onLinearAccelSample(mag = 2.0f, now = 6_000L)
+        detector.onLinearAccelSample(mag = 22.0f, now = 6_020L)
+        detector.onLinearAccelSample(mag = 24.0f, now = 6_040L)
+        detector.onLinearAccelSample(mag = 25.0f, now = 6_060L)
+        detector.onLinearAccelSample(mag = 22.0f, now = 6_080L)
+        detector.onGyroSample(gx = 4.2f, gy = 1.5f, gz = 0.4f, now = 6_140L)
+        assertEquals("Sustained yank + 3D tilt MUST trigger theft lock", 1, triggers)
+
+        // 5) Genuine sustained yank + *fresh* proximity cover afterward (pocket/face-down) MUST trigger!
+        triggers = 0
+        detector.startForTest(VaultTheftSensitivity.BALANCED, nowMs = 10_000L)
+        detector.onProximitySample(5.0f, now = 10_100L) // initially uncovered
+        detector.onLinearAccelSample(mag = 2.0f, now = 11_000L)
+        detector.onLinearAccelSample(mag = 21.0f, now = 11_020L)
+        detector.onLinearAccelSample(mag = 23.0f, now = 11_040L)
+        detector.onLinearAccelSample(mag = 24.0f, now = 11_060L)
+        detector.onLinearAccelSample(mag = 22.0f, now = 11_080L)
+        assertEquals("Yank alone without secondary signal must wait", 0, triggers)
+        detector.onProximitySample(0.0f, now = 11_300L) // newly covered 220ms after yank
+        assertEquals("Sustained yank + fresh proximity cover MUST trigger theft lock", 1, triggers)
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()
