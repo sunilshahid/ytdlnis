@@ -879,7 +879,7 @@ fun MediaViewOptionsContent(
                 Text(stringResource(R.string.done))
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 

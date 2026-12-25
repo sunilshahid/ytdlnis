@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -661,6 +662,7 @@ object VideoPlayerOverlays {
                 protectScreenshots = secureWindow
             )
         }
+        dialog.behavior.skipCollapsed = true
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val rootScroll = androidx.core.widget.NestedScrollView(context).apply {
@@ -1041,7 +1043,6 @@ object VideoPlayerOverlays {
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         val composeView = ComposeView(context).apply {
-            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
@@ -1061,9 +1062,17 @@ object VideoPlayerOverlays {
                             .fillMaxWidth()
                             .nestedScroll(nestedScrollInterop)
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1249,7 +1258,6 @@ object VideoPlayerOverlays {
         val singleTrackOnly = totalCount <= 1
 
         val composeView = ComposeView(context).apply {
-            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
@@ -1265,9 +1273,17 @@ object VideoPlayerOverlays {
                             .fillMaxWidth()
                             .nestedScroll(nestedScrollInterop)
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
+                        )
                         Column {
                             Text(
                                 text = context.getString(R.string.audio_track),
@@ -1912,7 +1928,6 @@ object VideoPlayerOverlays {
         val initialSpeed = player?.playbackParameters?.speed ?: 1.0f
 
         val composeView = ComposeView(context).apply {
-            isNestedScrollingEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
@@ -1938,9 +1953,17 @@ object VideoPlayerOverlays {
                             .fillMaxWidth()
                             .nestedScroll(nestedScrollInterop)
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
+                        )
                         Text(
                             text = context.getString(R.string.settings),
                             style = MaterialTheme.typography.titleLarge,

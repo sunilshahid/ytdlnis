@@ -34,13 +34,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,16 +82,23 @@ fun HistoryDetailSheetContent(
     onRemoveItem: (HistoryItem, Boolean) -> Unit,
     onRedownloadItem: (HistoryItem) -> Unit,
     onRedownloadShowDownloadCard: (HistoryItem) -> Unit,
+    onCanScrollBackwardChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val vaultStealthEnabled = rememberVaultStealthEnabled()
+    val scrollState = rememberScrollState()
+    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+    LaunchedEffect(scrollState.canScrollBackward) {
+        onCanScrollBackwardChanged(scrollState.canScrollBackward)
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .nestedScroll(nestedScrollInterop)
+            .verticalScroll(scrollState)
             .navigationBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)
     ) {
@@ -610,6 +620,10 @@ class HistoryDetailSheetDialogFragment : ComposeSheetFragment() {
             onRedownloadShowDownloadCard = { itm ->
                 onRedownloadShowDownloadCard?.invoke(itm)
                 dismiss()
+            },
+            onCanScrollBackwardChanged = { canScrollUp ->
+                (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)
+                    ?.behavior?.isDraggable = !canScrollUp
             }
         )
     }
@@ -646,16 +660,24 @@ fun DownloadDetailSheetContent(
     onDownloadItem: (DownloadItem) -> Unit,
     onLongClickDownloadButton: (DownloadItem) -> Unit,
     onScheduleButtonClick: (DownloadItem) -> Unit,
+    onCanScrollBackwardChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val scrollState = rememberScrollState()
+    val nestedScrollInterop = rememberNestedScrollInteropConnection()
+    LaunchedEffect(scrollState.canScrollBackward) {
+        onCanScrollBackwardChanged(scrollState.canScrollBackward)
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .nestedScroll(nestedScrollInterop)
+            .verticalScroll(scrollState)
+            .navigationBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)
     ) {
         // Top section: Title, Author, Type icon
         Row(
@@ -1068,6 +1090,10 @@ class DownloadDetailSheetDialogFragment : ComposeSheetFragment() {
             onScheduleButtonClick = { itm ->
                 dismiss()
                 onScheduleButtonClick?.invoke(itm)
+            },
+            onCanScrollBackwardChanged = { canScrollUp ->
+                (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)
+                    ?.behavior?.isDraggable = !canScrollUp
             }
         )
     }

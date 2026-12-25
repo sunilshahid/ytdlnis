@@ -30,6 +30,8 @@ import com.deniscerri.ytdl.ui.compose.downloadcard.MultiDownloadSheet
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.UiUtil
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,6 +77,14 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
         currentHistoryIDs = arguments?.getLongArray("currentHistoryIDs")?.toList() ?: emptyList()
         ignoreDuplicates = arguments?.getBoolean("ignore_duplicates") == true
         incognitoState = sharedPreferences.getBoolean("incognito", false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            skipCollapsed = true
+            state = BottomSheetBehavior.STATE_EXPANDED
+        }
     }
 
     override fun onCreateView(
