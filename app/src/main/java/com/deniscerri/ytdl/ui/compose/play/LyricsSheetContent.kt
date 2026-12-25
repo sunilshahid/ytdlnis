@@ -249,7 +249,7 @@ fun LyricsSheetContent(
                         activeLineIndex = activeLineIndex,
                         playbackSpeed = playbackSpeed,
                         audioSessionId = audioSessionId,
-                        alphaScale = 0.55f,
+                        alphaScale = themeConfig.visualizerBrightness,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(themeConfig.visualizerHeightDp.dp * 1.4f)

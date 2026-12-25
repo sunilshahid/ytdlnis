@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -196,9 +197,12 @@ fun StickyLiveLyricsPreview(
         }
     }
 
-    val currentPos = timelineMs.coerceIn(0L, totalDurationMs - 1L)
-    val lineIndex = ((currentPos / PREVIEW_LINE_DURATION_MS) % PREVIEW_SAMPLE_LINES.size).toInt()
-    val lineProgress = ((currentPos % PREVIEW_LINE_DURATION_MS).toFloat() / PREVIEW_LINE_DURATION_MS).coerceIn(0f, 1f)
+    val lineIndex by remember(totalDurationMs) {
+        derivedStateOf {
+            val pos = timelineMs.coerceIn(0L, totalDurationMs - 1L)
+            ((pos / PREVIEW_LINE_DURATION_MS) % PREVIEW_SAMPLE_LINES.size).toInt()
+        }
+    }
 
     @Suppress("UNUSED_EXPRESSION")
     fontRev
@@ -255,7 +259,7 @@ fun StickyLiveLyricsPreview(
                         accurateMode = false,
                         batterySaverAware = config.batterySaverAware,
                         activeLineIndex = lineIndex,
-                        alphaScale = 0.36f,
+                        alphaScale = config.visualizerBrightness,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -294,8 +298,11 @@ fun StickyLiveLyricsPreview(
                         lineIndex = -1,
                         doc = null,
                         fallbackText = currLine,
-                        positionMs = { currentPos },
-                        syntheticLineProgress = { lineProgress },
+                        positionMs = { timelineMs.coerceIn(0L, totalDurationMs - 1L) },
+                        syntheticLineProgress = {
+                            val pos = timelineMs.coerceIn(0L, totalDurationMs - 1L)
+                            ((pos % PREVIEW_LINE_DURATION_MS).toFloat() / PREVIEW_LINE_DURATION_MS).coerceIn(0f, 1f)
+                        },
                         isPlaying = effectivelyPlaying,
                         config = config,
                         activeColors = activeColors,
@@ -363,23 +370,40 @@ fun StickyLiveLyricsPreview(
                     )
                 }
 
-                @Suppress("DEPRECATION")
-                Slider(
-                    value = currentPos.toFloat(),
-                    onValueChange = { timelineMs = it.toLong().coerceIn(0L, totalDurationMs - 1L) },
-                    valueRange = 0f..(totalDurationMs - 1L).toFloat(),
+                PreviewScrubSlider(
+                    timelineMs = { timelineMs.coerceIn(0L, totalDurationMs - 1L) },
+                    totalDurationMs = totalDurationMs,
+                    accentColor = accentColor,
+                    onSeek = { timelineMs = it },
                     modifier = Modifier
                         .weight(1f)
                         .height(26.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentColor,
-                        activeTrackColor = accentColor,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-                    )
                 )
             }
         }
     }
+}
+
+@Composable
+private fun PreviewScrubSlider(
+    timelineMs: () -> Long,
+    totalDurationMs: Long,
+    accentColor: Color,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    @Suppress("DEPRECATION")
+    Slider(
+        value = timelineMs().toFloat(),
+        onValueChange = { onSeek(it.toLong().coerceIn(0L, totalDurationMs - 1L)) },
+        valueRange = 0f..(totalDurationMs - 1L).toFloat(),
+        modifier = modifier,
+        colors = SliderDefaults.colors(
+            thumbColor = accentColor,
+            activeTrackColor = accentColor,
+            inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+        )
+    )
 }
 
 /**

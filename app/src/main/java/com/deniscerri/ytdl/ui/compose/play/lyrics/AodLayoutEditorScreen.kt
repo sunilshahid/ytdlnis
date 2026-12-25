@@ -497,7 +497,7 @@ fun AodLayoutEditorScreen(
                                     accurateMode = false,
                                     batterySaverAware = false,
                                     activeLineIndex = 1,
-                                    alphaScale = 0.72f,
+                                    alphaScale = config.visualizerBrightness,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

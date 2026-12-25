@@ -282,10 +282,12 @@ data class LyricsThemeConfig(
     val wordHighlightStyle: LyricsWordHighlightStyle = LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP,
     val wordEffect: LyricsWordEffect = LyricsWordEffect.WIPE,
     val perWordRevealMs: Int = 220,
+    val sungTextGlowStrength: Float = 0.35f,
     // Visualizer
     val visualizerEnabled: Boolean = false,
     val visualizerStyle: VisualizerStyle = VisualizerStyle.BARS,
     val visualizerHeightDp: Int = 74,
+    val visualizerBrightness: Float = 0.55f,
     val visualizerAccurate: Boolean = false,
     val visualizerShowNoLyricsAnim: Boolean = false,
     // Local files & language

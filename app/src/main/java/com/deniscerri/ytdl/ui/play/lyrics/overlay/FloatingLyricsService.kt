@@ -556,7 +556,7 @@ class FloatingLyricsService : Service() {
                         activeLineIndex = lineIdx,
                         playbackSpeed = pb.playbackSpeed,
                         audioSessionId = audioSessionId,
-                        alphaScale = 0.42f * textAlpha,
+                        alphaScale = config.visualizerBrightness * textAlpha,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height((config.visualizerHeightDp * 0.9f).dp)

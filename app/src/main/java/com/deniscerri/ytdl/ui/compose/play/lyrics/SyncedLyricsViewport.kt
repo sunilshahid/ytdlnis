@@ -690,7 +690,9 @@ fun SyncedLyricsViewport(
                 .weight(1f)
         ) {
             val viewportHeight = maxHeight
-            val padHalf = (viewportHeight * 0.44f).coerceAtLeast(14.dp)
+            val clampedAnchor = scrollAnchor.coerceIn(0.20f, 0.72f)
+            val topPad = (viewportHeight * (clampedAnchor + 0.06f)).coerceAtLeast(14.dp)
+            val bottomPad = (viewportHeight * (1f - clampedAnchor + 0.08f)).coerceAtLeast(14.dp)
             val contentWidthPx = (constraints.maxWidth - with(density) { (horizontalPadding * 2).roundToPx() }).coerceAtLeast(1)
 
             // Smooth pixel-accurate centering on the active line whenever line OR layout geometry changes
@@ -757,8 +759,8 @@ fun SyncedLyricsViewport(
                 contentPadding = PaddingValues(
                     start = horizontalPadding,
                     end = horizontalPadding,
-                    top = padHalf,
-                    bottom = padHalf
+                    top = topPad,
+                    bottom = bottomPad
                 ),
                 verticalArrangement = Arrangement.spacedBy(effectiveLineGap),
                 horizontalAlignment = hAlign,

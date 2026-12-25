@@ -539,7 +539,7 @@ private fun AodScreenRoot(
                                 activeLineIndex = lineIndex,
                                 playbackSpeed = pb.playbackSpeed,
                                 audioSessionId = audioSessionId,
-                                alphaScale = 0.44f,
+                                alphaScale = config.visualizerBrightness,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }

@@ -114,6 +114,7 @@ object LyricsThemeStore {
                 wordHighlightStyle = def.wordHighlightStyle,
                 wordEffect = def.wordEffect,
                 perWordRevealMs = def.perWordRevealMs,
+                sungTextGlowStrength = def.sungTextGlowStrength,
             )
         }
         // Keep legacy `lyrics_font_scale` aligned cleanly
@@ -170,6 +171,7 @@ object LyricsThemeStore {
                 wordHighlightStyle = def.wordHighlightStyle,
                 wordEffect = def.wordEffect,
                 perWordRevealMs = def.perWordRevealMs,
+                sungTextGlowStrength = def.sungTextGlowStrength,
             )
         }
     }
@@ -284,10 +286,12 @@ object LyricsThemeStore {
             wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
                 .getOrDefault(def.wordEffect),
             perWordRevealMs = prefs.safeInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(50, 800),
+            sungTextGlowStrength = prefs.safeFloat(KEY_SUNG_TEXT_GLOW_STRENGTH, def.sungTextGlowStrength).coerceIn(0f, 1f),
             visualizerEnabled = prefs.safeBool(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
             visualizerStyle = runCatching { VisualizerStyle.valueOf(visStyleName ?: "") }
                 .getOrDefault(def.visualizerStyle),
             visualizerHeightDp = prefs.safeInt(KEY_VISUALIZER_HEIGHT, def.visualizerHeightDp).coerceIn(32, 160),
+            visualizerBrightness = prefs.safeFloat(KEY_VISUALIZER_BRIGHTNESS, def.visualizerBrightness).coerceIn(0.15f, 1.0f),
             visualizerAccurate = prefs.safeBool(KEY_VISUALIZER_ACCURATE, def.visualizerAccurate),
             visualizerShowNoLyricsAnim = prefs.safeBool(KEY_VISUALIZER_NO_LYRICS_ANIM, def.visualizerShowNoLyricsAnim),
             lyricsLanguage = prefs.safeString(KEY_LANGUAGE, def.lyricsLanguage) ?: def.lyricsLanguage,
@@ -364,9 +368,11 @@ object LyricsThemeStore {
             putString(KEY_WORD_HIGHLIGHT_STYLE, c.wordHighlightStyle.name)
             putString(KEY_WORD_EFFECT, c.wordEffect.name)
             putInt(KEY_PER_WORD_REVEAL_MS, c.perWordRevealMs)
+            putFloat(KEY_SUNG_TEXT_GLOW_STRENGTH, c.sungTextGlowStrength)
             putBoolean(KEY_VISUALIZER_ENABLED, c.visualizerEnabled)
             putString(KEY_VISUALIZER_STYLE, c.visualizerStyle.name)
             putInt(KEY_VISUALIZER_HEIGHT, c.visualizerHeightDp)
+            putFloat(KEY_VISUALIZER_BRIGHTNESS, c.visualizerBrightness)
             putBoolean(KEY_VISUALIZER_ACCURATE, c.visualizerAccurate)
             putBoolean(KEY_VISUALIZER_NO_LYRICS_ANIM, c.visualizerShowNoLyricsAnim)
             putString(KEY_LANGUAGE, c.lyricsLanguage)
@@ -433,9 +439,11 @@ object LyricsThemeStore {
     const val KEY_WORD_HIGHLIGHT_STYLE = "lyrics_theme_word_highlight_style"
     const val KEY_WORD_EFFECT = "lyrics_theme_word_effect"
     const val KEY_PER_WORD_REVEAL_MS = "lyrics_theme_per_word_reveal_ms"
+    const val KEY_SUNG_TEXT_GLOW_STRENGTH = "lyrics_theme_sung_text_glow_strength"
     const val KEY_VISUALIZER_ENABLED = "lyrics_visualizer_enabled"
     const val KEY_VISUALIZER_STYLE = "lyrics_visualizer_style"
     const val KEY_VISUALIZER_HEIGHT = "lyrics_visualizer_height_dp"
+    const val KEY_VISUALIZER_BRIGHTNESS = "lyrics_visualizer_brightness"
     const val KEY_VISUALIZER_ACCURATE = "lyrics_visualizer_accurate"
     const val KEY_VISUALIZER_NO_LYRICS_ANIM = "lyrics_visualizer_no_lyrics_anim"
     const val KEY_LANGUAGE = "lyrics_language"

@@ -123,11 +123,11 @@ fun LyricsThemingScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.height(topPadding))
 
-            // Pinned Sticky Live Preview card right below top bar — pauses heavy preview animation during active scroll
+            // Pinned Sticky Live Preview card right below top bar (runs smoothly while scrolling)
             StickyLiveLyricsPreview(
                 config = config,
                 artColors = artPaletteColors,
-                animationsPaused = listState.isScrollInProgress,
+                animationsPaused = false,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
@@ -1430,6 +1430,26 @@ private fun WordEffectsCard(
                 LyricsThemeStore.updateDebounced(context) { it.copy(perWordRevealMs = snapped) }
             },
             valueRange = 50f..800f,
+            accentColor = dynamicAccent
+        )
+
+        val sungGlowPct = (config.sungTextGlowStrength * 100f).roundToInt().coerceIn(0, 100)
+        Text(
+            text = if (sungGlowPct == 0) "Sung text glow: Off" else "Sung text glow: $sungGlowPct%",
+            style = MaterialTheme.typography.labelLarge
+        )
+        Text(
+            text = "Controls whether already-sung words keep the active highlight glow and brightness",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        DynamicAccentSlider(
+            value = config.sungTextGlowStrength,
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
+                LyricsThemeStore.updateDebounced(context) { it.copy(sungTextGlowStrength = snapped) }
+            },
+            valueRange = 0f..1f,
             accentColor = dynamicAccent
         )
     }

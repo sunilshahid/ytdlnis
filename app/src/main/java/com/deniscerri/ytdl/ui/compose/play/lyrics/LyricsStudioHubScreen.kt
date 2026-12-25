@@ -719,7 +719,7 @@ private fun LyricsStudioSettingsScreen(
             }
 
             // Card 4: Visualizer (beta)
-            if (matchesFilter("visualizer bars mirror wave dots radial spectrum aurora starlight liquid beads tide pearls nebula mist vinyl arcs fireflies dna helix concert beams horizon dunes silk height accurate microphone")) {
+            if (matchesFilter("visualizer bars mirror wave dots radial spectrum aurora starlight liquid beads tide pearls nebula mist vinyl arcs fireflies dna helix concert beams horizon dunes silk height brightness opacity accurate microphone")) {
                 item(key = "settings_visualizer", contentType = "card") {
                     VisualizerSettingsCard(
                         config = config,
@@ -1044,9 +1044,21 @@ private fun VisualizerSettingsCard(
         DynamicAccentSlider(
             value = config.visualizerHeightDp.toFloat(),
             onValueChange = { v ->
-                LyricsThemeStore.update(context) { it.copy(visualizerHeightDp = v.roundToInt()) }
+                LyricsThemeStore.updateDebounced(context) { it.copy(visualizerHeightDp = v.roundToInt()) }
             },
             valueRange = 32f..140f,
+            accentColor = accent
+        )
+
+        val visBrightnessPct = (config.visualizerBrightness * 100f).roundToInt().coerceIn(15, 100)
+        Text("Brightness: $visBrightnessPct%", style = MaterialTheme.typography.labelLarge)
+        DynamicAccentSlider(
+            value = config.visualizerBrightness,
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.15f, 1.0f)
+                LyricsThemeStore.updateDebounced(context) { it.copy(visualizerBrightness = snapped) }
+            },
+            valueRange = 0.15f..1.0f,
             accentColor = accent
         )
 
