@@ -354,7 +354,7 @@ private fun LyricsStudioHubScreen(
                     index = 1,
                     count = 4,
                     title = "Theming",
-                    subtitle = "Colours, 14 gradients, alignment, 15 Google fonts & word effects",
+                    subtitle = "Colours, 21 gradients, 5-stop builder, spacing, fonts & word effects",
                     iconRes = R.drawable.baseline_color_lens_24,
                     accent = accent,
                     onClick = { onNavigate(LyricsStudioRoute.THEMING) }
@@ -530,7 +530,7 @@ private fun LyricsStudioSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Card 1: Customise Layout & Always-On Display (AOD)
-            if (matchesFilter("customise layout aod lockscreen brightness blur dismiss screen off")) {
+            if (matchesFilter("customise layout aod lockscreen brightness blur dismiss screen off romanisation romanization translation hindi language")) {
                 item(key = "settings_aod", contentType = "card") {
                     Surface(
                         shape = RoundedCornerShape(28.dp),
@@ -606,6 +606,19 @@ private fun LyricsStudioSettingsScreen(
                                     accentColor = accent
                                 )
                             }
+                            FloatingToggleRow(
+                                label = "Romanisation & translations on AOD",
+                                checked = config.aodShowRomanization,
+                                accent = accent,
+                                onCheckedChange = { checked ->
+                                    LyricsThemeStore.update(context) { it.copy(aodShowRomanization = checked) }
+                                }
+                            )
+                            Text(
+                                "Automatically romanises Hindi, Punjabi, Japanese, Korean & Cyrillic lyrics and shows translations below each line on the lock screen.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             FloatingToggleRow(
                                 label = "Auto-Hide if Empty",
                                 checked = config.autoDismissNoLyrics,

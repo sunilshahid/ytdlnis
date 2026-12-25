@@ -237,6 +237,7 @@ object LyricsThemeStore {
             aodBrightness = prefs.safeFloat(KEY_AOD_BRIGHTNESS, def.aodBrightness).coerceIn(0.01f, 1.0f),
             aodBlurredArtBg = prefs.safeBool(KEY_AOD_BLURRED_ART_BG, def.aodBlurredArtBg),
             aodBlurStrength = prefs.safeFloat(KEY_AOD_BLUR_STRENGTH, def.aodBlurStrength).coerceIn(0f, 1f),
+            aodShowRomanization = prefs.safeBool(KEY_AOD_SHOW_ROMANIZATION, def.aodShowRomanization),
             autoDismissNoLyrics = prefs.safeBool(KEY_AUTO_DISMISS_NO_LYRICS, def.autoDismissNoLyrics),
             aodAlbumArtStyle = runCatching { AodAlbumArtStyle.valueOf(artStyleName ?: "") }
                 .getOrDefault(def.aodAlbumArtStyle),
@@ -323,6 +324,7 @@ object LyricsThemeStore {
             putFloat(KEY_AOD_BRIGHTNESS, c.aodBrightness)
             putBoolean(KEY_AOD_BLURRED_ART_BG, c.aodBlurredArtBg)
             putFloat(KEY_AOD_BLUR_STRENGTH, c.aodBlurStrength)
+            putBoolean(KEY_AOD_SHOW_ROMANIZATION, c.aodShowRomanization)
             putBoolean(KEY_AUTO_DISMISS_NO_LYRICS, c.autoDismissNoLyrics)
             putString(KEY_AOD_ALBUM_ART_STYLE, c.aodAlbumArtStyle.name)
             putString(KEY_AOD_WEATHER_CITY, c.aodWeatherCity)
@@ -391,6 +393,7 @@ object LyricsThemeStore {
     const val KEY_AOD_BRIGHTNESS = "lyrics_aod_brightness"
     const val KEY_AOD_BLURRED_ART_BG = "lyrics_aod_blurred_art_bg"
     const val KEY_AOD_BLUR_STRENGTH = "lyrics_aod_blur_strength"
+    const val KEY_AOD_SHOW_ROMANIZATION = "lyrics_aod_show_romanization"
     const val KEY_AUTO_DISMISS_NO_LYRICS = "lyrics_auto_dismiss_no_lyrics"
     const val KEY_AOD_ALBUM_ART_STYLE = "lyrics_aod_album_art_style"
     const val KEY_AOD_WEATHER_CITY = "lyrics_aod_weather_city"

@@ -321,7 +321,8 @@ fun SyncedLyricsViewport(
                             textAlign = textAlign,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    } else if (!activeLine.translation.isNullOrBlank()) {
+                    }
+                    if (!activeLine.translation.isNullOrBlank() && activeLine.translation != activeLine.romanization) {
                         Text(
                             text = activeLine.translation,
                             color = inactiveBaseColor.copy(alpha = 0.78f),
@@ -462,7 +463,8 @@ fun SyncedLyricsViewport(
                                 textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                        } else if (!activeLine.translation.isNullOrBlank()) {
+                        }
+                        if (!activeLine.translation.isNullOrBlank() && activeLine.translation != activeLine.romanization) {
                             Text(
                                 text = activeLine.translation,
                                 color = inactiveBaseColor.copy(alpha = 0.78f),
@@ -950,7 +952,7 @@ fun SyncedLyricsViewport(
                                 color = if (isActive) {
                                     accentColor.copy(alpha = 0.94f)
                                 } else {
-                                    inactiveBaseColor.copy(alpha = (lineAlpha * 0.80f).coerceIn(0.12f, 0.85f))
+                                    inactiveBaseColor.copy(alpha = (lineAlpha * 0.80f).coerceIn(0.14f, 0.85f))
                                 },
                                 fontFamily = inactiveFontFamily,
                                 fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
@@ -959,26 +961,29 @@ fun SyncedLyricsViewport(
                                 textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                        } else if (showRomanization && !line.romanization.isNullOrBlank()) {
-                            Spacer(Modifier.height(subLineGap))
-                            Text(
-                                text = line.romanization,
-                                color = if (isActive) accentColor.copy(alpha = 0.85f) else inactiveBaseColor.copy(alpha = (lineAlpha * 0.72f).coerceAtLeast(0.10f)),
-                                fontFamily = inactiveFontFamily,
-                                fontSize = (effectiveInactiveSp * 0.74f).coerceAtLeast(10f).sp,
-                                textAlign = textAlign,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else if (!line.translation.isNullOrBlank()) {
-                            Spacer(Modifier.height(subLineGap))
-                            Text(
-                                text = line.translation,
-                                color = inactiveBaseColor.copy(alpha = if (isActive) 0.78f else (lineAlpha * 0.65f).coerceAtLeast(0.10f)),
-                                fontFamily = inactiveFontFamily,
-                                fontSize = (effectiveInactiveSp * 0.74f).coerceAtLeast(10f).sp,
-                                textAlign = textAlign,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                        } else {
+                            if (showRomanization && !line.romanization.isNullOrBlank()) {
+                                Spacer(Modifier.height(subLineGap))
+                                Text(
+                                    text = line.romanization,
+                                    color = if (isActive) accentColor.copy(alpha = 0.88f) else inactiveBaseColor.copy(alpha = (lineAlpha * 0.78f).coerceAtLeast(0.14f)),
+                                    fontFamily = inactiveFontFamily,
+                                    fontSize = (effectiveInactiveSp * 0.76f).coerceAtLeast(10.5f).sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (!line.translation.isNullOrBlank() && line.translation != line.romanization) {
+                                Spacer(Modifier.height(subLineGap))
+                                Text(
+                                    text = line.translation,
+                                    color = inactiveBaseColor.copy(alpha = if (isActive) 0.82f else (lineAlpha * 0.68f).coerceAtLeast(0.12f)),
+                                    fontFamily = inactiveFontFamily,
+                                    fontSize = (effectiveInactiveSp * 0.74f).coerceAtLeast(10f).sp,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
 
                         AnimatedVisibility(

@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -236,16 +237,21 @@ fun LyricsThemingScreen(
                 LyricsThemeStore.update(context) { cur ->
                     when (target) {
                         ColorPickerTarget.INACTIVE -> cur.copy(inactiveColorArgb = picked)
-                        ColorPickerTarget.ACTIVE -> cur.copy(activeColorArgb = picked, useActiveGradient = false)
+                        ColorPickerTarget.ACTIVE -> cur.copy(
+                            useAlbumArtColors = false,
+                            activeColorArgb = picked,
+                            useActiveGradient = false,
+                        )
                         is ColorPickerTarget.GradientStop -> {
                             val updatedStops = cur.customGradientStops.toMutableList().apply {
                                 while (size <= target.index) add(0xFFFF6B9D.toInt())
                                 set(target.index, picked)
                             }
                             cur.copy(
+                                useAlbumArtColors = false,
                                 useActiveGradient = true,
                                 gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
-                                customGradientStops = updatedStops
+                                customGradientStops = updatedStops,
                             )
                         }
                     }
@@ -378,7 +384,13 @@ private fun ColoursAndSwatchesCard(
                 selectedArgb = config.activeColorArgb,
                 enabled = singleColorEnabled,
                 onSelect = { picked ->
-                    LyricsThemeStore.update(context) { it.copy(activeColorArgb = picked) }
+                    LyricsThemeStore.update(context) {
+                        it.copy(
+                            useAlbumArtColors = false,
+                            activeColorArgb = picked,
+                            useActiveGradient = false,
+                        )
+                    }
                 }
             )
             Spacer(Modifier.height(8.dp))
@@ -436,13 +448,20 @@ private fun GradientsCard(
 
     LyricsSegmentedGroupCard(index = 1, count = 6) {
         Text("Preset gradients", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (config.useAlbumArtColors) {
+            Text(
+                "Album art colours are currently active — tap any preset or custom stop below to switch.",
+                style = MaterialTheme.typography.bodySmall,
+                color = dynamicAccent
+            )
+        }
         presetRows.forEach { chunk ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 chunk.forEach { preset ->
-                    val isSelected = config.gradientPresetId == preset.id
+                    val isSelected = !config.useAlbumArtColors && config.gradientPresetId == preset.id
                     val brush = presetBrushes[preset.id] ?: Brush.horizontalGradient(listOf(dynamicAccent, dynamicAccent))
                     Box(
                         modifier = Modifier
@@ -458,7 +477,13 @@ private fun GradientsCard(
                             .clickable {
                                 HapticUtil.performTabSelect(context, view)
                                 LyricsThemeStore.update(context) {
-                                    it.copy(useActiveGradient = true, gradientPresetId = preset.id)
+                                    it.copy(
+                                        useAlbumArtColors = false,
+                                        useActiveGradient = true,
+                                        gradientPresetId = preset.id,
+                                        customGradientStops = preset.colors,
+                                        customGradientAngleDeg = preset.angleDeg,
+                                    )
                                 }
                             }
                     )
@@ -604,45 +629,194 @@ private fun GradientsCard(
             }
         }
 
-        // Advanced gradient accordion
+        // LyricGlow-inspired 2–5 Stop Advanced Gradient builder
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleAdvanced() }
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleAdvanced() },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Advanced gradient", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Icon(
-                        painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
-                        contentDescription = null
-                    )
-                }
-                AnimatedVisibility(visible = advancedExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Tap any gradient stop to build a custom active palette.",
+                            "Advanced gradient (${config.customGradientStops.size}/5 stops)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Build a custom 2–5 colour gradient with full colour wheel control.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            config.customGradientStops.take(4).forEachIndexed { idx, argb ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(argb))
-                                        .border(2.dp, Color.White, CircleShape)
-                                        .clickable { onOpenColorPicker(ColorPickerTarget.GradientStop(idx)) }
+                    }
+                    Icon(
+                        painter = painterResource(
+                            if (advancedExpanded) R.drawable.baseline_expand_more_24 else R.drawable.ic_baseline_keyboard_arrow_right_24
+                        ),
+                        contentDescription = null
+                    )
+                }
+
+                // Live 2–5 stop OKLCH gradient bar preview
+                val previewStops = remember(config.customGradientStops) {
+                    com.deniscerri.ytdl.lyrics.theme.LyricsGradientEngine.buildEnrichedOklchStops(
+                        config.customGradientStops.map { Color(it) },
+                        oledLift = false,
+                        subdivisionsPerSegment = 2,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brush.horizontalGradient(previewStops))
+                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                        .clickable { onToggleAdvanced() }
+                )
+
+                AnimatedVisibility(visible = advancedExpanded) {
+                    val stops = config.customGradientStops.take(5).ifEmpty {
+                        listOf(0xFFFFD166.toInt(), 0xFFFF6B9D.toInt())
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        stops.forEachIndexed { idx, stopArgb ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(stopArgb))
+                                                .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                                        )
+                                        Text(
+                                            "Stop ${idx + 1}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            LyricsThemeCatalog.hexColor(stopArgb),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (stops.size > 2) {
+                                        IconButton(
+                                            onClick = {
+                                                HapticUtil.performToggle(context, view)
+                                                LyricsThemeStore.update(context) { cur ->
+                                                    val nextStops = cur.customGradientStops.toMutableList()
+                                                    if (idx in nextStops.indices && nextStops.size > 2) {
+                                                        nextStops.removeAt(idx)
+                                                    }
+                                                    cur.copy(
+                                                        useAlbumArtColors = false,
+                                                        useActiveGradient = true,
+                                                        gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
+                                                        customGradientStops = nextStops,
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.baseline_close_24),
+                                                contentDescription = "Remove stop ${idx + 1}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                ColorSwatchRow(
+                                    swatches = LyricsThemeCatalog.COLOR_SWATCHES,
+                                    selectedArgb = stopArgb,
+                                    enabled = true,
+                                    onSelect = { picked ->
+                                        LyricsThemeStore.update(context) { cur ->
+                                            val nextStops = cur.customGradientStops.toMutableList().apply {
+                                                while (size <= idx) add(0xFFFF6B9D.toInt())
+                                                set(idx, picked)
+                                            }
+                                            cur.copy(
+                                                useAlbumArtColors = false,
+                                                useActiveGradient = true,
+                                                gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
+                                                customGradientStops = nextStops,
+                                            )
+                                        }
+                                    }
                                 )
+
+                                OutlinedButton(
+                                    onClick = { onOpenColorPicker(ColorPickerTarget.GradientStop(idx)) },
+                                    shape = RoundedCornerShape(50),
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.baseline_color_lens_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Custom colour")
+                                }
                             }
                         }
+
+                        if (stops.size < 5) {
+                            OutlinedButton(
+                                onClick = {
+                                    HapticUtil.performTabSelect(context, view)
+                                    LyricsThemeStore.update(context) { cur ->
+                                        val nextStops = cur.customGradientStops.toMutableList()
+                                        if (nextStops.size < 5) {
+                                            val lastColor = Color(nextStops.lastOrNull() ?: 0xFFFF6B9D.toInt())
+                                            val added = com.deniscerri.ytdl.lyrics.theme.LyricsGradientEngine
+                                                .shiftOklch(lastColor, deltaHueDeg = 48f, deltaL = 0.04f)
+                                            val argb = android.graphics.Color.rgb(
+                                                (added.red * 255f).roundToInt().coerceIn(0, 255),
+                                                (added.green * 255f).roundToInt().coerceIn(0, 255),
+                                                (added.blue * 255f).roundToInt().coerceIn(0, 255),
+                                            )
+                                            nextStops.add(argb)
+                                        }
+                                        cur.copy(
+                                            useAlbumArtColors = false,
+                                            useActiveGradient = true,
+                                            gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
+                                            customGradientStops = nextStops,
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Add colour (${stops.size}/5)", fontWeight = FontWeight.SemiBold, color = dynamicAccent)
+                            }
+                        } else {
+                            Text(
+                                "Maximum of 5 colours reached.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         Text(
                             "Gradient angle: ${config.customGradientAngleDeg.roundToInt()}°",
                             style = MaterialTheme.typography.labelLarge
@@ -652,6 +826,8 @@ private fun GradientsCard(
                             onValueChange = { angle ->
                                 LyricsThemeStore.updateDebounced(context) {
                                     it.copy(
+                                        useAlbumArtColors = false,
+                                        useActiveGradient = true,
                                         gradientPresetId = LyricsThemeCatalog.CUSTOM_GRADIENT_ID,
                                         customGradientAngleDeg = angle
                                     )

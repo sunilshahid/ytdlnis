@@ -1,9 +1,6 @@
 package com.deniscerri.ytdl.lyrics.theme
 
 import android.content.Context
-import android.graphics.LinearGradient
-import android.graphics.Matrix
-import android.graphics.Shader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -14,12 +11,9 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.PI
 import kotlin.math.abs
@@ -280,9 +274,13 @@ object LyricsGradientEngine {
     }
 
     /**
-     * Reusable zero-allocation GPU shader holder for animated gradient modes (`AURORA_DRIFT`,
-     * `BEAT_AMBIENT`, `IRIDESCENT_FOIL`). Allocated ONCE inside `drawWithCache`; each draw frame
-     * updates only its [Matrix] via [Shader.setLocalMatrix].
+     * Hardware-safe dynamic gradient brush builder for animated gradient modes (`AURORA_DRIFT`,
+     * `BEAT_AMBIENT`, `IRIDESCENT_FOIL`).
+     *
+     * Builds per-row Compose [Brush] gradients directly from phase-shifted OKLCH stop tables
+     * instead of mutating a shared Skia `Shader.setLocalMatrix()` across rows — guaranteeing
+     * Android 9 HWUI DisplayLists never collide or drop gradient updates across wrapped rows
+     * or on the lock screen (AOD).
      */
     class DynamicGradientShaders(
         enrichedStops: List<Color>,
@@ -290,18 +288,8 @@ object LyricsGradientEngine {
         val spread: Float,
     ) {
         private val spanPx = (totalStreamWidthPx * spread.coerceIn(0.6f, 1.8f)).coerceAtLeast(120f)
-        private val mirroredArgb: IntArray
-        private val auroraShader: LinearGradient
-        private val auroraMatrix = Matrix()
-        val auroraBrush: ShaderBrush
-
-        private val beatShader: LinearGradient
-        private val beatMatrix = Matrix()
-        val beatBrush: ShaderBrush
-
-        private val foilShader: LinearGradient
-        private val foilMatrix = Matrix()
-        val foilBrush: ShaderBrush
+        private val mirroredStops: List<Color>
+        private val foilTint: Color
 
         init {
             val base = if (enrichedStops.size >= 2) enrichedStops else listOf(Color(0xFFFF7A6B), Color(0xFFFFB86C))
@@ -309,110 +297,121 @@ object LyricsGradientEngine {
             mirrored.addAll(base)
             for (i in base.lastIndex - 1 downTo 1) mirrored.add(base[i])
             if (mirrored.size < 2) mirrored.add(base.last())
-            mirroredArgb = IntArray(mirrored.size) { mirrored[it].toArgb() }
-
-            auroraShader = LinearGradient(
-                0f, 0f, spanPx, 0f,
-                mirroredArgb,
-                null,
-                Shader.TileMode.MIRROR,
-            )
-            auroraBrush = object : ShaderBrush() {
-                override fun createShader(size: Size): Shader = auroraShader
-            }
-
-            // Beat Ambient: diagonal multi-stop shader orbited cleanly by matrix rotation
-            beatShader = LinearGradient(
-                -spanPx * 0.6f, -64f, spanPx * 0.6f, 64f,
-                mirroredArgb,
-                null,
-                Shader.TileMode.MIRROR,
-            )
-            beatBrush = object : ShaderBrush() {
-                override fun createShader(size: Size): Shader = beatShader
-            }
-
-            // Iridescent Foil: narrow 28-deg metallic specular highlight band (zero-alloc translated)
-            val tint = shiftOklch(base.first(), deltaHueDeg = 18f, deltaL = 0.14f)
-            val foilColors = intArrayOf(
-                Color.Transparent.toArgb(),
-                Color.Transparent.toArgb(),
-                Color.White.copy(alpha = 0.56f).toArgb(),
-                tint.copy(alpha = 0.72f).toArgb(),
-                Color.Transparent.toArgb(),
-                Color.Transparent.toArgb(),
-            )
-            val foilPositions = floatArrayOf(0.0f, 0.36f, 0.48f, 0.53f, 0.65f, 1.0f)
-            val bandW = max(140f, totalStreamWidthPx * 0.42f)
-            foilShader = LinearGradient(
-                0f, 0f, bandW, bandW * 0.53f, // ~28 degrees
-                foilColors,
-                foilPositions,
-                Shader.TileMode.CLAMP,
-            )
-            foilBrush = object : ShaderBrush() {
-                override fun createShader(size: Size): Shader = foilShader
-            }
+            mirroredStops = mirrored
+            foilTint = shiftOklch(base.first(), deltaHueDeg = 18f, deltaL = 0.14f)
         }
 
-        /** Updates the Aurora Drift shader matrix in-place for row starting at [rowStreamOffsetPx]. */
+        private fun sampleMirrored(phase: Float): Color {
+            var u = phase % 1f
+            if (u < 0f) u += 1f
+            val scaled = u * mirroredStops.size
+            val i0 = scaled.toInt().coerceIn(0, mirroredStops.lastIndex)
+            val i1 = (i0 + 1) % mirroredStops.size
+            return lerp(mirroredStops[i0], mirroredStops[i1], scaled - i0)
+        }
+
+        /** Phase-shifted continuous Aurora Drift brush for one visual row (Android 9 HWUI safe). */
         fun prepareAuroraForRow(
             rowLeft: Float,
+            rowRight: Float,
             rowStreamOffsetPx: Float,
             timeSec: Float,
             speed: Float,
+            rtl: Boolean = false,
         ): Brush {
-            val phaseFrac = (timeSec * 0.16f * speed.coerceIn(0.3f, 2.0f)) % 2f
-            val shiftPx = phaseFrac * spanPx
-            auroraMatrix.reset()
-            auroraMatrix.setTranslate(rowLeft - rowStreamOffsetPx + shiftPx, 0f)
-            auroraShader.setLocalMatrix(auroraMatrix)
-            return auroraBrush
+            val rowW = (rowRight - rowLeft).coerceAtLeast(1f)
+            val phaseShift = timeSec * 0.18f * speed.coerceIn(0.3f, 2.0f)
+            val sampleCount = 6
+            val rowColors = List(sampleCount) { i ->
+                val frac = i.toFloat() / (sampleCount - 1).toFloat()
+                val streamPos = if (rtl) {
+                    rowStreamOffsetPx + (1f - frac) * rowW
+                } else {
+                    rowStreamOffsetPx + frac * rowW
+                }
+                sampleMirrored(streamPos / spanPx - phaseShift)
+            }
+            return Brush.horizontalGradient(
+                colors = rowColors,
+                startX = rowLeft,
+                endX = rowLeft + rowW,
+            )
         }
 
-        /** Updates the Beat Ambient diagonal orbiting gradient in-place. */
+        /** Orbiting diagonal Beat Ambient OKLCH brush for one visual row (Android 9 HWUI safe). */
         fun prepareBeatAmbientForRow(
             rowLeft: Float,
             rowRight: Float,
-            rowMidY: Float,
+            rowTop: Float,
+            rowBottom: Float,
             rowStreamOffsetPx: Float,
             timeSec: Float,
             speed: Float,
             beatEnergy: Float,
+            rtl: Boolean = false,
         ): Brush {
+            val rowW = (rowRight - rowLeft).coerceAtLeast(1f)
+            val rowH = (rowBottom - rowTop).coerceAtLeast(16f)
             val cx = (rowLeft + rowRight) * 0.5f
+            val cy = (rowTop + rowBottom) * 0.5f
             val spd = speed.coerceIn(0.3f, 2.0f)
-            val orbitDeg = sin(timeSec * 1.35f * spd) * 18f + beatEnergy * 10f
-            val driftX = sin(timeSec * 0.55f * spd) * spanPx * 0.18f
-            beatMatrix.reset()
-            beatMatrix.postRotate(orbitDeg)
-            beatMatrix.postTranslate(cx + driftX - rowStreamOffsetPx * 0.25f, rowMidY)
-            beatShader.setLocalMatrix(beatMatrix)
-            return beatBrush
+            val orbitRad = Math.toRadians((sin(timeSec * 1.4f * spd) * 22f + beatEnergy * 12f).toDouble())
+            val phaseShift = sin(timeSec * 0.65f * spd) * 0.28f + beatEnergy * 0.08f
+            val sampleCount = 5
+            val rowColors = List(sampleCount) { i ->
+                val frac = i.toFloat() / (sampleCount - 1).toFloat()
+                val streamPos = if (rtl) {
+                    rowStreamOffsetPx + (1f - frac) * rowW
+                } else {
+                    rowStreamOffsetPx + frac * rowW
+                }
+                val baseC = sampleMirrored(streamPos / spanPx + phaseShift)
+                if (beatEnergy > 0.15f) {
+                    lerp(baseC, Color.White.copy(alpha = baseC.alpha), (beatEnergy * 0.14f).coerceIn(0f, 0.16f))
+                } else baseC
+            }
+            val dx = (cos(orbitRad) * rowW * 0.52).toFloat()
+            val dy = (sin(orbitRad) * max(rowH * 1.1f, rowW * 0.18f) * 0.5).toFloat()
+            return Brush.linearGradient(
+                colors = rowColors,
+                start = Offset(cx - dx, cy - dy),
+                end = Offset(cx + dx, cy + dy),
+            )
         }
 
-        /** Updates the Iridescent Foil metallic glint pass in-place (auto-sweep or tilt-driven). */
+        /** Narrow 28-deg metallic specular glint brush for one visual row (auto-sweep or tilt-driven). */
         fun prepareFoilGlintForRow(
             rowLeft: Float,
             rowRight: Float,
             rowTop: Float,
+            rowBottom: Float,
             timeSec: Float,
             speed: Float,
             tiltNorm: Float?,
         ): Brush {
             val rowW = (rowRight - rowLeft).coerceAtLeast(1f)
+            val rowH = (rowBottom - rowTop).coerceAtLeast(16f)
             val glintFrac = if (tiltNorm != null) {
-                (0.5f + tiltNorm * 0.75f).coerceIn(-0.35f, 1.35f)
+                (0.5f + tiltNorm * 0.75f).coerceIn(-0.25f, 1.25f)
             } else {
-                val cycleSec = (3.2f / speed.coerceIn(0.3f, 2.0f)).coerceAtLeast(1.2f)
+                val cycleSec = (3.0f / speed.coerceIn(0.3f, 2.0f)).coerceAtLeast(1.1f)
                 val u = (timeSec % cycleSec) / cycleSec
-                -0.35f + u * 1.70f
+                -0.25f + u * 1.50f
             }
-            val glintX = rowLeft + rowW * glintFrac - max(70f, totalStreamWidthPx * 0.21f)
-            foilMatrix.reset()
-            foilMatrix.setTranslate(glintX, rowTop - 16f)
-            foilShader.setLocalMatrix(foilMatrix)
-            return foilBrush
+            val bandW = max(90f, rowW * 0.42f)
+            val centerX = rowLeft + rowW * glintFrac
+            val startX = centerX - bandW * 0.5f
+            val endX = centerX + bandW * 0.5f
+            return Brush.linearGradient(
+                0.00f to Color.Transparent,
+                0.32f to Color.Transparent,
+                0.47f to Color.White.copy(alpha = 0.62f),
+                0.53f to foilTint.copy(alpha = 0.76f),
+                0.68f to Color.Transparent,
+                1.00f to Color.Transparent,
+                start = Offset(startX, rowTop),
+                end = Offset(endX, rowTop + max(rowH, bandW * 0.45f)),
+            )
         }
     }
 }

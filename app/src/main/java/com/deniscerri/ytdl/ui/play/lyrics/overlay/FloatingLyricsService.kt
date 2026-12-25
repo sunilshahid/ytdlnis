@@ -683,6 +683,28 @@ class FloatingLyricsService : Service() {
                                 entranceKey = lineIdx,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            val activeSubLine = remember(activeLineObj, config.aodShowRomanization) {
+                                if (!config.aodShowRomanization || activeLineObj == null) null
+                                else activeLineObj.romanization?.takeIf { it.isNotBlank() }
+                                    ?: activeLineObj.translation?.takeIf { it.isNotBlank() }
+                                    ?: if (com.deniscerri.ytdl.lyrics.romanize.Romanizer.canRomanize(activeLineObj.text)) {
+                                        com.deniscerri.ytdl.lyrics.romanize.Romanizer.romanize(activeLineObj.text)
+                                            .takeIf { it.isNotBlank() && it != activeLineObj.text }
+                                    } else null
+                            }
+                            if (!activeSubLine.isNullOrBlank()) {
+                                Spacer(Modifier.height(config.bilingualSubLineGapDp.coerceIn(2, 10).dp))
+                                Text(
+                                    text = activeSubLine,
+                                    color = accent.copy(alpha = 0.86f),
+                                    fontFamily = inactiveFontFamily,
+                                    fontSize = (config.inactiveSizeSp * 0.72f).coerceIn(10f, 16f).sp,
+                                    textAlign = align,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                             if (nextText.isNotBlank()) {
                                 Spacer(Modifier.height(floatingGap))
                                 Text(

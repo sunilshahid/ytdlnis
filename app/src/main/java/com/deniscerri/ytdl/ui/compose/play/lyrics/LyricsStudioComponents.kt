@@ -1,15 +1,19 @@
 package com.deniscerri.ytdl.ui.compose.play.lyrics
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -40,8 +44,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -59,7 +67,13 @@ import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.util.HapticUtil
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun LyricsSegmentedGroupCard(
@@ -139,53 +153,20 @@ fun DynamicAccentSlider(
     )
 }
 
-private data class PreviewSampleLine(
-    val text: String,
-    val subLine: String? = null,
-    val durationMs: Long = 2600L,
+private val PREVIEW_SAMPLE_LINES = listOf(
+    "Painting colours on the dawn",
+    "I can feel it in the air",
+    "Every heartbeat tells a story",
+    "And mine begins with you",
+    "Whisper to the morning sky",
 )
 
-private enum class PreviewSamplePreset(val label: String, val lines: List<PreviewSampleLine>) {
-    STANDARD(
-        "Standard",
-        listOf(
-            PreviewSampleLine("Painting colours on the dawn", durationMs = 2600L),
-            PreviewSampleLine("I can feel it in the air", durationMs = 2400L),
-            PreviewSampleLine("Every heartbeat tells a story", durationMs = 2600L),
-            PreviewSampleLine("And mine begins with you", durationMs = 2400L),
-            PreviewSampleLine("Whisper to the morning sky", durationMs = 2500L),
-        )
-    ),
-    WRAPPED(
-        "Long Wrap",
-        listOf(
-            PreviewSampleLine("Watching the city lights dissolve across the midnight horizon", durationMs = 3400L),
-            PreviewSampleLine("Every single syllable drifts smoothly from the first row onto the next", durationMs = 3600L),
-            PreviewSampleLine("Hold on until the golden sunrise paints the quiet sky again", durationMs = 3400L),
-        )
-    ),
-    BILINGUAL(
-        "Bilingual",
-        listOf(
-            PreviewSampleLine("देखो मेरी आँखों में आज क्या लिखा है", "Dekho meri aankhon mein aaj kya likha hai", 3000L),
-            PreviewSampleLine("चाँदनी रातों में दिल ये कह रहा है", "Chaandni raaton mein dil ye keh raha hai", 3000L),
-            PreviewSampleLine("तेरे बिना हर लम्हा अधूरा सा लगे", "Tere bina har lamha adhoora sa lage", 3000L),
-        )
-    ),
-    RTL(
-        "RTL",
-        listOf(
-            PreviewSampleLine("أرى نور الفجر يملأ السماء بالسلام", durationMs = 3000L),
-            PreviewSampleLine("كل نبضة في القلب تحكي قصة جميلة", durationMs = 3000L),
-            PreviewSampleLine("نسيم الليل يهمس بألحان هادئة", durationMs = 3000L),
-        )
-    ),
-}
+private const val PREVIEW_LINE_DURATION_MS = 2600L
 
 /**
  * Sticky live preview pinned at top of Theming screen.
  * Driven by ONE unified timeline clock (`timelineMs`) so active line switching and word progress
- * never drift apart, with Play/Pause, Replay, Scrub, and Standard / Long Wrap / Bilingual / RTL presets.
+ * never drift apart, with generous OLED room so spacing, gradients, fonts, and effects are unmistakable.
  */
 @Composable
 fun StickyLiveLyricsPreview(
@@ -198,25 +179,12 @@ fun StickyLiveLyricsPreview(
     val view = LocalView.current
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
-    var selectedPreset by remember { mutableStateOf(PreviewSamplePreset.STANDARD) }
     var userPaused by remember { mutableStateOf(false) }
-    var timelineMs by remember { mutableLongStateOf(950L) }
+    var timelineMs by remember { mutableLongStateOf(1050L) }
 
-    val sampleLines = selectedPreset.lines
-    val lineStarts = remember(sampleLines) {
-        var acc = 0L
-        LongArray(sampleLines.size) { i ->
-            val start = acc
-            acc += sampleLines[i].durationMs
-            start
-        }
-    }
-    val totalDurationMs = remember(sampleLines) {
-        sampleLines.sumOf { it.durationMs }.coerceAtLeast(1000L)
-    }
-
+    val totalDurationMs = PREVIEW_SAMPLE_LINES.size * PREVIEW_LINE_DURATION_MS
     val effectivelyPlaying = !animationsPaused && !userPaused
-    LaunchedEffect(effectivelyPlaying, totalDurationMs) {
+    LaunchedEffect(effectivelyPlaying) {
         if (!effectivelyPlaying) return@LaunchedEffect
         var lastNs = 0L
         while (true) {
@@ -229,13 +197,8 @@ fun StickyLiveLyricsPreview(
     }
 
     val currentPos = timelineMs.coerceIn(0L, totalDurationMs - 1L)
-    var lineIndex = 0
-    for (i in lineStarts.indices) {
-        if (currentPos >= lineStarts[i]) lineIndex = i else break
-    }
-    val currSample = sampleLines[lineIndex]
-    val lineLocalMs = (currentPos - lineStarts[lineIndex]).coerceAtLeast(0L)
-    val lineProgress = (lineLocalMs.toFloat() / currSample.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+    val lineIndex = ((currentPos / PREVIEW_LINE_DURATION_MS) % PREVIEW_SAMPLE_LINES.size).toInt()
+    val lineProgress = ((currentPos % PREVIEW_LINE_DURATION_MS).toFloat() / PREVIEW_LINE_DURATION_MS).coerceIn(0f, 1f)
 
     @Suppress("UNUSED_EXPRESSION")
     fontRev
@@ -252,7 +215,7 @@ fun StickyLiveLyricsPreview(
     val activeColors = remember(activeColorInts) { activeColorInts.map { Color(it) } }
     val accentColor = remember(activeColors) { activeColors.firstOrNull() ?: Color(0xFFFF7A6B) }
     val inactiveColor = remember(config.inactiveColorArgb, config.inactiveContrast) {
-        Color(config.inactiveColorArgb).copy(alpha = config.inactiveContrast.neighborAlpha.coerceIn(0.24f, 0.78f))
+        Color(config.inactiveColorArgb).copy(alpha = config.inactiveContrast.neighborAlpha.coerceIn(0.32f, 0.85f))
     }
 
     val textAlign = when (config.alignment) {
@@ -266,10 +229,10 @@ fun StickyLiveLyricsPreview(
         LyricsAlignment.RIGHT -> Alignment.End
     }
 
-    val prevSample = sampleLines[(lineIndex + sampleLines.size - 1) % sampleLines.size]
-    val nextSample = sampleLines[(lineIndex + 1) % sampleLines.size]
-    val previewInterGap = (config.interLineSpacingDp * 0.50f).coerceIn(4f, 24f).dp
-    val previewSubGap = config.bilingualSubLineGapDp.coerceIn(2, 12).dp
+    val prevLine = PREVIEW_SAMPLE_LINES[(lineIndex + PREVIEW_SAMPLE_LINES.size - 1) % PREVIEW_SAMPLE_LINES.size]
+    val currLine = PREVIEW_SAMPLE_LINES[lineIndex]
+    val nextLine = PREVIEW_SAMPLE_LINES[(lineIndex + 1) % PREVIEW_SAMPLE_LINES.size]
+    val previewInterGap = (config.interLineSpacingDp * 0.62f).coerceIn(4f, 38f).dp
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -281,7 +244,7 @@ fun StickyLiveLyricsPreview(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp)
+                    .height(200.dp)
             ) {
                 if (config.visualizerEnabled) {
                     LyricsVisualizerCanvas(
@@ -304,12 +267,17 @@ fun StickyLiveLyricsPreview(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.Center)
-                        .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = if (config.visualizerEnabled) 36.dp else 12.dp),
+                        .padding(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = 10.dp,
+                            bottom = if (config.visualizerEnabled) 32.dp else 10.dp
+                        ),
                     horizontalAlignment = horizontalAlign,
-                    verticalArrangement = Arrangement.spacedBy(previewInterGap)
+                    verticalArrangement = Arrangement.spacedBy(previewInterGap, Alignment.CenterVertically)
                 ) {
                     Text(
-                        text = prevSample.text,
+                        text = prevLine,
                         color = inactiveColor,
                         fontFamily = inactiveFontFamily,
                         fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
@@ -321,44 +289,26 @@ fun StickyLiveLyricsPreview(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = horizontalAlign,
-                        verticalArrangement = Arrangement.spacedBy(previewSubGap)
-                    ) {
-                        WordSyncedActiveLine(
-                            line = null,
-                            lineIndex = -1,
-                            doc = null,
-                            fallbackText = currSample.text,
-                            positionMs = { currentPos },
-                            syntheticLineProgress = { lineProgress },
-                            isPlaying = effectivelyPlaying,
-                            config = config,
-                            activeColors = activeColors,
-                            fontFamily = activeFontFamily,
-                            fontSizeSp = (config.activeSizeSp * 0.88f).coerceIn(17f, 32f),
-                            applyLineEntrance = effectivelyPlaying,
-                            entranceKey = "${selectedPreset.name}_$lineIndex",
-                            maxLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (!currSample.subLine.isNullOrBlank()) {
-                            Text(
-                                text = currSample.subLine,
-                                color = accentColor.copy(alpha = 0.85f),
-                                fontFamily = inactiveFontFamily,
-                                fontSize = (config.inactiveSizeSp * 0.72f).coerceIn(10f, 16f).sp,
-                                textAlign = textAlign,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
+                    WordSyncedActiveLine(
+                        line = null,
+                        lineIndex = -1,
+                        doc = null,
+                        fallbackText = currLine,
+                        positionMs = { currentPos },
+                        syntheticLineProgress = { lineProgress },
+                        isPlaying = effectivelyPlaying,
+                        config = config,
+                        activeColors = activeColors,
+                        fontFamily = activeFontFamily,
+                        fontSizeSp = (config.activeSizeSp * 0.88f).coerceIn(17f, 32f),
+                        applyLineEntrance = effectivelyPlaying,
+                        entranceKey = lineIndex,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Text(
-                        text = nextSample.text,
+                        text = nextLine,
                         color = inactiveColor,
                         fontFamily = inactiveFontFamily,
                         fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
@@ -372,7 +322,7 @@ fun StickyLiveLyricsPreview(
                 }
             }
 
-            // Unified Timeline Controls: Play/Pause, Replay, Scrub + Sample Preset Chips
+            // Minimal unified timeline bar (Play/Pause, Replay, Scrub)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -428,55 +378,14 @@ fun StickyLiveLyricsPreview(
                     )
                 )
             }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.White.copy(alpha = 0.03f))
-                    .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PreviewSamplePreset.entries.forEach { preset ->
-                    val selected = preset == selectedPreset
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                HapticUtil.performTabSelect(context, view)
-                                selectedPreset = preset
-                                timelineMs = 0L
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) accentColor.copy(alpha = 0.75f) else Color.Transparent,
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = preset.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) accentColor else Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
+/**
+ * LyricGlow-inspired Custom Colour Picker with polar HSV color wheel, brightness slider,
+ * live before/after swatch preview, and #RRGGBB hex editor.
+ */
 @Composable
 fun CustomColorPickerDialog(
     initialColorArgb: Int,
@@ -484,55 +393,110 @@ fun CustomColorPickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
 ) {
-    val initialColor = Color(initialColorArgb)
-    var red by remember { mutableFloatStateOf(initialColor.red) }
-    var green by remember { mutableFloatStateOf(initialColor.green) }
-    var blue by remember { mutableFloatStateOf(initialColor.blue) }
-    var hexText by remember { mutableStateOf(LyricsThemeCatalog.hexColor(initialColorArgb)) }
+    val initialHsv = remember(initialColorArgb) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initialColorArgb, it) }
+    }
+    var hue by remember(initialColorArgb) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(initialColorArgb) { mutableFloatStateOf(initialHsv[1]) }
+    var value by remember(initialColorArgb) { mutableFloatStateOf(initialHsv[2]) }
+    var hexText by remember(initialColorArgb) { mutableStateOf(LyricsThemeCatalog.hexColor(initialColorArgb)) }
 
-    val picked = Color(red, green, blue, 1f)
-    val pickedArgb = picked.toArgb()
+    val pickedArgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))
+    val picked = Color(pickedArgb)
 
-    LaunchedEffect(red, green, blue) {
+    LaunchedEffect(hue, sat, value) {
         hexText = LyricsThemeCatalog.hexColor(pickedArgb)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Before / After color bar (matching LyricGlow C0833k)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(initialColorArgb))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(picked)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    )
+                }
+
+                // Polar HSV Color Wheel (matching LyricGlow C0837o)
+                PolarHsvColorWheel(
+                    hue = hue,
+                    saturation = sat,
+                    brightness = value,
+                    onHueSatChange = { h, s ->
+                        hue = h
+                        sat = s
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(picked)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                        .fillMaxWidth(0.76f)
+                        .aspectRatio(1f)
                 )
+
+                // Brightness slider
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Brightness", style = MaterialTheme.typography.labelLarge)
+                        Text("${(value * 100f).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                    }
+                    @Suppress("DEPRECATION")
+                    Slider(
+                        value = value,
+                        onValueChange = { value = it.coerceIn(0.05f, 1f) },
+                        valueRange = 0.05f..1f,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = picked,
+                            activeTrackColor = picked,
+                            inactiveTrackColor = picked.copy(alpha = 0.25f)
+                        )
+                    )
+                }
+
                 OutlinedTextField(
                     value = hexText,
                     onValueChange = { raw ->
                         hexText = raw
                         LyricsThemeCatalog.parseHexOrNull(raw)?.let { argb ->
-                            val c = Color(argb)
-                            red = c.red
-                            green = c.green
-                            blue = c.blue
+                            val hsv = FloatArray(3)
+                            android.graphics.Color.colorToHSV(argb, hsv)
+                            hue = hsv[0]
+                            sat = hsv[1]
+                            value = hsv[2]
                         }
                     },
                     label = { Text("Hex (#RRGGBB)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                ColorChannelSlider("R", red, Color(0xFFFF5252)) { red = it }
-                ColorChannelSlider("G", green, Color(0xFF4CAF50)) { green = it }
-                ColorChannelSlider("B", blue, Color(0xFF448AFF)) { blue = it }
             }
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(pickedArgb) }) {
-                Text("Apply")
+                Text("Apply", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -544,31 +508,98 @@ fun CustomColorPickerDialog(
 }
 
 @Composable
-private fun ColorChannelSlider(
-    label: String,
-    value: Float,
-    tint: Color,
-    onValueChange: (Float) -> Unit
+private fun PolarHsvColorWheel(
+    hue: Float,
+    saturation: Float,
+    brightness: Float,
+    onHueSatChange: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(20.dp)
+    val hueColors = remember {
+        listOf(
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(0f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(60f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(120f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(180f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(240f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(300f, 1f, 1f))),
+            Color(android.graphics.Color.HSVToColor(floatArrayOf(360f, 1f, 1f))),
         )
-        @Suppress("DEPRECATION")
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = 0f..1f,
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(thumbColor = tint, activeTrackColor = tint)
+    }
+
+    fun handlePoint(pos: Offset, w: Float, h: Float) {
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val r = (min(w, h) * 0.5f).coerceAtLeast(1f)
+        val dx = pos.x - cx
+        val dy = pos.y - cy
+        val dist = hypot(dx, dy)
+        val newSat = (dist / r).coerceIn(0f, 1f)
+        var angleDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+        if (angleDeg < 0f) angleDeg += 360f
+        onHueSatChange(angleDeg, newSat)
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    handlePoint(offset, size.width.toFloat(), size.height.toFloat())
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    handlePoint(change.position, size.width.toFloat(), size.height.toFloat())
+                }
+            }
+    ) {
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        val radius = (min(size.width, size.height) * 0.5f).coerceAtLeast(1f)
+
+        // Full-spectrum sweep wheel
+        drawCircle(
+            brush = Brush.sweepGradient(colors = hueColors, center = center),
+            radius = radius,
+            center = center,
         )
-        Text(
-            text = (value * 255f).roundToInt().toString(),
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.width(32.dp)
+        // White saturation gradient from center outward
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White, Color.Transparent),
+                center = center,
+                radius = radius,
+            ),
+            radius = radius,
+            center = center,
+        )
+        // Brightness darkening veil
+        val dimAlpha = (1f - brightness.coerceIn(0f, 1f))
+        if (dimAlpha > 0.01f) {
+            drawCircle(
+                color = Color.Black.copy(alpha = dimAlpha),
+                radius = radius,
+                center = center,
+            )
+        }
+        // Selection reticle
+        val rad = Math.toRadians(hue.toDouble())
+        val dist = saturation.coerceIn(0f, 1f) * radius
+        val thumb = Offset(
+            x = center.x + (cos(rad) * dist).toFloat(),
+            y = center.y + (sin(rad) * dist).toFloat(),
+        )
+        drawCircle(
+            color = Color.White,
+            radius = 9.dp.toPx(),
+            center = thumb,
+            style = Stroke(width = 2.5.dp.toPx()),
+        )
+        drawCircle(
+            color = Color.Black,
+            radius = 7.dp.toPx(),
+            center = thumb,
+            style = Stroke(width = 1.dp.toPx()),
         )
     }
 }
@@ -593,17 +624,38 @@ fun ColorSwatchRow(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color(argb).copy(alpha = if (enabled) 1f else 0.35f))
-                    .border(
-                        width = if (selected) 2.5.dp else 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.25f),
-                        shape = CircleShape
-                    )
                     .clickable(enabled = enabled) {
                         HapticUtil.performToggle(context, view)
                         onSelect(argb)
-                    }
-            )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(if (selected) 24.dp else 29.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb).copy(alpha = if (enabled) 1f else 0.35f))
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        )
+                )
+            }
         }
     }
 }

@@ -397,7 +397,8 @@ fun AodLayoutEditorScreen(
                                 }
                                 val previewActiveSp = (config.activeSizeSp * 0.72f).coerceIn(14f, 28f)
                                 val previewInactiveSp = (config.inactiveSizeSp * 0.70f).coerceIn(11f, 20f)
-                                val rowCostDp = max(24f, previewInactiveSp * config.lineHeightFactor + 6f)
+                                val previewInterGapDp = (config.interLineSpacingDp * 0.45f).coerceIn(3f, 24f)
+                                val rowCostDp = max(24f, previewInactiveSp * config.lineHeightFactor + previewInterGapDp)
                                 val usableHeightDp = (boxH.value - 18f).coerceAtLeast(24f)
                                 val lineCount = (usableHeightDp / rowCostDp).toInt().coerceIn(1, EDITOR_SAMPLE_LINES.size)
                                 androidx.compose.runtime.SideEffect {
@@ -410,12 +411,19 @@ fun AodLayoutEditorScreen(
                                 val startIdx = (centerIdx - half).coerceIn(0, EDITOR_SAMPLE_LINES.size - lineCount)
                                 val slice = EDITOR_SAMPLE_LINES.subList(startIdx, startIdx + lineCount)
                                 val activeSliceIdx = centerIdx - startIdx
+                                val enrichedActiveColors = remember(activeColors) {
+                                    com.deniscerri.ytdl.lyrics.theme.LyricsGradientEngine.buildEnrichedOklchStops(
+                                        activeColors,
+                                        oledLift = true,
+                                        subdivisionsPerSegment = 2,
+                                    )
+                                }
 
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)
+                                    verticalArrangement = Arrangement.spacedBy(previewInterGapDp.dp, Alignment.CenterVertically)
                                 ) {
                                     slice.forEachIndexed { i, lineText ->
                                         val dist = abs(i - activeSliceIdx)
@@ -427,7 +435,7 @@ fun AodLayoutEditorScreen(
                                                     fontSize = previewActiveSp.sp,
                                                     fontWeight = FontWeight(config.activeFontWeight.coerceIn(100, 900)),
                                                     letterSpacing = config.letterSpacingSp.sp,
-                                                    brush = angledLinearBrush(activeColors, 500f, 60f, config.resolvedAngleDeg())
+                                                    brush = angledLinearBrush(enrichedActiveColors, 500f, 60f, config.resolvedAngleDeg())
                                                 ),
                                                 textAlign = align,
                                                 maxLines = 1,
@@ -436,9 +444,9 @@ fun AodLayoutEditorScreen(
                                             )
                                         } else {
                                             val fadeAlpha = when (dist) {
-                                                1 -> 0.68f
-                                                2 -> 0.48f
-                                                else -> 0.30f
+                                                1 -> config.inactiveContrast.neighborAlpha
+                                                2 -> (config.inactiveContrast.neighborAlpha * 0.68f).coerceAtLeast(config.inactiveContrast.farAlpha)
+                                                else -> config.inactiveContrast.farAlpha
                                             }
                                             Text(
                                                 text = lineText,

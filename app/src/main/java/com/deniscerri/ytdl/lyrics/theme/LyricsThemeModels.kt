@@ -67,24 +67,24 @@ enum class LyricsInactiveContrast(
 ) {
     OLED_DIM(
         "OLED Dim",
-        "Deep charcoal inactive lines so glowing active text commands 100% focus.",
-        neighborAlpha = 0.34f,
-        farAlpha = 0.14f,
-        unlitAlpha = 0.56f,
+        "Deep charcoal inactive lines so glowing active text commands full focus.",
+        neighborAlpha = 0.42f,
+        farAlpha = 0.22f,
+        unlitAlpha = 0.58f,
     ),
     BALANCED(
         "Balanced",
-        "Clean hierarchy between illuminated lyrics and nearby context.",
-        neighborAlpha = 0.52f,
-        farAlpha = 0.24f,
-        unlitAlpha = 0.66f,
+        "Clean hierarchy between illuminated lyrics and visible previous/next lines.",
+        neighborAlpha = 0.56f,
+        farAlpha = 0.30f,
+        unlitAlpha = 0.68f,
     ),
     CLASSIC(
         "Classic",
-        "Higher contrast on previous and upcoming lyric lines.",
-        neighborAlpha = 0.68f,
-        farAlpha = 0.34f,
-        unlitAlpha = 0.74f,
+        "Higher brightness on surrounding previous and upcoming lyric lines.",
+        neighborAlpha = 0.72f,
+        farAlpha = 0.42f,
+        unlitAlpha = 0.78f,
     ),
 }
 
@@ -239,6 +239,7 @@ data class LyricsThemeConfig(
     val aodBrightness: Float = 0.30f,
     val aodBlurredArtBg: Boolean = false,
     val aodBlurStrength: Float = 0.65f,
+    val aodShowRomanization: Boolean = true,
     val autoDismissNoLyrics: Boolean = false,
     val aodAlbumArtStyle: AodAlbumArtStyle = AodAlbumArtStyle.SPINNING_DISC,
     val aodWeatherCity: String = "",
@@ -252,7 +253,7 @@ data class LyricsThemeConfig(
     // Colors & Gradients
     val useAlbumArtColors: Boolean = true,
     val inactiveColorArgb: Int = 0xFF8E8E93.toInt(),
-    val inactiveContrast: LyricsInactiveContrast = LyricsInactiveContrast.OLED_DIM,
+    val inactiveContrast: LyricsInactiveContrast = LyricsInactiveContrast.BALANCED,
     val activeColorArgb: Int = 0xFFFF7A6B.toInt(),
     val useActiveGradient: Boolean = true,
     val gradientPresetId: String = "mango",

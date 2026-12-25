@@ -1000,20 +1000,24 @@ private fun resolveActiveRowBrush(
     return when (gradientMode) {
         LyricsGradientMode.AURORA_DRIFT -> dynamicShaders.prepareAuroraForRow(
             rowLeft = row.rowLeft,
+            rowRight = row.rowRight,
             rowStreamOffsetPx = row.streamStartPx,
             timeSec = timeSec,
             speed = gradSpeed,
+            rtl = row.rtl,
         )
         LyricsGradientMode.BEAT_AMBIENT -> {
             val beatEnergy = (0.5f + 0.5f * sin(timeSec * 4.2f * gradSpeed)).pow(2)
             dynamicShaders.prepareBeatAmbientForRow(
                 rowLeft = row.rowLeft,
                 rowRight = row.rowRight,
-                rowMidY = row.rowMidY,
+                rowTop = row.rowTop,
+                rowBottom = row.rowTop + row.rowHeight,
                 rowStreamOffsetPx = row.streamStartPx,
                 timeSec = timeSec,
                 speed = gradSpeed,
                 beatEnergy = beatEnergy,
+                rtl = row.rtl,
             )
         }
         else -> row.rowBrush
@@ -1094,6 +1098,7 @@ private fun DrawScope.drawContinuousSweep(
                         rowLeft = row.rowLeft,
                         rowRight = row.rowRight,
                         rowTop = row.rowTop,
+                        rowBottom = row.rowTop + row.rowHeight,
                         timeSec = timeSec,
                         speed = gradSpeed,
                         tiltNorm = tiltNorm,
@@ -1153,6 +1158,7 @@ private fun DrawScope.drawContinuousSweep(
                             rowLeft = row.rowLeft,
                             rowRight = row.rowRight,
                             rowTop = row.rowTop,
+                            rowBottom = row.rowTop + row.rowHeight,
                             timeSec = timeSec,
                             speed = gradSpeed,
                             tiltNorm = tiltNorm,
@@ -1237,6 +1243,7 @@ private fun DrawScope.drawContinuousSweep(
                             rowLeft = row.rowLeft,
                             rowRight = row.rowRight,
                             rowTop = row.rowTop,
+                            rowBottom = row.rowTop + row.rowHeight,
                             timeSec = timeSec,
                             speed = gradSpeed,
                             tiltNorm = tiltNorm,
@@ -1444,6 +1451,7 @@ private fun DrawScope.drawCleanKineticEffects(
                         rowLeft = row.rowLeft,
                         rowRight = row.rowRight,
                         rowTop = row.rowTop,
+                        rowBottom = row.rowTop + row.rowHeight,
                         timeSec = timeSec,
                         speed = gradSpeed,
                         tiltNorm = tiltNorm,
@@ -1573,6 +1581,7 @@ private fun DrawScope.drawPerWordEffects(
                                 rowLeft = row.rowLeft,
                                 rowRight = row.rowRight,
                                 rowTop = row.rowTop,
+                                rowBottom = row.rowTop + row.rowHeight,
                                 timeSec = timeSec,
                                 speed = gradSpeed,
                                 tiltNorm = tiltNorm,
@@ -1775,6 +1784,7 @@ private fun DrawScope.drawPerWordEffects(
                             rowLeft = row.rowLeft,
                             rowRight = row.rowRight,
                             rowTop = row.rowTop,
+                            rowBottom = row.rowTop + row.rowHeight,
                             timeSec = timeSec,
                             speed = gradSpeed,
                             tiltNorm = tiltNorm,

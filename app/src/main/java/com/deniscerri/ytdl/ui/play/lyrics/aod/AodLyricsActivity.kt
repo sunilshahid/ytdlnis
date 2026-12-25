@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsRepository
+import com.deniscerri.ytdl.lyrics.romanize.Romanizer
 import com.deniscerri.ytdl.lyrics.theme.AodElementId
 import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
@@ -136,6 +137,7 @@ class AodLyricsActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         isActive = true
+        LyricsThemeStore.refresh(this)
     }
 
     override fun onStop() {
@@ -216,10 +218,22 @@ private fun AodScreenRoot(
     val fontRev by LyricsFontManager.revision.collectAsStateWithLifecycle()
 
     var doc by remember { mutableStateOf<LyricsDocument?>(null) }
+    var renderedDoc by remember { mutableStateOf<LyricsDocument?>(null) }
     var artColors by remember { mutableStateOf<List<Int>?>(null) }
     var artBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var blurredArtBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lookupCompleted by remember(pb.currentItem?.mediaId) { mutableStateOf(false) }
+
+    LaunchedEffect(doc, config.aodShowRomanization) {
+        val raw = doc
+        renderedDoc = when {
+            raw == null -> null
+            config.aodShowRomanization && Romanizer.canRomanizeDocument(raw) -> {
+                withContext(Dispatchers.Default) { Romanizer.romanizeDocument(raw) }
+            }
+            else -> raw
+        }
+    }
 
     val currentItem = pb.currentItem
     LaunchedEffect(currentItem?.mediaId) {
@@ -348,7 +362,7 @@ private fun AodScreenRoot(
         LyricsFontManager.resolveComposeFontFamily(context, config.fontId, config.inactiveFontWeight)
     }
 
-    val lineIndex by remember(doc) { derivedStateOf { doc?.activeLineIndex(smoothPosMs) ?: -1 } }
+    val lineIndex by remember(renderedDoc) { derivedStateOf { renderedDoc?.activeLineIndex(smoothPosMs) ?: -1 } }
     var showDismissHint by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         delay(2500L)
@@ -449,7 +463,7 @@ private fun AodScreenRoot(
                         }
 
                         AodElementId.LYRICS -> {
-                            val currentDoc = doc
+                            val currentDoc = renderedDoc
                             if (currentDoc != null) {
                                 SyncedLyricsViewport(
                                     document = currentDoc,
@@ -464,11 +478,11 @@ private fun AodScreenRoot(
                                     respectThemeHighlightDirectly = true,
                                     scrollAnchor = 0.5f,
                                     fontScale = 1.0f,
-                                    showRomanization = false,
+                                    showRomanization = config.aodShowRomanization,
                                     interactive = true,
                                     showBackToCurrentPill = false,
                                     horizontalPadding = 14.dp,
-                                    edgeFadeHeight = 76.dp,
+                                    edgeFadeHeight = (boxH * 0.12f).coerceIn(20.dp, 40.dp),
                                     useEdgeBlur = true,
                                     onLineClick = { line ->
                                         line.startMs?.let { start ->
