@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import com.deniscerri.ytdl.vault.VaultPasswordPolicy
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
@@ -102,6 +101,8 @@ fun VaultSetupContent(
 
     LaunchedEffect(isBlackout) {
         if (isBlackout) {
+            passwordVisible = false
+            confirmVisible = false
             passwordState.clearText()
             confirmState.clearText()
         }
@@ -279,8 +280,7 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        textObfuscationMode = TextObfuscationMode.Hidden,
-                        supportingText = if (passwordVisible) ({ RevealedPassword(passwordState.text) }) else null,
+                        textObfuscationMode = passwordDisplay(passwordState, passwordVisible),
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
@@ -317,8 +317,7 @@ fun VaultSetupContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        textObfuscationMode = TextObfuscationMode.Hidden,
-                        supportingText = if (confirmVisible) ({ RevealedPassword(confirmState.text) }) else null,
+                        textObfuscationMode = passwordDisplay(confirmState, confirmVisible),
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,

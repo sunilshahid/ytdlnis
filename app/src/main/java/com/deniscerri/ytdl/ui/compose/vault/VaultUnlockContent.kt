@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -105,6 +104,7 @@ fun VaultUnlockContent(
 
     LaunchedEffect(isBlackout) {
         if (isBlackout) {
+            passwordVisible = false
             passwordState.clearText()
             recoveryPhraseState.clearText()
         }
@@ -253,8 +253,7 @@ fun VaultUnlockContent(
                             )
                         },
                         enabled = !isLockedOut && !isBusy,
-                        textObfuscationMode = TextObfuscationMode.Hidden,
-                        supportingText = if (passwordVisible) ({ RevealedPassword(passwordState.text) }) else null,
+                        textObfuscationMode = passwordDisplay(passwordState, passwordVisible),
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,

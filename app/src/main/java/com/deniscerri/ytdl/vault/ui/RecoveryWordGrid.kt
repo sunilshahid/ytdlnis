@@ -31,10 +31,11 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
         isSaveEnabled = false
         if (Build.VERSION.SDK_INT >= 26) importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         addView(TextView(context).apply { setText(R.string.vault_words_paste) })
-        repeat(4) {
+        // Match onboarding order: 1–2 in the first row through 11–12 in the last.
+        repeat(6) {
             val row = LinearLayout(context)
             addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            repeat(3) {
+            repeat(2) {
                 val index = fields.size
                 val box = object : EditText(context) {
                     override fun onTextContextMenuItem(id: Int): Boolean {
@@ -44,11 +45,11 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
                 }.apply {
                     isSaveEnabled = false
                     isSaveFromParentEnabled = false
-                    hint = (index + 1).toString()
+                    background = null
                     contentDescription = context.getString(R.string.vault_word_number, index + 1)
                     textSize = 14f
-                    gravity = Gravity.CENTER
-                    setPadding(dp(2), 0, dp(2), 0)
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    setPadding(dp(4), 0, dp(4), 0)
                     setSingleLine()
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                         InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
@@ -62,7 +63,27 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
                     doAfterTextChanged { if (!updating && it != null) changed(index, it) }
                 }
                 fields.add(box)
-                row.addView(box, LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) })
+                val cell = LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    setPadding(dp(8), 0, dp(4), 0)
+                    addView(TextView(context).apply {
+                        text = "${index + 1}."
+                        typeface = android.graphics.Typeface.MONOSPACE
+                        textSize = 12f
+                        alpha = 0.8f
+                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    })
+                    addView(box, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    setOnClickListener {
+                        box.requestFocus()
+                        box.performClick()
+                    }
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                row.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                })
             }
         }
         addView(message)
@@ -122,8 +143,8 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
             if (wrong && bad < 0) bad = i
             val showError = wrong && (complete || !field.hasFocus())
             field.setTextColor(if (showError) invalid else normal)
-            field.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+            (field.parent as LinearLayout).background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
                 setStroke(dp(if (field.hasFocus()) 2 else 1), when {
                     showError -> invalid
                     field.hasFocus() -> normal
