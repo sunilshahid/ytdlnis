@@ -2572,7 +2572,7 @@ class VaultCryptoAndEnvelopeTest {
 
         val syntheticOut = java.io.ByteArrayOutputStream()
         val emittedTs = mutableListOf<Long>()
-        val emittedCount = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.streamSparseKeyframes(
+        val stats = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.streamSparseKeyframes(
             index = parsed,
             length = fullMkv.size.toLong(),
             maxFrames = 4,
@@ -2581,7 +2581,10 @@ class VaultCryptoAndEnvelopeTest {
             read = ::readFn,
             onClusterEmitted = { _, realTsMs -> emittedTs.add(realTsMs) },
         )
-        assertEquals(4, emittedCount)
+        assertEquals(4, stats.emittedCount)
+        assertFalse(stats.budgetExhausted)
+        assertEquals(33L, stats.minTimestampMs)
+        assertEquals(70_033L, stats.maxTimestampMs)
         assertEquals(4, emittedTs.size)
         // Progressive spread order emits start (0s) and end (70s) first!
         assertEquals(33L, emittedTs[0])
@@ -2604,6 +2607,158 @@ class VaultCryptoAndEnvelopeTest {
         assertTrue("Emitted synthetic stream must be valid Matroska", reparsed != null)
         assertEquals(4, reparsed!!.clusters.size)
         assertEquals(listOf(0L, 1000L, 2000L, 3000L), reparsed.clusters.map { it.timestampMs })
+    }
+
+    @Test
+    fun sparseKeyframePipe_neighborSearchFindsSparseKeyframesWithNonDefaultScaleAndBlockGroupAndBudgets() {
+        fun vintSize(len: Int): ByteArray = when {
+            len < 0x7F -> byteArrayOf((0x80 or len).toByte())
+            len < 0x3FFF -> byteArrayOf((0x40 or (len shr 8)).toByte(), (len and 0xFF).toByte())
+            else -> byteArrayOf(
+                (0x20 or (len shr 16)).toByte(),
+                ((len shr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte(),
+            )
+        }
+        fun elem(idBytes: ByteArray, body: ByteArray): ByteArray = idBytes + vintSize(body.size) + body
+        fun uintBody(v: Long): ByteArray {
+            if (v == 0L) return byteArrayOf(0)
+            val tmp = ArrayList<Byte>(8)
+            var x = v
+            while (x > 0L) {
+                tmp.add((x and 0xFF).toByte())
+                x = x ushr 8
+            }
+            return tmp.reversed().toByteArray()
+        }
+        fun simpleBlock(trackNum: Int, relTc: Int, flags: Int, payload: ByteArray): ByteArray {
+            val header = byteArrayOf(
+                (0x80 or trackNum).toByte(),
+                ((relTc shr 8) and 0xFF).toByte(),
+                (relTc and 0xFF).toByte(),
+                (flags and 0xFF).toByte(),
+            )
+            return elem(byteArrayOf(0xA3.toByte()), header + payload)
+        }
+        fun blockGroupKeyframe(trackNum: Int, relTc: Int, payload: ByteArray): ByteArray {
+            val blockHeader = byteArrayOf(
+                (0x80 or trackNum).toByte(),
+                ((relTc shr 8) and 0xFF).toByte(),
+                (relTc and 0xFF).toByte(),
+                0x00,
+            )
+            val nestedBlock = elem(byteArrayOf(0xA1.toByte()), blockHeader + payload)
+            return elem(byteArrayOf(0xA0.toByte()), nestedBlock)
+        }
+
+        // Non-default TimecodeScale = 500,000 ns (0.5 ms per tick), matching Astra's Matroska spec check!
+        val scaleNs = 500_000L
+        val ebml = elem(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()), byteArrayOf(0x42, 0x86.toByte(), 0x81.toByte(), 0x01))
+        val info = elem(
+            byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66),
+            elem(byteArrayOf(0x2A, 0xD7.toByte(), 0xB1.toByte()), uintBody(scaleNs)),
+        )
+        val videoTrack = elem(
+            byteArrayOf(0xAE.toByte()),
+            elem(byteArrayOf(0xD7.toByte()), uintBody(1L)) +
+                elem(byteArrayOf(0x83.toByte()), uintBody(1L)),
+        )
+        val tracks = elem(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), videoTrack)
+
+        // 50 clusters (0s..49s, 2000 ticks per second at scaleNs=500,000), where ONLY 5 clusters (10%)
+        // contain video keyframes (0, 11, 23, 36, 47) and the other 90% are delta-only clusters!
+        // Cluster 23 specifically uses a BlockGroup (0xA0) with nested Block (0xA1) relTimecode = 200 ticks (= 100 ms).
+        val keyframeClusters = setOf(0, 11, 23, 36, 47)
+        val clustersBuf = java.io.ByteArrayOutputStream()
+        for (i in 0 until 50) {
+            val clusterTs = elem(byteArrayOf(0xE7.toByte()), uintBody(i * 2000L)) // i seconds in 0.5ms ticks
+            val delta = simpleBlock(trackNum = 1, relTc = 10, flags = 0x00, payload = ByteArray(16) { 0x22 })
+            val body = when (i) {
+                23 -> clusterTs + delta + blockGroupKeyframe(trackNum = 1, relTc = 200, payload = ByteArray(20) { 0x55 })
+                in keyframeClusters -> clusterTs + delta + simpleBlock(trackNum = 1, relTc = 200, flags = 0x80, payload = ByteArray(20) { (0x30 + i).toByte() })
+                else -> clusterTs + delta + simpleBlock(trackNum = 1, relTc = 40, flags = 0x00, payload = ByteArray(16) { 0x23 })
+            }
+            clustersBuf.write(elem(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75), body))
+        }
+        val fullMkv = ebml + elem(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67), info + tracks + clustersBuf.toByteArray())
+        fun readFn(offset: Long, buf: ByteArray, size: Int): Int {
+            if (offset < 0 || offset >= fullMkv.size) return -1
+            val n = minOf(size, fullMkv.size - offset.toInt())
+            System.arraycopy(fullMkv, offset.toInt(), buf, 0, n)
+            return n
+        }
+
+        val parsed = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.scanIndex(
+            length = fullMkv.size.toLong(),
+            read = ::readFn,
+        )
+        assertTrue(parsed != null)
+        assertEquals(scaleNs, parsed!!.timecodeScaleNs)
+        assertEquals(50, parsed.clusters.size)
+
+        // Request 5 targets across 50 clusters: center targets land on delta-only clusters (e.g. 12, 24, 37, 49)
+        // and neighbor search must locate ALL 5 distinct keyframe clusters with accurate scaled timestamps!
+        val syntheticOut = java.io.ByteArrayOutputStream()
+        val emittedTs = mutableListOf<Long>()
+        val stats = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.streamSparseKeyframes(
+            index = parsed,
+            length = fullMkv.size.toLong(),
+            maxFrames = 5,
+            sink = syntheticOut,
+            shouldContinue = { true },
+            read = ::readFn,
+            onClusterEmitted = { _, tsMs -> emittedTs.add(tsMs) },
+        )
+        assertEquals("Neighbor search must find all 5 sparse keyframes", 5, stats.emittedCount)
+        assertFalse(stats.budgetExhausted)
+        // 200 ticks * 500,000 ns / 1,000,000 = 100 ms (NOT 200 ms!)
+        assertEquals(setOf(100L, 11_100L, 23_100L, 36_100L, 47_100L), emittedTs.toSet())
+        assertEquals(100L, stats.minTimestampMs)
+        assertEquals(47_100L, stats.maxTimestampMs)
+
+        // Verify emitted BlockGroup's nested Block (0xA1) had its 2-byte relative timecode zeroed to 0x00, 0x00!
+        val syntheticBytes = syntheticOut.toByteArray()
+        val reparsed = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.scanIndex(
+            length = syntheticBytes.size.toLong(),
+        ) { off, buf, sz ->
+            if (off < 0 || off >= syntheticBytes.size) -1
+            else {
+                val n = minOf(sz, syntheticBytes.size - off.toInt())
+                System.arraycopy(syntheticBytes, off.toInt(), buf, 0, n)
+                n
+            }
+        }
+        assertTrue(reparsed != null)
+        assertEquals(5, reparsed!!.clusters.size)
+        assertEquals(listOf(0L, 1000L, 2000L, 3000L, 4000L), reparsed.clusters.map { it.timestampMs })
+        // Find nested Block (0xA1) byte sequence in synthetic output and confirm relative timecode == 0x00, 0x00
+        var foundNestedBlock = false
+        for (idx in 0 until syntheticBytes.size - 6) {
+            if (syntheticBytes[idx] == 0xA0.toByte() && syntheticBytes[idx + 2] == 0xA1.toByte()) {
+                // Layout: A0 <size> A1 <size> <trackVint=0x81> <relTcHi> <relTcLo>
+                assertEquals(0x81.toByte(), syntheticBytes[idx + 4])
+                assertEquals("Nested BlockGroup->Block relTimecode Hi must be zeroed", 0.toByte(), syntheticBytes[idx + 5])
+                assertEquals("Nested BlockGroup->Block relTimecode Lo must be zeroed", 0.toByte(), syntheticBytes[idx + 6])
+                foundNestedBlock = true
+                break
+            }
+        }
+        assertTrue("Synthetic output must contain normalized BlockGroup", foundNestedBlock)
+
+        // Tight byte budget halts cleanly and reports budgetExhausted = true
+        val tightOut = java.io.ByteArrayOutputStream()
+        val tightStats = com.deniscerri.ytdl.vault.playback.VaultSparseKeyframePipe.streamSparseKeyframes(
+            index = parsed,
+            length = fullMkv.size.toLong(),
+            maxFrames = 5,
+            sink = tightOut,
+            shouldContinue = { true },
+            read = ::readFn,
+            onClusterEmitted = { _, _ -> },
+            maxInspectBytes = 32L,
+        )
+        assertTrue("Tiny inspection byte budget must trigger budgetExhausted", tightStats.budgetExhausted)
+        assertTrue("Tiny byte budget must emit fewer than all 5 keyframes", tightStats.emittedCount < 5)
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.vault.playback
 
 import java.io.IOException
 import java.io.OutputStream
+import kotlin.math.abs
 
 /**
  * Strictly RAM-only Matroska / WebM sparse keyframe pipe builder for [VaultScrubFrameLoader].
@@ -10,15 +11,18 @@ import java.io.OutputStream
  * - FFmpeg's Matroska/WebM demuxer does NOT skip non-keyframe packets on `-discard nokey` over a
  *   non-seekable pipe, causing a 377 MB 24-minute AV1/VP9 WebM/MKV to decode all ~36,000 frames
  *   and time out.
+ * - FFmpeg's `-f matroska pipe:1` muxer (used by Direct-to-Vault) also emits small Clusters where
+ *   ~85–95% of Clusters contain only audio + delta frames and ZERO video keyframes.
  * - Because [VaultMediaDataSource] supports O(1) authenticated random-access decryption in RAM,
- *   we scan ONLY Cluster headers (~50 ms, < 50 KiB read), pick up to `maxFrames` evenly spaced
- *   Clusters in progressive spread order (`0%, 100%, 50%, 25%, 75%, ...`), and emit a minimal
- *   valid synthetic Matroska stream containing ONLY `[EBML + Segment(unknown) + Info + Tracks]`
- *   followed by **one single video keyframe block per selected Cluster** with strictly monotonic
- *   synthetic timestamps (`0s, 1s, 2s, ...`).
- * - Total data decrypted drops from ~377 MB to ~3–5 MB (~95x less I/O, ~100x fewer frames decoded)
- *   with zero temp files, zero disk writes, and zero sockets. All temporary byte buffers are
- *   explicitly zeroed in `finally`.
+ *   we scan ONLY Cluster headers (~50 ms, < 50 KiB read), target up to `maxFrames` timeline
+ *   timestamps in progressive spread order (`0%, 100%, 50%, 25%, 75%, ...`), search outward across
+ *   neighboring Clusters (with inspection caching, cluster deduplication, and strict scan/byte/time
+ *   budgets) until a real video keyframe block is found, and emit a minimal valid synthetic
+ *   Matroska stream containing ONLY `[EBML + Segment(unknown) + Info + Tracks]` followed by
+ *   **one single video keyframe block per found slot** with strictly monotonic synthetic timestamps
+ *   (`0s, 1s, 2s, ...`) and normalized zero relative block timestamps for both `SimpleBlock` and
+ *   nested `BlockGroup -> Block`.
+ * - Zero temp files, zero disk writes, zero sockets; all temporary buffers zeroed in `finally`.
  */
 internal object VaultSparseKeyframePipe {
 
@@ -40,9 +44,13 @@ internal object VaultSparseKeyframePipe {
     private const val TRACK_TYPE_VIDEO = 1L
     private const val MAX_HEADER_ELEMENT_BYTES = 512 * 1024L
     private const val MAX_SINGLE_KEYFRAME_BYTES = 4 * 1024 * 1024L
-    private const val MAX_BLOCKS_PER_CLUSTER_SCAN = 96
+    private const val MAX_BLOCKS_PER_CLUSTER_SCAN = 512
     private const val MAX_SCAN_BUDGET = 250_000
-    private const val MAX_CLUSTERS = 20_000
+    private const val MAX_CLUSTERS = 30_000
+    private const val MIN_NEIGHBOR_RADIUS = 16
+    private const val MAX_NEIGHBOR_RADIUS = 128
+    internal const val DEFAULT_MAX_INSPECT_BYTES = 16L * 1024 * 1024
+    internal const val DEFAULT_MAX_ELAPSED_MS = 8_000L
 
     private val UNKNOWN_SEGMENT_HEADER = byteArrayOf(
         0x18, 0x53, 0x80.toByte(), 0x67,
@@ -69,12 +77,17 @@ internal object VaultSparseKeyframePipe {
     )
 
     internal data class KeyframeBlock(
-        val isSimpleBlock: Boolean,
         val elementStart: Long,
-        val dataStart: Long,
         val dataEnd: Long,
-        val trackVintLen: Int,
+        val relTimecodeOffsetInElem: Int,
         val realTimestampMs: Long,
+    )
+
+    internal data class StreamStats(
+        val emittedCount: Int,
+        val minTimestampMs: Long,
+        val maxTimestampMs: Long,
+        val budgetExhausted: Boolean,
     )
 
     /**
@@ -87,14 +100,20 @@ internal object VaultSparseKeyframePipe {
         read: (offset: Long, buffer: ByteArray, size: Int) -> Int,
     ): ParsedIndex? {
         if (length < 16L) return null
-        val reader = EbmlReader(length, shouldContinue, read)
+        val reader = EbmlReader(
+            length = length,
+            maxInspectBytes = DEFAULT_MAX_INSPECT_BYTES,
+            deadlineNs = System.nanoTime() + DEFAULT_MAX_ELAPSED_MS * 1_000_000L,
+            shouldContinue = shouldContinue,
+            read = read,
+        )
         return try {
             val first = reader.readElementHeader(0L, length) ?: return null
             if (first.id != ID_EBML || first.end - first.start > MAX_HEADER_ELEMENT_BYTES) return null
 
             var segment: ElementHeader? = null
             var pos = first.end
-            while (pos < length && shouldContinue()) {
+            while (pos < length && shouldContinue() && !reader.isBudgetExhausted) {
                 val el = reader.readElementHeader(pos, length) ?: break
                 if (el.id == ID_SEGMENT) {
                     segment = el
@@ -114,7 +133,7 @@ internal object VaultSparseKeyframePipe {
             val clusters = ArrayList<ClusterRef>()
 
             var cur = segment.dataStart
-            while (cur < segment.end && shouldContinue()) {
+            while (cur < segment.end && shouldContinue() && !reader.isBudgetExhausted) {
                 val el = reader.readElementHeader(cur, segment.end) ?: break
                 when (el.id) {
                     ID_INFO -> {
@@ -145,7 +164,7 @@ internal object VaultSparseKeyframePipe {
                                 maxElements = 8,
                             )
                             if (ticks != null && ticks >= 0L) {
-                                val tsMs = safeTicksToMs(ticks, timecodeScaleNs)
+                                val tsMs = safeUnsignedTicksToMs(ticks, timecodeScaleNs)
                                 if (tsMs >= 0L) {
                                     clusters.add(ClusterRef(el.dataStart, el.end, tsMs))
                                 }
@@ -181,11 +200,14 @@ internal object VaultSparseKeyframePipe {
 
     /**
      * Streams a minimal valid synthetic Matroska keyframe-only video stream into [sink],
-     * selecting up to [maxFrames] evenly spaced Clusters in progressive spread order.
+     * targeting up to [maxFrames] evenly spaced timeline positions in progressive spread order.
+     *
+     * For each target timestamp's nearest Cluster, searches outward across neighboring Clusters
+     * (caching inspected Clusters and deduplicating emitted Clusters) within strict scan,
+     * header-read byte, and elapsed-time budgets.
      *
      * Calls [onClusterEmitted] with the exact real timestamp (ms) **before** flushing each
      * synthetic Cluster so the FFmpeg reader thread knows the timestamp for frame `i`.
-     * Returns the number of keyframes emitted.
      */
     internal fun streamSparseKeyframes(
         index: ParsedIndex,
@@ -195,13 +217,29 @@ internal object VaultSparseKeyframePipe {
         shouldContinue: () -> Boolean,
         read: (offset: Long, buffer: ByteArray, size: Int) -> Int,
         onClusterEmitted: (emittedIndex: Int, realTimestampMs: Long) -> Unit,
-    ): Int {
-        if (maxFrames <= 0 || index.clusters.isEmpty()) return 0
-        val reader = EbmlReader(length, shouldContinue, read)
+        maxInspectBytes: Long = DEFAULT_MAX_INSPECT_BYTES,
+        maxElapsedMs: Long = DEFAULT_MAX_ELAPSED_MS,
+    ): StreamStats {
+        if (maxFrames <= 0 || index.clusters.isEmpty()) {
+            return StreamStats(0, Long.MAX_VALUE, 0L, false)
+        }
+        val reader = EbmlReader(
+            length = length,
+            maxInspectBytes = maxInspectBytes,
+            deadlineNs = System.nanoTime() + maxElapsedMs.coerceAtLeast(1L) * 1_000_000L,
+            shouldContinue = shouldContinue,
+            read = read,
+        )
         val ioBuf = ByteArray(64 * 1024)
+        var emitted = 0
+        var minTs = Long.MAX_VALUE
+        var maxTs = 0L
         try {
-            val selected = selectClustersInProgressiveOrder(index.clusters, maxFrames)
-            if (selected.isEmpty()) return 0
+            val clusters = index.clusters
+            val targetIndices = selectTargetClusterIndicesByTime(clusters, maxFrames)
+            if (targetIndices.isEmpty()) {
+                return StreamStats(0, Long.MAX_VALUE, 0L, false)
+            }
 
             // 1. Emit minimal valid Matroska header (EBML + unknown-size Segment + Info + Tracks).
             copyRange(read, ioBuf, index.ebmlStart, index.ebmlEnd, sink)
@@ -210,73 +248,151 @@ internal object VaultSparseKeyframePipe {
             copyRange(read, ioBuf, index.tracksStart, index.tracksEnd, sink)
             sink.flush()
 
-            // 2. Emit 1 synthetic single-keyframe Cluster per selected source Cluster with strictly
-            //    monotonic 1-second synthetic timestamps so FFmpeg decodes each frame 1:1 in order.
-            var emitted = 0
+            // 2. For each progressive-order timeline target, search outward across neighbor
+            //    Clusters until a distinct video keyframe block is found.
             val scaleNs = index.timecodeScaleNs.coerceAtLeast(1L)
-            for (cluster in selected) {
-                if (!shouldContinue()) break
-                val keyframe = findFirstVideoKeyframe(
+            val inspectedCache = HashMap<Int, KeyframeBlock?>()
+            val usedClusters = HashSet<Int>(targetIndices.size * 2)
+            val halfStride = maxOf(1, clusters.size / (targetIndices.size * 2).coerceAtLeast(2))
+            val searchRadius = maxOf(halfStride, MIN_NEIGHBOR_RADIUS).coerceAtMost(MAX_NEIGHBOR_RADIUS)
+
+            fun inspectCluster(clusterIdx: Int): KeyframeBlock? {
+                if (inspectedCache.containsKey(clusterIdx)) return inspectedCache[clusterIdx]
+                if (!shouldContinue() || reader.isBudgetExhausted) return null
+                val found = findFirstVideoKeyframe(
                     reader = reader,
-                    cluster = cluster,
+                    cluster = clusters[clusterIdx],
                     videoTrackNumber = index.videoTrackNumber,
+                    timecodeScaleNs = scaleNs,
                     shouldContinue = shouldContinue,
-                ) ?: continue
+                )
+                inspectedCache[clusterIdx] = found
+                return found
+            }
+
+            for (centerIdx in targetIndices) {
+                if (!shouldContinue() || reader.isBudgetExhausted) break
+
+                var chosenIdx = -1
+                var keyframe: KeyframeBlock? = null
+                for (delta in 0..searchRadius) {
+                    if (!shouldContinue() || reader.isBudgetExhausted) break
+                    val right = centerIdx + delta
+                    if (right in clusters.indices && right !in usedClusters) {
+                        val hit = inspectCluster(right)
+                        if (hit != null) {
+                            chosenIdx = right
+                            keyframe = hit
+                            break
+                        }
+                    }
+                    if (delta > 0) {
+                        val left = centerIdx - delta
+                        if (left in clusters.indices && left !in usedClusters) {
+                            val hit = inspectCluster(left)
+                            if (hit != null) {
+                                chosenIdx = left
+                                keyframe = hit
+                                break
+                            }
+                        }
+                    }
+                }
+
+                val kf = keyframe ?: continue
+                usedClusters.add(chosenIdx)
 
                 val syntheticTicks = ((emitted.toLong() * 1_000_000_000L) / scaleNs).coerceAtLeast(0L)
                 val tsElem = buildUintElement(ID_CLUSTER_TIMESTAMP, syntheticTicks)
-                val blockElemSize = keyframe.dataEnd - keyframe.elementStart
+                val blockElemSize = kf.dataEnd - kf.elementStart
                 val clusterPayloadSize = tsElem.size.toLong() + blockElemSize
                 if (clusterPayloadSize <= 0L || clusterPayloadSize > 0x0FFFFFFFL) continue
 
-                onClusterEmitted(emitted, keyframe.realTimestampMs.coerceAtLeast(0L))
+                val realTs = kf.realTimestampMs.coerceAtLeast(0L)
+                if (realTs < minTs) minTs = realTs
+                if (realTs > maxTs) maxTs = realTs
+                onClusterEmitted(emitted, realTs)
 
-                // Write Cluster ID (4 bytes) + 4-byte VINT size + Timestamp element + block element.
+                // Write Cluster ID (4 bytes) + 4-byte VINT size + Timestamp element + block element
+                // with its 2-byte relative timestamp normalized to 0 for both SimpleBlock & BlockGroup.
                 writeClusterHeader4ByteSize(sink, clusterPayloadSize)
                 sink.write(tsElem)
-                if (keyframe.isSimpleBlock) {
-                    copySimpleBlockWithZeroRelTimecode(
-                        read = read,
-                        ioBuf = ioBuf,
-                        block = keyframe,
-                        sink = sink,
-                    )
-                } else {
-                    copyRange(read, ioBuf, keyframe.elementStart, keyframe.dataEnd, sink)
-                }
+                copyElementWithZeroRelTimecode(
+                    read = read,
+                    ioBuf = ioBuf,
+                    block = kf,
+                    sink = sink,
+                )
                 sink.flush()
                 emitted++
             }
-            return emitted
+            return StreamStats(
+                emittedCount = emitted,
+                minTimestampMs = if (emitted > 0) minTs else 0L,
+                maxTimestampMs = if (emitted > 0) maxTs else 0L,
+                budgetExhausted = reader.isBudgetExhausted,
+            )
         } finally {
             ioBuf.fill(0)
             reader.wipe()
         }
     }
 
-    internal fun selectClustersInProgressiveOrder(
+    /**
+     * Picks up to [maxFrames] target cluster indices evenly spaced by **timeline timestamp**
+     * (rather than assuming cluster byte/count uniformity) and orders them in progressive spread
+     * order (`0%, 100%, 50%, 25%, 75%, ...`).
+     */
+    internal fun selectTargetClusterIndicesByTime(
         clusters: List<ClusterRef>,
         maxFrames: Int,
-    ): List<ClusterRef> {
+    ): IntArray {
         val count = minOf(clusters.size, maxFrames.coerceAtLeast(1))
-        val evenlySpaced = ArrayList<ClusterRef>(count)
-        if (count == 1) {
-            evenlySpaced.add(clusters[0])
+        if (count == 0) return IntArray(0)
+        if (count == 1) return intArrayOf(0)
+
+        val firstTs = clusters.first().timestampMs
+        val lastTs = clusters.last().timestampMs
+        val timelineOrdered = ArrayList<Int>(count)
+        var prevIdx = -1
+
+        if (lastTs > firstTs) {
+            for (i in 0 until count) {
+                val targetTs = firstTs + ((i.toLong() * (lastTs - firstTs)) / (count - 1))
+                val idx = nearestClusterIndexByTimestamp(clusters, targetTs)
+                if (idx != prevIdx) {
+                    timelineOrdered.add(idx)
+                    prevIdx = idx
+                }
+            }
         } else {
             val lastIdx = clusters.lastIndex
-            var prev = -1
             for (i in 0 until count) {
                 val idx = ((i.toLong() * lastIdx) / (count - 1)).toInt()
-                if (idx != prev) {
-                    evenlySpaced.add(clusters[idx])
-                    prev = idx
+                if (idx != prevIdx) {
+                    timelineOrdered.add(idx)
+                    prevIdx = idx
                 }
             }
         }
-        val order = progressiveOrder(evenlySpaced.size)
-        return ArrayList<ClusterRef>(order.size).apply {
-            for (i in order) add(evenlySpaced[i])
+
+        val order = progressiveOrder(timelineOrdered.size)
+        return IntArray(order.size) { i -> timelineOrdered[order[i]] }
+    }
+
+    private fun nearestClusterIndexByTimestamp(clusters: List<ClusterRef>, targetTsMs: Long): Int {
+        if (clusters.size <= 1) return 0
+        var low = 0
+        var high = clusters.lastIndex
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (clusters[mid].timestampMs < targetTsMs) low = mid + 1 else high = mid
         }
+        val next = low
+        val prev = (low - 1).coerceAtLeast(0)
+        return if (abs(clusters[next].timestampMs - targetTsMs) <
+            abs(clusters[prev].timestampMs - targetTsMs)
+        ) next else prev
     }
 
     internal fun progressiveOrder(count: Int): IntArray {
@@ -310,7 +426,7 @@ internal object VaultSparseKeyframePipe {
 
     private fun findVideoTrackNumber(reader: EbmlReader, start: Long, end: Long): Long {
         var pos = start
-        while (pos < end) {
+        while (pos < end && !reader.isBudgetExhausted) {
             val el = reader.readElementHeader(pos, end) ?: break
             if (el.id == ID_TRACK_ENTRY) {
                 val trackType = reader.findUintChild(el.dataStart, el.end, ID_TRACK_TYPE)
@@ -329,11 +445,17 @@ internal object VaultSparseKeyframePipe {
         reader: EbmlReader,
         cluster: ClusterRef,
         videoTrackNumber: Long,
+        timecodeScaleNs: Long,
         shouldContinue: () -> Boolean,
     ): KeyframeBlock? {
         var pos = cluster.dataStart
         var inspected = 0
-        while (pos < cluster.end && inspected < MAX_BLOCKS_PER_CLUSTER_SCAN && shouldContinue()) {
+        while (
+            pos < cluster.end &&
+            inspected < MAX_BLOCKS_PER_CLUSTER_SCAN &&
+            shouldContinue() &&
+            !reader.isBudgetExhausted
+        ) {
             val el = reader.readElementHeader(pos, cluster.end) ?: break
             if (el.unknownSize || el.end <= pos) break
             when (el.id) {
@@ -346,13 +468,13 @@ internal object VaultSparseKeyframePipe {
                             parsed.trackNumber == videoTrackNumber &&
                             (parsed.flags and 0x80) != 0
                         ) {
+                            val relMs = safeSignedTicksToMs(parsed.relTimecode.toLong(), timecodeScaleNs)
+                            val relOffset = (el.dataStart - el.start).toInt() + parsed.trackVintLen
                             return KeyframeBlock(
-                                isSimpleBlock = true,
                                 elementStart = el.start,
-                                dataStart = el.dataStart,
                                 dataEnd = el.end,
-                                trackVintLen = parsed.trackVintLen,
-                                realTimestampMs = (cluster.timestampMs + parsed.relTimecode).coerceAtLeast(0L),
+                                relTimecodeOffsetInElem = relOffset,
+                                realTimestampMs = (cluster.timestampMs + relMs).coerceAtLeast(0L),
                             )
                         }
                     }
@@ -362,24 +484,33 @@ internal object VaultSparseKeyframePipe {
                     if (el.end - el.start <= MAX_SINGLE_KEYFRAME_BYTES) {
                         var subPos = el.dataStart
                         var blockHeader: BlockHeader? = null
+                        var blockElemDataStart = -1L
                         var hasReference = false
-                        while (subPos < el.end) {
+                        while (subPos < el.end && !reader.isBudgetExhausted) {
                             val sub = reader.readElementHeader(subPos, el.end) ?: break
                             if (sub.unknownSize || sub.end <= subPos) break
                             when (sub.id) {
-                                ID_BLOCK -> blockHeader = reader.parseBlockHeader(sub.dataStart, sub.end)
+                                ID_BLOCK -> {
+                                    blockHeader = reader.parseBlockHeader(sub.dataStart, sub.end)
+                                    blockElemDataStart = sub.dataStart
+                                }
                                 ID_REFERENCE_BLOCK -> hasReference = true
                             }
                             subPos = sub.end
                         }
-                        if (!hasReference && blockHeader != null && blockHeader.trackNumber == videoTrackNumber) {
+                        if (
+                            !hasReference &&
+                            blockHeader != null &&
+                            blockElemDataStart >= el.start &&
+                            blockHeader.trackNumber == videoTrackNumber
+                        ) {
+                            val relMs = safeSignedTicksToMs(blockHeader.relTimecode.toLong(), timecodeScaleNs)
+                            val relOffset = (blockElemDataStart - el.start).toInt() + blockHeader.trackVintLen
                             return KeyframeBlock(
-                                isSimpleBlock = false,
                                 elementStart = el.start,
-                                dataStart = el.dataStart,
                                 dataEnd = el.end,
-                                trackVintLen = blockHeader.trackVintLen,
-                                realTimestampMs = (cluster.timestampMs + blockHeader.relTimecode).coerceAtLeast(0L),
+                                relTimecodeOffsetInElem = relOffset,
+                                realTimestampMs = (cluster.timestampMs + relMs).coerceAtLeast(0L),
                             )
                         }
                     }
@@ -390,24 +521,24 @@ internal object VaultSparseKeyframePipe {
         return null
     }
 
-    private fun copySimpleBlockWithZeroRelTimecode(
+    private fun copyElementWithZeroRelTimecode(
         read: (offset: Long, buffer: ByteArray, size: Int) -> Int,
         ioBuf: ByteArray,
         block: KeyframeBlock,
         sink: OutputStream,
     ) {
-        val headerPrefixLen = (block.dataStart - block.elementStart).toInt() + block.trackVintLen
-        val relTimecodeOffsetInElem = headerPrefixLen
+        val relTimecodeOffsetInElem = block.relTimecodeOffsetInElem.toLong()
         var remaining = block.dataEnd - block.elementStart
         var offset = block.elementStart
         var elemCursor = 0L
         while (remaining > 0L) {
             val toRead = minOf(remaining, ioBuf.size.toLong()).toInt()
             val n = read(offset, ioBuf, toRead)
-            if (n <= 0) throw IOException("Unexpected EOF while copying SimpleBlock")
-            // Zero the 2-byte relative timecode so synthetic Cluster timestamps remain exact.
+            if (n <= 0) throw IOException("Unexpected EOF while copying Matroska block")
+            // Zero the 2-byte relative timecode in SimpleBlock or BlockGroup's nested Block
+            // so synthetic Cluster timestamps remain strictly monotonic and exact.
             for (tcByte in 0..1) {
-                val targetPos = relTimecodeOffsetInElem.toLong() + tcByte
+                val targetPos = relTimecodeOffsetInElem + tcByte
                 if (targetPos >= elemCursor && targetPos < elemCursor + n) {
                     ioBuf[(targetPos - elemCursor).toInt()] = 0
                 }
@@ -472,11 +603,24 @@ internal object VaultSparseKeyframePipe {
         return out
     }
 
-    private fun safeTicksToMs(ticks: Long, timecodeScaleNs: Long): Long {
+    private fun safeUnsignedTicksToMs(ticks: Long, timecodeScaleNs: Long): Long {
         if (ticks == 0L) return 0L
         if (timecodeScaleNs == 1_000_000L) return ticks
         if (ticks > Long.MAX_VALUE / timecodeScaleNs) return -1L
         return (ticks * timecodeScaleNs) / 1_000_000L
+    }
+
+    private fun safeSignedTicksToMs(ticks: Long, timecodeScaleNs: Long): Long {
+        if (ticks == 0L) return 0L
+        if (timecodeScaleNs == 1_000_000L) return ticks
+        val absTicks = if (ticks == Long.MIN_VALUE) Long.MAX_VALUE else abs(ticks)
+        val sign = if (ticks < 0L) -1L else 1L
+        val scaled = if (absTicks > Long.MAX_VALUE / timecodeScaleNs) {
+            (absTicks / 1_000_000L) * timecodeScaleNs
+        } else {
+            (absTicks * timecodeScaleNs) / 1_000_000L
+        }
+        return sign * scaled
     }
 
     private data class ElementHeader(
@@ -496,18 +640,32 @@ internal object VaultSparseKeyframePipe {
 
     private class EbmlReader(
         private val length: Long,
+        maxInspectBytes: Long,
+        private val deadlineNs: Long,
         private val shouldContinue: () -> Boolean,
         private val read: (offset: Long, buffer: ByteArray, size: Int) -> Int,
     ) {
         private val scratch = ByteArray(16)
-        private var budget = MAX_SCAN_BUDGET
+        private var opBudget = MAX_SCAN_BUDGET
+        private var byteBudget = maxInspectBytes.coerceAtLeast(0L)
+        var isBudgetExhausted: Boolean = false
+            private set
 
         fun wipe() {
             scratch.fill(0)
         }
 
+        private fun checkBudgets(): Boolean {
+            if (isBudgetExhausted) return false
+            if (--opBudget < 0 || byteBudget <= 0L || System.nanoTime() >= deadlineNs) {
+                isBudgetExhausted = true
+                return false
+            }
+            return true
+        }
+
         fun readElementHeader(pos: Long, limit: Long): ElementHeader? {
-            if (!shouldContinue() || --budget < 0 || pos < 0L || pos >= limit) return null
+            if (!shouldContinue() || !checkBudgets() || pos < 0L || pos >= limit) return null
             val idWidth = readVintWidth(pos, limit) ?: return null
             if (idWidth !in 1..4 || pos + idWidth >= limit) return null
             val id = readUnsigned(pos, idWidth, limit) ?: return null
@@ -532,7 +690,7 @@ internal object VaultSparseKeyframePipe {
         ): Long? {
             var pos = start
             var count = 0
-            while (pos < end && count < maxElements && shouldContinue()) {
+            while (pos < end && count < maxElements && shouldContinue() && !isBudgetExhausted) {
                 val el = readElementHeader(pos, end) ?: break
                 count++
                 if (el.id == targetId) {
@@ -549,7 +707,7 @@ internal object VaultSparseKeyframePipe {
         }
 
         fun parseBlockHeader(dataStart: Long, dataEnd: Long): BlockHeader? {
-            if (dataEnd - dataStart < 4L) return null
+            if (dataEnd - dataStart < 4L || !checkBudgets()) return null
             val trackWidth = readVintWidth(dataStart, dataEnd) ?: return null
             if (trackWidth !in 1..4 || dataStart + trackWidth + 3L > dataEnd) return null
             val rawTrack = readUnsigned(dataStart, trackWidth, dataEnd) ?: return null
@@ -570,6 +728,11 @@ internal object VaultSparseKeyframePipe {
 
         private fun readUnsigned(pos: Long, count: Int, limit: Long): Long? {
             if (count !in 1..8 || pos < 0L || pos > limit - count || pos > length - count) return null
+            if (byteBudget < count) {
+                isBudgetExhausted = true
+                return null
+            }
+            byteBudget -= count
             if (read(pos, scratch, count) != count) return null
             var v = 0L
             for (i in 0 until count) {

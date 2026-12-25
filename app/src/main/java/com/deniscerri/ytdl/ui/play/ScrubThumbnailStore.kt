@@ -212,6 +212,7 @@ class ScrubThumbnailStore(
             writeIndex(source.directory, finalSnapshot, complete = true)
             source.frames = finalSnapshot
             onFramesPublished(source.localUri)
+            pruneCacheIfNeeded(keepDir = source.directory)
             Log.d(TAG, "prepared ${finalSnapshot.size} scrub thumbnails for ${source.path}")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -222,9 +223,9 @@ class ScrubThumbnailStore(
     }
 
     /**
-     * Extracts [times] (milliseconds) into `directory`, naming each image after its sequence
-     * index. All positions are passed to one ffmpeg process as separate seeked inputs, which
-     * avoids paying the process start-up cost per frame.
+     * Extracts [batch] `(slotIdx, timeMs)` entries into `directory`, naming each image after its
+     * sequence index. All `-i` inputs are declared BEFORE all outputs and each output explicitly
+     * maps its own `-map "$inputIdx:v:0"` stream so FFmpeg never duplicates Input 0 across outputs.
      */
     private fun extractBatch(
         ffmpeg: File,
@@ -233,15 +234,24 @@ class ScrubThumbnailStore(
         directory: File,
         source: Source
     ) {
-        val arguments = ArrayList<String>(batch.size * 12 + 4)
+        if (batch.isEmpty()) return
+        val arguments = ArrayList<String>(batch.size * 18 + 4)
         arguments.add("-nostdin")
         arguments.add("-v")
         arguments.add("error")
-        batch.forEach { (slotIdx, timeMs) ->
+        // 1. Declare all seeked inputs first with bounded 1 decoder thread per input.
+        batch.forEach { (_, timeMs) ->
+            arguments.add("-threads")
+            arguments.add("1")
             arguments.add("-ss")
             arguments.add(String.format(Locale.ROOT, "%.3f", timeMs / 1000.0))
             arguments.add("-i")
             arguments.add(path)
+        }
+        // 2. Declare each output mapped explicitly to its corresponding input index.
+        batch.forEachIndexed { inputIdx, (slotIdx, _) ->
+            arguments.add("-map")
+            arguments.add("$inputIdx:v:0")
             arguments.add("-frames:v")
             arguments.add("1")
             // FFmpeg 9 removed deprecated -vsync; -fps_mode passthrough works across FFmpeg 5.1–9.x.
@@ -250,7 +260,9 @@ class ScrubThumbnailStore(
             arguments.add("-vf")
             arguments.add("scale=$THUMB_WIDTH:-2")
             arguments.add("-q:v")
-            arguments.add("5")
+            arguments.add("6")
+            arguments.add("-update")
+            arguments.add("1")
             arguments.add(File(directory, fileNameFor(slotIdx)).absolutePath)
         }
 
@@ -346,7 +358,7 @@ class ScrubThumbnailStore(
     private fun readIndex(directory: File): Array<Frame>? {
         val index = File(directory, INDEX_FILE)
         if (!index.isFile) return null
-        return runCatching {
+        val parsed = runCatching {
             val root = JSONObject(index.readText())
             if (!root.optBoolean("complete", false)) return null
             val array = root.optJSONArray("frames") ?: return null
@@ -359,6 +371,35 @@ class ScrubThumbnailStore(
                 }
             }.toTypedArray()
         }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (parsed != null) {
+            // Touch index mtime for LRU pruning.
+            runCatching { index.setLastModified(System.currentTimeMillis()) }
+        }
+        return parsed
+    }
+
+    private fun pruneCacheIfNeeded(keepDir: File) {
+        runCatching {
+            val cacheRoot = File(appContext.cacheDir, CACHE_DIR)
+            val dirs = cacheRoot.listFiles()?.filter { it.isDirectory } ?: return
+            data class Entry(val dir: File, val bytes: Long, val lastUsedMs: Long)
+            val entries = dirs.map { dir ->
+                val files = dir.listFiles().orEmpty()
+                val total = files.sumOf { if (it.isFile) it.length() else 0L }
+                val indexFile = File(dir, INDEX_FILE)
+                val lastUsed = if (indexFile.isFile) indexFile.lastModified() else dir.lastModified()
+                Entry(dir, total, lastUsed)
+            }
+            var totalBytes = entries.sumOf { it.bytes }
+            if (totalBytes <= MAX_CACHE_BYTES) return
+            for (entry in entries.sortedBy { it.lastUsedMs }) {
+                if (totalBytes <= MAX_CACHE_BYTES) break
+                if (entry.dir.absolutePath == keepDir.absolutePath) continue
+                if (entry.dir.deleteRecursively()) {
+                    totalBytes -= entry.bytes
+                }
+            }
+        }
     }
 
     private fun writeIndex(directory: File, frames: Array<Frame>, complete: Boolean) {
@@ -387,20 +428,23 @@ class ScrubThumbnailStore(
         const val CACHE_DIR = "scrub_thumbs"
         const val INDEX_FILE = "index.json"
 
-        /** Strips built with other tile sizes must not be reused. */
-        const val CACHE_VERSION = "480-kf"
+        /** Strips built with other tile sizes or buggy pre-map batches must not be reused. */
+        const val CACHE_VERSION = "360-kf2"
 
-        /** Wide enough for a full-screen preview without looking mushy on a 1080p panel. */
-        const val THUMB_WIDTH = 480
+        /** Compact 360px wide (~2.5-4 KB/JPG) stays sharp on the 144dp mini preview card. */
+        const val THUMB_WIDTH = 360
 
-        /** Upper bound on stored frames; longer files keep every n-th keyframe instead. */
-        const val MAX_FRAMES = 900
+        /** Upper bound on stored frames (~0.5 MB per 24-min video); longer files sample evenly. */
+        const val MAX_FRAMES = 160
 
-        /** First fast spread batch covering the entire timeline for instant mini-card response. */
-        const val INITIAL_SEED_FRAMES = 10
+        /** First fast spread batch covering the entire timeline; capped to match BATCH_FRAMES. */
+        const val INITIAL_SEED_FRAMES = 8
 
-        /** Seeked inputs per ffmpeg run: enough to amortise start-up, few enough for file limits. */
-        const val BATCH_FRAMES = 32
+        /** Seeked inputs per ffmpeg run: bounds simultaneous AV1 libdav1d decoder RAM. */
+        const val BATCH_FRAMES = 8
+
+        /** Total disk LRU budget for cached external scrub strips. */
+        const val MAX_CACHE_BYTES = 40L * 1024 * 1024
 
         /** How far past the published strip a lookup may go while batches are still landing. */
         const val EDGE_TOLERANCE_MS = 4_000L

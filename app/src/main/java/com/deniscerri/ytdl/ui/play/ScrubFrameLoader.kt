@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Instant frame provider for Mini Scrubber mode.
@@ -38,7 +39,11 @@ class ScrubFrameLoader(context: Context) {
     private val requestChannel = Channel<PendingRequest>(Channel.CONFLATED)
     private val retrieverUnsupportedUris = ConcurrentHashMap.newKeySet<String>()
     private val firstFrameCallbacks = ConcurrentHashMap<String, () -> Unit>()
+    private val stripRevisions = ConcurrentHashMap<String, AtomicInteger>()
     private val thumbnailStore = ScrubThumbnailStore(appContext) { readyUri ->
+        // Bump per-URI publication revision so coarse seed RAM buckets are bypassed atomically
+        // without recycling any bitmap currently displayed in the preview ImageView.
+        bumpRevision(readyUri)
         val cb = firstFrameCallbacks.remove(readyUri)
         if (cb != null && !released && activeUri == readyUri) {
             scope.launch(Dispatchers.Main.immediate) {
@@ -77,10 +82,11 @@ class ScrubFrameLoader(context: Context) {
         scope.launch(Dispatchers.IO) {
             for (request in requestChannel) {
                 if (released) break
+                val revBefore = currentRevision(request.localUri)
                 val bitmap = extractWithFallback(request.localUri, request.positionMs)
-                if (bitmap != null) {
+                if (bitmap != null && revBefore == currentRevision(request.localUri)) {
                     val bucket = request.positionMs.coerceAtLeast(0L) / BUCKET_MS
-                    cache.put(bucketKey(request.localUri, bucket), bitmap)
+                    cache.put(bucketKey(request.localUri, revBefore, bucket), bitmap)
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (!released && request.localUri == activeUri) {
@@ -151,8 +157,9 @@ class ScrubFrameLoader(context: Context) {
                     thumbnailStore.prepare(localUri)
                     return@launch
                 }
+                val rev = currentRevision(localUri)
                 cache.put(slotKey(localUri, 0), probe)
-                cache.put(bucketKey(localUri, probePos / BUCKET_MS), probe)
+                cache.put(bucketKey(localUri, rev, probePos / BUCKET_MS), probe)
                 val cb = firstFrameCallbacks.remove(localUri)
                 if (cb != null) {
                     withContext(Dispatchers.Main.immediate) {
@@ -175,7 +182,7 @@ class ScrubFrameLoader(context: Context) {
                     val bitmap = extractWithRetriever(prewarmRetriever, posMs) ?: continue
                     cache.put(sKey, bitmap)
                     // Also seed the 1-second bucket so exact hits on this interval are instant.
-                    cache.put(bucketKey(localUri, posMs / BUCKET_MS), bitmap)
+                    cache.put(bucketKey(localUri, currentRevision(localUri), posMs / BUCKET_MS), bitmap)
                 }
             } finally {
                 runCatching { prewarmRetriever.release() }
@@ -227,7 +234,8 @@ class ScrubFrameLoader(context: Context) {
 
         val safePos = positionMs.coerceAtLeast(0L)
         val bucket = safePos / BUCKET_MS
-        cache.get(bucketKey(localUri, bucket))?.let { hit ->
+        val rev = currentRevision(localUri)
+        cache.get(bucketKey(localUri, rev, bucket))?.let { hit ->
             onFrame(hit)
             return
         }
@@ -257,6 +265,7 @@ class ScrubFrameLoader(context: Context) {
         thumbnailStore.release()
         retrieverUnsupportedUris.clear()
         firstFrameCallbacks.clear()
+        stripRevisions.clear()
         cache.evictAll()
     }
 
@@ -382,7 +391,14 @@ class ScrubFrameLoader(context: Context) {
         retrieverSource = null
     }
 
-    private fun bucketKey(localUri: String, bucket: Long): String = "$localUri|b|$bucket"
+    private fun currentRevision(localUri: String): Int =
+        stripRevisions[localUri]?.get() ?: 0
+
+    private fun bumpRevision(localUri: String): Int =
+        stripRevisions.computeIfAbsent(localUri) { AtomicInteger(0) }.incrementAndGet()
+
+    private fun bucketKey(localUri: String, revision: Int, bucket: Long): String =
+        "$localUri|r$revision|b|$bucket"
     private fun slotKey(localUri: String, slot: Int): String = "$localUri|s|$slot"
 
     private companion object {
