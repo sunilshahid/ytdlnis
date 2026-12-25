@@ -11,6 +11,7 @@ import android.util.LruCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -140,21 +141,22 @@ class ScrubFrameLoader(context: Context) {
             return
         }
         prewarmJob = scope.launch(Dispatchers.IO) {
-            val prewarmRetriever = createRetriever(localUri)
-            if (prewarmRetriever == null) {
-                retrieverUnsupportedUris.add(localUri)
-                thumbnailStore.prepare(localUri)
-                return@launch
-            }
             try {
-                // Probe one early frame first; if platform MediaMetadataRetriever cannot decode
-                // the codec (e.g., AV1 WebM/MP4 on Android 9), immediately hand off to ffmpeg strip.
+                // Serialize all MediaMetadataRetriever access through retrieverLock so prewarm and
+                // live scrubbing never open two hardware OMX decoders concurrently on Android 9.
                 val probePos = minOf(1_000L, durationMs / 2L)
-                val probe = extractWithRetriever(prewarmRetriever, probePos)
-                    ?: extractWithRetriever(prewarmRetriever, 0L)
+                val probe = retrieverLock.withLock {
+                    if (released || activeUri != localUri) null
+                    else extract(localUri, probePos) ?: extract(localUri, 0L)
+                }
                 if (probe == null) {
-                    retrieverUnsupportedUris.add(localUri)
-                    thumbnailStore.prepare(localUri)
+                    if (!released && activeUri == localUri) {
+                        retrieverUnsupportedUris.add(localUri)
+                        retrieverLock.withLock {
+                            if (retrieverSource == localUri) releaseRetriever()
+                        }
+                        thumbnailStore.prepare(localUri)
+                    }
                     return@launch
                 }
                 val rev = currentRevision(localUri)
@@ -173,19 +175,31 @@ class ScrubFrameLoader(context: Context) {
                 for (slot in slotOrder) {
                     if (slot == 0) continue
                     if (released || activeUri != localUri) break
-                    while (isUserScrubbing && !released) {
+                    while (isUserScrubbing && !released && activeUri == localUri) {
                         delay(80L)
                     }
+                    if (released || activeUri != localUri) break
                     val posMs = (slot * intervalMs).coerceAtMost(durationMs)
                     val sKey = slotKey(localUri, slot)
                     if (cache.get(sKey) != null) continue
-                    val bitmap = extractWithRetriever(prewarmRetriever, posMs) ?: continue
+                    val bitmap = retrieverLock.withLock {
+                        if (released || activeUri != localUri) null
+                        else extract(localUri, posMs)
+                    } ?: continue
                     cache.put(sKey, bitmap)
                     // Also seed the 1-second bucket so exact hits on this interval are instant.
                     cache.put(bucketKey(localUri, currentRevision(localUri), posMs / BUCKET_MS), bitmap)
                 }
             } finally {
-                runCatching { prewarmRetriever.release() }
+                // Release the hardware MediaMetadataRetriever once prewarm finishes or switches
+                // videos so hardware OMX decoder slots stay free for main playback.
+                withContext(NonCancellable) {
+                    retrieverLock.withLock {
+                        if (!isUserScrubbing && retrieverSource == localUri) {
+                            releaseRetriever()
+                        }
+                    }
+                }
             }
         }
     }

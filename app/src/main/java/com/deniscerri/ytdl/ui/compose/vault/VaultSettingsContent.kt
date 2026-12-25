@@ -96,7 +96,7 @@ fun VaultSettingsContent(
     onSelectAutoWipe: () -> Unit,
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
-    onToggleScrubPreviewMini: (Boolean) -> Unit = {},
+    onToggleLiveScrubPreview: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -562,10 +562,13 @@ fun VaultSettingsContent(
             VaultSegmentedGroup(
                 rows = listOf(
                     { shape ->
-                        VaultScrubPreviewModeRow(
-                            scrubPreviewMini = settings.scrubPreviewMini,
+                        VaultSegmentedSwitchRow(
+                            title = stringResource(R.string.vault_setting_scrub_preview),
+                            subtitle = stringResource(R.string.vault_setting_scrub_preview_summary),
+                            checked = settings.liveScrubPreview,
+                            iconRes = R.drawable.ic_video,
                             shape = shape,
-                            onSelectMini = onToggleScrubPreviewMini,
+                            onCheckedChange = onToggleLiveScrubPreview,
                         )
                     },
                     { shape ->
@@ -659,91 +662,6 @@ private fun VaultSegmentedGroup(
     ) {
         rows.forEachIndexed { index, row ->
             row(segmentedItemShape(index, rows.size))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun VaultScrubPreviewModeRow(
-    scrubPreviewMini: Boolean,
-    shape: Shape,
-    onSelectMini: (Boolean) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val options = listOf(
-        false to stringResource(R.string.vault_setting_scrub_preview_live),
-        true to stringResource(R.string.vault_setting_scrub_preview_mini),
-    )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = shape,
-        color = cs.surfaceContainer,
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(cs.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_video),
-                        contentDescription = null,
-                        tint = cs.onPrimaryContainer,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.vault_setting_scrub_preview),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = stringResource(R.string.vault_setting_scrub_preview_summary),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            ) {
-                options.forEachIndexed { idx, (mini, label) ->
-                    val shapes = if (idx == 0) {
-                        ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    } else {
-                        ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    }
-                    ToggleButton(
-                        checked = scrubPreviewMini == mini,
-                        onCheckedChange = { onSelectMini(mini) },
-                        modifier = Modifier.weight(1f),
-                        shapes = shapes,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                        colors = ToggleButtonDefaults.colors(
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurfaceVariant,
-                            checkedContainerColor = cs.primaryContainer,
-                            checkedContentColor = cs.onPrimaryContainer,
-                        ),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (scrubPreviewMini == mini) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
         }
     }
 }

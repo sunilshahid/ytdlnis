@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ data class VaultPlayerUiState(
 fun VaultPlayerScreen(
     state: VaultPlayerUiState,
     player: Player? = null,
+    surfaceEpoch: Int = 0,
     modifier: Modifier = Modifier,
     onPlayerReady: (PlayerView) -> Unit = {},
     onPlayerRelease: (PlayerView) -> Unit = {},
@@ -86,15 +88,18 @@ fun VaultPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Player Surface
-        PlayerViewHost(
-            player = player,
-            modifier = Modifier.fillMaxSize(),
-            layoutRes = R.layout.player_view_host_vault,
-            managePlayerBinding = false,
-            onReady = onPlayerReady,
-            onRelease = onPlayerRelease,
-        )
+        // Player Surface — keyed by surfaceEpoch so AV1 (dav1d CPU) -> MediaCodec switches
+        // allocate a clean TextureView / SurfaceTexture without ANativeWindow producer conflicts.
+        key(surfaceEpoch) {
+            PlayerViewHost(
+                player = player,
+                modifier = Modifier.fillMaxSize(),
+                layoutRes = R.layout.player_view_host_vault,
+                managePlayerBinding = false,
+                onReady = onPlayerReady,
+                onRelease = onPlayerRelease,
+            )
+        }
 
         // Preparing encrypted video loading card (never blank!)
         if (state.isLoading) {

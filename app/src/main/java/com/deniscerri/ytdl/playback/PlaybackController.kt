@@ -158,7 +158,19 @@ object PlaybackController {
     private var lastPersistAt = 0L
     private var pendingStart: PendingStart? = null
     private var retriedMediaId: String? = null
+    private var surfaceRecoveredMediaId: String? = null
+    private var videoSurfaceRecoveryHandler: ((mediaId: String?) -> Boolean)? = null
     private var lastResolveError: String? = null
+
+    fun setVideoSurfaceRecoveryHandler(handler: ((mediaId: String?) -> Boolean)?) {
+        videoSurfaceRecoveryHandler = handler
+    }
+
+    fun clearVideoSurfaceRecoveryHandler(handler: (mediaId: String?) -> Boolean) {
+        if (videoSurfaceRecoveryHandler === handler) {
+            videoSurfaceRecoveryHandler = null
+        }
+    }
     private var cachedExtrasMediaId: String? = null
     private var cachedChapters: List<com.deniscerri.ytdl.playback.model.PlaybackChapter> = emptyList()
     private var cachedSubtitles: List<com.deniscerri.ytdl.playback.model.PlaybackSubtitle> = emptyList()
@@ -205,6 +217,7 @@ object PlaybackController {
             val index = _state.value.queue.indexOfFirst { it.mediaId == mediaItem.mediaId }
             if (index >= 0 && index != _state.value.currentIndex) {
                 retriedMediaId = null
+                surfaceRecoveredMediaId = null
                 cachedExtrasMediaId = null
                 _state.update { it.copy(currentIndex = index, positionMs = 0L, error = null) }
                 onTrackChanged(index, player.currentPosition)
@@ -242,6 +255,24 @@ object PlaybackController {
                             error.rendererName?.contains("dav1d", ignoreCase = true) == true
                     ) || error.message?.contains("dav1d", ignoreCase = true) == true
             if (isDav1dRendererError) return
+
+            // Switching from software dav1d AV1 (ANativeWindow_lock / NATIVE_WINDOW_API_CPU)
+            // to hardware MediaCodecVideoRenderer on the same TextureView SurfaceTexture fails
+            // on Android 9 with a renderer error. Let the foreground VideoPlayerActivity allocate
+            // a clean TextureView once before surfacing any error to the user.
+            val currentMediaId = _state.value.currentItem?.mediaId
+            if (com.deniscerri.ytdl.util.VideoPlayerUtil.isMediaCodecVideoRendererError(error) &&
+                currentMediaId != null &&
+                surfaceRecoveredMediaId != currentMediaId
+            ) {
+                val recoveryHandler = videoSurfaceRecoveryHandler
+                if (recoveryHandler != null && recoveryHandler.invoke(currentMediaId)) {
+                    surfaceRecoveredMediaId = currentMediaId
+                    _state.update { it.copy(error = null, buffering = true) }
+                    return
+                }
+            }
+
             _state.update {
                 it.copy(
                     error = error.message ?: "Playback error",
@@ -392,6 +423,7 @@ object PlaybackController {
         ensureConnected()
         nextResolveJob?.cancel()
         retriedMediaId = null
+        surfaceRecoveredMediaId = null
         lastResolveError = null
         val index = startIndex.coerceIn(safeItems.indices)
         sessionEpoch++
@@ -419,6 +451,7 @@ object PlaybackController {
         if (index !in _state.value.queue.indices) return
         sessionEpoch++
         retriedMediaId = null
+        surfaceRecoveredMediaId = null
         lastResolveError = null
         startAt(index, autoPlay, resumePositionMs = 0L)
     }
@@ -686,12 +719,12 @@ object PlaybackController {
      * active ExoPlayer at the exact current index/position/playWhenReady without leaving the player.
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun recoverVideoPipelineAtCurrentPosition() {
+    fun recoverVideoPipelineAtCurrentPosition(forcePlayWhenReady: Boolean = false) {
         val localExo = PlaybackService.activeExoPlayer.value
         if (localExo != null && Looper.myLooper() == Looper.getMainLooper() && localExo.mediaItemCount > 0) {
             val idx = localExo.currentMediaItemIndex
             val pos = localExo.currentPosition.coerceAtLeast(0L)
-            val shouldPlay = localExo.playWhenReady
+            val shouldPlay = forcePlayWhenReady || localExo.playWhenReady
             localExo.stop()
             localExo.seekTo(idx, pos)
             localExo.prepare()
@@ -843,6 +876,7 @@ object PlaybackController {
         val item = state.currentItem ?: return
         resolvedItems.remove(item.mediaId)
         retriedMediaId = null
+        surfaceRecoveredMediaId = null
         lastResolveError = null
         startAt(state.currentIndex, autoPlay = true, resumePositionMs = state.positionMs)
     }

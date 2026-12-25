@@ -290,8 +290,8 @@ data class VaultSettings(
     val concurrentDownloads: Int = DEFAULT_CONCURRENT_DOWNLOADS,
     /** Dedicated Private Vault yt-dlp `-N` fragment concurrency (1..16). */
     val concurrentFragments: Int = DEFAULT_CONCURRENT_FRAGMENTS,
-    /** Encrypted Vault player seekbar scrub style: false = Live in-video, true = Mini preview card (RAM-only). */
-    val scrubPreviewMini: Boolean = false,
+    /** Encrypted Vault player live in-video seekbar scrub preview toggle (true = live seek while dragging, false = timestamp pill only). */
+    val liveScrubPreview: Boolean = true,
     /** Encrypted Vault player remaining-time toggle (isolated from public SharedPreferences). */
     val showRemainingTime: Boolean = false,
     /** Encrypted Vault player subtitle toggle (isolated from public SharedPreferences). */
@@ -329,7 +329,7 @@ data class VaultSettings(
         addProperty("decoyConfigured", decoyConfigured)
         addProperty("concurrentDownloads", concurrentDownloads.coerceIn(1, MAX_CONCURRENT_DOWNLOADS))
         addProperty("concurrentFragments", concurrentFragments.coerceIn(1, MAX_CONCURRENT_FRAGMENTS))
-        addProperty("scrubPreviewMini", scrubPreviewMini)
+        addProperty("liveScrubPreview", liveScrubPreview)
         addProperty("showRemainingTime", showRemainingTime)
         addProperty("subtitleEnabled", subtitleEnabled)
         addProperty("subtitleLang", subtitleLang)
@@ -420,7 +420,7 @@ data class VaultSettings(
                     .coerceIn(1, MAX_CONCURRENT_DOWNLOADS),
                 concurrentFragments = optInt("concurrentFragments", DEFAULT_CONCURRENT_FRAGMENTS)
                     .coerceIn(1, MAX_CONCURRENT_FRAGMENTS),
-                scrubPreviewMini = optBool("scrubPreviewMini", false),
+                liveScrubPreview = optBool("liveScrubPreview", true),
                 showRemainingTime = optBool("showRemainingTime", false),
                 subtitleEnabled = optBool("subtitleEnabled", false),
                 subtitleLang = optStr("subtitleLang", ""),

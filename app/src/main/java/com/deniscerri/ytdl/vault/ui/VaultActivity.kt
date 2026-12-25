@@ -425,7 +425,7 @@ class VaultActivity : AppCompatActivity() {
                         onSelectAutoWipe = { promptSelectAutoWipe() },
                         onToggleResetCooldown = { enable -> handleToggleResetCooldown(enable) },
                         onToggleKeepOpen = { enable -> handleToggleKeepOpen(enable) },
-                        onToggleScrubPreviewMini = { mini -> handleToggleScrubPreviewMini(mini) },
+                        onToggleLiveScrubPreview = { enabled -> handleToggleLiveScrubPreview(enabled) },
                         onToggleScreenshotProtection = { enable -> handleToggleScreenshotProtection(enable) },
                         onSelectInactivityLock = { promptSelectInactivityLock() },
                         onSelectTheftSensitivity = { mode -> handleSelectTheftSensitivity(mode) },
@@ -1913,7 +1913,7 @@ class VaultActivity : AppCompatActivity() {
         autoWipeThreshold: Int? = null,
         stealthMode: Boolean? = null,
         keepOpenOnPlayerBack: Boolean? = null,
-        scrubPreviewMini: Boolean? = null,
+        liveScrubPreview: Boolean? = null,
         biometricsEnabled: Boolean? = null,
         passwordManagerEnabled: Boolean? = null,
         resetCooldownEnabled: Boolean? = null,
@@ -1940,7 +1940,7 @@ class VaultActivity : AppCompatActivity() {
                 autoWipeThreshold = autoWipeThreshold ?: curUi.autoWipeThreshold,
                 stealthEnabled = stealthMode ?: curUi.stealthEnabled,
                 keepOpenInSession = keepOpenOnPlayerBack ?: curUi.keepOpenInSession,
-                scrubPreviewMini = scrubPreviewMini ?: curUi.scrubPreviewMini,
+                liveScrubPreview = liveScrubPreview ?: curUi.liveScrubPreview,
                 biometricEnabled = biometricsEnabled ?: curUi.biometricEnabled,
                 passwordManagerEnabled = passwordManagerEnabled ?: curUi.passwordManagerEnabled,
                 resetCooldownEnabled = resetCooldownEnabled ?: curUi.resetCooldownEnabled,
@@ -1963,7 +1963,7 @@ class VaultActivity : AppCompatActivity() {
                         autoWipeThreshold = autoWipeThreshold ?: cur.autoWipeThreshold,
                         stealthMode = stealthMode ?: (env?.stealthEnabled ?: cur.stealthMode),
                         keepOpenOnPlayerBack = keepOpenOnPlayerBack ?: cur.keepOpenOnPlayerBack,
-                        scrubPreviewMini = scrubPreviewMini ?: cur.scrubPreviewMini,
+                        liveScrubPreview = liveScrubPreview ?: cur.liveScrubPreview,
                         biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
                         passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
                         resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled,
@@ -2013,7 +2013,7 @@ class VaultActivity : AppCompatActivity() {
             decoyConfigured = if (decoy) false else (currentSettings.decoyConfigured || env?.hasLegacyDecoy() == true),
             autoWipeThreshold = if (decoy) currentSettings.autoWipeThreshold else (env?.autoWipeThreshold ?: currentSettings.autoWipeThreshold),
             keepOpenInSession = currentSettings.keepOpenOnPlayerBack,
-            scrubPreviewMini = currentSettings.scrubPreviewMini,
+            liveScrubPreview = currentSettings.liveScrubPreview,
             resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled,
             screenshotProtectionEnabled = env?.screenshotProtectionEnabled ?: currentSettings.screenshotProtectionEnabled,
             inactivityLockSeconds = currentSettings.inactivityLockSeconds,
@@ -2144,8 +2144,8 @@ class VaultActivity : AppCompatActivity() {
         persistQuickSettings(keepOpenOnPlayerBack = enable)
     }
 
-    private fun handleToggleScrubPreviewMini(mini: Boolean) {
-        persistQuickSettings(scrubPreviewMini = mini)
+    private fun handleToggleLiveScrubPreview(enabled: Boolean) {
+        persistQuickSettings(liveScrubPreview = enabled)
     }
 
     private fun handleToggleResetCooldown(enable: Boolean) {

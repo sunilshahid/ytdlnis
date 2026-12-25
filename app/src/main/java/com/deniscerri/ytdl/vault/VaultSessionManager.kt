@@ -269,8 +269,8 @@ object VaultSessionManager {
     }
 
     /**
-     * Registers an active decrypting resource (`VaultDataSource`, `VaultMediaDataSource`,
-     * `VaultScrubFrameLoader`) so [lockAndZeroize] synchronously closes & wipes its keys/buffers
+     * Registers an active decrypting resource (`VaultDataSource`, `VaultMediaDataSource`)
+     * so [lockAndZeroize] synchronously closes & wipes its keys/buffers
      * from any thread. Returns `false` (and closes [resource] immediately) if already locked.
      */
     fun registerActiveResource(resource: Closeable, expected: Long = generation()): Boolean {

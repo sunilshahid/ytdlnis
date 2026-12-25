@@ -74,7 +74,7 @@ object VideoPlayerUtil {
      * Software codecs (e.g. c2.android.av1.decoder / OMX.google.*) do not count,
      * so dav1d is still used as the AV1 path on such devices.
      */
-    private fun hasHardwareAv1Decoder(): Boolean {
+    internal fun hasHardwareAv1Decoder(): Boolean {
         return try {
             MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.any { info ->
                 if (info.isEncoder) return@any false
@@ -94,6 +94,35 @@ object VideoPlayerUtil {
             }
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    /**
+     * Detects `MediaCodecVideoRenderer` failures (e.g. `OMX.qcom.video.decoder.avc` failing to
+     * connect `NATIVE_WINDOW_API_MEDIA` onto a `TextureView` `SurfaceTexture` previously locked
+     * by software `Libdav1dVideoRenderer` via `ANativeWindow_lock`).
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun isMediaCodecVideoRendererError(error: androidx.media3.common.PlaybackException): Boolean {
+        if (error is androidx.media3.exoplayer.ExoPlaybackException &&
+            error.type == androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER
+        ) {
+            val renderer = error.rendererName.orEmpty()
+            if (renderer.contains("MediaCodecVideo", ignoreCase = true)) return true
+        }
+        return error.message?.contains("MediaCodecVideoRenderer", ignoreCase = true) == true
+    }
+
+    /** Returns true when the currently selected video track is software-decoded AV1 (dav1d). */
+    internal fun isUsingSoftwareAv1(tracks: androidx.media3.common.Tracks): Boolean {
+        if (hasHardwareAv1Decoder()) return false
+        return tracks.groups.any { group ->
+            group.type == C.TRACK_TYPE_VIDEO &&
+                group.isSelected &&
+                (0 until group.length).any { idx ->
+                    group.isTrackSelected(idx) &&
+                        MimeTypes.VIDEO_AV1.equals(group.getTrackFormat(idx).sampleMimeType, ignoreCase = true)
+                }
         }
     }
 }

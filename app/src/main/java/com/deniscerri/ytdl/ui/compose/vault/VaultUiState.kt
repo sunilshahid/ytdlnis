@@ -31,7 +31,7 @@ data class VaultSettingsData(
     val decoyConfigured: Boolean = false,
     val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     val keepOpenInSession: Boolean = false,
-    val scrubPreviewMini: Boolean = false,
+    val liveScrubPreview: Boolean = true,
     val resetCooldownEnabled: Boolean = true,
     val screenshotProtectionEnabled: Boolean = true,
     val inactivityLockSeconds: Int = VaultSettings.DEFAULT_INACTIVITY_LOCK_SEC,

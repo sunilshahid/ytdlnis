@@ -34,6 +34,7 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
@@ -76,6 +77,7 @@ import com.deniscerri.ytdl.ui.compose.play.video.formatCompactBoostSpeed
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
+import com.deniscerri.ytdl.util.VideoPlayerUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,7 +102,60 @@ class VideoPlayerActivity : BaseActivity() {
     private lateinit var playerView: PlayerView
     private var centeredSubtitleView: SubtitleView? = null
     private var uiState by mutableStateOf(VideoPlayerUiState())
-    private var isPlayerViewInitialized = false
+    private var surfaceEpoch by mutableIntStateOf(0)
+    private var playbackObserved = false
+    private var surfaceUsedSoftwareAv1 = false
+    private var pendingSurfaceResetAction: SurfaceResetAction? = null
+
+    private enum class SurfaceResetAction {
+        RECOVER_PIPELINE,
+        RETRY_CURRENT,
+        NEXT,
+        PREVIOUS,
+    }
+
+    private val surfaceRecoveryHandler: (String?) -> Boolean = handler@{
+        if (isFinishing || isDestroyed || isInPictureInPictureMode) return@handler false
+        requestFreshVideoSurface(SurfaceResetAction.RECOVER_PIPELINE)
+        true
+    }
+
+    private fun requestFreshVideoSurface(action: SurfaceResetAction) {
+        cancelAllSurfaceWatchdogs()
+        pendingSurfaceResetAction = action
+        surfaceUsedSoftwareAv1 = false
+        renderedFirstFrame = false
+        renderedFrameOnCurrentSurface = false
+        needsSurfaceRebind = true
+        needsPostStopFrameCheck = true
+        pipelineRecoveryCountForCycle = 0
+        pipelineRecoveryInFlight = false
+        if (::playerView.isInitialized) {
+            playerView.onPause()
+            playerView.player = null
+        }
+        (attachedPlayer ?: resolveActivePlayer())?.clearVideoSurface()
+        surfaceEpoch++
+    }
+
+    private fun runPendingSurfaceResetActionIfNeeded() {
+        val action = pendingSurfaceResetAction ?: return
+        pendingSurfaceResetAction = null
+        when (action) {
+            SurfaceResetAction.RECOVER_PIPELINE -> {
+                PlaybackController.recoverVideoPipelineAtCurrentPosition(forcePlayWhenReady = true)
+            }
+            SurfaceResetAction.RETRY_CURRENT -> {
+                PlaybackController.retryCurrent()
+            }
+            SurfaceResetAction.NEXT -> {
+                PlaybackController.next()
+            }
+            SurfaceResetAction.PREVIOUS -> {
+                PlaybackController.previous()
+            }
+        }
+    }
 
     private var attachedPlayer: Player? = null
     private var locked = false
@@ -622,6 +677,9 @@ class VideoPlayerActivity : BaseActivity() {
         }
 
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            if (VideoPlayerUtil.isUsingSoftwareAv1(tracks)) {
+                surfaceUsedSoftwareAv1 = true
+            }
             val currentId = attachedPlayer?.currentMediaItem?.mediaId
             if (currentId != null && currentId != appliedSubPrefsForMediaId) {
                 appliedSubPrefsForMediaId = currentId
@@ -747,11 +805,18 @@ class VideoPlayerActivity : BaseActivity() {
                     VideoPlayerScreen(
                         state = uiState,
                         player = attachedPlayer ?: resolveActivePlayer(),
+                        surfaceEpoch = surfaceEpoch,
                         onPlayerReady = { pv ->
-                            if (!isPlayerViewInitialized) {
-                                isPlayerViewInitialized = true
+                            if (!::playerView.isInitialized || playerView !== pv) {
                                 initPlayerView(pv)
                             }
+                        },
+                        onPlayerRelease = { oldPv ->
+                            oldPv.removeCallbacks(surfaceRefreshRunnable)
+                            oldPv.removeCallbacks(deferredSurfaceReattachRunnable)
+                            oldPv.removeCallbacks(pausedFrameNudgeRunnable)
+                            oldPv.removeCallbacks(pausedPipelineRecoverRunnable)
+                            oldPv.removeCallbacks(postPlayFrameCheckRunnable)
                         },
                         onRetryClick = { retryPlayback() },
                         onUnlockClick = { setLocked(false) },
@@ -782,6 +847,7 @@ class VideoPlayerActivity : BaseActivity() {
         }
         setContentView(composeView)
         PlaybackController.init(this)
+        PlaybackController.setVideoSurfaceRecoveryHandler(surfaceRecoveryHandler)
         exitedViaHandleExit = false
         ownedSessionEpoch = PlaybackController.currentSessionEpoch()
         backgroundPlayEnabled = PlaybackController.isVideoBackgroundPlayEnabled()
@@ -848,7 +914,9 @@ class VideoPlayerActivity : BaseActivity() {
         scrubPreviewChapter = playerView.findViewById(R.id.video_scrub_chapter)
         scrubPreviewFull = playerView.findViewById(R.id.video_scrub_full)
         chapterTimeBar = playerView.findViewById(R.id.exo_progress)
-        scrubFrameLoader = ScrubFrameLoader(this)
+        if (!::scrubFrameLoader.isInitialized) {
+            scrubFrameLoader = ScrubFrameLoader(this)
+        }
         // The stack changes height between mini card and pill-only modes; re-place it once the
         // new size is known so the pills stay glued to the seekbar.
         scrubPreview.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -885,6 +953,7 @@ class VideoPlayerActivity : BaseActivity() {
         renderedFrameOnCurrentSurface = false
         playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
+                if (v !== playerView) return
                 val activePlayer = attachedPlayer ?: resolveActivePlayer() ?: return
                 if (!canBindSurfaceNow()) {
                     needsSurfaceRebind = true
@@ -897,14 +966,26 @@ class VideoPlayerActivity : BaseActivity() {
                 ) {
                     schedulePostPlayFrameCheck()
                 }
+                if (pendingSurfaceResetAction != null) {
+                    playerView.post {
+                        if (::playerView.isInitialized && playerView === v) {
+                            runPendingSurfaceResetActionIfNeeded()
+                        }
+                    }
+                }
             }
 
             override fun onViewDetachedFromWindow(v: View) {
-                cancelAllSurfaceWatchdogs()
+                if (v === playerView) {
+                    cancelAllSurfaceWatchdogs()
+                }
             }
         })
         setupImmersiveMode()
-        observePlayback()
+        if (!playbackObserved) {
+            playbackObserved = true
+            observePlayback()
+        }
         val initialPlayer = attachedPlayer ?: resolveActivePlayer()
         if (initialPlayer != null) {
             attachPlayer(initialPlayer, bindSurfaceNow = canBindSurfaceNow())
@@ -914,7 +995,10 @@ class VideoPlayerActivity : BaseActivity() {
                     if (canBindSurfaceNow() && (needsSurfaceRebind || playerView.player !== initialPlayer)) {
                         refreshVideoSurfaceAfterResume(forceRebind = true)
                     }
+                    runPendingSurfaceResetActionIfNeeded()
                 }
+            } else if (pendingSurfaceResetAction != null) {
+                playerView.post { runPendingSurfaceResetActionIfNeeded() }
             }
         }
     }
@@ -1043,11 +1127,20 @@ class VideoPlayerActivity : BaseActivity() {
 
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_prev)?.setOnClickListener {
             HapticUtil.performTabSelect(this, playerView)
-            PlaybackController.previous()
+            val currentPos = attachedPlayer?.currentPosition ?: 0L
+            if (surfaceUsedSoftwareAv1 && currentPos <= 3_000L) {
+                requestFreshVideoSurface(SurfaceResetAction.PREVIOUS)
+            } else {
+                PlaybackController.previous()
+            }
         }
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_next)?.setOnClickListener {
             HapticUtil.performTabSelect(this, playerView)
-            PlaybackController.next()
+            if (surfaceUsedSoftwareAv1) {
+                requestFreshVideoSurface(SurfaceResetAction.NEXT)
+            } else {
+                PlaybackController.next()
+            }
         }
 
         // Single Play/Pause Button
@@ -1692,13 +1785,14 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private fun retryPlayback() {
-        renderedFirstFrame = false
         uiState = uiState.copy(
             errorMessage = null,
             isLoading = true,
             showPoster = !PlaybackController.state.value.currentItem?.artworkUri.isNullOrBlank()
         )
-        PlaybackController.retryCurrent()
+        // Always allocate a virgin TextureView on manual retry so any CPU-locked / wedged
+        // SurfaceTexture from an earlier software AV1 item cannot fail MediaCodec again.
+        requestFreshVideoSurface(SurfaceResetAction.RETRY_CURRENT)
     }
 
     private fun schedulePausedFrameNudge() {
@@ -2627,6 +2721,7 @@ class VideoPlayerActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        PlaybackController.clearVideoSurfaceRecoveryHandler(surfaceRecoveryHandler)
         runCatching { unregisterReceiver(screenOffReceiver) }
         PlaybackController.saveProgressNow()
         uiHandler.removeCallbacks(sponsorSkipRunnable)

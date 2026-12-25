@@ -21,12 +21,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
@@ -35,7 +35,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
@@ -84,7 +83,6 @@ import com.deniscerri.ytdl.vault.VaultStorage
 import com.deniscerri.ytdl.vault.VaultTheftDetector
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.playback.VaultDataSourceFactory
-import com.deniscerri.ytdl.vault.playback.VaultScrubFrameLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,7 +106,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private var centeredSubtitleView: SubtitleView? = null
     private var uiState by mutableStateOf(VaultPlayerUiState())
-
+    private var surfaceEpoch by mutableIntStateOf(0)
+    private var surfaceUsedSoftwareAv1 = false
+    private var surfaceRecoveredUuid: String? = null
+    private var pendingSurfaceMediaItem: MediaItem? = null
+    private var pendingSurfaceRecoverPosMs: Long? = null
 
     private var screenControlsLocked = false
     private var isMuted = false
@@ -117,7 +119,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private var renderedFirstFrame = false
     private var showRemainingTime = false
-    private var vaultScrubPreviewMini = false
+    private var vaultLiveScrubPreview = true
     private var vaultSubtitleEnabled = false
     private var vaultSubtitleLang = ""
     private var cachedScreenshotProtectionEnabled = true
@@ -134,20 +136,13 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var showedResumeBanner = false
     private var needsSurfaceRebind = false
 
-    // RAM-only seekbar preview state (zero plaintext files ever written to disk)
+    // Seekbar scrubbing state (live in-video preview toggleable in Vault Settings)
     private var scrubPreview: View? = null
-    private var scrubPreviewThumb: ImageView? = null
-    private var scrubPreviewThumbCard: View? = null
     private var scrubPreviewTime: TextView? = null
     private var vaultTimeBar: DefaultTimeBar? = null
-    private var vaultScrubFrameLoader: VaultScrubFrameLoader? = null
     private var isScrubbingSeekBar = false
-    private var miniScrubPreview = false
-    private var hasVaultThumbForCurrent = false
-    private var vaultThumbUnsupported = false
     private var resumeAfterScrub = false
     private var pendingPreviewFraction = 0.5f
-    private var lastScrubPositionMs = 0L
     private var lastLiveSeekElapsedMs = 0L
     private var pendingLiveSeekPosMs = 0L
     private var lastControllerPingElapsedMs = 0L
@@ -181,7 +176,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private val liveSeekRunnable = Runnable {
-        if (isScrubbingSeekBar && (!miniScrubPreview || vaultThumbUnsupported)) {
+        if (isScrubbingSeekBar && vaultLiveScrubPreview) {
             lastLiveSeekElapsedMs = SystemClock.elapsedRealtime()
             player?.seekTo(pendingLiveSeekPosMs.coerceAtLeast(0L))
         }
@@ -373,8 +368,19 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     VaultPlayerScreen(
                         state = uiState,
                         player = player,
+                        surfaceEpoch = surfaceEpoch,
                         onPlayerReady = { pv ->
-                            initPlayerView(pv, title)
+                            if (!::playerView.isInitialized || playerView !== pv) {
+                                val currentTitle = playlistTitles.getOrNull(currentPlaylistIndex)
+                                    .orEmpty()
+                                    .ifBlank { title }
+                                initPlayerView(pv, currentTitle)
+                            }
+                        },
+                        onPlayerRelease = { oldPv ->
+                            oldPv.removeCallbacks(vaultSurfaceRefreshRunnable)
+                            oldPv.removeCallbacks(vaultDeferredSurfaceReattachRunnable)
+                            oldPv.removeCallbacks(vaultPausedFrameNudgeRunnable)
                         },
                         onUnlockClick = {
                             setLocked(false)
@@ -438,7 +444,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             keepOpenOnBack = vaultSettings?.keepOpenOnPlayerBack ?: false
             inactivityLockSeconds = vaultSettings?.inactivityLockSeconds ?: 120
             theftSensitivity = vaultSettings?.theftLockSensitivity ?: VaultTheftSensitivity.BALANCED
-            vaultScrubPreviewMini = vaultSettings?.scrubPreviewMini ?: false
+            vaultLiveScrubPreview = vaultSettings?.liveScrubPreview ?: true
             showRemainingTime = vaultSettings?.showRemainingTime ?: false
             vaultSubtitleEnabled = vaultSettings?.subtitleEnabled ?: false
             vaultSubtitleLang = vaultSettings?.subtitleLang.orEmpty()
@@ -464,35 +470,47 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
         vaultTimeBar = timeBar
         scrubPreview = playerView.findViewById(R.id.video_scrub_preview)
-        scrubPreviewThumb = playerView.findViewById(R.id.video_scrub_thumb)
-        scrubPreviewThumbCard = playerView.findViewById(R.id.video_scrub_thumb_card)
         scrubPreviewTime = playerView.findViewById(R.id.video_scrub_time)
         scrubPreview?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (isScrubbingSeekBar) positionScrubPreview(pendingPreviewFraction)
-        }
-        if (vaultScrubFrameLoader == null) {
-            val itemsDir = vaultItemsDir ?: VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession)
-            vaultScrubFrameLoader = VaultScrubFrameLoader(
-                itemsDir = itemsDir,
-                vaultKeyProvider = { VaultSessionManager.getKeyCopyOrNull() },
-                onBeforeRecycle = {
-                    scrubPreviewThumb?.setImageDrawable(null)
-                    scrubPreviewThumbCard?.isVisible = false
-                },
-            )
         }
         bindSeekPreview()
 
         playerView.setShutterBackgroundColor(Color.TRANSPARENT)
         playerView.setControllerShowTimeoutMs(3500)
-        player?.let { p ->
-            if (playerView.player !== p) {
-                playerView.player = p
+        playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (v !== playerView || panicLocked || smoothExitInFlight) return
+                val p = player ?: return
+                if (playerView.player !== p) {
+                    playerView.player = p
+                }
+                playerView.onResume()
+                playerView.resizeMode = resizeMode
+                zoomController.syncAspectRatio(p.videoSize)
+                playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+                if (pendingSurfaceMediaItem != null || pendingSurfaceRecoverPosMs != null) {
+                    playerView.post {
+                        if (::playerView.isInitialized && playerView === v && !panicLocked && !smoothExitInFlight) {
+                            runPendingVaultSurfaceAction()
+                        }
+                    }
+                }
             }
-            playerView.onResume()
-            playerView.resizeMode = resizeMode
-            zoomController.syncAspectRatio(p.videoSize)
-            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+        player?.let { p ->
+            if (playerView.isAttachedToWindow && playerView.player !== p) {
+                playerView.player = p
+                playerView.onResume()
+                playerView.resizeMode = resizeMode
+                zoomController.syncAspectRatio(p.videoSize)
+                playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
+                if (pendingSurfaceMediaItem != null || pendingSurfaceRecoverPosMs != null) {
+                    playerView.post { runPendingVaultSurfaceAction() }
+                }
+            }
         }
 
         bindCustomControls(title)
@@ -518,9 +536,26 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         playerView.setOnTouchListener { _, event -> handleTouch(event) }
     }
 
-    // --- RAM-only Vault seekbar scrubbing preview (zero disk plaintext) ----------------------
+    private fun runPendingVaultSurfaceAction() {
+        val p = player ?: return
+        val nextItem = pendingSurfaceMediaItem
+        if (nextItem != null) {
+            pendingSurfaceMediaItem = null
+            pendingSurfaceRecoverPosMs = null
+            p.setMediaItem(nextItem)
+            p.prepare()
+            p.playWhenReady = true
+            return
+        }
+        val recoverPos = pendingSurfaceRecoverPosMs ?: return
+        pendingSurfaceRecoverPosMs = null
+        p.stop()
+        p.seekTo(recoverPos.coerceAtLeast(0L))
+        p.prepare()
+        p.playWhenReady = true
+    }
 
-    private fun miniScrubPreviewEnabled(): Boolean = vaultScrubPreviewMini
+    // --- Vault seekbar scrubbing preview (live in-video toggle, zero disk plaintext) ---------
 
     private fun bindSeekPreview() {
         val bar = vaultTimeBar ?: return
@@ -528,24 +563,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             override fun onScrubStart(timeBar: TimeBar, position: Long) {
                 if (panicLocked || smoothExitInFlight) return
                 isScrubbingSeekBar = true
-                lastScrubPositionMs = position
                 handler.removeCallbacks(hideScrubPreviewRunnable)
                 handler.removeCallbacks(liveSeekRunnable)
-                miniScrubPreview = miniScrubPreviewEnabled()
-                vaultScrubFrameLoader?.setUserScrubbing(true)
 
-                val uuid = currentVaultUuid
-                val useMiniCard = miniScrubPreview && !vaultThumbUnsupported && !uuid.isNullOrBlank()
-                if (useMiniCard) {
-                    if (!hasVaultThumbForCurrent && vaultScrubFrameLoader?.hasCachedFrames(uuid) == true) {
-                        hasVaultThumbForCurrent = true
-                    }
-                    val dur = currentDuration()
-                    if (dur > 0L) {
-                        triggerVaultScrubPrewarm(uuid, dur)
-                    }
-                }
-                if (!useMiniCard) {
+                if (vaultLiveScrubPreview) {
                     holdPlaybackForPreview()
                     player?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     lastLiveSeekElapsedMs = SystemClock.elapsedRealtime()
@@ -557,21 +578,19 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
             override fun onScrubMove(timeBar: TimeBar, position: Long) {
                 if (!isScrubbingSeekBar || panicLocked || smoothExitInFlight) return
-                lastScrubPositionMs = position
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastControllerPingElapsedMs >= 300L) {
                     lastControllerPingElapsedMs = now
                     playerView.showController()
                 }
                 showScrubPreview(position)
-                if (!miniScrubPreview || vaultThumbUnsupported) {
+                if (vaultLiveScrubPreview) {
                     scheduleLiveSeek(position, now)
                 }
             }
 
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbingSeekBar = false
-                vaultScrubFrameLoader?.setUserScrubbing(false)
                 handler.removeCallbacks(liveSeekRunnable)
                 player?.setSeekParameters(SeekParameters.EXACT)
                 if (!canceled && !panicLocked && !smoothExitInFlight) {
@@ -583,32 +602,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 handler.postDelayed(hideScrubPreviewRunnable, 140L)
             }
         })
-    }
-
-    private fun triggerVaultScrubPrewarm(uuid: String, durationMs: Long) {
-        vaultScrubFrameLoader?.prewarm(
-            uuid = uuid,
-            durationMs = durationMs,
-            onFirstFrameReady = {
-                if (panicLocked || smoothExitInFlight || currentVaultUuid != uuid) return@prewarm
-                hasVaultThumbForCurrent = true
-                if (isScrubbingSeekBar && miniScrubPreview && !vaultThumbUnsupported) {
-                    showScrubPreview(lastScrubPositionMs)
-                }
-            },
-            onUnsupported = {
-                if (panicLocked || smoothExitInFlight || currentVaultUuid != uuid) return@prewarm
-                vaultThumbUnsupported = true
-                hasVaultThumbForCurrent = false
-                scrubPreviewThumb?.setImageDrawable(null)
-                scrubPreviewThumbCard?.isVisible = false
-                if (isScrubbingSeekBar) {
-                    holdPlaybackForPreview()
-                    player?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                    scheduleLiveSeek(lastScrubPositionMs, SystemClock.elapsedRealtime())
-                }
-            },
-        )
     }
 
     private fun scheduleLiveSeek(positionMs: Long, nowMs: Long) {
@@ -647,42 +640,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         val fraction = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
 
         preview.visibility = View.VISIBLE
-        scrubPreviewThumbCard?.isVisible = miniScrubPreview && !vaultThumbUnsupported && hasVaultThumbForCurrent
         scrubPreviewTime?.text = PlaybackExtrasCodec.formatTimestampMs(positionMs)
 
         pendingPreviewFraction = fraction
         positionScrubPreview(fraction)
-
-        val uuid = currentVaultUuid
-        if (miniScrubPreview && !vaultThumbUnsupported && !uuid.isNullOrBlank()) {
-            vaultScrubFrameLoader?.request(
-                uuid = uuid,
-                positionMs = positionMs,
-                durationMs = duration,
-            ) { bitmap, unsupported ->
-                if (panicLocked || smoothExitInFlight || currentVaultUuid != uuid) return@request
-                if (unsupported) {
-                    vaultThumbUnsupported = true
-                    hasVaultThumbForCurrent = false
-                    scrubPreviewThumb?.setImageDrawable(null)
-                    scrubPreviewThumbCard?.isVisible = false
-                    if (isScrubbingSeekBar) {
-                        // Seamlessly switch this drag to RAM-only live keyframe scrubbing (e.g., AV1 on Android 9).
-                        holdPlaybackForPreview()
-                        player?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                        scheduleLiveSeek(positionMs, SystemClock.elapsedRealtime())
-                    }
-                    return@request
-                }
-                if (isScrubbingSeekBar && miniScrubPreview && bitmap != null && !bitmap.isRecycled) {
-                    hasVaultThumbForCurrent = true
-                    scrubPreviewThumb?.setImageBitmap(bitmap)
-                    if (scrubPreviewThumbCard?.isVisible == false) {
-                        scrubPreviewThumbCard?.isVisible = true
-                    }
-                }
-            }
-        }
     }
 
     private fun positionScrubPreview(fraction: Float) {
@@ -714,7 +675,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun hideScrubPreview() {
         val wasScrubbing = isScrubbingSeekBar
         isScrubbingSeekBar = false
-        vaultScrubFrameLoader?.setUserScrubbing(false)
         handler.removeCallbacks(hideScrubPreviewRunnable)
         handler.removeCallbacks(liveSeekRunnable)
         if (wasScrubbing) {
@@ -723,20 +683,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         scrubPreview?.visibility = View.INVISIBLE
     }
 
-    private fun clearAndZeroizeScrubPreview(permanent: Boolean) {
+    private fun clearScrubPreview() {
         hideScrubPreview()
         resumeAfterScrub = false
-        hasVaultThumbForCurrent = false
-        vaultThumbUnsupported = false
-        // Clear ImageView reference BEFORE recycling cached RAM bitmaps.
-        scrubPreviewThumb?.setImageDrawable(null)
-        scrubPreviewThumbCard?.isVisible = false
-        if (permanent) {
-            vaultScrubFrameLoader?.releaseAndZeroize()
-            vaultScrubFrameLoader = null
-        } else {
-            vaultScrubFrameLoader?.clearSourceAndZeroizeCache()
-        }
     }
 
     private fun bindCustomControls(title: String) {
@@ -920,10 +869,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         val nextUuid = playlistUuids[targetIndex]
         val nextTitle = playlistTitles.getOrNull(targetIndex).orEmpty().ifBlank { "Private Video" }
         currentVaultUuid = nextUuid
+        surfaceRecoveredUuid = null
         renderedFirstFrame = false
         pendingResumePositionMs = 0L
         showedResumeBanner = false
-        clearAndZeroizeScrubPreview(permanent = false)
+        clearScrubPreview()
         p.setSeekParameters(SeekParameters.EXACT)
         handler.removeCallbacks(hideResumeBannerRunnable)
         uiState = uiState.copy(isLoading = true, resumeBannerText = null)
@@ -940,9 +890,23 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             .setMediaId("vault:$nextUuid")
             .setUri("vault://$nextUuid")
             .build()
-        p.setMediaItem(mediaItem)
-        p.prepare()
-        p.playWhenReady = true
+        if (surfaceUsedSoftwareAv1) {
+            // Allocate a fresh TextureView before preparing the next item so MediaCodec never
+            // inherits a SurfaceTexture left bound to NATIVE_WINDOW_API_CPU by Libdav1dVideoRenderer.
+            surfaceUsedSoftwareAv1 = false
+            pendingSurfaceMediaItem = mediaItem
+            pendingSurfaceRecoverPosMs = null
+            if (::playerView.isInitialized) {
+                playerView.onPause()
+                playerView.player = null
+            }
+            p.clearVideoSurface()
+            surfaceEpoch++
+        } else {
+            p.setMediaItem(mediaItem)
+            p.prepare()
+            p.playWhenReady = true
+        }
         loadSavedResumePositionAsync(nextUuid)
     }
 
@@ -1046,6 +1010,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                if (VideoPlayerUtil.isUsingSoftwareAv1(tracks)) {
+                    surfaceUsedSoftwareAv1 = true
+                }
                 if (vaultSubtitleEnabled) {
                     applyEncryptedVaultSubtitlePreference(built)
                 }
@@ -1103,19 +1070,32 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                         zoomController.syncAspectRatio(built.videoSize)
                         playerView.post { updateDurationDisplay() }
                     }
-                    if (miniScrubPreviewEnabled()) {
-                        val activeId = currentVaultUuid
-                        val dur = currentDuration()
-                        if (!activeId.isNullOrBlank() && dur > 0L) {
-                            triggerVaultScrubPrewarm(activeId, dur)
-                        }
-                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     saveVaultPositionAsync(overridePositionMs = 0L)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val activeUuid = currentVaultUuid
+                if (VideoPlayerUtil.isMediaCodecVideoRendererError(error) &&
+                    !activeUuid.isNullOrBlank() &&
+                    surfaceRecoveredUuid != activeUuid &&
+                    !panicLocked &&
+                    !smoothExitInFlight
+                ) {
+                    surfaceRecoveredUuid = activeUuid
+                    surfaceUsedSoftwareAv1 = false
+                    pendingSurfaceMediaItem = null
+                    pendingSurfaceRecoverPosMs = built.currentPosition.coerceAtLeast(0L)
+                    uiState = uiState.copy(isLoading = true)
+                    if (::playerView.isInitialized) {
+                        playerView.onPause()
+                        playerView.player = null
+                    }
+                    built.clearVideoSurface()
+                    surfaceEpoch++
+                    return
+                }
                 Toast.makeText(
                     this@VaultVideoPlayerActivity,
                     R.string.vault_player_error,
@@ -1845,7 +1825,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (!smoothExitInFlight && !exitingToGallery) {
             uiState = uiState.copy(isBlackout = true)
         }
-        clearAndZeroizeScrubPreview(permanent = !smoothExitInFlight && !exitingToGallery)
+        clearScrubPreview()
         if (::playerView.isInitialized) {
             playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
             playerView.removeCallbacks(vaultDeferredSurfaceReattachRunnable)
@@ -1865,7 +1845,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
-        clearAndZeroizeScrubPreview(permanent = true)
+        clearScrubPreview()
         if (::playerView.isInitialized) {
             playerView.removeCallbacks(vaultSurfaceRefreshRunnable)
             playerView.removeCallbacks(vaultDeferredSurfaceReattachRunnable)
@@ -1879,7 +1859,9 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     private fun releasePlayerOnly() {
         currentVaultUuid = null
-        clearAndZeroizeScrubPreview(permanent = true)
+        pendingSurfaceMediaItem = null
+        pendingSurfaceRecoverPosMs = null
+        clearScrubPreview()
         if (::playerView.isInitialized) {
             playerView.player = null
         }
@@ -1904,7 +1886,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         uiState = uiState.copy(isBlackout = true)
-        clearAndZeroizeScrubPreview(permanent = true)
+        clearScrubPreview()
         handler.removeCallbacksAndMessages(null)
         releasePlayerOnly()
         VaultSessionManager.lockAndZeroize()

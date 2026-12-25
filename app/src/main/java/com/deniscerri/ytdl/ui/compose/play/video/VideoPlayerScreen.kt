@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -66,6 +67,7 @@ import com.deniscerri.ytdl.util.HapticUtil
 fun VideoPlayerScreen(
     state: VideoPlayerUiState,
     player: Player? = null,
+    surfaceEpoch: Int = 0,
     modifier: Modifier = Modifier,
     onPlayerReady: (PlayerView) -> Unit = {},
     onPlayerRelease: (PlayerView) -> Unit = {},
@@ -86,14 +88,18 @@ fun VideoPlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Player surface + media3 controller (owns scrubber, chapter ticks, haptics)
-        PlayerViewHost(
-            player = player,
-            modifier = Modifier.fillMaxSize(),
-            managePlayerBinding = false,
-            onReady = onPlayerReady,
-            onRelease = onPlayerRelease,
-        )
+        // Player surface + media3 controller (owns scrubber, chapter ticks, haptics).
+        // Keying by surfaceEpoch lets VideoPlayerActivity allocate a fresh TextureView /
+        // SurfaceTexture when switching away from CPU-locked Libdav1dVideoRenderer to MediaCodec.
+        key(surfaceEpoch) {
+            PlayerViewHost(
+                player = player,
+                modifier = Modifier.fillMaxSize(),
+                managePlayerBinding = false,
+                onReady = onPlayerReady,
+                onRelease = onPlayerRelease,
+            )
+        }
 
         // Poster overlay (sits above surface until first decoded frame)
         if (state.showPoster && !state.artworkUri.isNullOrBlank()) {
