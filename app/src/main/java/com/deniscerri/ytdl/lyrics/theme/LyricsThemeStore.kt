@@ -114,7 +114,7 @@ object LyricsThemeStore {
                 wordHighlightStyle = def.wordHighlightStyle,
                 wordEffect = def.wordEffect,
                 perWordRevealMs = def.perWordRevealMs,
-                sungTextGlowStrength = def.sungTextGlowStrength,
+                sungWordFade = def.sungWordFade,
             )
         }
         // Keep legacy `lyrics_font_scale` aligned cleanly
@@ -171,7 +171,7 @@ object LyricsThemeStore {
                 wordHighlightStyle = def.wordHighlightStyle,
                 wordEffect = def.wordEffect,
                 perWordRevealMs = def.perWordRevealMs,
-                sungTextGlowStrength = def.sungTextGlowStrength,
+                sungWordFade = def.sungWordFade,
             )
         }
     }
@@ -286,7 +286,7 @@ object LyricsThemeStore {
             wordEffect = runCatching { LyricsWordEffect.valueOf(wordEffectName ?: "") }
                 .getOrDefault(def.wordEffect),
             perWordRevealMs = prefs.safeInt(KEY_PER_WORD_REVEAL_MS, def.perWordRevealMs).coerceIn(50, 800),
-            sungTextGlowStrength = prefs.safeFloat(KEY_SUNG_TEXT_GLOW_STRENGTH, def.sungTextGlowStrength).coerceIn(0f, 1f),
+            sungWordFade = prefs.safeFloat(KEY_SUNG_WORD_FADE, def.sungWordFade).coerceIn(0f, 1f),
             visualizerEnabled = prefs.safeBool(KEY_VISUALIZER_ENABLED, def.visualizerEnabled),
             visualizerStyle = runCatching { VisualizerStyle.valueOf(visStyleName ?: "") }
                 .getOrDefault(def.visualizerStyle),
@@ -368,7 +368,7 @@ object LyricsThemeStore {
             putString(KEY_WORD_HIGHLIGHT_STYLE, c.wordHighlightStyle.name)
             putString(KEY_WORD_EFFECT, c.wordEffect.name)
             putInt(KEY_PER_WORD_REVEAL_MS, c.perWordRevealMs)
-            putFloat(KEY_SUNG_TEXT_GLOW_STRENGTH, c.sungTextGlowStrength)
+            putFloat(KEY_SUNG_WORD_FADE, c.sungWordFade)
             putBoolean(KEY_VISUALIZER_ENABLED, c.visualizerEnabled)
             putString(KEY_VISUALIZER_STYLE, c.visualizerStyle.name)
             putInt(KEY_VISUALIZER_HEIGHT, c.visualizerHeightDp)
@@ -439,7 +439,7 @@ object LyricsThemeStore {
     const val KEY_WORD_HIGHLIGHT_STYLE = "lyrics_theme_word_highlight_style"
     const val KEY_WORD_EFFECT = "lyrics_theme_word_effect"
     const val KEY_PER_WORD_REVEAL_MS = "lyrics_theme_per_word_reveal_ms"
-    const val KEY_SUNG_TEXT_GLOW_STRENGTH = "lyrics_theme_sung_text_glow_strength"
+    const val KEY_SUNG_WORD_FADE = "lyrics_theme_sung_word_fade"
     const val KEY_VISUALIZER_ENABLED = "lyrics_visualizer_enabled"
     const val KEY_VISUALIZER_STYLE = "lyrics_visualizer_style"
     const val KEY_VISUALIZER_HEIGHT = "lyrics_visualizer_height_dp"

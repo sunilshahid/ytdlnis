@@ -134,7 +134,7 @@ fun LyricsThemingScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // Card 1a: Colours & Album Art Swatches
@@ -1374,6 +1374,27 @@ private fun WordEffectsCard(
         )
 
         Spacer(Modifier.height(4.dp))
+        val sungFadePct = (config.sungWordFade * 100f).roundToInt().coerceIn(0, 100)
+        Text(
+            text = if (sungFadePct == 0) "Previous word fade: Off" else "Previous word fade: $sungFadePct%",
+            style = MaterialTheme.typography.labelLarge
+        )
+        Text(
+            text = "Dims already-sung words behind the active word; the full line lights up evenly when finished",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        DynamicAccentSlider(
+            value = config.sungWordFade,
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
+                LyricsThemeStore.updateDebounced(context) { it.copy(sungWordFade = snapped) }
+            },
+            valueRange = 0f..1f,
+            accentColor = dynamicAccent
+        )
+
+        Spacer(Modifier.height(4.dp))
         Text("Effect", style = MaterialTheme.typography.labelLarge)
 
         Box {
@@ -1430,26 +1451,6 @@ private fun WordEffectsCard(
                 LyricsThemeStore.updateDebounced(context) { it.copy(perWordRevealMs = snapped) }
             },
             valueRange = 50f..800f,
-            accentColor = dynamicAccent
-        )
-
-        val sungGlowPct = (config.sungTextGlowStrength * 100f).roundToInt().coerceIn(0, 100)
-        Text(
-            text = if (sungGlowPct == 0) "Sung text glow: Off" else "Sung text glow: $sungGlowPct%",
-            style = MaterialTheme.typography.labelLarge
-        )
-        Text(
-            text = "Controls whether already-sung words keep the active highlight glow and brightness",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        DynamicAccentSlider(
-            value = config.sungTextGlowStrength,
-            onValueChange = { v ->
-                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
-                LyricsThemeStore.updateDebounced(context) { it.copy(sungTextGlowStrength = snapped) }
-            },
-            valueRange = 0f..1f,
             accentColor = dynamicAccent
         )
     }

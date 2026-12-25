@@ -439,7 +439,7 @@ fun WordSyncedActiveLine(
                     val gradSpeed = config.gradientSpeed
                     val gradSpread = config.gradientSpread
                     val specularIntensity = config.specularIntensity.coerceIn(0f, 0.65f)
-                    val sungTextGlowStrength = config.sungTextGlowStrength.coerceIn(0f, 1f)
+                    val sungWordFade = config.sungWordFade.coerceIn(0f, 1f)
                     val useFoilTilt = gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && config.foilTiltReactive
 
                     // Effect-specific feather widths:
@@ -596,7 +596,7 @@ fun WordSyncedActiveLine(
                                 dynamicShaders = dynamicShaders,
                                 gradSpeed = gradSpeed,
                                 specularIntensity = specularIntensity,
-                                sungTextGlowStrength = sungTextGlowStrength,
+                                sungWordFade = sungWordFade,
                                 timeSec = timeSec,
                                 tiltNorm = tiltNorm,
                                 unlitGrey = unlitGrey,
@@ -623,7 +623,7 @@ fun WordSyncedActiveLine(
                                 dynamicShaders = dynamicShaders,
                                 gradSpeed = gradSpeed,
                                 specularIntensity = specularIntensity,
-                                sungTextGlowStrength = sungTextGlowStrength,
+                                sungWordFade = sungWordFade,
                                 timeSec = timeSec,
                                 tiltNorm = tiltNorm,
                                 isPlaying = isPlaying,
@@ -650,7 +650,7 @@ fun WordSyncedActiveLine(
                             dynamicShaders = dynamicShaders,
                             gradSpeed = gradSpeed,
                             specularIntensity = specularIntensity,
-                            sungTextGlowStrength = sungTextGlowStrength,
+                            sungWordFade = sungWordFade,
                             timeSec = timeSec,
                             tiltNorm = tiltNorm,
                             unlitGrey = unlitGrey,
@@ -1043,13 +1043,19 @@ private fun DrawScope.drawContinuousSweep(
     dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
     gradSpeed: Float,
     specularIntensity: Float,
-    sungTextGlowStrength: Float,
+    sungWordFade: Float,
     timeSec: Float,
     tiltNorm: Float?,
     unlitGrey: Color,
 ) {
     // Draw unlit upcoming baseline across the whole line first
     drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+
+    // Smoothly release previous-word fade as the final word finishes so the completed line lights up evenly
+    val lastBoxP = boxProgress.lastOrNull() ?: 0f
+    val lineFinishLift = ((lastBoxP - 0.82f) / 0.18f).coerceIn(0f, 1f)
+    val activeFade = sungWordFade * (1f - lineFinishLift)
+    val dimRowAlpha = (1f - 0.65f * activeFade).coerceIn(0.25f, 1f)
 
     for (rIdx in rowMeta.indices) {
         val row = rowMeta[rIdx]
@@ -1081,31 +1087,25 @@ private fun DrawScope.drawContinuousSweep(
         val edgeStreamFrac = row.streamFractionForX(rowSweepX)
         val edgeColor = LyricsGradientEngine.sampleStops(colors, edgeStreamFrac)
 
-        // User-controlled persistent glyph-conforming glow + brightness on already-sung text
-        val persistentGlyphShadow = if (sungTextGlowStrength > 0.01f) {
+        // Glyph-conforming Skia Shadow bloom strictly for CLEAN_WORD_FILL + GLOW (never Wipe/Pulse/Bounce!)
+        val persistentGlyphShadow = if (!glowSweep && amplifiedGlow) {
             Shadow(
-                color = row.rowAccentColor.copy(alpha = (0.20f + 0.72f * sungTextGlowStrength).coerceIn(0f, 0.92f)),
+                color = row.rowAccentColor.copy(alpha = 0.42f),
                 offset = Offset.Zero,
-                blurRadius = 8f + 16f * sungTextGlowStrength,
+                blurRadius = 14f,
             )
         } else null
-        val sungBrightnessGlazeAlpha = (sungTextGlowStrength * 0.28f).coerceIn(0f, 0.28f)
 
         if (rowComplete) {
+            val rowAlpha = if (rIdx < rowMeta.lastIndex && activeFade > 0.01f) dimRowAlpha else 1f
             clipRect(row.rowLeft - 10f, row.clipTop, row.rowRight + 10f, row.clipBottom) {
                 drawText(
                     textLayoutResult = layout,
                     brush = activeBrush,
+                    alpha = rowAlpha,
                     shadow = persistentGlyphShadow,
                     topLeft = Offset.Zero,
                 )
-                if (sungBrightnessGlazeAlpha > 0.01f) {
-                    drawText(
-                        textLayoutResult = layout,
-                        color = Color.White.copy(alpha = sungBrightnessGlazeAlpha),
-                        topLeft = Offset.Zero,
-                    )
-                }
                 if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
                     val foilBrush = dynamicShaders.prepareFoilGlintForRow(
                         rowLeft = row.rowLeft,
@@ -1116,7 +1116,7 @@ private fun DrawScope.drawContinuousSweep(
                         speed = gradSpeed,
                         tiltNorm = tiltNorm,
                     )
-                    drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                    drawText(textLayoutResult = layout, brush = foilBrush, alpha = rowAlpha, topLeft = Offset.Zero)
                 }
             }
             continue
@@ -1159,31 +1159,59 @@ private fun DrawScope.drawContinuousSweep(
                 (rowSweepX - featherPx * 0.85f).coerceAtLeast(row.rowLeft)
             }
             if (solidEnd > row.rowLeft) {
-                clipRect(row.rowLeft - 10f, row.clipTop, solidEnd, row.clipBottom) {
-                    drawText(
-                        textLayoutResult = layout,
-                        brush = activeBrush,
-                        shadow = persistentGlyphShadow,
-                        topLeft = Offset.Zero,
-                    )
-                    if (sungBrightnessGlazeAlpha > 0.01f) {
+                val activeWindowLeft = (rowSweepX - fontSizePx * 2.4f).coerceIn(row.rowLeft, solidEnd)
+                if (activeFade > 0.01f && activeWindowLeft > row.rowLeft + 1f) {
+                    // Already-sung previous text dimmed crisply behind active word window
+                    clipRect(row.rowLeft - 10f, row.clipTop, activeWindowLeft, row.clipBottom) {
                         drawText(
                             textLayoutResult = layout,
-                            color = Color.White.copy(alpha = sungBrightnessGlazeAlpha),
+                            brush = activeBrush,
+                            alpha = dimRowAlpha,
+                            shadow = persistentGlyphShadow,
                             topLeft = Offset.Zero,
                         )
                     }
-                    if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
-                        val foilBrush = dynamicShaders.prepareFoilGlintForRow(
-                            rowLeft = row.rowLeft,
-                            rowRight = row.rowRight,
-                            rowTop = row.rowTop,
-                            rowBottom = row.rowTop + row.rowHeight,
-                            timeSec = timeSec,
-                            speed = gradSpeed,
-                            tiltNorm = tiltNorm,
+                    // Active word window stays at full 100% crisp brightness
+                    clipRect(activeWindowLeft, row.clipTop, solidEnd, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = persistentGlyphShadow,
+                            topLeft = Offset.Zero,
                         )
-                        drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                            val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                                rowLeft = row.rowLeft,
+                                rowRight = row.rowRight,
+                                rowTop = row.rowTop,
+                                rowBottom = row.rowTop + row.rowHeight,
+                                timeSec = timeSec,
+                                speed = gradSpeed,
+                                tiltNorm = tiltNorm,
+                            )
+                            drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        }
+                    }
+                } else {
+                    clipRect(row.rowLeft - 10f, row.clipTop, solidEnd, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = persistentGlyphShadow,
+                            topLeft = Offset.Zero,
+                        )
+                        if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                            val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                                rowLeft = row.rowLeft,
+                                rowRight = row.rowRight,
+                                rowTop = row.rowTop,
+                                rowBottom = row.rowTop + row.rowHeight,
+                                timeSec = timeSec,
+                                speed = gradSpeed,
+                                tiltNorm = tiltNorm,
+                            )
+                            drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        }
                     }
                 }
             }
@@ -1251,31 +1279,57 @@ private fun DrawScope.drawContinuousSweep(
                 (rowSweepX + featherPx * 0.85f).coerceAtMost(row.rowRight)
             }
             if (row.rowRight > solidStart) {
-                clipRect(solidStart, row.clipTop, row.rowRight + 10f, row.clipBottom) {
-                    drawText(
-                        textLayoutResult = layout,
-                        brush = activeBrush,
-                        shadow = persistentGlyphShadow,
-                        topLeft = Offset.Zero,
-                    )
-                    if (sungBrightnessGlazeAlpha > 0.01f) {
+                val activeWindowRight = (rowSweepX + fontSizePx * 2.4f).coerceIn(solidStart, row.rowRight)
+                if (activeFade > 0.01f && row.rowRight > activeWindowRight + 1f) {
+                    clipRect(activeWindowRight, row.clipTop, row.rowRight + 10f, row.clipBottom) {
                         drawText(
                             textLayoutResult = layout,
-                            color = Color.White.copy(alpha = sungBrightnessGlazeAlpha),
+                            brush = activeBrush,
+                            alpha = dimRowAlpha,
+                            shadow = persistentGlyphShadow,
                             topLeft = Offset.Zero,
                         )
                     }
-                    if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
-                        val foilBrush = dynamicShaders.prepareFoilGlintForRow(
-                            rowLeft = row.rowLeft,
-                            rowRight = row.rowRight,
-                            rowTop = row.rowTop,
-                            rowBottom = row.rowTop + row.rowHeight,
-                            timeSec = timeSec,
-                            speed = gradSpeed,
-                            tiltNorm = tiltNorm,
+                    clipRect(solidStart, row.clipTop, activeWindowRight, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = persistentGlyphShadow,
+                            topLeft = Offset.Zero,
                         )
-                        drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                            val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                                rowLeft = row.rowLeft,
+                                rowRight = row.rowRight,
+                                rowTop = row.rowTop,
+                                rowBottom = row.rowTop + row.rowHeight,
+                                timeSec = timeSec,
+                                speed = gradSpeed,
+                                tiltNorm = tiltNorm,
+                            )
+                            drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        }
+                    }
+                } else {
+                    clipRect(solidStart, row.clipTop, row.rowRight + 10f, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = persistentGlyphShadow,
+                            topLeft = Offset.Zero,
+                        )
+                        if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                            val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                                rowLeft = row.rowLeft,
+                                rowRight = row.rowRight,
+                                rowTop = row.rowTop,
+                                rowBottom = row.rowTop + row.rowHeight,
+                                timeSec = timeSec,
+                                speed = gradSpeed,
+                                tiltNorm = tiltNorm,
+                            )
+                            drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                        }
                     }
                 }
             }
@@ -1351,7 +1405,7 @@ private fun DrawScope.drawCleanKineticEffects(
     dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
     gradSpeed: Float,
     specularIntensity: Float,
-    sungTextGlowStrength: Float,
+    sungWordFade: Float,
     timeSec: Float,
     tiltNorm: Float?,
     isPlaying: Boolean,
@@ -1363,9 +1417,10 @@ private fun DrawScope.drawCleanKineticEffects(
     } else {
         specularIntensity
     }
-    val sungBrightnessBoost = (sungTextGlowStrength * 0.34f).coerceIn(0f, 0.34f)
-    val sungGlowBlur = 8f + 16f * sungTextGlowStrength
-    val sungGlowMaxAlpha = (0.20f + 0.72f * sungTextGlowStrength).coerceIn(0f, 0.92f)
+    // Smoothly release previous-word dimming as the final word finishes so the completed line lights up evenly
+    val lastBoxP = boxProgress.lastOrNull() ?: 0f
+    val lineFinishLift = ((lastBoxP - 0.82f) / 0.18f).coerceIn(0f, 1f)
+    val activeFade = sungWordFade * (1f - lineFinishLift)
     val wavePhase = ((timeSec % 2.0f) / 2.0f) * (2f * PI.toFloat())
     val baseAmpPx = fontSizePx * if (hasComplexScript) 0.12f else 0.18f
 
@@ -1418,31 +1473,22 @@ private fun DrawScope.drawCleanKineticEffects(
 
             val litFrac = p.coerceIn(0f, 1f)
             val litColor = lerp(unlitGrey, gradColor, litFrac)
-            val brightnessMix = maxOf(effectiveSpecular * bell, sungBrightnessBoost * litFrac)
-            val finalColor = if (brightnessMix > 0.01f) {
-                lerp(litColor, Color.White.copy(alpha = litColor.alpha), brightnessMix.coerceIn(0f, 0.72f))
+            val finalColor = if (bell > 0.01f && effectiveSpecular > 0.01f) {
+                lerp(litColor, Color.White.copy(alpha = litColor.alpha), (effectiveSpecular * bell).coerceIn(0f, 0.72f))
             } else {
                 litColor
             }
-            val wordShadow = if (sungTextGlowStrength > 0.01f && litFrac > 0.02f) {
-                Shadow(
-                    color = gradColor.copy(alpha = sungGlowMaxAlpha * litFrac),
-                    offset = Offset.Zero,
-                    blurRadius = sungGlowBlur,
-                )
-            } else null
+            val trailFactor = ((delta - 0.85f) / 0.9f).coerceIn(0f, 1f)
+            val crispAlpha = (1f - 0.65f * activeFade * trailFactor).coerceIn(0.25f, 1f)
             val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
             translate(0f, dy) {
                 scale(wScale, wScale, pivot) {
                     clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
                         if (p >= 0.99f && bell <= 0.01f && row != null) {
                             val activeBrush = resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
-                            drawText(layout, brush = activeBrush, shadow = wordShadow, topLeft = Offset.Zero)
-                            if (sungBrightnessBoost > 0.01f) {
-                                drawText(layout, color = Color.White.copy(alpha = sungBrightnessBoost * 0.85f), topLeft = Offset.Zero)
-                            }
+                            drawText(layout, brush = activeBrush, alpha = crispAlpha, topLeft = Offset.Zero)
                         } else {
-                            drawText(layout, color = finalColor, shadow = wordShadow, topLeft = Offset.Zero)
+                            drawText(layout, color = finalColor, alpha = crispAlpha, topLeft = Offset.Zero)
                         }
                     }
                 }
@@ -1452,8 +1498,7 @@ private fun DrawScope.drawCleanKineticEffects(
     }
 
     // Latin / CJK / Cyrillic: true per-grapheme rolling 2-char bell + internal white-hot specular core.
-    // The final word box sweeps +1.5 graphemes past the last character so the last letter settles
-    // smoothly back to dy = 0, scale = 1, bell = 0 instead of freezing lifted at line end.
+    // Zero outer blur: razor-crisp edges with user-controlled previous-word fade while line is in progress.
     var totalG = 0
     for (box in wordBoxes) totalG += box.chars.size.coerceAtLeast(1)
     val safeTotalG = totalG.coerceAtLeast(1)
@@ -1494,22 +1539,14 @@ private fun DrawScope.drawCleanKineticEffects(
             return@forEachIndexed
         }
 
-        // Fast path: completely sung word past the bell (and not waving) -> draw with continuous stream brush
+        // Fast path: completely sung word past the bell (and not waving) -> crisp continuous stream brush
         if (effect != LyricsWordEffect.WAVE && p >= 1f && (leadG - (globalG + wordCharCount - 1)) >= 1.5f && row != null) {
             val activeBrush = resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
-            val sungShadow = if (sungTextGlowStrength > 0.01f) {
-                val wordAccent = LyricsGradientEngine.sampleStops(colors, row.streamFractionForX(box.centerX))
-                Shadow(
-                    color = wordAccent.copy(alpha = sungGlowMaxAlpha),
-                    offset = Offset.Zero,
-                    blurRadius = sungGlowBlur,
-                )
-            } else null
+            val wordTrailDelta = leadG - (globalG + wordCharCount - 1).toFloat()
+            val trailFactor = ((wordTrailDelta - 1.0f) / 2.2f).coerceIn(0f, 1f)
+            val crispAlpha = (1f - 0.65f * activeFade * trailFactor).coerceIn(0.25f, 1f)
             clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
-                drawText(layout, brush = activeBrush, shadow = sungShadow, topLeft = Offset.Zero)
-                if (sungBrightnessBoost > 0.01f) {
-                    drawText(layout, color = Color.White.copy(alpha = sungBrightnessBoost * 0.85f), topLeft = Offset.Zero)
-                }
+                drawText(layout, brush = activeBrush, alpha = crispAlpha, topLeft = Offset.Zero)
                 if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
                     val foilBrush = dynamicShaders.prepareFoilGlintForRow(
                         rowLeft = row.rowLeft,
@@ -1520,7 +1557,7 @@ private fun DrawScope.drawCleanKineticEffects(
                         speed = gradSpeed,
                         tiltNorm = tiltNorm,
                     )
-                    drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
+                    drawText(layout, brush = foilBrush, alpha = crispAlpha, topLeft = Offset.Zero)
                 }
             }
             globalG += wordCharCount
@@ -1533,14 +1570,10 @@ private fun DrawScope.drawCleanKineticEffects(
             val baseC = LyricsGradientEngine.sampleStops(colors, streamFrac)
             val lit = p.coerceIn(0f, 1f)
             val c = lerp(unlitGrey, baseC, lit)
-            val cBoost = if (sungBrightnessBoost * lit > 0.01f) {
-                lerp(c, Color.White.copy(alpha = c.alpha), sungBrightnessBoost * lit)
-            } else c
-            val sh = if (sungTextGlowStrength > 0.01f && lit > 0.02f) {
-                Shadow(color = baseC.copy(alpha = sungGlowMaxAlpha * lit), offset = Offset.Zero, blurRadius = sungGlowBlur)
-            } else null
+            val trailFactor = ((leadG - globalG - 1.0f) / 2.2f).coerceIn(0f, 1f)
+            val crispAlpha = (1f - 0.65f * activeFade * trailFactor).coerceIn(0.25f, 1f)
             clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
-                drawText(layout, color = cBoost, shadow = sh, topLeft = Offset.Zero)
+                drawText(layout, color = c, alpha = crispAlpha, topLeft = Offset.Zero)
             }
             globalG += 1
             return@forEachIndexed
@@ -1580,24 +1613,18 @@ private fun DrawScope.drawCleanKineticEffects(
             } else baseStreamFrac
             val cGrad = LyricsGradientEngine.sampleStops(colors, sampledFrac)
             val cLit = lerp(unlitGrey, cGrad, litFrac)
-            val brightnessMix = maxOf(effectiveSpecular * bell, sungBrightnessBoost * litFrac)
-            val cFinal = if (brightnessMix > 0.01f) {
-                lerp(cLit, Color.White.copy(alpha = cLit.alpha), brightnessMix.coerceIn(0f, 0.72f))
+            val cFinal = if (bell > 0.01f && effectiveSpecular > 0.01f) {
+                lerp(cLit, Color.White.copy(alpha = cLit.alpha), (effectiveSpecular * bell).coerceIn(0f, 0.72f))
             } else {
                 cLit
             }
-            val charShadow = if (sungTextGlowStrength > 0.01f && litFrac > 0.05f) {
-                Shadow(
-                    color = cGrad.copy(alpha = sungGlowMaxAlpha * litFrac),
-                    offset = Offset.Zero,
-                    blurRadius = sungGlowBlur,
-                )
-            } else null
+            val trailFactor = ((delta - 1.0f) / 2.2f).coerceIn(0f, 1f)
+            val crispAlpha = (1f - 0.65f * activeFade * trailFactor).coerceIn(0.25f, 1f)
             val pivot = Offset(ch.centerX, wordYMid)
             translate(0f, charDy) {
                 scale(charScale, charScale, pivot) {
                     clipRect(ch.clipLeft, box.clipTop, ch.clipRight, box.clipBottom) {
-                        drawText(layout, color = cFinal, shadow = charShadow, topLeft = Offset.Zero)
+                        drawText(layout, color = cFinal, alpha = crispAlpha, topLeft = Offset.Zero)
                     }
                 }
             }
@@ -1623,7 +1650,7 @@ private fun DrawScope.drawPerWordEffects(
     dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
     gradSpeed: Float,
     specularIntensity: Float,
-    sungTextGlowStrength: Float,
+    sungWordFade: Float,
     timeSec: Float,
     tiltNorm: Float?,
     unlitGrey: Color,
@@ -1632,9 +1659,11 @@ private fun DrawScope.drawPerWordEffects(
     hasComplexScript: Boolean,
 ) {
     val timeSecDouble = positionMs / 1000.0
-    val sungGlowBlur = 8f + 16f * sungTextGlowStrength
-    val sungGlowMaxAlpha = (0.20f + 0.72f * sungTextGlowStrength).coerceIn(0f, 0.92f)
-    val sungGlazeAlpha = (sungTextGlowStrength * 0.28f).coerceIn(0f, 0.28f)
+    val lastBoxP = boxProgress.lastOrNull() ?: 0f
+    val lineFinishLift = ((lastBoxP - 0.82f) / 0.18f).coerceIn(0f, 1f)
+    val activeFade = sungWordFade * (1f - lineFinishLift)
+    val activeBoxIdx = boxProgress.indexOfFirst { it > 0f && it < 1f }
+    val activeBoxP = if (activeBoxIdx >= 0) boxProgress[activeBoxIdx].coerceIn(0f, 1f) else 0f
 
     fun rowForBox(box: WordBox): VisualRowMeta? =
         rowMeta.firstOrNull { box.visualLine == wordBoxes[it.startIdx].visualLine }
@@ -1653,24 +1682,17 @@ private fun DrawScope.drawPerWordEffects(
         }
         val boxStreamFrac = row?.streamFractionForX(box.centerX)
             ?: ((box.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f)
-        val wordAccentForGlow = LyricsGradientEngine.sampleStops(colors, boxStreamFrac)
-        val sungWordShadow = if (sungTextGlowStrength > 0.01f) {
-            Shadow(
-                color = wordAccentForGlow.copy(alpha = sungGlowMaxAlpha),
-                offset = Offset.Zero,
-                blurRadius = sungGlowBlur,
-            )
-        } else null
+        val sungCrispAlpha = if (isSung && activeFade > 0.01f && activeBoxIdx > bIdx) {
+            val distRamp = if (bIdx == activeBoxIdx - 1) activeBoxP else 1f
+            (1f - 0.65f * activeFade * distRamp).coerceIn(0.25f, 1f)
+        } else 1f
 
         if (effect == LyricsWordEffect.LETTER_BY_LETTER && box.chars.isNotEmpty()) {
             // Fast path: stationary unlit or completely sung words draw in a single clipped pass
             if (!isSinging) {
                 clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
                     if (isSung) {
-                        drawText(layout, brush = activeRowBrush, shadow = sungWordShadow, topLeft = Offset.Zero)
-                        if (sungGlazeAlpha > 0.01f) {
-                            drawText(layout, color = Color.White.copy(alpha = sungGlazeAlpha), topLeft = Offset.Zero)
-                        }
+                        drawText(layout, brush = activeRowBrush, alpha = sungCrispAlpha, topLeft = Offset.Zero)
                         if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null && row != null) {
                             val foilBrush = dynamicShaders.prepareFoilGlintForRow(
                                 rowLeft = row.rowLeft,
@@ -1681,7 +1703,7 @@ private fun DrawScope.drawPerWordEffects(
                                 speed = gradSpeed,
                                 tiltNorm = tiltNorm,
                             )
-                            drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
+                            drawText(layout, brush = foilBrush, alpha = sungCrispAlpha, topLeft = Offset.Zero)
                         }
                     } else {
                         drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
@@ -1710,22 +1732,11 @@ private fun DrawScope.drawPerWordEffects(
                     charP >= 0.98f -> charColor
                     else -> lerp(unlitGrey, charColor, charP)
                 }
-                val brightnessMix = maxOf(
-                    if (lift > 0.02f) specularIntensity * 0.75f * lift else 0f,
-                    sungGlazeAlpha * charP,
-                )
-                val drawColor = if (brightnessMix > 0.01f) {
-                    lerp(litCharColor, Color.White.copy(alpha = litCharColor.alpha), brightnessMix.coerceIn(0f, 0.72f))
+                val drawColor = if (lift > 0.02f && specularIntensity > 0.01f) {
+                    lerp(litCharColor, Color.White.copy(alpha = litCharColor.alpha), specularIntensity * 0.75f * lift)
                 } else {
                     litCharColor
                 }
-                val charSungShadow = if (sungTextGlowStrength > 0.01f && charP > 0.05f) {
-                    Shadow(
-                        color = charColor.copy(alpha = sungGlowMaxAlpha * charP),
-                        offset = Offset.Zero,
-                        blurRadius = sungGlowBlur,
-                    )
-                } else null
                 val pivot = Offset(ch.centerX, wordYMid)
                 val singleCharLayout = ch.charLayout
                 if (glowSweep && lift > 0.14f) {
@@ -1748,7 +1759,6 @@ private fun DrawScope.drawPerWordEffects(
                                 drawText(
                                     textLayoutResult = singleCharLayout,
                                     color = drawColor,
-                                    shadow = charSungShadow,
                                     topLeft = Offset(ch.left, box.top)
                                 )
                             }
@@ -1757,7 +1767,6 @@ private fun DrawScope.drawPerWordEffects(
                         drawText(
                             textLayoutResult = singleCharLayout,
                             color = drawColor,
-                            shadow = charSungShadow,
                             topLeft = Offset(ch.left, box.top)
                         )
                     }
@@ -1768,7 +1777,6 @@ private fun DrawScope.drawPerWordEffects(
                                 drawText(
                                     textLayoutResult = layout,
                                     color = drawColor,
-                                    shadow = charSungShadow,
                                     topLeft = Offset.Zero
                                 )
                             }
@@ -1867,10 +1875,7 @@ private fun DrawScope.drawPerWordEffects(
                         }
                         effect == LyricsWordEffect.COLOR_FADE -> {
                             if (p >= 0.98f) {
-                                drawText(layout, brush = activeRowBrush, shadow = sungWordShadow, topLeft = Offset.Zero)
-                                if (sungGlazeAlpha > 0.01f) {
-                                    drawText(layout, color = Color.White.copy(alpha = sungGlazeAlpha), topLeft = Offset.Zero)
-                                }
+                                drawText(layout, brush = activeRowBrush, alpha = sungCrispAlpha, topLeft = Offset.Zero)
                             } else {
                                 val fadeCol = lerp(unlitGrey, wordColor, p)
                                 drawText(
@@ -1882,19 +1887,13 @@ private fun DrawScope.drawPerWordEffects(
                         }
                         effect == LyricsWordEffect.INSTANT_SWAP -> {
                             if (p >= 0.04f) {
-                                drawText(layout, brush = activeRowBrush, shadow = if (isSung) sungWordShadow else null, topLeft = Offset.Zero)
-                                if (isSung && sungGlazeAlpha > 0.01f) {
-                                    drawText(layout, color = Color.White.copy(alpha = sungGlazeAlpha), topLeft = Offset.Zero)
-                                }
+                                drawText(layout, brush = activeRowBrush, alpha = if (isSung) sungCrispAlpha else 1f, topLeft = Offset.Zero)
                             } else {
                                 drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                             }
                         }
                         else -> {
-                            drawText(layout, brush = activeRowBrush, shadow = if (isSung) sungWordShadow else null, topLeft = Offset.Zero)
-                            if (isSung && sungGlazeAlpha > 0.01f) {
-                                drawText(layout, color = Color.White.copy(alpha = sungGlazeAlpha), topLeft = Offset.Zero)
-                            }
+                            drawText(layout, brush = activeRowBrush, alpha = if (isSung) sungCrispAlpha else 1f, topLeft = Offset.Zero)
                         }
                     }
                     if (isSung && gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null && row != null) {
@@ -1907,7 +1906,7 @@ private fun DrawScope.drawPerWordEffects(
                             speed = gradSpeed,
                             tiltNorm = tiltNorm,
                         )
-                        drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
+                        drawText(layout, brush = foilBrush, alpha = sungCrispAlpha, topLeft = Offset.Zero)
                     }
                 }
             }
