@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -22,6 +23,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -47,10 +49,13 @@ import com.deniscerri.ytdl.lyrics.LyricsDocument
 import com.deniscerri.ytdl.lyrics.LyricsLine
 import com.deniscerri.ytdl.lyrics.LyricsWord
 import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
+import com.deniscerri.ytdl.lyrics.theme.LyricsGradientEngine
+import com.deniscerri.ytdl.lyrics.theme.LyricsGradientMode
 import com.deniscerri.ytdl.lyrics.theme.LyricsLineAnimation
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordEffect
 import com.deniscerri.ytdl.lyrics.theme.LyricsWordHighlightStyle
+import com.deniscerri.ytdl.lyrics.theme.rememberFoilTiltNormalized
 import java.text.BreakIterator
 import kotlin.math.PI
 import kotlin.math.abs
@@ -62,9 +67,12 @@ import kotlin.math.sin
 val NEUTRAL_UNLIT_GREY = Color(0xFF8E8E93)
 
 /**
- * Provides a monotonic, jitter-free 60 FPS playback position clock anchored to [SystemClock.elapsedRealtime].
- * Keyed strictly on track/play-state/speed (never [positionMs]) so 500 ms player polls never restart
- * the frame coroutine or cause backwards snap jitter.
+ * Provides a jitter-free 60 FPS playback position clock anchored to timestamped player samples.
+ *
+ * Fixes both paused-seeking (updates immediately whenever [positionMs] changes while paused) and
+ * stale-sample drag (only reconciles drift when a brand-new sample arrives, extrapolating forward
+ * cleanly from each sample's observation timestamp while immediately snapping on explicit seeks,
+ * including small backward seeks).
  */
 @Composable
 fun rememberSmoothPlaybackPositionMs(
@@ -73,34 +81,66 @@ fun rememberSmoothPlaybackPositionMs(
     isPlaying: Boolean,
     playbackSpeed: Float,
 ): State<Long> {
-    val latestPosition by rememberUpdatedState(positionMs)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
     val smoothPosMs = remember(mediaId) { mutableLongStateOf(positionMs) }
+    val samplePosMs = remember(mediaId) { mutableLongStateOf(positionMs) }
+    val sampleElapsedMs = remember(mediaId) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val sampleVersion = remember(mediaId) { mutableIntStateOf(0) }
+
+    // Stamp every incoming player position update with its exact observation time.
+    // While paused, snap immediately so scrubbing while paused updates lyrics instantaneously.
+    LaunchedEffect(mediaId, positionMs) {
+        samplePosMs.longValue = positionMs
+        sampleElapsedMs.longValue = SystemClock.elapsedRealtime()
+        sampleVersion.intValue = sampleVersion.intValue + 1
+        if (!latestIsPlaying) {
+            smoothPosMs.longValue = positionMs
+        }
+    }
 
     LaunchedEffect(mediaId, isPlaying, playbackSpeed) {
         val speed = playbackSpeed.coerceAtLeast(0.1f)
-        var anchorMs = latestPosition
-        var anchorElapsedMs = SystemClock.elapsedRealtime()
-        smoothPosMs.longValue = anchorMs
-        if (!isPlaying) return@LaunchedEffect
+        var anchorPosMs = samplePosMs.longValue
+        var anchorElapsedMs = sampleElapsedMs.longValue
+        var lastConsumedVersion = sampleVersion.intValue
+        var lastSamplePos = anchorPosMs
+        if (!isPlaying) {
+            smoothPosMs.longValue = anchorPosMs
+            return@LaunchedEffect
+        }
+        smoothPosMs.longValue = anchorPosMs + ((SystemClock.elapsedRealtime() - anchorElapsedMs) * speed).toLong()
 
         while (true) {
             withFrameNanos {
                 val nowElapsedMs = SystemClock.elapsedRealtime()
-                val est = anchorMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
-                val reported = latestPosition
-                val drift = reported - est
-                if (abs(drift) > 450L) {
-                    // Real user seek or track transition — snap immediately
-                    anchorMs = reported
-                    anchorElapsedMs = nowElapsedMs
-                    smoothPosMs.longValue = reported
-                } else {
-                    // Gently pull clock skew toward ExoPlayer without backward jumps or visible flicker
-                    if (abs(drift) > 18L) {
-                        anchorMs += (drift * 0.06f).toLong()
+                val curVer = sampleVersion.intValue
+                var justSnapped = false
+                if (curVer != lastConsumedVersion) {
+                    lastConsumedVersion = curVer
+                    val sPos = samplePosMs.longValue
+                    val sElapsed = sampleElapsedMs.longValue
+                    val predictedAtSample = anchorPosMs + ((sElapsed - anchorElapsedMs) * speed).toLong()
+                    val freshDrift = sPos - predictedAtSample
+                    val isBackwardSeek = sPos < lastSamplePos - 15L
+                    lastSamplePos = sPos
+                    if (isBackwardSeek || abs(freshDrift) > 220L) {
+                        // Explicit seek (forward or backward, even small backward seeks) or track jump
+                        anchorPosMs = sPos
+                        anchorElapsedMs = sElapsed
+                        justSnapped = true
+                    } else if (abs(freshDrift) > 12L) {
+                        // Reconcile once per fresh sample (never repeatedly against stale 500ms polls)
+                        anchorPosMs += (freshDrift * 0.38f).toLong()
                     }
-                    val nextPos = anchorMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
-                    smoothPosMs.longValue = max(smoothPosMs.longValue, nextPos)
+                }
+                val rawEst = anchorPosMs + ((nowElapsedMs - anchorElapsedMs) * speed).toLong()
+                // Guard against runaway extrapolation during prolonged buffering stalls
+                val maxAhead = samplePosMs.longValue + (1_200f * speed).toLong()
+                val clampedEst = rawEst.coerceIn(0L, maxOf(rawEst.coerceAtMost(maxAhead), samplePosMs.longValue))
+                smoothPosMs.longValue = if (justSnapped) {
+                    clampedEst
+                } else {
+                    max(smoothPosMs.longValue, clampedEst)
                 }
             }
         }
@@ -218,12 +258,17 @@ fun WordSyncedActiveLine(
     val textMeasurer = sharedTextMeasurer ?: rememberTextMeasurer(cacheSize = 8)
 
     val safeColors = remember(activeColors) {
-        when {
+        val base = when {
             activeColors.isEmpty() -> listOf(Color(0xFFFF7A6B), Color(0xFFFFB86C))
             activeColors.size == 1 -> listOf(activeColors[0], activeColors[0])
             else -> activeColors
         }
+        LyricsGradientEngine.buildEnrichedOklchStops(base, oledLift = true, subdivisionsPerSegment = 3)
     }
+    val foilTiltState = rememberFoilTiltNormalized(
+        enabled = config.gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && config.foilTiltReactive,
+        active = isPlaying || syntheticLineProgress != null,
+    )
     val rawText = line?.text?.takeIf { it.isNotBlank() } ?: fallbackText
     val resolvedWords = remember(line, doc, lineIndex, rawText) {
         when {
@@ -390,17 +435,57 @@ fun WordSyncedActiveLine(
                     val canvasWidth = size.width.coerceAtLeast(1f)
                     val effect = config.wordEffect
                     val glowSweep = effectiveHighlightStyle == LyricsWordHighlightStyle.KARAOKE_GLOW_SWEEP
-                    val featherPx = if (glowSweep) 22.dp.toPx() else 3.5.dp.toPx()
+                    val gradientMode = config.gradientMode
+                    val gradSpeed = config.gradientSpeed
+                    val gradSpread = config.gradientSpread
+                    val specularIntensity = config.specularIntensity.coerceIn(0f, 0.65f)
+                    val useFoilTilt = gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && config.foilTiltReactive
+
+                    // Effect-specific feather widths:
+                    // - CLEAN_WORD_FILL (newlyrcis.md): Wipe = 0px razor-sharp, Glow = 0.70*em, ColorFade = 0.90*em
+                    // - KARAOKE_GLOW_SWEEP: crisp 6dp Wipe (no longer forced to 22dp smear), 18dp Glow, 0.85*em ColorFade
+                    val featherPx = if (!glowSweep) {
+                        when (effect) {
+                            LyricsWordEffect.WIPE,
+                            LyricsWordEffect.INSTANT_SWAP -> 0f
+                            LyricsWordEffect.GLOW -> fontSizePx * 0.70f
+                            LyricsWordEffect.COLOR_FADE -> fontSizePx * 0.90f
+                            else -> 2.dp.toPx()
+                        }
+                    } else {
+                        when (effect) {
+                            LyricsWordEffect.WIPE -> 6.dp.toPx()
+                            LyricsWordEffect.INSTANT_SWAP -> 0f
+                            LyricsWordEffect.COLOR_FADE -> fontSizePx * 0.85f
+                            else -> 18.dp.toPx()
+                        }
+                    }
                     val glowRadiusPx = 11.dp.toPx()
                     val revealWindowMs = config.perWordRevealMs.coerceIn(50, 800).toFloat()
                     val wordCount = wordsSlice.size.coerceAtLeast(1)
                     val cachedLineBrush = angledLinearBrush(safeColors, canvasWidth, size.height, angleDeg)
-                    val rowMeta = buildRowMeta(wordBoxes, safeColors, angleDeg, size.height)
+                    val rowMeta = buildRowMeta(wordBoxes, safeColors, angleDeg)
+                    val totalStreamWidthPx = rowMeta.lastOrNull()?.streamEndPx?.coerceAtLeast(1f) ?: canvasWidth
+                    val dynamicShaders = if (
+                        gradientMode == LyricsGradientMode.AURORA_DRIFT ||
+                        gradientMode == LyricsGradientMode.BEAT_AMBIENT ||
+                        gradientMode == LyricsGradientMode.IRIDESCENT_FOIL
+                    ) {
+                        LyricsGradientEngine.DynamicGradientShaders(
+                            enrichedStops = safeColors,
+                            totalStreamWidthPx = totalStreamWidthPx,
+                            spread = gradSpread,
+                        )
+                    } else {
+                        null
+                    }
                     val wordProgressBuffer = FloatArray(wordCount)
                     val boxProgressBuffer = FloatArray(wordBoxes.size)
 
                     onDrawBehind {
                         val pos = positionMs()
+                        val timeSec = pos / 1000f
+                        val tiltNorm = if (useFoilTilt) foilTiltState.value else null
                         val synth = syntheticLineProgress?.invoke()
                         val cascadeT = if (useTrueWordCascade) enterAnim.value else 1f
 
@@ -501,11 +586,46 @@ fun WordSyncedActiveLine(
                                 wordBoxes = wordBoxes,
                                 boxProgress = boxProgressBuffer,
                                 colors = safeColors,
+                                fontSizePx = fontSizePx,
                                 featherPx = featherPx,
                                 glowRadiusPx = glowRadiusPx,
                                 glowSweep = glowSweep,
                                 amplifiedGlow = effect == LyricsWordEffect.GLOW,
-                                unlitGrey = unlitGrey
+                                gradientMode = gradientMode,
+                                dynamicShaders = dynamicShaders,
+                                gradSpeed = gradSpeed,
+                                specularIntensity = specularIntensity,
+                                timeSec = timeSec,
+                                tiltNorm = tiltNorm,
+                                unlitGrey = unlitGrey,
+                            )
+                            return@onDrawBehind
+                        }
+
+                        // CLEAN_WORD_FILL kinetic engine (newlyrcis.md): per-grapheme rolling 2-char bell +
+                        // internal white-hot specular core flash (HarfBuzz-safe WordBox on complex scripts).
+                        if (!glowSweep &&
+                            (effect == LyricsWordEffect.BOUNCE ||
+                                effect == LyricsWordEffect.PULSE ||
+                                effect == LyricsWordEffect.WAVE)
+                        ) {
+                            drawCleanKineticEffects(
+                                layout = layout,
+                                rowMeta = rowMeta,
+                                wordBoxes = wordBoxes,
+                                boxProgress = boxProgressBuffer,
+                                colors = safeColors,
+                                fontSizePx = fontSizePx,
+                                effect = effect,
+                                gradientMode = gradientMode,
+                                dynamicShaders = dynamicShaders,
+                                gradSpeed = gradSpeed,
+                                specularIntensity = specularIntensity,
+                                timeSec = timeSec,
+                                tiltNorm = tiltNorm,
+                                isPlaying = isPlaying,
+                                hasComplexScript = hasComplexScript,
+                                unlitGrey = unlitGrey,
                             )
                             return@onDrawBehind
                         }
@@ -518,10 +638,17 @@ fun WordSyncedActiveLine(
                             boxProgress = boxProgressBuffer,
                             colors = safeColors,
                             canvasWidth = canvasWidth,
+                            fontSizePx = fontSizePx,
                             featherPx = featherPx,
                             glowRadiusPx = glowRadiusPx,
                             glowSweep = glowSweep,
                             effect = effect,
+                            gradientMode = gradientMode,
+                            dynamicShaders = dynamicShaders,
+                            gradSpeed = gradSpeed,
+                            specularIntensity = specularIntensity,
+                            timeSec = timeSec,
+                            tiltNorm = tiltNorm,
                             unlitGrey = unlitGrey,
                             isPlaying = isPlaying,
                             positionMs = pos,
@@ -543,7 +670,8 @@ fun WordSyncedActiveLine(
 
 private fun resolveReadableUnlitGrey(config: LyricsThemeConfig): Color {
     val c = Color(config.inactiveColorArgb)
-    return if (c.alpha < 0.45f) NEUTRAL_UNLIT_GREY else c.copy(alpha = c.alpha.coerceAtLeast(0.62f))
+    val base = if (c.alpha < 0.45f) NEUTRAL_UNLIT_GREY else c
+    return base.copy(alpha = config.inactiveContrast.unlitAlpha.coerceIn(0.38f, 0.85f))
 }
 
 private fun Modifier.applyLineEntrance(
@@ -733,13 +861,30 @@ private data class VisualRowMeta(
     val endIdx: Int,
     val rowLeft: Float,
     val rowRight: Float,
+    val rowTop: Float,
     val rowMidY: Float,
     val rowHeight: Float,
     val clipTop: Float,
     val clipBottom: Float,
     val rtl: Boolean,
+    val streamStartFrac: Float,
+    val streamEndFrac: Float,
+    val streamStartPx: Float,
+    val streamEndPx: Float,
     val rowBrush: Brush,
-)
+    val rowAccentColor: Color,
+) {
+    /** Maps an X coordinate on this visual row into the continuous full-line stream fraction `[0, 1]`. */
+    fun streamFractionForX(x: Float): Float {
+        val w = (rowRight - rowLeft).coerceAtLeast(1f)
+        val local = if (rtl) {
+            ((rowRight - x) / w).coerceIn(0f, 1f)
+        } else {
+            ((x - rowLeft) / w).coerceIn(0f, 1f)
+        }
+        return (streamStartFrac + (streamEndFrac - streamStartFrac) * local).coerceIn(0f, 1f)
+    }
+}
 
 private fun containsComplexShapingScript(text: String): Boolean {
     for (i in text.indices) {
@@ -757,15 +902,27 @@ private fun containsComplexShapingScript(text: String): Boolean {
     return false
 }
 
+/**
+ * Builds visual row metadata with cumulative stream-spanning gradient slicing (`W_r / W_total`)
+ * so multi-row wrapped lines form one unbroken OKLCH colour ribbon from Row 0 through the last row.
+ */
 private fun buildRowMeta(
     wordBoxes: List<WordBox>,
     colors: List<Color>,
     angleDeg: Float,
-    totalHeight: Float,
 ): List<VisualRowMeta> {
     if (wordBoxes.isEmpty()) return emptyList()
-    val rows = ArrayList<VisualRowMeta>(4)
+    data class RawRow(
+        val startIdx: Int,
+        val endIdx: Int,
+        val rLeft: Float,
+        val rRight: Float,
+        val rTop: Float,
+        val rBottom: Float,
+    )
+    val rawRows = ArrayList<RawRow>(4)
     var idx = 0
+    var totalWidth = 0f
     while (idx < wordBoxes.size) {
         val lineTop = wordBoxes[idx].top
         var endIdx = idx
@@ -781,37 +938,86 @@ private fun buildRowMeta(
         }
         val rLeft = if (minLeft == Float.MAX_VALUE) 0f else minLeft
         val rRight = if (maxRight <= rLeft) rLeft + 1f else maxRight
-        val rowBrush = if (colors.size <= 1) {
-            Brush.horizontalGradient(listOf(colors.firstOrNull() ?: Color.White, colors.firstOrNull() ?: Color.White))
-        } else if (abs(angleDeg) < 1f) {
-            Brush.horizontalGradient(colors = colors, startX = rLeft, endX = rRight)
-        } else {
-            val rad = Math.toRadians(angleDeg.toDouble())
-            val w = (rRight - rLeft).coerceAtLeast(1f)
-            val h = (wordBoxes[endIdx].bottom - wordBoxes[idx].top).coerceAtLeast(totalHeight.coerceAtLeast(1f))
-            val dx = (cos(rad) * w * 0.5).toFloat()
-            val dy = (sin(rad) * h * 0.5).toFloat()
-            val cx = (rLeft + rRight) * 0.5f
-            val cy = (wordBoxes[idx].top + wordBoxes[endIdx].bottom) * 0.5f
-            Brush.linearGradient(colors = colors, start = Offset(cx - dx, cy - dy), end = Offset(cx + dx, cy + dy))
-        }
-        rows.add(
-            VisualRowMeta(
-                startIdx = idx,
-                endIdx = endIdx,
-                rowLeft = rLeft,
-                rowRight = rRight,
-                rowMidY = (wordBoxes[idx].top + wordBoxes[endIdx].bottom) * 0.5f,
-                rowHeight = (wordBoxes[endIdx].bottom - wordBoxes[idx].top).coerceAtLeast(16f),
-                clipTop = wordBoxes[idx].clipTop,
-                clipBottom = wordBoxes[endIdx].clipBottom,
-                rtl = wordBoxes[idx].isRtl,
-                rowBrush = rowBrush,
-            )
-        )
+        val rTop = wordBoxes[idx].top
+        val rBottom = wordBoxes[endIdx].bottom
+        totalWidth += (rRight - rLeft).coerceAtLeast(1f)
+        rawRows.add(RawRow(idx, endIdx, rLeft, rRight, rTop, rBottom))
         idx = endIdx + 1
     }
+
+    val safeTotal = totalWidth.coerceAtLeast(1f)
+    val rows = ArrayList<VisualRowMeta>(rawRows.size)
+    var cumPx = 0f
+    for (raw in rawRows) {
+        val rowW = (raw.rRight - raw.rLeft).coerceAtLeast(1f)
+        val g0 = (cumPx / safeTotal).coerceIn(0f, 1f)
+        val g1 = ((cumPx + rowW) / safeTotal).coerceIn(g0, 1f)
+        val rtl = wordBoxes[raw.startIdx].isRtl
+        val brush = LyricsGradientEngine.buildStreamRowBrush(
+            enrichedStops = colors,
+            g0 = g0,
+            g1 = g1,
+            rowLeft = raw.rLeft,
+            rowRight = raw.rRight,
+            rowTop = raw.rTop,
+            rowBottom = raw.rBottom,
+            angleDeg = angleDeg,
+            rtl = rtl,
+        )
+        rows.add(
+            VisualRowMeta(
+                startIdx = raw.startIdx,
+                endIdx = raw.endIdx,
+                rowLeft = raw.rLeft,
+                rowRight = raw.rRight,
+                rowTop = raw.rTop,
+                rowMidY = (raw.rTop + raw.rBottom) * 0.5f,
+                rowHeight = (raw.rBottom - raw.rTop).coerceAtLeast(16f),
+                clipTop = wordBoxes[raw.startIdx].clipTop,
+                clipBottom = wordBoxes[raw.endIdx].clipBottom,
+                rtl = rtl,
+                streamStartFrac = g0,
+                streamEndFrac = g1,
+                streamStartPx = cumPx,
+                streamEndPx = cumPx + rowW,
+                rowBrush = brush,
+                rowAccentColor = LyricsGradientEngine.sampleStops(colors, (g0 + g1) * 0.5f),
+            )
+        )
+        cumPx += rowW
+    }
     return rows
+}
+
+private fun resolveActiveRowBrush(
+    row: VisualRowMeta,
+    gradientMode: LyricsGradientMode,
+    dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
+    gradSpeed: Float,
+    timeSec: Float,
+): Brush {
+    if (dynamicShaders == null) return row.rowBrush
+    return when (gradientMode) {
+        LyricsGradientMode.AURORA_DRIFT -> dynamicShaders.prepareAuroraForRow(
+            rowLeft = row.rowLeft,
+            rowStreamOffsetPx = row.streamStartPx,
+            timeSec = timeSec,
+            speed = gradSpeed,
+        )
+        LyricsGradientMode.BEAT_AMBIENT -> {
+            val beatEnergy = (0.5f + 0.5f * sin(timeSec * 4.2f * gradSpeed)).pow(2)
+            dynamicShaders.prepareBeatAmbientForRow(
+                rowLeft = row.rowLeft,
+                rowRight = row.rowRight,
+                rowMidY = row.rowMidY,
+                rowStreamOffsetPx = row.streamStartPx,
+                timeSec = timeSec,
+                speed = gradSpeed,
+                beatEnergy = beatEnergy,
+            )
+        }
+        else -> row.rowBrush
+    }
 }
 
 private fun DrawScope.drawContinuousSweep(
@@ -820,10 +1026,17 @@ private fun DrawScope.drawContinuousSweep(
     wordBoxes: List<WordBox>,
     boxProgress: FloatArray,
     colors: List<Color>,
+    fontSizePx: Float,
     featherPx: Float,
     glowRadiusPx: Float,
     glowSweep: Boolean,
     amplifiedGlow: Boolean,
+    gradientMode: LyricsGradientMode,
+    dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
+    gradSpeed: Float,
+    specularIntensity: Float,
+    timeSec: Float,
+    tiltNorm: Float?,
     unlitGrey: Color,
 ) {
     // Draw unlit upcoming baseline across the whole line first
@@ -855,82 +1068,453 @@ private fun DrawScope.drawContinuousSweep(
 
         if (!rowLitAny) continue
 
-        val rowWidth = (row.rowRight - row.rowLeft).coerceAtLeast(1f)
+        val activeBrush = resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
+        val edgeStreamFrac = row.streamFractionForX(rowSweepX)
+        val edgeColor = LyricsGradientEngine.sampleStops(colors, edgeStreamFrac)
+
+        // Glyph-conforming Skia Shadow bloom strictly for CLEAN_WORD_FILL + GLOW (zero circular blobs!)
+        val persistentGlyphShadow = if (!glowSweep && amplifiedGlow) {
+            Shadow(
+                color = row.rowAccentColor.copy(alpha = 0.42f),
+                offset = Offset.Zero,
+                blurRadius = 14f,
+            )
+        } else null
+
         if (rowComplete) {
             clipRect(row.rowLeft - 10f, row.clipTop, row.rowRight + 10f, row.clipBottom) {
                 drawText(
                     textLayoutResult = layout,
-                    brush = row.rowBrush,
-                    topLeft = Offset.Zero
+                    brush = activeBrush,
+                    shadow = persistentGlyphShadow,
+                    topLeft = Offset.Zero,
                 )
+                if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                    val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                        rowLeft = row.rowLeft,
+                        rowRight = row.rowRight,
+                        rowTop = row.rowTop,
+                        timeSec = timeSec,
+                        speed = gradSpeed,
+                        tiltNorm = tiltNorm,
+                    )
+                    drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                }
             }
             continue
         }
 
-        val edgeFrac = ((rowSweepX - row.rowLeft) / rowWidth).coerceIn(0f, 1f)
-        val edgeColor = sampleComposeGradient(colors, edgeFrac)
-
-        // 0. Pure GPU soft oval ambient aura strictly clipped inside this visual row so Row 0's glow
-        //    NEVER spills vertically over Row 1 underneath.
-        if (glowSweep || amplifiedGlow) {
-            val auraAlpha = if (amplifiedGlow) 0.34f else 0.22f
-            val auraRadius = (row.rowHeight * if (amplifiedGlow) 0.90f else 0.72f).coerceAtLeast(glowRadiusPx * 1.9f)
+        // Ambient oval aura ONLY for KARAOKE_GLOW_SWEEP (never in CLEAN_WORD_FILL!)
+        if (glowSweep) {
+            val auraAlpha = if (amplifiedGlow) 0.34f else 0.20f
+            val auraRadius = (row.rowHeight * if (amplifiedGlow) 0.88f else 0.68f).coerceAtLeast(glowRadiusPx * 1.8f)
             val center = Offset(rowSweepX.coerceIn(row.rowLeft, row.rowRight), row.rowMidY)
             val auraBrush = Brush.radialGradient(
                 colors = listOf(
                     edgeColor.copy(alpha = auraAlpha),
-                    edgeColor.copy(alpha = auraAlpha * 0.34f),
+                    edgeColor.copy(alpha = auraAlpha * 0.32f),
                     edgeColor.copy(alpha = 0f),
                 ),
                 center = center,
                 radius = auraRadius,
             )
             clipRect(left = -48f, top = row.clipTop - 2f, right = size.width + 48f, bottom = row.clipBottom) {
-                scale(scaleX = 1.50f, scaleY = 0.68f, pivot = center) {
+                scale(scaleX = 1.48f, scaleY = 0.68f, pivot = center) {
                     drawCircle(brush = auraBrush, radius = auraRadius, center = center)
                 }
             }
         }
 
+        val frontierGlyphShadow = if (!glowSweep && amplifiedGlow) {
+            Shadow(
+                color = edgeColor.copy(alpha = 0.85f),
+                offset = Offset.Zero,
+                blurRadius = 22f,
+            )
+        } else null
+
         if (!rtlRow) {
-            // 1. Fully lit segment up to the start of the soft feather (uses cached rowBrush — zero alloc)
-            val solidEnd = (rowSweepX - featherPx * 0.85f).coerceAtLeast(row.rowLeft)
+            // 1. Fully lit segment (for WIPE with featherPx == 0, clips razor-sharp right at rowSweepX!)
+            val solidEnd = if (featherPx <= 0.5f) {
+                rowSweepX.coerceAtLeast(row.rowLeft)
+            } else {
+                (rowSweepX - featherPx * 0.85f).coerceAtLeast(row.rowLeft)
+            }
             if (solidEnd > row.rowLeft) {
                 clipRect(row.rowLeft - 10f, row.clipTop, solidEnd, row.clipBottom) {
-                    drawText(textLayoutResult = layout, brush = row.rowBrush, topLeft = Offset.Zero)
+                    drawText(
+                        textLayoutResult = layout,
+                        brush = activeBrush,
+                        shadow = persistentGlyphShadow,
+                        topLeft = Offset.Zero,
+                    )
+                    if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                        val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                            rowLeft = row.rowLeft,
+                            rowRight = row.rowRight,
+                            rowTop = row.rowTop,
+                            timeSec = timeSec,
+                            speed = gradSpeed,
+                            tiltNorm = tiltNorm,
+                        )
+                        drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                    }
                 }
             }
-            // 2. Clean chroma-pure feather (edgeColor -> edgeColor.copy(alpha = 0f), NEVER transparent black)
+
+            // 2. Chroma-pure feather strip (skipped when featherPx == 0 for razor-crisp Wipe)
             val featherEnd = (rowSweepX + featherPx * 0.25f).coerceAtMost(row.rowRight + 4f)
-            if (featherEnd > solidEnd + 0.5f) {
+            if (featherPx > 0.5f && featherEnd > solidEnd + 0.5f) {
                 val featherBrush = Brush.horizontalGradient(
                     colors = listOf(edgeColor, edgeColor.copy(alpha = 0f)),
                     startX = solidEnd,
-                    endX = featherEnd
+                    endX = featherEnd,
                 )
                 clipRect(solidEnd, row.clipTop, featherEnd, row.clipBottom) {
-                    drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
+                    drawText(
+                        textLayoutResult = layout,
+                        brush = featherBrush,
+                        shadow = frontierGlyphShadow,
+                        topLeft = Offset.Zero,
+                    )
+                }
+            }
+
+            // 3. Frontier contour glow flare right around playhead (CLEAN_WORD_FILL + GLOW only)
+            if (frontierGlyphShadow != null) {
+                val flareLeft = maxOf(row.rowLeft - 4f, rowSweepX - fontSizePx)
+                val flareRight = minOf(solidEnd, rowSweepX + fontSizePx * 0.35f)
+                if (flareRight > flareLeft + 0.5f) {
+                    clipRect(flareLeft, row.clipTop, flareRight, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = frontierGlyphShadow,
+                            topLeft = Offset.Zero,
+                        )
+                    }
+                }
+            }
+
+            // 4. Specular Prism optical core strictly INSIDE the lit letter strokes around playhead
+            if (gradientMode == LyricsGradientMode.SPECULAR_PRISM && specularIntensity > 0.02f) {
+                val prismLeft = maxOf(row.rowLeft, rowSweepX - fontSizePx * 1.25f)
+                val prismRight = minOf(rowSweepX, row.rowRight)
+                if (prismRight > prismLeft + 2f) {
+                    val coolTrail = LyricsGradientEngine.shiftOklch(edgeColor, deltaHueDeg = -10f, deltaL = 0.06f)
+                    val warmRim = LyricsGradientEngine.shiftOklch(edgeColor, deltaHueDeg = 12f, deltaL = 0.14f)
+                    val coreWhite = Color.White.copy(alpha = (specularIntensity * 1.15f).coerceIn(0f, 0.78f))
+                    val prismBrush = Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.32f to coolTrail.copy(alpha = specularIntensity * 0.55f),
+                        0.72f to coreWhite,
+                        0.92f to warmRim.copy(alpha = specularIntensity * 0.75f),
+                        1.00f to Color.Transparent,
+                        startX = prismLeft,
+                        endX = prismRight,
+                    )
+                    clipRect(prismLeft, row.clipTop, prismRight, row.clipBottom) {
+                        drawText(textLayoutResult = layout, brush = prismBrush, topLeft = Offset.Zero)
+                    }
                 }
             }
         } else {
-            val solidStart = (rowSweepX + featherPx * 0.85f).coerceAtMost(row.rowRight)
+            val solidStart = if (featherPx <= 0.5f) {
+                rowSweepX.coerceAtMost(row.rowRight)
+            } else {
+                (rowSweepX + featherPx * 0.85f).coerceAtMost(row.rowRight)
+            }
             if (row.rowRight > solidStart) {
                 clipRect(solidStart, row.clipTop, row.rowRight + 10f, row.clipBottom) {
-                    drawText(textLayoutResult = layout, brush = row.rowBrush, topLeft = Offset.Zero)
+                    drawText(
+                        textLayoutResult = layout,
+                        brush = activeBrush,
+                        shadow = persistentGlyphShadow,
+                        topLeft = Offset.Zero,
+                    )
+                    if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                        val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                            rowLeft = row.rowLeft,
+                            rowRight = row.rowRight,
+                            rowTop = row.rowTop,
+                            timeSec = timeSec,
+                            speed = gradSpeed,
+                            tiltNorm = tiltNorm,
+                        )
+                        drawText(textLayoutResult = layout, brush = foilBrush, topLeft = Offset.Zero)
+                    }
                 }
             }
             val featherStart = (rowSweepX - featherPx * 0.25f).coerceAtLeast(row.rowLeft - 4f)
-            if (solidStart > featherStart + 0.5f) {
+            if (featherPx > 0.5f && solidStart > featherStart + 0.5f) {
                 val featherBrush = Brush.horizontalGradient(
                     colors = listOf(edgeColor.copy(alpha = 0f), edgeColor),
                     startX = featherStart,
-                    endX = solidStart
+                    endX = solidStart,
                 )
                 clipRect(featherStart, row.clipTop, solidStart, row.clipBottom) {
-                    drawText(textLayoutResult = layout, brush = featherBrush, topLeft = Offset.Zero)
+                    drawText(
+                        textLayoutResult = layout,
+                        brush = featherBrush,
+                        shadow = frontierGlyphShadow,
+                        topLeft = Offset.Zero,
+                    )
+                }
+            }
+            if (frontierGlyphShadow != null) {
+                val flareLeft = maxOf(solidStart, rowSweepX - fontSizePx * 0.35f)
+                val flareRight = minOf(row.rowRight + 4f, rowSweepX + fontSizePx)
+                if (flareRight > flareLeft + 0.5f) {
+                    clipRect(flareLeft, row.clipTop, flareRight, row.clipBottom) {
+                        drawText(
+                            textLayoutResult = layout,
+                            brush = activeBrush,
+                            shadow = frontierGlyphShadow,
+                            topLeft = Offset.Zero,
+                        )
+                    }
+                }
+            }
+            if (gradientMode == LyricsGradientMode.SPECULAR_PRISM && specularIntensity > 0.02f) {
+                val prismLeft = maxOf(rowSweepX, row.rowLeft)
+                val prismRight = minOf(row.rowRight, rowSweepX + fontSizePx * 1.25f)
+                if (prismRight > prismLeft + 2f) {
+                    val coreWhite = Color.White.copy(alpha = (specularIntensity * 1.15f).coerceIn(0f, 0.78f))
+                    val prismBrush = Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.28f to coreWhite,
+                        1.00f to Color.Transparent,
+                        startX = prismLeft,
+                        endX = prismRight,
+                    )
+                    clipRect(prismLeft, row.clipTop, prismRight, row.clipBottom) {
+                        drawText(textLayoutResult = layout, brush = prismBrush, topLeft = Offset.Zero)
+                    }
                 }
             }
         }
+    }
+}
+
+/**
+ * Clean Word Fill kinetic engine (`newlyrcis.md` Section 2.4):
+ * - Zero external radial haze: light stays 100% inside the letter strokes.
+ * - Latin / CJK: per-grapheme 2-char rolling bell with `+35%` (configurable) internal white-hot
+ *   specular core flash, driven by real word-timed [boxProgress] so LRC/TTML sync is preserved.
+ * - Complex scripts (Devanagari / Arabic / Bengali / Tamil / Thai): HarfBuzz-safe whole-word
+ *   [WordBox] rendering with continuous stream OKLCH colour, internal specular flash, gentler
+ *   amplitude, and exact `0f` motion on unsung words.
+ */
+private fun DrawScope.drawCleanKineticEffects(
+    layout: TextLayoutResult,
+    rowMeta: List<VisualRowMeta>,
+    wordBoxes: List<WordBox>,
+    boxProgress: FloatArray,
+    colors: List<Color>,
+    fontSizePx: Float,
+    effect: LyricsWordEffect,
+    gradientMode: LyricsGradientMode,
+    dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
+    gradSpeed: Float,
+    specularIntensity: Float,
+    timeSec: Float,
+    tiltNorm: Float?,
+    isPlaying: Boolean,
+    hasComplexScript: Boolean,
+    unlitGrey: Color,
+) {
+    val effectiveSpecular = if (gradientMode == LyricsGradientMode.SPECULAR_PRISM) {
+        (specularIntensity * 1.35f).coerceIn(0f, 0.72f)
+    } else {
+        specularIntensity
+    }
+    val wavePhase = ((timeSec % 2.0f) / 2.0f) * (2f * PI.toFloat())
+    val baseAmpPx = fontSizePx * if (hasComplexScript) 0.12f else 0.18f
+
+    fun rowForBox(box: WordBox): VisualRowMeta? =
+        rowMeta.firstOrNull { box.visualLine == wordBoxes[it.startIdx].visualLine }
+
+    // Complex scripts keep HarfBuzz whole-word shaping intact (never fracturing ligatures/matras)
+    if (hasComplexScript) {
+        val totalWords = wordBoxes.size.coerceAtLeast(1)
+        var wordLead = 0f
+        for (bIdx in wordBoxes.indices) {
+            val p = boxProgress.getOrElse(bIdx) { 0f }
+            if (p >= 1f) {
+                wordLead = (bIdx + 1).toFloat()
+            } else if (p > 0f) {
+                wordLead = bIdx + p
+                break
+            } else {
+                break
+            }
+        }
+        wordBoxes.forEachIndexed { bIdx, box ->
+            val p = boxProgress.getOrElse(bIdx) { 0f }
+            val row = rowForBox(box)
+            val streamFrac = row?.streamFractionForX(box.centerX)
+                ?: (bIdx.toFloat() / max(1, totalWords - 1))
+            val gradColor = LyricsGradientEngine.sampleStops(colors, streamFrac)
+            val delta = wordLead - bIdx
+            val bellArg = ((delta + 0.35f) / 1.4f).coerceIn(0f, 1f)
+            val bell = if (p > 0f && delta > -0.35f && delta < 1.15f) {
+                sin(bellArg * PI.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
+            var dy = 0f
+            var wScale = 1f
+            when (effect) {
+                LyricsWordEffect.BOUNCE -> dy = -baseAmpPx * bell
+                LyricsWordEffect.PULSE -> wScale = 1f + 0.14f * bell
+                LyricsWordEffect.WAVE -> if (isPlaying && delta > 0f) {
+                    val lit = delta.coerceIn(0f, 1f)
+                    val settle = (1f - (delta / totalWords.toFloat()).coerceIn(0f, 1f))
+                    dy = -baseAmpPx * sin(0.65f * bIdx + wavePhase) * lit * settle
+                }
+                else -> Unit
+            }
+
+            val litColor = lerp(unlitGrey, gradColor, p.coerceIn(0f, 1f))
+            val finalColor = if (bell > 0.01f && effectiveSpecular > 0.01f) {
+                lerp(litColor, Color.White.copy(alpha = litColor.alpha), effectiveSpecular * bell)
+            } else {
+                litColor
+            }
+            val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
+            translate(0f, dy) {
+                scale(wScale, wScale, pivot) {
+                    clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
+                        if (p >= 0.99f && bell <= 0.01f && row != null) {
+                            val activeBrush = resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
+                            drawText(layout, brush = activeBrush, topLeft = Offset.Zero)
+                        } else {
+                            drawText(layout, color = finalColor, topLeft = Offset.Zero)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Latin / CJK / Cyrillic: true per-grapheme rolling 2-char bell + internal white-hot specular core
+    var totalG = 0
+    for (box in wordBoxes) totalG += box.chars.size.coerceAtLeast(1)
+    val safeTotalG = totalG.coerceAtLeast(1)
+
+    var leadG = 0f
+    var runningG = 0
+    for (bIdx in wordBoxes.indices) {
+        val n = wordBoxes[bIdx].chars.size.coerceAtLeast(1)
+        val p = boxProgress.getOrElse(bIdx) { 0f }
+        if (p >= 1f) {
+            leadG = (runningG + n).toFloat()
+        } else if (p > 0f) {
+            leadG = runningG + p * n
+            break
+        } else {
+            break
+        }
+        runningG += n
+    }
+
+    var globalG = 0
+    wordBoxes.forEachIndexed { bIdx, box ->
+        val p = boxProgress.getOrElse(bIdx) { 0f }
+        val row = rowForBox(box)
+        val chars = box.chars
+        val wordCharCount = chars.size.coerceAtLeast(1)
+
+        // Fast path: completely unlit word (never wobbles, 1 draw call)
+        if (p <= 0f && leadG <= globalG - 0.5f) {
+            clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
+                drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
+            }
+            globalG += wordCharCount
+            return@forEachIndexed
+        }
+
+        // Fast path: completely sung word past the bell (and not waving) -> draw with continuous stream brush
+        if (effect != LyricsWordEffect.WAVE && p >= 1f && (leadG - (globalG + wordCharCount)) > 2.0f && row != null) {
+            val activeBrush = resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
+            clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
+                drawText(layout, brush = activeBrush, topLeft = Offset.Zero)
+                if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null) {
+                    val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                        rowLeft = row.rowLeft,
+                        rowRight = row.rowRight,
+                        rowTop = row.rowTop,
+                        timeSec = timeSec,
+                        speed = gradSpeed,
+                        tiltNorm = tiltNorm,
+                    )
+                    drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
+                }
+            }
+            globalG += wordCharCount
+            return@forEachIndexed
+        }
+
+        val wordYMid = (box.top + box.bottom) * 0.5f
+        if (chars.isEmpty()) {
+            val streamFrac = row?.streamFractionForX(box.centerX) ?: 0.5f
+            val c = lerp(unlitGrey, LyricsGradientEngine.sampleStops(colors, streamFrac), p.coerceIn(0f, 1f))
+            clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
+                drawText(layout, color = c, topLeft = Offset.Zero)
+            }
+            globalG += 1
+            return@forEachIndexed
+        }
+
+        val driftOffset = if (gradientMode == LyricsGradientMode.AURORA_DRIFT) {
+            (timeSec * 0.16f * gradSpeed) % 1f
+        } else 0f
+
+        for (cIdx in chars.indices) {
+            val ch = chars[cIdx]
+            val g = globalG + cIdx
+            val delta = leadG - g.toFloat()
+            val litFrac = delta.coerceIn(0f, 1f)
+            val bellInput = ((delta + 0.5f) / 2.0f).coerceIn(0f, 1f)
+            val bell = if (delta > -0.5f && delta < 1.5f) {
+                sin(bellInput * PI.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
+            var charDy = 0f
+            var charScale = 1f
+            when (effect) {
+                LyricsWordEffect.BOUNCE -> charDy = -baseAmpPx * bell
+                LyricsWordEffect.PULSE -> charScale = 1f + 0.20f * bell
+                LyricsWordEffect.WAVE -> if (isPlaying && delta > 0f) {
+                    val settle = 1f - (delta / safeTotalG.toFloat()).coerceIn(0f, 1f)
+                    charDy = -baseAmpPx * sin(0.35f * g + wavePhase) * litFrac * settle
+                }
+                else -> Unit
+            }
+
+            val baseStreamFrac = row?.streamFractionForX(ch.centerX)
+                ?: (g.toFloat() / max(1, safeTotalG - 1))
+            val sampledFrac = if (driftOffset != 0f) {
+                val shifted = (baseStreamFrac + driftOffset) % 2f
+                if (shifted <= 1f) shifted else 2f - shifted
+            } else baseStreamFrac
+            val cGrad = LyricsGradientEngine.sampleStops(colors, sampledFrac)
+            val cLit = lerp(unlitGrey, cGrad, litFrac)
+            val cFinal = if (bell > 0.01f && effectiveSpecular > 0.01f) {
+                lerp(cLit, Color.White.copy(alpha = cLit.alpha), effectiveSpecular * bell)
+            } else {
+                cLit
+            }
+            val pivot = Offset(ch.centerX, wordYMid)
+            translate(0f, charDy) {
+                scale(charScale, charScale, pivot) {
+                    clipRect(ch.clipLeft, box.clipTop, ch.clipRight, box.clipBottom) {
+                        drawText(layout, color = cFinal, topLeft = Offset.Zero)
+                    }
+                }
+            }
+        }
+        globalG += wordCharCount
     }
 }
 
@@ -942,16 +1526,23 @@ private fun DrawScope.drawPerWordEffects(
     boxProgress: FloatArray,
     colors: List<Color>,
     canvasWidth: Float,
+    fontSizePx: Float,
     featherPx: Float,
     glowRadiusPx: Float,
     glowSweep: Boolean,
     effect: LyricsWordEffect,
+    gradientMode: LyricsGradientMode,
+    dynamicShaders: LyricsGradientEngine.DynamicGradientShaders?,
+    gradSpeed: Float,
+    specularIntensity: Float,
+    timeSec: Float,
+    tiltNorm: Float?,
     unlitGrey: Color,
     isPlaying: Boolean,
     positionMs: Long,
     hasComplexScript: Boolean,
 ) {
-    val timeSec = positionMs / 1000.0
+    val timeSecDouble = positionMs / 1000.0
 
     fun rowForBox(box: WordBox): VisualRowMeta? =
         rowMeta.firstOrNull { box.visualLine == wordBoxes[it.startIdx].visualLine }
@@ -963,7 +1554,13 @@ private fun DrawScope.drawPerWordEffects(
         val row = rowForBox(box)
         val rowLeft = row?.rowLeft ?: 0f
         val rowWidth = ((row?.rowRight ?: canvasWidth) - rowLeft).coerceAtLeast(1f)
-        val activeRowBrush = row?.rowBrush ?: lineBrush
+        val activeRowBrush = if (row != null) {
+            resolveActiveRowBrush(row, gradientMode, dynamicShaders, gradSpeed, timeSec)
+        } else {
+            lineBrush
+        }
+        val boxStreamFrac = row?.streamFractionForX(box.centerX)
+            ?: ((box.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f)
 
         if (effect == LyricsWordEffect.LETTER_BY_LETTER && box.chars.isNotEmpty()) {
             // Fast path: stationary unlit or completely sung words draw in a single clipped pass
@@ -971,6 +1568,17 @@ private fun DrawScope.drawPerWordEffects(
                 clipRect(box.clipLeft, box.clipTop, box.clipRight, box.clipBottom) {
                     if (isSung) {
                         drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
+                        if (gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null && row != null) {
+                            val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                                rowLeft = row.rowLeft,
+                                rowRight = row.rowRight,
+                                rowTop = row.rowTop,
+                                timeSec = timeSec,
+                                speed = gradSpeed,
+                                tiltNorm = tiltNorm,
+                            )
+                            drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
+                        }
                     } else {
                         drawText(layout, color = unlitGrey, topLeft = Offset.Zero)
                     }
@@ -985,17 +1593,23 @@ private fun DrawScope.drawPerWordEffects(
                 val charStart = (ch.charIndexInWord.toFloat() / n.toFloat()) * (1f - charWindow * 0.25f)
                 val charP = ((p - charStart) / charWindow).coerceIn(0f, 1f)
                 val lift = if (charP > 0f && charP < 1f) {
-                    sin(charP.pow(0.65f) * PI.toFloat()).coerceIn(0f, 1f)
+                    sin(charP.pow(0.62f) * PI.toFloat()).coerceIn(0f, 1f)
                 } else {
                     0f
                 }
-                val charDy = -4.2f * density * lift
-                val charScale = 1f + 0.09f * lift
-                val charColor = sampleComposeGradient(colors, ((ch.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f))
-                val drawColor = when {
+                val charDy = -0.15f * fontSizePx * lift
+                val charScale = 1f + 0.10f * lift
+                val chStreamFrac = row?.streamFractionForX(ch.centerX) ?: boxStreamFrac
+                val charColor = LyricsGradientEngine.sampleStops(colors, chStreamFrac)
+                val litCharColor = when {
                     charP <= 0f -> unlitGrey
                     charP >= 0.98f -> charColor
                     else -> lerp(unlitGrey, charColor, charP)
+                }
+                val drawColor = if (lift > 0.02f && specularIntensity > 0.01f) {
+                    lerp(litCharColor, Color.White.copy(alpha = litCharColor.alpha), specularIntensity * 0.75f * lift)
+                } else {
+                    litCharColor
                 }
                 val pivot = Offset(ch.centerX, wordYMid)
                 val singleCharLayout = ch.charLayout
@@ -1047,29 +1661,31 @@ private fun DrawScope.drawPerWordEffects(
             return@forEachIndexed
         }
 
-        val wordColor = sampleComposeGradient(colors, ((box.centerX - rowLeft) / rowWidth).coerceIn(0f, 1f))
+        val wordColor = LyricsGradientEngine.sampleStops(colors, boxStreamFrac)
         val sinWave = if (isSinging) sin(p * PI.toFloat()).coerceIn(0f, 1f) else 0f
         var dy = 0f
         var wordScale = 1f
+        // Upgraded fluid organic motion curves for KARAOKE_GLOW_SWEEP (and shared fade/swap)
         when (effect) {
             LyricsWordEffect.BOUNCE -> if (isSinging) {
-                val springArc = sin(p.pow(0.58f) * PI.toFloat()).coerceIn(0f, 1f)
-                dy = -6.2f * density * springArc
-                wordScale = 1f + 0.085f * springArc
+                val springArc = sin(p.pow(0.54f) * PI.toFloat()).coerceIn(0f, 1f)
+                val settleRipple = if (p > 0.65f) sin(((p - 0.65f) / 0.35f) * PI.toFloat()) * 0.12f else 0f
+                dy = -(0.20f * fontSizePx * springArc) + (0.04f * fontSizePx * settleRipple)
+                wordScale = 1f + 0.095f * springArc
             }
             LyricsWordEffect.PULSE -> if (isSinging) {
-                val swell = sin(p.pow(0.70f) * PI.toFloat()).coerceIn(0f, 1f)
-                wordScale = 1f + 0.13f * swell
+                val swell = sin(p.pow(0.64f) * PI.toFloat()).coerceIn(0f, 1f)
+                wordScale = 1f + 0.145f * swell
+                dy = -0.04f * fontSizePx * swell
             }
             LyricsWordEffect.WAVE -> if (isPlaying) {
-                // Keep upcoming unlit words calm (0f) so Row 2 / Devanagari headline bars don't wobble early,
-                // and use gentler amplitude on Devanagari/Indic scripts so matras never clip or collide.
-                val weight = if (isSinging) 1f else if (isSung) 0.42f else 0f
+                // Smooth rolling ocean wave on active/sung words, exact 0f on unsung words
+                val weight = if (isSinging) 1f else if (isSung) 0.48f else 0f
                 if (weight > 0f) {
-                    val ampDp = if (hasComplexScript) 3.0f else 4.6f
-                    val waveSin = sin(timeSec * 4.4 - box.wordIndex * 0.68).toFloat()
-                    dy = -ampDp * density * waveSin * weight
-                    wordScale = 1f + (if (hasComplexScript) 0.024f else 0.035f) * ((waveSin + 1f) * 0.5f) * weight
+                    val ampPx = fontSizePx * if (hasComplexScript) 0.11f else 0.17f
+                    val waveSin = sin(timeSecDouble * 3.8 - box.wordIndex * 0.62).toFloat()
+                    dy = -ampPx * waveSin * weight
+                    wordScale = 1f + (if (hasComplexScript) 0.024f else 0.042f) * ((waveSin + 1f) * 0.5f) * weight
                 }
             }
             else -> Unit
@@ -1079,7 +1695,7 @@ private fun DrawScope.drawPerWordEffects(
         val glowRadius = if (glowSweep && isSinging) ((box.bottom - box.top) * 0.74f).coerceAtLeast(glowRadiusPx * 1.8f) else 0f
         val pivot = Offset(box.centerX, (box.top + box.bottom) * 0.5f)
 
-        // Single-pass unified transform with composite sweep brush — zero saveLayer FBO stalls, zero CPU shadow blur
+        // Single-pass unified transform with continuous stream-sliced composite sweep brush
         if (isSinging &&
             effect != LyricsWordEffect.COLOR_FADE &&
             effect != LyricsWordEffect.INSTANT_SWAP
@@ -1093,7 +1709,17 @@ private fun DrawScope.drawPerWordEffects(
                 dy = dy,
                 scale = wordScale,
                 pivot = pivot,
-                activeBrush = wordCompositeSweepBrush(box, unlitGrey, colors, rowLeft, rowWidth, p, featherPx),
+                activeBrush = wordCompositeSweepBrush(
+                    box = box,
+                    row = row,
+                    unlitGrey = unlitGrey,
+                    colors = colors,
+                    rowLeft = rowLeft,
+                    rowWidth = rowWidth,
+                    progress = p,
+                    featherPx = featherPx,
+                    specularHighlight = if (glowSweep) specularIntensity * 0.55f * sinWave else 0f,
+                ),
                 glowColor = wordColor.copy(alpha = glowAlpha),
                 glowRadius = glowRadius,
             )
@@ -1125,9 +1751,10 @@ private fun DrawScope.drawPerWordEffects(
                             if (p >= 0.98f) {
                                 drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                             } else {
+                                val fadeCol = lerp(unlitGrey, wordColor, p)
                                 drawText(
                                     textLayoutResult = layout,
-                                    color = lerp(unlitGrey, wordColor, p),
+                                    color = fadeCol,
                                     topLeft = Offset.Zero
                                 )
                             }
@@ -1142,6 +1769,17 @@ private fun DrawScope.drawPerWordEffects(
                         else -> {
                             drawText(layout, brush = activeRowBrush, topLeft = Offset.Zero)
                         }
+                    }
+                    if (isSung && gradientMode == LyricsGradientMode.IRIDESCENT_FOIL && dynamicShaders != null && row != null) {
+                        val foilBrush = dynamicShaders.prepareFoilGlintForRow(
+                            rowLeft = row.rowLeft,
+                            rowRight = row.rowRight,
+                            rowTop = row.rowTop,
+                            timeSec = timeSec,
+                            speed = gradSpeed,
+                            tiltNorm = tiltNorm,
+                        )
+                        drawText(layout, brush = foilBrush, topLeft = Offset.Zero)
                     }
                 }
             }
@@ -1218,23 +1856,35 @@ fun angledLinearBrush(colors: List<Color>, width: Float, height: Float, angleDeg
 
 private fun wordCompositeSweepBrush(
     box: WordBox,
+    row: VisualRowMeta?,
     unlitGrey: Color,
     colors: List<Color>,
     rowLeft: Float,
     rowWidth: Float,
     progress: Float,
     featherPx: Float,
+    specularHighlight: Float = 0f,
 ): Brush {
     val w = box.width.coerceAtLeast(1f)
     val rw = rowWidth.coerceAtLeast(1f)
     val p = progress.coerceIn(0f, 1f)
     val edge = (p * w).coerceIn(0f, w)
-    val startColor = sampleComposeGradient(colors, ((box.left - rowLeft) / rw).coerceIn(0f, 1f))
-    val endColor = sampleComposeGradient(colors, ((box.right - rowLeft) / rw).coerceIn(0f, 1f))
-    val midColor = sampleComposeGradient(colors, ((box.left + edge - rowLeft) / rw).coerceIn(0f, 1f))
+    fun sampleAt(x: Float): Color {
+        val frac = row?.streamFractionForX(x) ?: ((x - rowLeft) / rw).coerceIn(0f, 1f)
+        return LyricsGradientEngine.sampleStops(colors, frac)
+    }
+    val startColor = sampleAt(box.left)
+    val endColor = sampleAt(box.right)
+    val midBase = sampleAt(box.left + edge)
+    val midColor = if (specularHighlight > 0.01f) {
+        lerp(midBase, Color.White.copy(alpha = midBase.alpha), specularHighlight.coerceIn(0f, 0.6f))
+    } else midBase
     val raw = if (box.isRtl) {
         val leftEdge = (w - edge).coerceIn(0f, w)
-        val rtlEdgeColor = sampleComposeGradient(colors, ((box.left + leftEdge - rowLeft) / rw).coerceIn(0f, 1f))
+        val rtlBase = sampleAt(box.left + leftEdge)
+        val rtlEdgeColor = if (specularHighlight > 0.01f) {
+            lerp(rtlBase, Color.White.copy(alpha = rtlBase.alpha), specularHighlight.coerceIn(0f, 0.6f))
+        } else rtlBase
         arrayListOf(
             0f to unlitGrey,
             ((leftEdge - featherPx) / w).coerceIn(0f, 0.98f) to unlitGrey,

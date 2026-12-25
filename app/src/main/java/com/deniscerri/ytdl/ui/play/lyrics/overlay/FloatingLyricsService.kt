@@ -651,10 +651,12 @@ class FloatingLyricsService : Service() {
                                 resolveAdjacentDisplayLines(currentDoc, lineIdx, pb.currentItem?.title)
                             }
                             val activeLineObj = currentDoc.lines.getOrNull(lineIdx)
+                            val floatingGap = (config.interLineSpacingDp * 0.42f).coerceIn(4f, 20f).dp
+                            val floatingInactiveAlpha = config.inactiveContrast.neighborAlpha.coerceIn(0.28f, 0.74f)
                             if (prevText.isNotBlank()) {
                                 Text(
                                     text = prevText,
-                                    color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
+                                    color = Color(config.inactiveColorArgb).copy(alpha = floatingInactiveAlpha),
                                     fontFamily = inactiveFontFamily,
                                     fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                                     fontSize = (config.inactiveSizeSp * 0.82f).sp,
@@ -664,7 +666,7 @@ class FloatingLyricsService : Service() {
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(floatingGap))
                             }
                             WordSyncedActiveLine(
                                 line = activeLineObj,
@@ -682,10 +684,10 @@ class FloatingLyricsService : Service() {
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (nextText.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(floatingGap))
                                 Text(
                                     text = nextText,
-                                    color = Color(config.inactiveColorArgb).copy(alpha = 0.62f),
+                                    color = Color(config.inactiveColorArgb).copy(alpha = floatingInactiveAlpha),
                                     fontFamily = inactiveFontFamily,
                                     fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                                     fontSize = (config.inactiveSizeSp * 0.82f).sp,

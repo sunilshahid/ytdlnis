@@ -277,6 +277,7 @@ fun LyricsSheetContent(
                         interactive = true,
                         showBackToCurrentPill = true,
                         edgeFadeHeight = 44.dp,
+                        bottomClearance = if (showVisualizerHere) (themeConfig.visualizerHeightDp + 16).dp else 0.dp,
                         useEdgeBlur = true,
                         artworkUri = item?.artworkUri?.takeIf { it.isNotBlank() } ?: item?.localUri,
                         fallbackArtworkUri = item?.localUri,

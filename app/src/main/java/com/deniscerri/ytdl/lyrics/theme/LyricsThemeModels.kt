@@ -43,12 +43,72 @@ enum class LyricsWordEffect(val label: String, val description: String) {
 enum class LyricsWordHighlightStyle(val label: String, val description: String) {
     KARAOKE_GLOW_SWEEP(
         "Karaoke glow sweep",
-        "Continuous smooth feathered gradient sweep with a soft active glow across each word."
+        "Continuous glowing sweep with upgraded smooth motion and multi-row OKLCH colour ribbon."
     ),
     CLEAN_WORD_FILL(
         "Clean word-by-word fill",
-        "Sung words fill crisply into active colour/gradient while upcoming words stay readable neutral grey."
+        "Light stays 100% inside glyphs with razor-crisp Wipe, contour-hugging Glow, and per-letter specular kinetic flash."
     )
+}
+
+enum class LyricsLineSpacingPreset(val label: String, val gapDp: Int) {
+    COMPACT("Compact", 12),
+    BALANCED("Balanced", 24),
+    AIRY("Airy", 34),
+    POSTER("Poster", 48),
+}
+
+enum class LyricsInactiveContrast(
+    val label: String,
+    val description: String,
+    val neighborAlpha: Float,
+    val farAlpha: Float,
+    val unlitAlpha: Float,
+) {
+    OLED_DIM(
+        "OLED Dim",
+        "Deep charcoal inactive lines so glowing active text commands 100% focus.",
+        neighborAlpha = 0.34f,
+        farAlpha = 0.14f,
+        unlitAlpha = 0.56f,
+    ),
+    BALANCED(
+        "Balanced",
+        "Clean hierarchy between illuminated lyrics and nearby context.",
+        neighborAlpha = 0.52f,
+        farAlpha = 0.24f,
+        unlitAlpha = 0.66f,
+    ),
+    CLASSIC(
+        "Classic",
+        "Higher contrast on previous and upcoming lyric lines.",
+        neighborAlpha = 0.68f,
+        farAlpha = 0.34f,
+        unlitAlpha = 0.74f,
+    ),
+}
+
+enum class LyricsGradientMode(val label: String, val subtitle: String) {
+    STREAM_OKLCH(
+        "Stream Ribbon (OKLCH)",
+        "Unbroken perceptually vivid colour ribbon flowing continuously across wrapped rows."
+    ),
+    AURORA_DRIFT(
+        "Aurora Drift",
+        "Slow living gradient glide that flows continuously inside illuminated letters."
+    ),
+    SPECULAR_PRISM(
+        "Specular Prism",
+        "Luminous white-hot core highlight at the vocal frontier with subtle prismatic edge shift."
+    ),
+    BEAT_AMBIENT(
+        "Beat Ambient",
+        "Orbiting diagonal OKLCH gradient that gently shifts angle and warmth with the rhythm."
+    ),
+    IRIDESCENT_FOIL(
+        "Iridescent Foil",
+        "Luxury metallic specular sheen gliding across sung letter strokes."
+    ),
 }
 
 enum class VisualizerStyle(val label: String) {
@@ -192,9 +252,15 @@ data class LyricsThemeConfig(
     // Colors & Gradients
     val useAlbumArtColors: Boolean = true,
     val inactiveColorArgb: Int = 0xFF8E8E93.toInt(),
+    val inactiveContrast: LyricsInactiveContrast = LyricsInactiveContrast.OLED_DIM,
     val activeColorArgb: Int = 0xFFFF7A6B.toInt(),
     val useActiveGradient: Boolean = true,
     val gradientPresetId: String = "mango",
+    val gradientMode: LyricsGradientMode = LyricsGradientMode.STREAM_OKLCH,
+    val gradientSpeed: Float = 1.0f,
+    val gradientSpread: Float = 1.0f,
+    val specularIntensity: Float = 0.35f,
+    val foilTiltReactive: Boolean = false,
     val customGradientStops: List<Int> = listOf(0xFFFFD166.toInt(), 0xFFFF6B9D.toInt(), 0xFF8C6EFF.toInt()),
     val customGradientAngleDeg: Float = 0f,
     // Placement & Typography
@@ -205,6 +271,9 @@ data class LyricsThemeConfig(
     val activeSizeSp: Float = 26f,
     val inactiveSizeSp: Float = 18f,
     val lineHeightFactor: Float = 1.30f,
+    val interLineSpacingDp: Int = 24,
+    val bilingualSubLineGapDp: Int = 4,
+    val extraMultiLineBreathing: Boolean = true,
     val letterSpacingSp: Float = 0.0f,
     // Animations
     val lineAnimation: LyricsLineAnimation = LyricsLineAnimation.FADE,
@@ -362,6 +431,55 @@ object LyricsThemeCatalog {
             subtitle = "Soft violet rose fading into warm gold",
             pairHint = "Rich candlelight gradient for acoustic sessions.",
             colors = listOf(0xFF9C7CF4.toInt(), 0xFFDF85A8.toInt(), 0xFFFFD86F.toInt())
+        ),
+        GradientPreset(
+            id = "synthwave",
+            name = "Synthwave",
+            subtitle = "Hot pink through electric violet into neon cyan",
+            pairHint = "Signature OLED pop with Specular Prism or Wipe.",
+            colors = listOf(0xFFFF4FB8.toInt(), 0xFF9B5CFF.toInt(), 0xFF00F0FF.toInt())
+        ),
+        GradientPreset(
+            id = "cherry_blossom",
+            name = "Cherry Blossom",
+            subtitle = "Soft sakura cream into vibrant petal rose",
+            pairHint = "Delicate luminous contrast on dark backdrops.",
+            colors = listOf(0xFFFFD6EC.toInt(), 0xFFFF8AB8.toInt(), 0xFFFF5C8D.toInt())
+        ),
+        GradientPreset(
+            id = "galaxy",
+            name = "Galaxy",
+            subtitle = "Periwinkle starlight melting into orchid blush",
+            pairHint = "Pairs nicely with Aurora Drift or Glow.",
+            colors = listOf(0xFF7F8CFF.toInt(), 0xFFC77DFF.toInt(), 0xFFFF9EBB.toInt())
+        ),
+        GradientPreset(
+            id = "tropical",
+            name = "Tropical",
+            subtitle = "Lagoon aqua shifting through sunbeam into coral",
+            pairHint = "High-energy ribbon for Bounce and Wave.",
+            colors = listOf(0xFF00F5D4.toInt(), 0xFFFFE66D.toInt(), 0xFFFF6B6B.toInt())
+        ),
+        GradientPreset(
+            id = "mint_dream",
+            name = "Mint Dream",
+            subtitle = "Glacier seafoam glowing into pale aqua mist",
+            pairHint = "Effortlessly crisp at any font weight.",
+            colors = listOf(0xFF6FFFE9.toInt(), 0xFF7DE2D1.toInt(), 0xFFB8F2E6.toInt())
+        ),
+        GradientPreset(
+            id = "cyan_pink",
+            name = "Cyan ↔ Pink",
+            subtitle = "Electric cyan sweeping through OKLCH violet to magenta",
+            pairHint = "Showcases zero-muddy-midpoint OKLCH interpolation.",
+            colors = listOf(0xFF00F0FF.toInt(), 0xFFFF4FB8.toInt())
+        ),
+        GradientPreset(
+            id = "royal",
+            name = "Royal",
+            subtitle = "Luminous sapphire violet kissed with champagne gold",
+            pairHint = "Built for Iridescent Foil and Editorial Serif fonts.",
+            colors = listOf(0xFF8FA8FF.toInt(), 0xFFB388FF.toInt(), 0xFFFFD166.toInt())
         ),
     )
 

@@ -37,11 +37,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +62,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.lyrics.theme.LyricsAlignment
 import com.deniscerri.ytdl.lyrics.theme.LyricsFontManager
+import com.deniscerri.ytdl.lyrics.theme.LyricsGradientMode
+import com.deniscerri.ytdl.lyrics.theme.LyricsInactiveContrast
 import com.deniscerri.ytdl.lyrics.theme.LyricsLineAnimation
+import com.deniscerri.ytdl.lyrics.theme.LyricsLineSpacingPreset
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeCatalog
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeConfig
 import com.deniscerri.ytdl.lyrics.theme.LyricsThemeStore
@@ -266,9 +269,25 @@ private fun ColoursAndSwatchesCard(
     onOpenColorPicker: (ColorPickerTarget) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
 
     LyricsSegmentedGroupCard(index = 0, count = if (config.useActiveGradient) 6 else 5) {
-        Text("Colours", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Colours", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            TextButton(
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    LyricsThemeStore.resetColorsAndGradients(context)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("Reset", style = MaterialTheme.typography.labelMedium, color = dynamicAccent)
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -293,7 +312,46 @@ private fun ColoursAndSwatchesCard(
         }
 
         Spacer(Modifier.height(4.dp))
-        Text("Inactive text", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+        Text("Inactive line contrast", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LyricsInactiveContrast.entries.forEach { mode ->
+                val selected = config.inactiveContrast == mode
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            LyricsThemeStore.update(context) { it.copy(inactiveContrast = mode) }
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) dynamicAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.5.dp, if (selected) dynamicAccent else Color.Transparent),
+                ) {
+                    Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) dynamicAccent else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            config.inactiveContrast.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(4.dp))
+        Text("Inactive text colour", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
         ColorSwatchRow(
             swatches = LyricsThemeCatalog.COLOR_SWATCHES,
             selectedArgb = config.inactiveColorArgb,
@@ -425,6 +483,125 @@ private fun GradientsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // Gradient Engine mode selector (5 GPU-accelerated OKLCH modes)
+        Spacer(Modifier.height(4.dp))
+        Text("Gradient engine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+        var showGradientModeMenu by remember { mutableStateOf(false) }
+        Box {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { showGradientModeMenu = true },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(config.gradientMode.label, style = MaterialTheme.typography.bodyLarge)
+                    Icon(painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24), contentDescription = null)
+                }
+            }
+            DropdownMenu(expanded = showGradientModeMenu, onDismissRequest = { showGradientModeMenu = false }) {
+                LyricsGradientMode.entries.forEach { mode ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                mode.label,
+                                fontWeight = if (mode == config.gradientMode) FontWeight.Bold else FontWeight.Normal,
+                                color = if (mode == config.gradientMode) dynamicAccent else MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = {
+                            HapticUtil.performTabSelect(context, view)
+                            LyricsThemeStore.update(context) { it.copy(gradientMode = mode) }
+                            showGradientModeMenu = false
+                        }
+                    )
+                }
+            }
+        }
+        Text(
+            config.gradientMode.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (config.gradientMode == LyricsGradientMode.AURORA_DRIFT ||
+            config.gradientMode == LyricsGradientMode.BEAT_AMBIENT ||
+            config.gradientMode == LyricsGradientMode.IRIDESCENT_FOIL
+        ) {
+            Text(
+                "Gradient speed: ${String.format(java.util.Locale.US, "%.1f×", config.gradientSpeed)}",
+                style = MaterialTheme.typography.labelLarge
+            )
+            DynamicAccentSlider(
+                value = config.gradientSpeed,
+                onValueChange = { v ->
+                    LyricsThemeStore.updateDebounced(context) { it.copy(gradientSpeed = v.coerceIn(0.3f, 2.0f)) }
+                },
+                valueRange = 0.3f..2.0f,
+                accentColor = dynamicAccent
+            )
+        }
+        if (config.gradientMode == LyricsGradientMode.AURORA_DRIFT) {
+            Text(
+                "Gradient spread: ${String.format(java.util.Locale.US, "%.1f×", config.gradientSpread)}",
+                style = MaterialTheme.typography.labelLarge
+            )
+            DynamicAccentSlider(
+                value = config.gradientSpread,
+                onValueChange = { v ->
+                    LyricsThemeStore.updateDebounced(context) { it.copy(gradientSpread = v.coerceIn(0.6f, 1.8f)) }
+                },
+                valueRange = 0.6f..1.8f,
+                accentColor = dynamicAccent
+            )
+        }
+        if (config.gradientMode == LyricsGradientMode.SPECULAR_PRISM ||
+            config.wordHighlightStyle == LyricsWordHighlightStyle.CLEAN_WORD_FILL
+        ) {
+            Text(
+                "Specular core shine: ${(config.specularIntensity * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelLarge
+            )
+            DynamicAccentSlider(
+                value = config.specularIntensity,
+                onValueChange = { v ->
+                    LyricsThemeStore.updateDebounced(context) { it.copy(specularIntensity = v.coerceIn(0f, 0.65f)) }
+                },
+                valueRange = 0f..0.65f,
+                accentColor = dynamicAccent
+            )
+        }
+        if (config.gradientMode == LyricsGradientMode.IRIDESCENT_FOIL) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Tilt-reactive metallic sheen", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Tilting your phone glides the reflection across lit letters (auto-pauses off-screen).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DynamicAccentSwitch(
+                    checked = config.foilTiltReactive,
+                    onCheckedChange = { checked ->
+                        LyricsThemeStore.update(context) { it.copy(foilTiltReactive = checked) }
+                    },
+                    accentColor = dynamicAccent
+                )
+            }
         }
 
         // Advanced gradient accordion
@@ -712,11 +889,27 @@ private fun SizeAndSpacingCard(
     dynamicAccent: Color,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
 
     val cardOffset = if (config.useActiveGradient) 1 else 0
     val totalCards = 5 + cardOffset
     LyricsSegmentedGroupCard(index = 2 + cardOffset, count = totalCards) {
-        Text("Size & spacing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Size & spacing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            TextButton(
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    LyricsThemeStore.resetTypographyAndSpacing(context)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("Reset", style = MaterialTheme.typography.labelMedium, color = dynamicAccent)
+            }
+        }
 
         Text("Active size: ${config.activeSizeSp.roundToInt()} sp", style = MaterialTheme.typography.labelLarge)
         DynamicAccentSlider(
@@ -739,7 +932,7 @@ private fun SizeAndSpacingCard(
         )
 
         Text(
-            "Line height factor: ${String.format(java.util.Locale.US, "%.2f×", config.lineHeightFactor)}",
+            "Wrapped line height: ${String.format(java.util.Locale.US, "%.2f×", config.lineHeightFactor)}",
             style = MaterialTheme.typography.labelLarge
         )
         DynamicAccentSlider(
@@ -748,6 +941,94 @@ private fun SizeAndSpacingCard(
                 LyricsThemeStore.updateDebounced(context) { it.copy(lineHeightFactor = v) }
             },
             valueRange = 1.0f..1.8f,
+            accentColor = dynamicAccent
+        )
+
+        // Dedicated Inter-Line Spacing control ("Spacing between two lines")
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Spacing between lines", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "${config.interLineSpacingDp} dp",
+                style = MaterialTheme.typography.labelMedium,
+                color = dynamicAccent,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LyricsLineSpacingPreset.entries.forEach { preset ->
+                val selected = kotlin.math.abs(config.interLineSpacingDp - preset.gapDp) <= 2
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            LyricsThemeStore.update(context) { it.copy(interLineSpacingDp = preset.gapDp) }
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) dynamicAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.5.dp, if (selected) dynamicAccent else Color.Transparent),
+                ) {
+                    Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) dynamicAccent else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+        DynamicAccentSlider(
+            value = config.interLineSpacingDp.toFloat(),
+            onValueChange = { v ->
+                val snapped = ((v / 2f).roundToInt() * 2).coerceIn(8, 64)
+                LyricsThemeStore.updateDebounced(context) { it.copy(interLineSpacingDp = snapped) }
+            },
+            valueRange = 8f..64f,
+            accentColor = dynamicAccent
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Extra breathing on wrapped & bilingual lines", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    "Keeps main script + romanisation paired tightly while separating consecutive lyric blocks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            DynamicAccentSwitch(
+                checked = config.extraMultiLineBreathing,
+                onCheckedChange = { checked ->
+                    LyricsThemeStore.update(context) { it.copy(extraMultiLineBreathing = checked) }
+                },
+                accentColor = dynamicAccent
+            )
+        }
+
+        Text("Sub-line / romanisation gap: ${config.bilingualSubLineGapDp} dp", style = MaterialTheme.typography.labelLarge)
+        DynamicAccentSlider(
+            value = config.bilingualSubLineGapDp.toFloat(),
+            onValueChange = { v ->
+                LyricsThemeStore.updateDebounced(context) { it.copy(bilingualSubLineGapDp = v.roundToInt().coerceIn(2, 14)) }
+            },
+            valueRange = 2f..14f,
             accentColor = dynamicAccent
         )
 
@@ -854,7 +1135,22 @@ private fun WordEffectsCard(
     val cardOffset = if (config.useActiveGradient) 1 else 0
     val totalCards = 5 + cardOffset
     LyricsSegmentedGroupCard(index = 4 + cardOffset, count = totalCards) {
-        Text("Word-by-word effect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Word-by-word effect", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            TextButton(
+                onClick = {
+                    HapticUtil.performToggle(context, view)
+                    LyricsThemeStore.resetAnimations(context)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("Reset", style = MaterialTheme.typography.labelMedium, color = dynamicAccent)
+            }
+        }
 
         Text("Highlight mode", style = MaterialTheme.typography.labelLarge)
         Row(

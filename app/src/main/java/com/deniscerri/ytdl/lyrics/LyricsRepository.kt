@@ -6,16 +6,20 @@ import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.database.models.LyricsCacheItem
 import com.deniscerri.ytdl.lyrics.model.LyricsCandidate
 import com.deniscerri.ytdl.lyrics.model.LyricsQuery
+import com.deniscerri.ytdl.lyrics.model.ProviderLyrics
 import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.util.extractors.LrcLibUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -157,22 +161,64 @@ class LyricsRepository(private val context: Context) {
             )
 
             val remoteLyrics = coroutineScope {
-                val jobs = enabled.associateWith { provider ->
-                    async {
-                        withTimeoutOrNull(8_000L) {
+                val resultsChannel = Channel<Pair<Int, ProviderLyrics?>>(
+                    capacity = enabled.size
+                )
+                val jobs = enabled.mapIndexed { idx, provider ->
+                    launch {
+                        val res = withTimeoutOrNull(8_000L) {
                             runCatching { provider.fetch(query) }.getOrNull()
                         }
+                        resultsChannel.trySend(idx to res)
                     }
                 }
 
-                withTimeoutOrNull(25_000L) {
-                    for (provider in enabled) {
-                        val result = jobs[provider]?.await()
-                        if (result != null && result.raw.isNotBlank()) {
-                            return@withTimeoutOrNull result
+                try {
+                    val received = arrayOfNulls<ProviderLyrics?>(enabled.size)
+                    val done = BooleanArray(enabled.size)
+                    var completedCount = 0
+                    var bestValidIdx = Int.MAX_VALUE
+                    var priorityGraceDeadlineMs = Long.MAX_VALUE
+                    val hardDeadlineMs = android.os.SystemClock.elapsedRealtime() + 18_000L
+
+                    while (completedCount < enabled.size) {
+                        if (bestValidIdx < enabled.size) {
+                            var higherStillPending = false
+                            for (i in 0 until bestValidIdx) {
+                                if (!done[i]) {
+                                    higherStillPending = true
+                                    break
+                                }
+                            }
+                            if (!higherStillPending) break
+                        }
+
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        val remainingMs = minOf(hardDeadlineMs - nowMs, priorityGraceDeadlineMs - nowMs)
+                        if (remainingMs <= 0L) break
+
+                        val next = withTimeoutOrNull(remainingMs) {
+                            resultsChannel.receiveCatching().getOrNull()
+                        } ?: break
+
+                        val (idx, res) = next
+                        done[idx] = true
+                        completedCount++
+                        if (res != null && res.raw.isNotBlank()) {
+                            received[idx] = res
+                            if (idx < bestValidIdx) {
+                                bestValidIdx = idx
+                                if (bestValidIdx > 0 && priorityGraceDeadlineMs == Long.MAX_VALUE) {
+                                    priorityGraceDeadlineMs = android.os.SystemClock.elapsedRealtime() + 1_500L
+                                }
+                            }
                         }
                     }
-                    null
+
+                    if (bestValidIdx < enabled.size) received[bestValidIdx] else null
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    resultsChannel.close()
                 }
             }
 
@@ -235,10 +281,10 @@ class LyricsRepository(private val context: Context) {
             "default"
         ) ?: "default"
 
-        val allCandidates = coroutineScope {
+        val allCandidates = supervisorScope {
             val deferred = enabled.map { provider ->
                 async {
-                    withTimeoutOrNull(10_000L) {
+                    withTimeoutOrNull(8_000L) {
                         runCatching { provider.search(query) }.getOrNull()
                     } ?: emptyList()
                 }

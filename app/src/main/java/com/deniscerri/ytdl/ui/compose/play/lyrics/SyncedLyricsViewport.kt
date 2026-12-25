@@ -132,6 +132,7 @@ fun SyncedLyricsViewport(
     showBackToCurrentPill: Boolean = true,
     horizontalPadding: Dp = 18.dp,
     edgeFadeHeight: Dp = 44.dp,
+    bottomClearance: Dp = 0.dp,
     useEdgeBlur: Boolean = false,
     artworkUri: String? = null,
     fallbackArtworkUri: String? = null,
@@ -149,19 +150,27 @@ fun SyncedLyricsViewport(
         config.resolvedGradientColors(artColors).map { Color(it) }
     }
     val accentColor = remember(activeColors) { activeColors.firstOrNull() ?: Color(0xFFFF7A6B) }
-    val inactiveBaseColor = remember(config.inactiveColorArgb, config.useAlbumArtColors, artColors) {
+    val inactiveContrast = config.inactiveContrast
+    val inactiveBaseColor = remember(config.inactiveColorArgb, config.useAlbumArtColors, artColors, inactiveContrast) {
         if (config.useAlbumArtColors && !artColors.isNullOrEmpty() &&
             config.inactiveColorArgb == 0xFF8E8E93.toInt()
         ) {
             val hsl = FloatArray(3)
             androidx.core.graphics.ColorUtils.colorToHSL(artColors.first(), hsl)
-            hsl[1] = minOf(hsl[1] * 0.35f, 0.28f)
-            hsl[2] = hsl[2].coerceIn(0.68f, 0.82f)
+            hsl[1] = minOf(hsl[1] * 0.30f, 0.22f)
+            hsl[2] = when (inactiveContrast) {
+                com.deniscerri.ytdl.lyrics.theme.LyricsInactiveContrast.OLED_DIM -> hsl[2].coerceIn(0.46f, 0.58f)
+                com.deniscerri.ytdl.lyrics.theme.LyricsInactiveContrast.BALANCED -> hsl[2].coerceIn(0.58f, 0.70f)
+                com.deniscerri.ytdl.lyrics.theme.LyricsInactiveContrast.CLASSIC -> hsl[2].coerceIn(0.68f, 0.82f)
+            }
             Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
         } else {
             val raw = Color(config.inactiveColorArgb)
             if (raw.alpha < 0.3f) NEUTRAL_UNLIT_GREY else raw
         }
+    }
+    val unlitActiveLineGrey = remember(inactiveBaseColor, inactiveContrast) {
+        inactiveBaseColor.copy(alpha = inactiveContrast.unlitAlpha)
     }
     val textAlign = when (config.alignment) {
         LyricsAlignment.LEFT -> TextAlign.Start
@@ -177,8 +186,19 @@ fun SyncedLyricsViewport(
     val isInstrumentalNow by remember(document) {
         derivedStateOf { document.isInstrumentalBreak(positionMs()) }
     }
+    val isPreCueIntro by remember(document, activeLineIndex) {
+        derivedStateOf {
+            document.isSynced &&
+                activeLineIndex < 0 &&
+                !document.title.isNullOrBlank() &&
+                (document.lines.firstOrNull()?.startMs?.let { firstStart ->
+                    (firstStart + document.offsetMs) - positionMs() > 900L
+                } == true)
+        }
+    }
 
-    val lineGap = (12.dp * (config.lineHeightFactor / 1.30f)).coerceIn(4.dp, 26.dp)
+    val lineGap = config.interLineSpacingDp.coerceIn(8, 64).dp
+    val subLineGap = config.bilingualSubLineGapDp.coerceIn(2, 14).dp
     val effectiveActiveSp = (config.activeSizeSp * fontScale).coerceIn(16f, 52f)
     val effectiveInactiveSp = (config.inactiveSizeSp * fontScale).coerceIn(11f, 36f)
     val stageVerticalBias = ((scrollAnchor.coerceIn(0.20f, 0.72f) - 0.5f) * 2f).coerceIn(-0.62f, 0.48f)
@@ -249,15 +269,29 @@ fun SyncedLyricsViewport(
             modifier = modifier
                 .fillMaxSize()
                 .then(stageGestureModifier)
-                .padding(horizontal = horizontalPadding, vertical = 20.dp),
+                .padding(start = horizontalPadding, end = horizontalPadding, top = 20.dp, bottom = 20.dp + bottomClearance),
             contentAlignment = stageAlignment
         ) {
             val simpleWidthPx = constraints.maxWidth.coerceAtLeast(1)
-            if (activeLine != null) {
+            if (isPreCueIntro) {
+                PreCueIntroTitleBlock(
+                    title = document.title.orEmpty(),
+                    artist = document.artist.orEmpty(),
+                    activeColors = activeColors,
+                    inactiveColor = inactiveBaseColor.copy(alpha = inactiveContrast.neighborAlpha),
+                    activeFontFamily = activeFontFamily,
+                    inactiveFontFamily = inactiveFontFamily,
+                    activeSp = effectiveActiveSp,
+                    inactiveSp = effectiveInactiveSp,
+                    textAlign = textAlign,
+                    hAlign = hAlign,
+                    angleDeg = config.resolvedAngleDeg(),
+                )
+            } else if (activeLine != null) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = hAlign,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(subLineGap + 2.dp)
                 ) {
                     WordSyncedActiveLine(
                         line = activeLine,
@@ -268,7 +302,7 @@ fun SyncedLyricsViewport(
                         isPlaying = isPlaying,
                         config = config,
                         activeColors = activeColors,
-                        unlitGrey = inactiveBaseColor.copy(alpha = 0.72f),
+                        unlitGrey = unlitActiveLineGrey,
                         fontFamily = activeFontFamily,
                         fontSizeSp = effectiveActiveSp,
                         applyLineEntrance = true,
@@ -346,19 +380,34 @@ fun SyncedLyricsViewport(
             modifier = modifier
                 .fillMaxSize()
                 .then(stageGestureModifier)
-                .padding(horizontal = horizontalPadding, vertical = 24.dp),
+                .padding(start = horizontalPadding, end = horizontalPadding, top = 24.dp, bottom = 24.dp + bottomClearance),
             contentAlignment = stageAlignment
         ) {
             val stageWidthPx = constraints.maxWidth.coerceAtLeast(1)
+            if (isPreCueIntro) {
+                PreCueIntroTitleBlock(
+                    title = document.title.orEmpty(),
+                    artist = document.artist.orEmpty(),
+                    activeColors = activeColors,
+                    inactiveColor = inactiveBaseColor.copy(alpha = inactiveContrast.neighborAlpha),
+                    activeFontFamily = activeFontFamily,
+                    inactiveFontFamily = inactiveFontFamily,
+                    activeSp = (effectiveActiveSp * 1.06f).coerceIn(18f, 54f),
+                    inactiveSp = effectiveInactiveSp,
+                    textAlign = textAlign,
+                    hAlign = hAlign,
+                    angleDeg = config.resolvedAngleDeg(),
+                )
+            } else {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = hAlign,
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(lineGap)
             ) {
                 if (prevLine != null) {
                     Text(
                         text = prevLine.text,
-                        color = inactiveBaseColor.copy(alpha = 0.36f),
+                        color = inactiveBaseColor.copy(alpha = (inactiveContrast.neighborAlpha * 0.85f).coerceIn(0.18f, 0.65f)),
                         fontFamily = inactiveFontFamily,
                         fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                         fontSize = (effectiveInactiveSp * 0.90f).coerceAtLeast(12f).sp,
@@ -383,7 +432,7 @@ fun SyncedLyricsViewport(
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = hAlign,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(subLineGap + 2.dp)
                     ) {
                         WordSyncedActiveLine(
                             line = activeLine,
@@ -394,7 +443,7 @@ fun SyncedLyricsViewport(
                             isPlaying = isPlaying,
                             config = config,
                             activeColors = activeColors,
-                            unlitGrey = inactiveBaseColor.copy(alpha = 0.72f),
+                            unlitGrey = unlitActiveLineGrey,
                             fontFamily = activeFontFamily,
                             fontSizeSp = (effectiveActiveSp * 1.06f).coerceIn(18f, 54f),
                             applyLineEntrance = true,
@@ -436,7 +485,7 @@ fun SyncedLyricsViewport(
                 if (nextLine != null) {
                     Text(
                         text = nextLine.text,
-                        color = inactiveBaseColor.copy(alpha = 0.44f),
+                        color = inactiveBaseColor.copy(alpha = inactiveContrast.neighborAlpha.coerceIn(0.22f, 0.72f)),
                         fontFamily = inactiveFontFamily,
                         fontWeight = FontWeight(config.inactiveFontWeight.coerceIn(100, 900)),
                         fontSize = (effectiveInactiveSp * 0.92f).coerceAtLeast(12f).sp,
@@ -456,6 +505,7 @@ fun SyncedLyricsViewport(
                             )
                     )
                 }
+            }
             }
         }
         return
@@ -605,10 +655,20 @@ fun SyncedLyricsViewport(
         LyricsAlignment.RIGHT -> 1f
     }
 
-    val effectiveLineGap = if (isBilingualMode) (lineGap + 4.dp) else lineGap
+    val effectiveLineGap = if (isBilingualMode && config.extraMultiLineBreathing) {
+        lineGap + 8.dp
+    } else if (isBilingualMode) {
+        lineGap + 4.dp
+    } else {
+        lineGap
+    }
     val effectiveEdgeFade = if (isVinylMode) minOf(edgeFadeHeight, 32.dp) else edgeFadeHeight
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(bottom = bottomClearance)
+    ) {
         if (isVinylMode) {
             VinylTurntableHeader(
                 artworkUri = artworkUri,
@@ -631,8 +691,22 @@ fun SyncedLyricsViewport(
             val padHalf = (viewportHeight * 0.44f).coerceAtLeast(14.dp)
             val contentWidthPx = (constraints.maxWidth - with(density) { (horizontalPadding * 2).roundToPx() }).coerceAtLeast(1)
 
-            // Smooth pixel-accurate centering on the active line whenever activeLineIndex advances
-            LaunchedEffect(activeLineIndex, isUserBrowsing, document.mediaId, lastSnapRequestToken, scrollAnchor, mode) {
+            // Smooth pixel-accurate centering on the active line whenever line OR layout geometry changes
+            LaunchedEffect(
+                activeLineIndex,
+                isUserBrowsing,
+                document.mediaId,
+                lastSnapRequestToken,
+                scrollAnchor,
+                mode,
+                effectiveActiveSp,
+                effectiveInactiveSp,
+                config.interLineSpacingDp,
+                config.lineHeightFactor,
+                config.extraMultiLineBreathing,
+                contentWidthPx,
+                showRomanization,
+            ) {
                 if (isUserBrowsing || !document.isSynced || document.lines.isEmpty()) return@LaunchedEffect
                 val targetIdx = activeLineIndex.coerceIn(0, document.lines.lastIndex)
 
@@ -738,12 +812,12 @@ fun SyncedLyricsViewport(
                     val lineAlpha = when {
                         !document.isSynced -> 0.92f
                         isActive -> 1.0f
-                        activeLineIndex < 0 -> 0.65f
+                        activeLineIndex < 0 -> (inactiveContrast.neighborAlpha * 1.15f).coerceIn(0.32f, 0.72f)
                         isUserBrowsing -> 0.72f
-                        distanceFromActive == 1 -> 0.68f
-                        distanceFromActive == 2 -> 0.46f
-                        distanceFromActive == 3 -> 0.28f
-                        else -> 0.18f
+                        distanceFromActive == 1 -> inactiveContrast.neighborAlpha
+                        distanceFromActive == 2 -> (inactiveContrast.neighborAlpha * 0.65f).coerceAtLeast(inactiveContrast.farAlpha)
+                        distanceFromActive == 3 -> inactiveContrast.farAlpha
+                        else -> (inactiveContrast.farAlpha * 0.65f).coerceAtLeast(0.08f)
                     }
                     val targetBlurDp = when {
                         !useEdgeBlur || isActive || isUserBrowsing || !document.isSynced || activeLineIndex < 0 -> 0.dp
@@ -778,6 +852,15 @@ fun SyncedLyricsViewport(
                         }
                     }
 
+                    val hasSubLine = (isBilingualMode && !bilingualSecondary.isNullOrBlank()) ||
+                        (showRomanization && !line.romanization.isNullOrBlank()) ||
+                        !line.translation.isNullOrBlank()
+                    val extraBlockPad = if (config.extraMultiLineBreathing && (hasSubLine || line.text.length >= 34)) {
+                        5.dp
+                    } else {
+                        2.dp
+                    }
+
                     Column(
                         horizontalAlignment = hAlign,
                         modifier = Modifier
@@ -800,7 +883,7 @@ fun SyncedLyricsViewport(
                                     }
                                 } else Modifier
                             )
-                            .padding(vertical = 2.dp)
+                            .padding(vertical = extraBlockPad)
                     ) {
                         if (isActive) {
                             WordSyncedActiveLine(
@@ -812,7 +895,7 @@ fun SyncedLyricsViewport(
                                 isPlaying = isPlaying,
                                 config = config,
                                 activeColors = activeColors,
-                                unlitGrey = inactiveBaseColor.copy(alpha = 0.72f),
+                                unlitGrey = unlitActiveLineGrey,
                                 fontFamily = activeFontFamily,
                                 fontSizeSp = effectiveActiveSp,
                                 highlightStyleOverride = highlightOverride,
@@ -861,13 +944,13 @@ fun SyncedLyricsViewport(
                         }
 
                         if (isBilingualMode && !bilingualSecondary.isNullOrBlank()) {
-                            Spacer(Modifier.height(5.dp))
+                            Spacer(Modifier.height(subLineGap))
                             Text(
                                 text = bilingualSecondary,
                                 color = if (isActive) {
                                     accentColor.copy(alpha = 0.94f)
                                 } else {
-                                    inactiveBaseColor.copy(alpha = (lineAlpha * 0.80f).coerceIn(0.16f, 0.85f))
+                                    inactiveBaseColor.copy(alpha = (lineAlpha * 0.80f).coerceIn(0.12f, 0.85f))
                                 },
                                 fontFamily = inactiveFontFamily,
                                 fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
@@ -877,20 +960,20 @@ fun SyncedLyricsViewport(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else if (showRomanization && !line.romanization.isNullOrBlank()) {
-                            Spacer(Modifier.height(3.dp))
+                            Spacer(Modifier.height(subLineGap))
                             Text(
                                 text = line.romanization,
-                                color = if (isActive) accentColor.copy(alpha = 0.85f) else inactiveBaseColor.copy(alpha = lineAlpha * 0.72f),
+                                color = if (isActive) accentColor.copy(alpha = 0.85f) else inactiveBaseColor.copy(alpha = (lineAlpha * 0.72f).coerceAtLeast(0.10f)),
                                 fontFamily = inactiveFontFamily,
                                 fontSize = (effectiveInactiveSp * 0.74f).coerceAtLeast(10f).sp,
                                 textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else if (!line.translation.isNullOrBlank()) {
-                            Spacer(Modifier.height(3.dp))
+                            Spacer(Modifier.height(subLineGap))
                             Text(
                                 text = line.translation,
-                                color = inactiveBaseColor.copy(alpha = if (isActive) 0.78f else lineAlpha * 0.65f),
+                                color = inactiveBaseColor.copy(alpha = if (isActive) 0.78f else (lineAlpha * 0.65f).coerceAtLeast(0.10f)),
                                 fontFamily = inactiveFontFamily,
                                 fontSize = (effectiveInactiveSp * 0.74f).coerceAtLeast(10f).sp,
                                 textAlign = textAlign,
@@ -1159,6 +1242,72 @@ private fun InstrumentalBreakDots(
                     color = accentColor.copy(alpha = 0.28f + 0.68f * wave),
                     radius = r * (0.88f + 0.28f * wave),
                     center = dotCenter,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Centered gradient Track Title + dimmed Artist stage displayed during a song's musical intro
+ * before cue 0 starts (`newlyrcis.md` Section 2.5).
+ */
+@Composable
+private fun PreCueIntroTitleBlock(
+    title: String,
+    artist: String,
+    activeColors: List<Color>,
+    inactiveColor: Color,
+    activeFontFamily: FontFamily,
+    inactiveFontFamily: FontFamily,
+    activeSp: Float,
+    inactiveSp: Float,
+    textAlign: TextAlign,
+    hAlign: Alignment.Horizontal,
+    angleDeg: Float,
+) {
+    val enriched = remember(activeColors) {
+        com.deniscerri.ytdl.lyrics.theme.LyricsGradientEngine.buildEnrichedOklchStops(
+            activeColors,
+            oledLift = true,
+            subdivisionsPerSegment = 3,
+        )
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val widthPx = constraints.maxWidth.coerceAtLeast(1).toFloat()
+        val titleBrush = remember(enriched, widthPx, angleDeg, activeSp) {
+            angledLinearBrush(enriched, widthPx, activeSp * 2.4f, angleDeg)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = hAlign,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = activeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (activeSp * 1.05f).coerceIn(20f, 44f).sp,
+                    lineHeight = (activeSp * 1.28f).coerceIn(24f, 54f).sp,
+                    brush = titleBrush,
+                ),
+                textAlign = textAlign,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (artist.isNotBlank()) {
+                Text(
+                    text = artist,
+                    color = inactiveColor.copy(alpha = inactiveColor.alpha.coerceAtLeast(0.45f)),
+                    fontFamily = inactiveFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = (inactiveSp * 0.92f).coerceIn(13f, 24f).sp,
+                    textAlign = textAlign,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

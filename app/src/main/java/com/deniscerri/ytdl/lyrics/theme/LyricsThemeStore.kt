@@ -87,9 +87,15 @@ object LyricsThemeStore {
             current.copy(
                 useAlbumArtColors = def.useAlbumArtColors,
                 inactiveColorArgb = def.inactiveColorArgb,
+                inactiveContrast = def.inactiveContrast,
                 activeColorArgb = def.activeColorArgb,
                 useActiveGradient = def.useActiveGradient,
                 gradientPresetId = def.gradientPresetId,
+                gradientMode = def.gradientMode,
+                gradientSpeed = def.gradientSpeed,
+                gradientSpread = def.gradientSpread,
+                specularIntensity = def.specularIntensity,
+                foilTiltReactive = def.foilTiltReactive,
                 customGradientStops = def.customGradientStops,
                 customGradientAngleDeg = def.customGradientAngleDeg,
                 alignment = def.alignment,
@@ -99,6 +105,9 @@ object LyricsThemeStore {
                 activeSizeSp = def.activeSizeSp,
                 inactiveSizeSp = def.inactiveSizeSp,
                 lineHeightFactor = def.lineHeightFactor,
+                interLineSpacingDp = def.interLineSpacingDp,
+                bilingualSubLineGapDp = def.bilingualSubLineGapDp,
+                extraMultiLineBreathing = def.extraMultiLineBreathing,
                 letterSpacingSp = def.letterSpacingSp,
                 lineAnimation = def.lineAnimation,
                 lineTransitionMs = def.lineTransitionMs,
@@ -110,6 +119,59 @@ object LyricsThemeStore {
         // Keep legacy `lyrics_font_scale` aligned cleanly
         PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
             .edit().putFloat("lyrics_font_scale", 1.0f).apply()
+    }
+
+    fun resetColorsAndGradients(context: Context) {
+        update(context) { current ->
+            val def = LyricsThemeConfig()
+            current.copy(
+                useAlbumArtColors = def.useAlbumArtColors,
+                inactiveColorArgb = def.inactiveColorArgb,
+                inactiveContrast = def.inactiveContrast,
+                activeColorArgb = def.activeColorArgb,
+                useActiveGradient = def.useActiveGradient,
+                gradientPresetId = def.gradientPresetId,
+                gradientMode = def.gradientMode,
+                gradientSpeed = def.gradientSpeed,
+                gradientSpread = def.gradientSpread,
+                specularIntensity = def.specularIntensity,
+                foilTiltReactive = def.foilTiltReactive,
+                customGradientStops = def.customGradientStops,
+                customGradientAngleDeg = def.customGradientAngleDeg,
+            )
+        }
+    }
+
+    fun resetTypographyAndSpacing(context: Context) {
+        update(context) { current ->
+            val def = LyricsThemeConfig()
+            current.copy(
+                alignment = def.alignment,
+                fontId = def.fontId,
+                activeFontWeight = def.activeFontWeight,
+                inactiveFontWeight = def.inactiveFontWeight,
+                activeSizeSp = def.activeSizeSp,
+                inactiveSizeSp = def.inactiveSizeSp,
+                lineHeightFactor = def.lineHeightFactor,
+                interLineSpacingDp = def.interLineSpacingDp,
+                bilingualSubLineGapDp = def.bilingualSubLineGapDp,
+                extraMultiLineBreathing = def.extraMultiLineBreathing,
+                letterSpacingSp = def.letterSpacingSp,
+            )
+        }
+    }
+
+    fun resetAnimations(context: Context) {
+        update(context) { current ->
+            val def = LyricsThemeConfig()
+            current.copy(
+                lineAnimation = def.lineAnimation,
+                lineTransitionMs = def.lineTransitionMs,
+                wordHighlightStyle = def.wordHighlightStyle,
+                wordEffect = def.wordEffect,
+                perWordRevealMs = def.perWordRevealMs,
+            )
+        }
     }
 
     fun resetAodLayout(context: Context) {
@@ -138,6 +200,8 @@ object LyricsThemeStore {
         val photoUris = photoRaw?.split("|")?.filter { it.isNotBlank() } ?: emptyList()
 
         val alignName = prefs.safeString(KEY_ALIGNMENT, def.alignment.name)
+        val inactiveContrastName = prefs.safeString(KEY_INACTIVE_CONTRAST, def.inactiveContrast.name)
+        val gradientModeName = prefs.safeString(KEY_GRADIENT_MODE, def.gradientMode.name)
         val lineAnimName = prefs.safeString(KEY_LINE_ANIMATION, def.lineAnimation.name)
         val wordStyleName = prefs.safeString(KEY_WORD_HIGHLIGHT_STYLE, def.wordHighlightStyle.name)
         val wordEffectName = prefs.safeString(KEY_WORD_EFFECT, def.wordEffect.name)
@@ -187,9 +251,17 @@ object LyricsThemeStore {
             aodLayout = layout,
             useAlbumArtColors = prefs.safeBool(KEY_USE_ART_COLORS, def.useAlbumArtColors),
             inactiveColorArgb = prefs.safeInt(KEY_INACTIVE_COLOR, def.inactiveColorArgb),
+            inactiveContrast = runCatching { LyricsInactiveContrast.valueOf(inactiveContrastName ?: "") }
+                .getOrDefault(def.inactiveContrast),
             activeColorArgb = prefs.safeInt(KEY_ACTIVE_COLOR, def.activeColorArgb),
             useActiveGradient = prefs.safeBool(KEY_USE_GRADIENT, def.useActiveGradient),
             gradientPresetId = prefs.safeString(KEY_GRADIENT_PRESET, def.gradientPresetId) ?: def.gradientPresetId,
+            gradientMode = runCatching { LyricsGradientMode.valueOf(gradientModeName ?: "") }
+                .getOrDefault(def.gradientMode),
+            gradientSpeed = prefs.safeFloat(KEY_GRADIENT_SPEED, def.gradientSpeed).coerceIn(0.3f, 2.0f),
+            gradientSpread = prefs.safeFloat(KEY_GRADIENT_SPREAD, def.gradientSpread).coerceIn(0.6f, 1.8f),
+            specularIntensity = prefs.safeFloat(KEY_SPECULAR_INTENSITY, def.specularIntensity).coerceIn(0f, 0.65f),
+            foilTiltReactive = prefs.safeBool(KEY_FOIL_TILT_REACTIVE, def.foilTiltReactive),
             customGradientStops = customStops,
             customGradientAngleDeg = prefs.safeFloat(KEY_GRADIENT_ANGLE, def.customGradientAngleDeg),
             alignment = runCatching { LyricsAlignment.valueOf(alignName ?: "") }.getOrDefault(def.alignment),
@@ -199,6 +271,9 @@ object LyricsThemeStore {
             activeSizeSp = prefs.safeFloat(KEY_ACTIVE_SIZE_SP, def.activeSizeSp).coerceIn(18f, 48f),
             inactiveSizeSp = prefs.safeFloat(KEY_INACTIVE_SIZE_SP, def.inactiveSizeSp).coerceIn(12f, 32f),
             lineHeightFactor = prefs.safeFloat(KEY_LINE_HEIGHT, def.lineHeightFactor).coerceIn(1.0f, 1.8f),
+            interLineSpacingDp = prefs.safeInt(KEY_INTER_LINE_SPACING_DP, def.interLineSpacingDp).coerceIn(8, 64),
+            bilingualSubLineGapDp = prefs.safeInt(KEY_BILINGUAL_SUBLINE_GAP_DP, def.bilingualSubLineGapDp).coerceIn(2, 14),
+            extraMultiLineBreathing = prefs.safeBool(KEY_EXTRA_MULTILINE_BREATHING, def.extraMultiLineBreathing),
             letterSpacingSp = prefs.safeFloat(KEY_LETTER_SPACING, def.letterSpacingSp).coerceIn(-1.0f, 4.0f),
             lineAnimation = runCatching { LyricsLineAnimation.valueOf(lineAnimName ?: "") }
                 .getOrDefault(def.lineAnimation),
@@ -260,9 +335,15 @@ object LyricsThemeStore {
             putString(KEY_AOD_LAYOUT, serializedLayout)
             putBoolean(KEY_USE_ART_COLORS, c.useAlbumArtColors)
             putInt(KEY_INACTIVE_COLOR, c.inactiveColorArgb)
+            putString(KEY_INACTIVE_CONTRAST, c.inactiveContrast.name)
             putInt(KEY_ACTIVE_COLOR, c.activeColorArgb)
             putBoolean(KEY_USE_GRADIENT, c.useActiveGradient)
             putString(KEY_GRADIENT_PRESET, c.gradientPresetId)
+            putString(KEY_GRADIENT_MODE, c.gradientMode.name)
+            putFloat(KEY_GRADIENT_SPEED, c.gradientSpeed)
+            putFloat(KEY_GRADIENT_SPREAD, c.gradientSpread)
+            putFloat(KEY_SPECULAR_INTENSITY, c.specularIntensity)
+            putBoolean(KEY_FOIL_TILT_REACTIVE, c.foilTiltReactive)
             putString(KEY_CUSTOM_GRADIENT_STOPS, c.customGradientStops.joinToString(","))
             putFloat(KEY_GRADIENT_ANGLE, c.customGradientAngleDeg)
             putString(KEY_ALIGNMENT, c.alignment.name)
@@ -272,6 +353,9 @@ object LyricsThemeStore {
             putFloat(KEY_ACTIVE_SIZE_SP, c.activeSizeSp)
             putFloat(KEY_INACTIVE_SIZE_SP, c.inactiveSizeSp)
             putFloat(KEY_LINE_HEIGHT, c.lineHeightFactor)
+            putInt(KEY_INTER_LINE_SPACING_DP, c.interLineSpacingDp)
+            putInt(KEY_BILINGUAL_SUBLINE_GAP_DP, c.bilingualSubLineGapDp)
+            putBoolean(KEY_EXTRA_MULTILINE_BREATHING, c.extraMultiLineBreathing)
             putFloat(KEY_LETTER_SPACING, c.letterSpacingSp)
             putString(KEY_LINE_ANIMATION, c.lineAnimation.name)
             putInt(KEY_LINE_TRANSITION_MS, c.lineTransitionMs)
@@ -319,9 +403,15 @@ object LyricsThemeStore {
     const val KEY_AOD_LAYOUT = "lyrics_aod_layout_json"
     const val KEY_USE_ART_COLORS = "lyrics_theme_use_art_colors"
     const val KEY_INACTIVE_COLOR = "lyrics_theme_inactive_color"
+    const val KEY_INACTIVE_CONTRAST = "lyrics_theme_inactive_contrast"
     const val KEY_ACTIVE_COLOR = "lyrics_theme_active_color"
     const val KEY_USE_GRADIENT = "lyrics_theme_use_gradient"
     const val KEY_GRADIENT_PRESET = "lyrics_theme_gradient_preset"
+    const val KEY_GRADIENT_MODE = "lyrics_theme_gradient_mode"
+    const val KEY_GRADIENT_SPEED = "lyrics_theme_gradient_speed"
+    const val KEY_GRADIENT_SPREAD = "lyrics_theme_gradient_spread"
+    const val KEY_SPECULAR_INTENSITY = "lyrics_theme_specular_intensity"
+    const val KEY_FOIL_TILT_REACTIVE = "lyrics_theme_foil_tilt_reactive"
     const val KEY_CUSTOM_GRADIENT_STOPS = "lyrics_theme_custom_gradient_stops"
     const val KEY_GRADIENT_ANGLE = "lyrics_theme_gradient_angle"
     const val KEY_ALIGNMENT = "lyrics_theme_alignment"
@@ -331,6 +421,9 @@ object LyricsThemeStore {
     const val KEY_ACTIVE_SIZE_SP = "lyrics_theme_active_size_sp"
     const val KEY_INACTIVE_SIZE_SP = "lyrics_theme_inactive_size_sp"
     const val KEY_LINE_HEIGHT = "lyrics_theme_line_height"
+    const val KEY_INTER_LINE_SPACING_DP = "lyrics_theme_inter_line_spacing_dp"
+    const val KEY_BILINGUAL_SUBLINE_GAP_DP = "lyrics_theme_bilingual_subline_gap_dp"
+    const val KEY_EXTRA_MULTILINE_BREATHING = "lyrics_theme_extra_multiline_breathing"
     const val KEY_LETTER_SPACING = "lyrics_theme_letter_spacing"
     const val KEY_LINE_ANIMATION = "lyrics_theme_line_animation"
     const val KEY_LINE_TRANSITION_MS = "lyrics_theme_line_transition_ms"
