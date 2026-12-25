@@ -42,24 +42,39 @@ class App : Application() {
         }
 
         applicationScope = CoroutineScope(SupervisorJob() + CrashListener.coroutineExceptionHandler)
-        applicationScope.launch((Dispatchers.IO)) {
+
+        // 1. Vault & ephemeral cookie startup recovery (preserves M-07/R-05 barrier for vault ops).
+        applicationScope.launch(Dispatchers.IO) {
+            try {
+                EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
+                com.deniscerri.ytdl.vault.VaultStorage.runStartupRecoveryOnce(this@App)
+                DBManager.getInstance(this@App).downloadDao.deleteAllVaultDownloads()
+            } catch (e: Exception) {
+                CrashListener.recordNonFatal("AppStartupVault", e)
+            }
+        }
+
+        // 2. Notification channels, version stamp & runtime initialization (independent of vault recovery).
+        applicationScope.launch(Dispatchers.IO) {
             try {
                 createNotificationChannels()
-                EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
-                // Run fast vault crash-recovery sweeps BEFORE initLibraries() and signal the
-                // async startup recovery barrier so live vault operations never overlap recovery (M-07).
-                com.deniscerri.ytdl.vault.VaultStorage.runStartupRecoveryOnce(this@App)
                 initLibraries()
 
                 val appVer = sharedPreferences.getString("version", "")!!
-                if(appVer.isEmpty() || appVer != BuildConfig.VERSION_NAME){
-                    sharedPreferences.edit(commit = true){
+                if (appVer.isEmpty() || appVer != BuildConfig.VERSION_NAME) {
+                    sharedPreferences.edit(commit = true) {
                         putString("version", BuildConfig.VERSION_NAME)
                     }
                 }
+            } catch (e: Exception) {
+                CrashListener.recordNonFatal("AppStartupRuntime", e)
+            }
+        }
 
+        // 3. Observe alarms, Wi-Fi reconnect guard & throttled YouTube session check (independent).
+        applicationScope.launch(Dispatchers.IO) {
+            try {
                 val db = DBManager.getInstance(this@App)
-                db.downloadDao.deleteAllVaultDownloads()
                 val scheduler = ObserveAlarmScheduler(this@App)
                 db.observeSourcesDao.getAllSources()
                     .filter { it.status == ObserveSourcesRepository.SourceStatus.ACTIVE && !it.hasReachedEnd() }
@@ -71,9 +86,8 @@ class App : Application() {
                 // The orchestrator performs the cookie check, status bookkeeping and throttling;
                 // this never blocks the UI or clears a healthy session.
                 com.deniscerri.ytdl.core.SessionOrchestrator.runStartupCookieCheck(this@App)
-
             } catch (e: Exception) {
-                CrashListener.recordNonFatal("AppStartup", e)
+                CrashListener.recordNonFatal("AppStartupObserve", e)
             }
         }
     }
@@ -108,6 +122,7 @@ class App : Application() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             com.deniscerri.ytdl.vault.VaultSessionManager.lockAndZeroize()
+            com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear()
         }
     }
 

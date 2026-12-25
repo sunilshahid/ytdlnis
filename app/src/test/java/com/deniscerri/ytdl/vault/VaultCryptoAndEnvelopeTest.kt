@@ -2499,6 +2499,24 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals("Sustained yank + fresh proximity cover MUST trigger theft lock", 1, triggers)
     }
 
+    @Test
+    fun sessionManager_onLockListenerFiresOnLockAndZeroizeEvenWhenThrowing() {
+        var calls = 0
+        val throwingListener: () -> Unit = { throw IllegalStateException("simulated listener error") }
+        val countingListener: () -> Unit = { calls++ }
+        VaultSessionManager.registerOnLockListener(throwingListener)
+        VaultSessionManager.registerOnLockListener(countingListener)
+        try {
+            VaultSessionManager.lockAndZeroize()
+            assertEquals("Lock listener must fire synchronously on lockAndZeroize()", 1, calls)
+            VaultSessionManager.lockAndZeroize()
+            assertEquals("Lock listener must fire on repeated lockAndZeroize()", 2, calls)
+        } finally {
+            VaultSessionManager.unregisterOnLockListener(throwingListener)
+            VaultSessionManager.unregisterOnLockListener(countingListener)
+        }
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

@@ -186,6 +186,19 @@ object VaultSessionManager {
     private val activeResources = LinkedHashSet<Closeable>()
     private val playbackHandoffs = LinkedHashMap<String, PlaybackHandoff>()
     private val importHandoffs = LinkedHashMap<String, List<ImportHandoffEntry>>()
+    private val onLockListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /**
+     * Registers a lightweight cleanup callback invoked synchronously on every [lockAndZeroize]
+     * (e.g., wiping bounded RAM-only download preview bitmaps without coupling UI classes here).
+     */
+    fun registerOnLockListener(listener: () -> Unit) {
+        onLockListeners.addIfAbsent(listener)
+    }
+
+    internal fun unregisterOnLockListener(listener: () -> Unit) {
+        onLockListeners.remove(listener)
+    }
 
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
@@ -385,6 +398,9 @@ object VaultSessionManager {
         }
 
         runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+        for (listener in onLockListeners) {
+            runCatching { listener() }
+        }
 
         if (playerToRelease != null) {
             runOnMainOrImmediate { releasePlayer(playerToRelease) }

@@ -329,6 +329,9 @@ private fun HistoryStandardCardDesign(
             modifier = Modifier.fillMaxSize()
         ) {
             // Background thumbnail (desaturated grayscale + dimmed when deleted, matching original YTDLnis)
+            val localFallbackPath = remember(item.downloadPath) {
+                item.downloadPath.firstOrNull { it.isNotBlank() }
+            }
             PicassoImage(
                 url = item.thumb,
                 contentDescription = displayTitle,
@@ -340,6 +343,7 @@ private fun HistoryStandardCardDesign(
                         alpha = if (filePresent) 1f else 0.55f
                     },
                 placeholderRes = R.drawable.ic_video,
+                fallbackUri = if (filePresent) localFallbackPath else null,
             )
 
             // Scrim gradient for text contrast
@@ -599,6 +603,9 @@ private fun HistoryDownloadCardDesign(
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
+                val localFallbackPath = remember(item.downloadPath) {
+                    item.downloadPath.firstOrNull { it.isNotBlank() }
+                }
                 PicassoImage(
                     url = item.thumb,
                     contentDescription = displayTitle,
@@ -608,6 +615,7 @@ private fun HistoryDownloadCardDesign(
                         .fillMaxSize()
                         .graphicsLayer { alpha = if (filePresent) 1f else 0.55f },
                     placeholderRes = R.drawable.ic_video,
+                    fallbackUri = if (filePresent) localFallbackPath else null,
                 )
 
                 if (item.duration.isNotEmpty() && item.duration != "-1") {

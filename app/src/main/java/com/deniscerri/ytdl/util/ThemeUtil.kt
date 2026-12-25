@@ -22,6 +22,7 @@ import com.google.android.material.color.DynamicColors
 
 object ThemeUtil {
 
+    private const val PREF_LAST_APPLIED_APP_ICON = "ytdlnis_last_applied_icon_alias"
     private val activities = mutableListOf<Activity>()
 
     fun applyNightMode(context: Context) {
@@ -141,7 +142,7 @@ object ThemeUtil {
 
         val theme = prefs.getString("ytdlnis_theme", "System") ?: "System"
         val iconMode = prefs.getString("ytdlnis_icon", "Default") ?: "Default"
-        updateAppIcon(activity, theme, iconMode)
+        updateAppIcon(activity, theme, iconMode, forceCheck = false)
     }
 
     private fun themeResFor(accent: String?): Int = when (accent?.lowercase()) {
@@ -182,7 +183,12 @@ object ThemeUtil {
     }
 
 
-    fun updateAppIcon(activity: Activity, @Suppress("UNUSED_PARAMETER") theme: String, appIconMode: String) {
+    fun updateAppIcon(
+        activity: Activity,
+        @Suppress("UNUSED_PARAMETER") theme: String,
+        appIconMode: String,
+        forceCheck: Boolean = true,
+    ) {
         val targetAlias = when {
             appIconMode.equals("LightIcon", ignoreCase = true) -> "LightIcon"
             appIconMode.equals("DarkIcon", ignoreCase = true) -> "DarkIcon"
@@ -191,43 +197,67 @@ object ThemeUtil {
             else -> "Default"
         }
 
-        val pm = activity.packageManager
-        val pkg = activity.packageName
-        val targetComponent = ComponentName(pkg, "com.deniscerri.ytdl.$targetAlias")
-
-        // Skip PackageManager mutations if the desired launcher alias is already active and others are disabled
-        val targetState = runCatching { pm.getComponentEnabledSetting(targetComponent) }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        val targetAlreadyActive = targetState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-            (targetAlias == "Default" && targetState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        val othersAlreadyDisabled = availableIcons
-            .filter { it.activityAlias != targetAlias }
-            .all { icon ->
-                val state = runCatching {
-                    pm.getComponentEnabledSetting(ComponentName(pkg, "com.deniscerri.ytdl.${icon.activityAlias}"))
-                }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                    (icon.activityAlias != "Default" && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-            }
-        if (targetAlreadyActive && othersAlreadyDisabled) return
-
-        // Enable target alias FIRST so at least one LAUNCHER entry is always enabled
-        runCatching {
-            pm.setComponentEnabledSetting(
-                targetComponent,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
+        val appContext = activity.applicationContext
+        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        if (!forceCheck && prefs.getString(PREF_LAST_APPLIED_APP_ICON, null) == targetAlias) {
+            return
         }
 
-        // Disable all other launcher aliases
-        for (appIcon in availableIcons) {
-            if (appIcon.activityAlias == targetAlias) continue
-            runCatching {
-                pm.setComponentEnabledSetting(
-                    ComponentName(pkg, "com.deniscerri.ytdl.${appIcon.activityAlias}"),
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-                )
+        val applyBlock = Runnable {
+            val pm = appContext.packageManager
+            val pkg = appContext.packageName
+            val targetComponent = ComponentName(pkg, "com.deniscerri.ytdl.$targetAlias")
+
+            // Skip PackageManager mutations if the desired launcher alias is already active and others are disabled
+            val targetState = runCatching { pm.getComponentEnabledSetting(targetComponent) }
+                .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            val targetAlreadyActive = targetState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                (targetAlias == "Default" && targetState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            val othersAlreadyDisabled = availableIcons
+                .filter { it.activityAlias != targetAlias }
+                .all { icon ->
+                    val state = runCatching {
+                        pm.getComponentEnabledSetting(ComponentName(pkg, "com.deniscerri.ytdl.${icon.activityAlias}"))
+                    }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                    state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                        (icon.activityAlias != "Default" && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                }
+            if (!targetAlreadyActive || !othersAlreadyDisabled) {
+                // Enable target alias FIRST so at least one LAUNCHER entry is always enabled
+                runCatching {
+                    pm.setComponentEnabledSetting(
+                        targetComponent,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
+                }
+
+                // Disable all other launcher aliases
+                for (appIcon in availableIcons) {
+                    if (appIcon.activityAlias == targetAlias) continue
+                    runCatching {
+                        pm.setComponentEnabledSetting(
+                            ComponentName(pkg, "com.deniscerri.ytdl.${appIcon.activityAlias}"),
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                    }
+                }
+            }
+            prefs.edit().putString(PREF_LAST_APPLIED_APP_ICON, targetAlias).apply()
+        }
+
+        if (forceCheck) {
+            applyBlock.run()
+        } else {
+            java.util.concurrent.Executors.newSingleThreadExecutor().let { exec ->
+                exec.execute {
+                    try {
+                        applyBlock.run()
+                    } finally {
+                        exec.shutdown()
+                    }
+                }
             }
         }
     }

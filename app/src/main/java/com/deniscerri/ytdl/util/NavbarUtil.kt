@@ -18,9 +18,97 @@ object NavbarUtil {
 
     lateinit var settings : SharedPreferences
 
+    private data class NavEntry(val id: Int, val entryName: String, val visible: Boolean)
+
+    private val defaultEntries = listOf(
+        NavEntry(R.id.homeFragment, "homeFragment", true),
+        NavEntry(R.id.historyFragment, "historyFragment", true),
+        NavEntry(R.id.downloadQueueMainFragment, "downloadQueueMainFragment", true),
+        NavEntry(R.id.playFragment, "playFragment", true),
+        NavEntry(R.id.moreFragment, "moreFragment", true),
+        NavEntry(R.id.terminalActivity, "terminalActivity", false),
+    )
+
+    private val defaultEntryByName = defaultEntries.associateBy { it.entryName }
+
+    @Volatile
+    private var cachedRawNavPref: String? = null
+    @Volatile
+    private var cachedEntries: List<NavEntry>? = null
+    @Volatile
+    private var cachedShellTabs: List<com.deniscerri.ytdl.ui.compose.shell.ShellNavTab>? = null
+
     fun init(context: Context){
         settings = PreferenceManager.getDefaultSharedPreferences(context)
     }
+
+    private fun invalidateCache() {
+        cachedRawNavPref = null
+        cachedEntries = null
+        cachedShellTabs = null
+    }
+
+    private fun resolveNavEntries(context: Context): List<NavEntry> {
+        if (!::settings.isInitialized) init(context)
+        val raw = settings.getString("navigation_bar", DEFAULT_NAV_BAR) ?: DEFAULT_NAV_BAR
+        cachedEntries?.let { existing ->
+            if (cachedRawNavPref == raw) return existing
+        }
+
+        migrateNavBarPrefsIfNeeded(context)
+        val currentRaw = settings.getString("navigation_bar", DEFAULT_NAV_BAR) ?: DEFAULT_NAV_BAR
+        cachedEntries?.let { existing ->
+            if (cachedRawNavPref == currentRaw) return existing
+        }
+
+        val prefTokens = currentRaw.split(",").filter { it.isNotBlank() }
+        val result = ArrayList<NavEntry>(defaultEntries.size)
+        val used = HashSet<String>(defaultEntries.size)
+
+        for (token in prefTokens) {
+            val clean = token.removePrefix("-")
+            val name = tokenToEntryName[clean] ?: clean
+            val hidden = if (name == "playFragment") false else token.startsWith("-")
+            val base = defaultEntryByName[name] ?: continue
+            if (used.add(name)) {
+                result.add(base.copy(visible = !hidden))
+            }
+        }
+
+        defaultEntries.forEach { base ->
+            if (used.add(base.entryName)) {
+                result.add(base.copy(visible = (base.entryName == "playFragment")))
+            }
+        }
+
+        val playIdx = result.indexOfFirst { it.id == R.id.playFragment }
+        val moreIdx = result.indexOfFirst { it.id == R.id.moreFragment }
+        if (playIdx >= 0 && moreIdx >= 0 && playIdx > moreIdx) {
+            val playItem = result.removeAt(playIdx)
+            val newMoreIdx = result.indexOfFirst { it.id == R.id.moreFragment }
+            if (newMoreIdx >= 0) result.add(newMoreIdx, playItem) else result.add(playItem)
+        }
+
+        if (result.none { it.visible }) {
+            val defaultVisible = setOf(
+                "homeFragment", "historyFragment", "downloadQueueMainFragment", "playFragment", "moreFragment"
+            )
+            for (i in result.indices) {
+                if (result[i].entryName in defaultVisible) {
+                    result[i] = result[i].copy(visible = true)
+                }
+            }
+        }
+
+        val immutable = result.toList()
+        cachedRawNavPref = currentRaw
+        cachedEntries = immutable
+        cachedShellTabs = null
+        return immutable
+    }
+
+    fun isNavItemVisible(context: Context, itemId: Int): Boolean =
+        resolveNavEntries(context).any { it.id == itemId && it.visible }
 
     private var navItems = mapOf(
         "Home" to R.id.homeFragment,
@@ -75,7 +163,7 @@ object NavbarUtil {
                 "terminalActivity" -> R.id.terminalActivity
                 else -> R.id.homeFragment
             }
-        val navBarHasPref = getNavBarItems(context).any { it.itemId == targetId && it.isVisible }
+        val navBarHasPref = isNavItemVisible(context, targetId)
         return if (navBarHasPref) targetId else R.id.homeFragment
     }
 
@@ -85,6 +173,7 @@ object NavbarUtil {
             if (item.isVisible) name else "-$name"
         }
         settings.edit().putString("navigation_bar", prefString.joinToString(",")).apply()
+        invalidateCache()
     }
 
     fun setStartFragment(itemId: Int) {
@@ -247,52 +336,47 @@ object NavbarUtil {
     }
 
     fun getShellNavTabs(context: Context): List<com.deniscerri.ytdl.ui.compose.shell.ShellNavTab> {
-        val navBarItems = getNavBarItems(context).filter { it.isVisible }.toMutableList()
-        val playIdx = navBarItems.indexOfFirst { it.itemId == R.id.playFragment }
-        val moreIdx = navBarItems.indexOfFirst { it.itemId == R.id.moreFragment }
-        if (playIdx >= 0 && moreIdx >= 0 && playIdx > moreIdx) {
-            val playItem = navBarItems.removeAt(playIdx)
-            val newMoreIdx = navBarItems.indexOfFirst { it.itemId == R.id.moreFragment }
-            if (newMoreIdx >= 0) {
-                navBarItems.add(newMoreIdx, playItem)
-            } else {
-                navBarItems.add(playItem)
-            }
-        }
-        if (navBarItems.isEmpty()) {
-            return listOf(
+        val entries = resolveNavEntries(context)
+        cachedShellTabs?.let { return it }
+
+        val visible = entries.filter { it.visible }
+        val computed = if (visible.isEmpty()) {
+            listOf(
                 com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(R.id.homeFragment, R.string.home, R.drawable.ic_home),
                 com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(R.id.historyFragment, R.string.downloads, R.drawable.ic_downloads),
                 com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(R.id.downloadQueueMainFragment, R.string.queue, R.drawable.baseline_downloading_24),
                 com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(R.id.playFragment, R.string.play, R.drawable.ic_lyrics_play),
                 com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(R.id.moreFragment, R.string.more, R.drawable.ic_more),
             )
-        }
-        return navBarItems.take(5).map { item ->
-            val iconRes = when (item.itemId) {
-                R.id.homeFragment -> R.drawable.ic_home
-                R.id.historyFragment -> R.drawable.ic_downloads
-                R.id.downloadQueueMainFragment -> R.drawable.baseline_downloading_24
-                R.id.moreFragment -> R.drawable.ic_more
-                R.id.terminalActivity -> R.drawable.ic_terminal
-                R.id.playFragment -> R.drawable.ic_lyrics_play
-                else -> R.drawable.ic_home
+        } else {
+            visible.take(5).map { item ->
+                val iconRes = when (item.id) {
+                    R.id.homeFragment -> R.drawable.ic_home
+                    R.id.historyFragment -> R.drawable.ic_downloads
+                    R.id.downloadQueueMainFragment -> R.drawable.baseline_downloading_24
+                    R.id.moreFragment -> R.drawable.ic_more
+                    R.id.terminalActivity -> R.drawable.ic_terminal
+                    R.id.playFragment -> R.drawable.ic_lyrics_play
+                    else -> R.drawable.ic_home
+                }
+                val labelRes = when (item.id) {
+                    R.id.homeFragment -> R.string.home
+                    R.id.historyFragment -> R.string.downloads
+                    R.id.downloadQueueMainFragment -> R.string.queue
+                    R.id.moreFragment -> R.string.more
+                    R.id.terminalActivity -> R.string.terminal
+                    R.id.playFragment -> R.string.play
+                    else -> R.string.app_name
+                }
+                com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(
+                    id = item.id,
+                    labelRes = labelRes,
+                    iconRes = iconRes
+                )
             }
-            val labelRes = when (item.itemId) {
-                R.id.homeFragment -> R.string.home
-                R.id.historyFragment -> R.string.downloads
-                R.id.downloadQueueMainFragment -> R.string.queue
-                R.id.moreFragment -> R.string.more
-                R.id.terminalActivity -> R.string.terminal
-                R.id.playFragment -> R.string.play
-                else -> R.string.app_name
-            }
-            com.deniscerri.ytdl.ui.compose.shell.ShellNavTab(
-                id = item.itemId,
-                labelRes = labelRes,
-                iconRes = iconRes
-            )
         }
+        cachedShellTabs = computed
+        return computed
     }
 
     fun NavigationBarView.setLabelVisibility() {

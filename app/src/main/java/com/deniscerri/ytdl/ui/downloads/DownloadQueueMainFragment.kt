@@ -122,7 +122,7 @@ class DownloadQueueMainFragment : ComposeFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         val mainActivity = activity as? MainActivity
-        val isInNavBar = NavbarUtil.getNavBarItems(requireActivity()).any { n -> n.itemId == R.id.downloadQueueMainFragment && n.isVisible }
+        val isInNavBar = NavbarUtil.isNavItemVisible(requireActivity(), R.id.downloadQueueMainFragment)
         if (!isInNavBar) {
             mainActivity?.hideBottomNavigation()
         }
@@ -130,7 +130,7 @@ class DownloadQueueMainFragment : ComposeFragment() {
 
     @Composable
     override fun Content() {
-        val isInNavBar = NavbarUtil.getNavBarItems(requireActivity()).any { n -> n.itemId == R.id.downloadQueueMainFragment && n.isVisible }
+        val isInNavBar = NavbarUtil.isNavItemVisible(requireActivity(), R.id.downloadQueueMainFragment)
 
         DownloadQueueScreen(
             downloadViewModel = downloadViewModel,

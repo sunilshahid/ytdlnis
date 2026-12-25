@@ -593,36 +593,50 @@ class PlayFragment : ComposeFragment() {
             filePresenceRefreshTick
         ) {
             val result = withContext(Dispatchers.IO) {
-                val filtered = downloadHistory
-                    .filter { it.type == DownloadType.audio || it.type == DownloadType.video }
-                    .filter { history ->
-                        history.downloadPath.any { path ->
-                            path.isNotBlank() && FileUtil.exists(path)
-                        }
+                // Probe FileUtil.exists() ONCE per item (instead of 3x across filter/byPath/map)
+                // so the Play tab renders its first screen up to 3x faster on cold launches.
+                val seenUrls = HashSet<String>()
+                val resolved = ArrayList<Pair<HistoryItem, String>>(minOf(downloadHistory.size, 200))
+                for (history in downloadHistory) {
+                    if (history.type != DownloadType.audio && history.type != DownloadType.video) continue
+                    if (!seenUrls.add(history.url)) continue
+                    val existingPath = history.downloadPath.firstOrNull { path ->
+                        path.isNotBlank() && FileUtil.exists(path)
+                    } ?: continue
+                    resolved.add(history to existingPath)
+                    if (resolved.size >= 200) break
+                }
+
+                val byPath = HashMap<String, HistoryItem>(resolved.size)
+                val byId = HashMap<Long, HistoryItem>(resolved.size)
+                val mapped = ArrayList<PlaybackItem>(resolved.size)
+                for ((history, existingPath) in resolved) {
+                    val lowerAbs = runCatching { File(existingPath).absolutePath.lowercase() }.getOrNull()
+                    if (!lowerAbs.isNullOrEmpty()) {
+                        byPath[lowerAbs] = history
                     }
-                    .distinctBy { it.url }
-                    .take(200)
-                val byPath = filtered.associateBy { item ->
-                    val p = item.downloadPath.firstOrNull { it.isNotBlank() && FileUtil.exists(it) }.orEmpty()
-                    if (p.isNotEmpty()) File(p).absolutePath.lowercase() else ""
-                }.filterKeys { it.isNotEmpty() }
-                val byId = filtered.associateBy { it.id }
-                val mapped = filtered.map { history ->
+                    byId[history.id] = history
                     val base = PlaybackItem.fromHistory(history)
-                    val path = history.downloadPath.firstOrNull { it.isNotBlank() && FileUtil.exists(it) }?.let { p ->
-                        runCatching { File(p).absolutePath.lowercase() }.getOrNull()
-                    }
-                    val deviceMatch = path?.let { deviceByPath[it] }
-                    if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
-                        base.copy(
-                            title = deviceMatch.title.ifBlank { base.title },
-                            artist = deviceMatch.artist,
-                            album = base.album ?: deviceMatch.album,
-                            durationMs = base.durationMs ?: deviceMatch.durationMs.takeIf { it > 0L }
-                        )
-                    } else {
-                        base
-                    }
+                    val deviceMatch = lowerAbs?.let { deviceByPath[it] }
+                    mapped.add(
+                        if (deviceMatch != null && base.artist.isNullOrBlank() && !deviceMatch.artist.isNullOrBlank()) {
+                            base.copy(
+                                title = deviceMatch.title.ifBlank { base.title },
+                                artist = deviceMatch.artist,
+                                album = base.album ?: deviceMatch.album,
+                                durationMs = base.durationMs ?: deviceMatch.durationMs.takeIf { it > 0L }
+                            )
+                        } else {
+                            base
+                        }
+                    )
+                }
+                if (mapped.isNotEmpty()) {
+                    PlaybackArtworkLoader.prefetchFirstScreen(
+                        context = context,
+                        entries = mapped.take(10).map { it.artworkUri to it.localUri },
+                        maxItems = 10,
+                    )
                 }
                 Triple(byPath, byId, mapped)
             }
@@ -638,7 +652,7 @@ class PlayFragment : ComposeFragment() {
             filePresenceRefreshTick
         ) {
             value = withContext(Dispatchers.IO) {
-                recentHistory.mapNotNull { row ->
+                val items = recentHistory.mapNotNull { row ->
                     val localUri = row.localUri
                     if (!localUri.isNullOrBlank() &&
                         row.source != com.deniscerri.ytdl.playback.model.PlaybackSource.YOUTUBE.name
@@ -659,6 +673,14 @@ class PlayFragment : ComposeFragment() {
                         base
                     }
                 }
+                if (items.isNotEmpty()) {
+                    PlaybackArtworkLoader.prefetchFirstScreen(
+                        context = context,
+                        entries = items.take(8).map { it.artworkUri to it.localUri },
+                        maxItems = 8,
+                    )
+                }
+                items
             }
         }
 

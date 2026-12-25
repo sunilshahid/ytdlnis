@@ -45,8 +45,9 @@ object IncognitoSessionManager {
             // 4. Delete all incognito download records from downloads table
             downloadDao.deleteAllIncognito()
 
-            // 5. Delete search query history / results from database
+            // 5. Delete search query history / results from database & clear RAM preview cache
             dbManager.resultDao.deleteAll()
+            com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear()
 
             Log.d(TAG, "Purged ${incognitoDownloads.size} incognito downloads and ${logIds.size} logs")
         }.onFailure {

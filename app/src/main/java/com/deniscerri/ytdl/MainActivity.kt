@@ -89,15 +89,29 @@ class MainActivity : BaseActivity() {
 
     lateinit var context: Context
     private lateinit var preferences: SharedPreferences
-    private lateinit var resultViewModel: ResultViewModel
-    private lateinit var cookieViewModel: CookieViewModel
-    private lateinit var downloadViewModel: DownloadViewModel
-    private lateinit var settingsViewModel: SettingsViewModel
-    private lateinit var downloadCardViewModel: DownloadCardViewModel
+    private val resultViewModelLazy = lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[ResultViewModel::class.java]
+    }
+    private val resultViewModel: ResultViewModel by resultViewModelLazy
+    private val cookieViewModel: CookieViewModel by lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[CookieViewModel::class.java]
+    }
+    private val downloadViewModel: DownloadViewModel by lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[DownloadViewModel::class.java]
+    }
+    private val settingsViewModel: SettingsViewModel by lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[SettingsViewModel::class.java]
+    }
+    private val downloadCardViewModel: DownloadCardViewModel by lazy(LazyThreadSafetyMode.NONE) {
+        ViewModelProvider(this)[DownloadCardViewModel::class.java]
+    }
     private lateinit var navHostFragment: NavHostFragment
     private lateinit var navController: NavController
     private lateinit var tabContainerView: FragmentContainerView
     private lateinit var navContainerView: FragmentContainerView
+    private var initialSavedStateForNav: Bundle? = null
+    private var navHostInitializing = false
+    private var initialShellTabSynced = false
 
     private var miniPlayerAllowed by mutableStateOf(true)
     var showBottomBar by mutableStateOf(true)
@@ -170,8 +184,12 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    fun findShellNavController(): NavController? =
-        if (::navController.isInitialized) navController else null
+    fun findShellNavController(): NavController? {
+        if (!::navController.isInitialized) {
+            ensureNavHostInitialized(initialSavedStateForNav)
+        }
+        return if (::navController.isInitialized) navController else null
+    }
 
     fun selectShellTab(tabId: Int) = onSelectTab(tabId)
 
@@ -191,20 +209,17 @@ class MainActivity : BaseActivity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = SurfaceColors.SURFACE_2.getColor(this)
         context = baseContext
-        PlaybackController.init(this)
-
-        resultViewModel = ViewModelProvider(this)[ResultViewModel::class.java]
-        cookieViewModel = ViewModelProvider(this)[CookieViewModel::class.java]
-        downloadViewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
-        settingsViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
-        downloadCardViewModel = ViewModelProvider(this)[DownloadCardViewModel::class.java]
         preferences = PreferenceManager.getDefaultSharedPreferences(context)
+        initialSavedStateForNav = savedInstanceState
+        if (intent?.getBooleanExtra(EXTRA_OPEN_AUDIO_PLAYER, false) == true) {
+            PlaybackController.init(this)
+        }
 
         isIncognito = preferences.getBoolean("incognito", false)
 
         lifecycleScope.launch(Dispatchers.IO) {
             if (preferences.getBoolean("incognito", false)) {
-                resultViewModel.deleteAll()
+                DBManager.getInstance(applicationContext).resultDao.deleteAll()
             } else {
                 IncognitoSessionManager.purgeIncognitoSession(this@MainActivity)
             }
@@ -222,13 +237,6 @@ class MainActivity : BaseActivity() {
             ?: resolvedStartTabId()
         updateShellTabs()
         onBackPressedDispatcher.addCallback(this, backToStartCallback)
-
-        lifecycleScope.launch {
-            downloadViewModel.activePausedDownloadsCount.collectLatest { count ->
-                activeDownloadCount = count
-                updateShellTabs()
-            }
-        }
 
         setContent {
             YtdlnisTheme {
@@ -289,21 +297,17 @@ class MainActivity : BaseActivity() {
                                 navContainerView = subNavContainer
                                 addView(subNavContainer)
 
+                                tabContainer.doOnAttach {
+                                    if (!isDestroyed && !isFinishing && !initialShellTabSynced) {
+                                        initialShellTabSynced = true
+                                        syncRestoredShellTabs(savedInstanceState)
+                                    }
+                                }
+
                                 subNavContainer.doOnAttach {
                                     post {
                                         if (isDestroyed || isFinishing) return@post
-                                        val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
-                                        val host = existing ?: NavHostFragment.create(0).also { fragment ->
-                                            supportFragmentManager.beginTransaction()
-                                                .replace(R.id.frame_layout, fragment)
-                                                .setPrimaryNavigationFragment(fragment)
-                                                .commitNowAllowingStateLoss()
-                                        }
-                                        navHostFragment = host
-                                        navController = host.navController
-                                        if (runCatching { navController.graph }.getOrNull() == null) {
-                                            initNavController(savedInstanceState)
-                                        }
+                                        ensureNavHostInitialized(savedInstanceState)
                                     }
                                 }
                             }
@@ -313,11 +317,21 @@ class MainActivity : BaseActivity() {
             }
         }
 
-        cookieViewModel.updateCookiesFile()
         installLauncher = ApkInstallUtil.registerInstallLauncher(this)
 
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
+        // Defer non-critical startup work (PlaybackService/ExoPlayer bind, badge observer,
+        // cookies file refresh, update checks, and PoToken server) until after Frame 1 paints.
+        window.decorView.post {
+            if (isDestroyed || isFinishing) return@post
+            PlaybackController.init(this)
+            lifecycleScope.launch {
+                downloadViewModel.activePausedDownloadsCount.collectLatest { count ->
+                    activeDownloadCount = count
+                    updateShellTabs()
+                }
+            }
+            cookieViewModel.updateCookiesFile()
+            lifecycleScope.launch(Dispatchers.IO) {
                 val useBgUtilPoTokenServer = preferences.getBoolean("use_bgutils_potoken_generator", false)
                 val bgUtilsMethod = preferences.getString("bgutils_potoken_method", "server")
                 val requiresServer = useBgUtilPoTokenServer && bgUtilsMethod == "server"
@@ -325,10 +339,33 @@ class MainActivity : BaseActivity() {
                     BgUtilsPoTokenGeneratorUtil.acquireServer(this@MainActivity)
                 }
             }
+            callAutoUpdates(firstRun = intent.getBooleanExtra(WelcomeActivity.EXTRA_FROM_WELCOME, false))
         }
 
         handleIntents(intent)
-        callAutoUpdates(firstRun = intent.getBooleanExtra(WelcomeActivity.EXTRA_FROM_WELCOME, false))
+    }
+
+    private fun ensureNavHostInitialized(savedInstanceState: Bundle?) {
+        if (isDestroyed || isFinishing || navHostInitializing) return
+        if (::navController.isInitialized && runCatching { navController.graph }.getOrNull() != null) return
+        if (!::navContainerView.isInitialized || !navContainerView.isAttachedToWindow) return
+        navHostInitializing = true
+        try {
+            val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
+            val host = existing ?: NavHostFragment.create(0).also { fragment ->
+                supportFragmentManager.beginTransaction()
+                    .replace(R.id.frame_layout, fragment)
+                    .setPrimaryNavigationFragment(fragment)
+                    .commitNowAllowingStateLoss()
+            }
+            navHostFragment = host
+            navController = host.navController
+            if (runCatching { navController.graph }.getOrNull() == null) {
+                initNavController(savedInstanceState)
+            }
+        } finally {
+            navHostInitializing = false
+        }
     }
 
     private fun resolvedStartTabId(): Int {
@@ -360,8 +397,14 @@ class MainActivity : BaseActivity() {
 
         if (::tabContainerView.isInitialized) {
             Navigation.setViewNavController(tabContainerView, navController)
+            supportFragmentManager.fragments
+                .filter { it.tag?.startsWith("tab_") == true }
+                .forEach { frag -> frag.view?.let { Navigation.setViewNavController(it, navController) } }
         }
-        syncRestoredShellTabs(savedInstanceState)
+        if (!initialShellTabSynced) {
+            initialShellTabSynced = true
+            syncRestoredShellTabs(savedInstanceState)
+        }
 
         navController.addOnDestinationChangedListener { _, destination, _ ->
             Handler(Looper.getMainLooper()).post {
@@ -402,7 +445,9 @@ class MainActivity : BaseActivity() {
             setReorderingAllowed(true)
             var foundTarget = false
             existingTabs.forEach { frag ->
-                frag.view?.let { Navigation.setViewNavController(it, navController) }
+                if (::navController.isInitialized) {
+                    frag.view?.let { Navigation.setViewNavController(it, navController) }
+                }
                 if (frag.tag == activeTag) {
                     show(frag)
                     setMaxLifecycle(frag, Lifecycle.State.RESUMED)
@@ -444,7 +489,6 @@ class MainActivity : BaseActivity() {
     }
 
     private fun openShellTabWithArgs(tabId: Int, args: Bundle?) {
-        if (!::navController.isInitialized) return
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         try {
@@ -453,7 +497,9 @@ class MainActivity : BaseActivity() {
                 return
             }
             dockController?.showImmediately()
-            if (navController.currentDestination?.id != R.id.shellTabPlaceholderFragment) {
+            if (::navController.isInitialized &&
+                navController.currentDestination?.id != R.id.shellTabPlaceholderFragment
+            ) {
                 navController.popBackStack(R.id.shellTabPlaceholderFragment, false)
             }
             val oldId = currentDestinationId
@@ -509,7 +555,7 @@ class MainActivity : BaseActivity() {
             R.id.historyFragment -> {
                 val showingDownloadQueue = shellNavTabs.any { it.id == R.id.downloadQueueMainFragment }
                 if (!showingDownloadQueue) {
-                    navController.navigate(R.id.downloadQueueMainFragment)
+                    findShellNavController()?.navigate(R.id.downloadQueueMainFragment)
                 } else {
                     kotlin.runCatching {
                         (tabFrag as? HistoryFragment)?.openSearchView()
@@ -565,7 +611,8 @@ class MainActivity : BaseActivity() {
         isIncognito = false
         applyIncognitoWindowSecurity()
         com.deniscerri.ytdl.playback.PlaybackController.clearForIncognitoExit()
-        if (::resultViewModel.isInitialized) {
+        com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear()
+        if (resultViewModelLazy.isInitialized()) {
             resultViewModel.purgeForIncognitoExit()
         }
         (supportFragmentManager.findFragmentByTag("tab_${R.id.homeFragment}") as? HomeFragment)
@@ -665,10 +712,9 @@ class MainActivity : BaseActivity() {
                 e.printStackTrace()
             }
         } else if (action == Intent.ACTION_VIEW) {
-            val navbarItems = NavbarUtil.getNavBarItems(this)
             when (intent.getStringExtra("destination")) {
                 "Downloads" -> {
-                    if (navbarItems.any { n -> n.itemId == R.id.historyFragment && n.isVisible }) {
+                    if (NavbarUtil.isNavItemVisible(this, R.id.historyFragment)) {
                         openShellTabWithArgs(R.id.historyFragment, null)
                     } else {
                         navController.navigate(R.id.historyFragment)
@@ -684,7 +730,7 @@ class MainActivity : BaseActivity() {
                             bundle.putLong("reconfigure", this)
                         }
                     }
-                    if (navbarItems.any { n -> n.itemId == R.id.downloadQueueMainFragment && n.isVisible }) {
+                    if (NavbarUtil.isNavItemVisible(this, R.id.downloadQueueMainFragment)) {
                         openShellTabWithArgs(R.id.downloadQueueMainFragment, bundle)
                     } else {
                         navController.navigate(R.id.downloadQueueMainFragment, bundle)

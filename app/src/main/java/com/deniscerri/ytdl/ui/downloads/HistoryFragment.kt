@@ -86,7 +86,7 @@ class HistoryFragment : ComposeFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         val mainActivity = activity as? MainActivity
-        val isInNavBar = NavbarUtil.getNavBarItems(requireActivity()).any { n -> n.itemId == R.id.historyFragment && n.isVisible }
+        val isInNavBar = NavbarUtil.isNavItemVisible(requireActivity(), R.id.historyFragment)
         if (!isInNavBar) {
             mainActivity?.hideBottomNavigation()
         }
@@ -129,7 +129,27 @@ class HistoryFragment : ComposeFragment() {
         }
 
         val showingDownloadQueue = remember {
-            NavbarUtil.getNavBarItems(requireContext()).any { n -> n.itemId == R.id.downloadQueueMainFragment && n.isVisible }
+            NavbarUtil.isNavItemVisible(requireContext(), R.id.downloadQueueMainFragment)
+        }
+
+        val loadedItems = pagingItems.items
+        val firstScreenCount = minOf(loadedItems.size, 10)
+        val firstItemId = loadedItems.firstOrNull()?.id
+        LaunchedEffect(firstScreenCount, firstItemId) {
+            if (firstScreenCount > 0) {
+                val entries = ArrayList<Pair<String?, String?>>(firstScreenCount)
+                for (i in 0 until firstScreenCount) {
+                    val h = loadedItems[i]
+                    entries.add(h.thumb to h.downloadPath.firstOrNull { it.isNotBlank() })
+                }
+                if (entries.isNotEmpty()) {
+                    com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader.prefetchFirstScreen(
+                        context = requireContext(),
+                        entries = entries,
+                        maxItems = 10,
+                    )
+                }
+            }
         }
 
         val enableSwipe = remember {
@@ -315,9 +335,7 @@ class HistoryFragment : ComposeFragment() {
             },
             onNavigateToQueue = {
                 val mainAct = activity as? MainActivity
-                val queueInTabs = NavbarUtil.getNavBarItems(requireActivity()).any {
-                    it.itemId == R.id.downloadQueueMainFragment && it.isVisible
-                }
+                val queueInTabs = NavbarUtil.isNavItemVisible(requireActivity(), R.id.downloadQueueMainFragment)
                 if (mainAct != null && queueInTabs) {
                     mainAct.selectShellTab(R.id.downloadQueueMainFragment)
                 } else {

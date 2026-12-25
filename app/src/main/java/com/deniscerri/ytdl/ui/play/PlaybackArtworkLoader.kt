@@ -43,13 +43,75 @@ object PlaybackArtworkLoader {
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private val loading = mutableSetOf<String>()
     private val decodeSemaphore = Semaphore(4)
+    private val prefetchSemaphore = Semaphore(3)
     private val inFlightLoads = ConcurrentHashMap<String, Deferred<Bitmap?>>()
     private val knownNoArtwork = ConcurrentHashMap.newKeySet<String>()
+    private val diskWritesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
+    private val diskTmpSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun diskThumbDir(context: Context): java.io.File =
+        java.io.File(context.cacheDir, "art_thumbs")
 
     private fun diskThumbFile(context: Context, keySource: String): java.io.File {
         val digest = MessageDigest.getInstance("MD5").digest(keySource.toByteArray(Charsets.UTF_8))
         val hex = digest.joinToString("") { "%02x".format(it) }
-        return java.io.File(java.io.File(context.cacheDir, "art_thumbs"), "$hex.webp")
+        return java.io.File(diskThumbDir(context), "$hex.webp")
+    }
+
+    private fun decodeDiskThumb(file: java.io.File): Bitmap? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (bmp != null) {
+                val now = System.currentTimeMillis()
+                if (now - file.lastModified() > 3_600_000L) {
+                    runCatching { file.setLastModified(now) }
+                }
+            }
+            bmp
+        }.getOrNull()
+    }
+
+    private fun writeDiskThumb(context: Context, file: java.io.File, bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = java.io.File(file.parentFile, "${file.name}.${diskTmpSeq.incrementAndGet()}.tmp")
+            tmp.outputStream().use { out ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, out)
+                } else {
+                    @Suppress("DEPRECATION")
+                    bitmap.compress(Bitmap.CompressFormat.WEBP, 82, out)
+                }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+            }
+            if (diskWritesSincePrune.incrementAndGet() % DISK_PRUNE_INTERVAL == 0) {
+                pruneDiskThumbCacheIfNeeded(context)
+            }
+        }
+    }
+
+    private fun pruneDiskThumbCacheIfNeeded(context: Context) {
+        runCatching {
+            val dir = diskThumbDir(context)
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".webp") } ?: return
+            var totalBytes = 0L
+            for (f in files) totalBytes += f.length()
+            if (totalBytes <= MAX_DISK_CACHE_BYTES) return
+            files.sortBy { it.lastModified() }
+            val targetBytes = (MAX_DISK_CACHE_BYTES * 8L) / 10L
+            for (f in files) {
+                if (totalBytes <= targetBytes) break
+                val len = f.length()
+                if (f.delete()) totalBytes -= len
+            }
+        }
     }
 
     private val cache by lazy {
@@ -193,8 +255,8 @@ object PlaybackArtworkLoader {
 
         // For list thumbnails, check persistent disk thumbnail cache first (hashed filename avoids ENAMETOOLONG)
         val diskThumb = diskThumbFile(context, local)
-        if (!fullQuality && diskThumb.exists() && diskThumb.length() > 0L) {
-            runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let {
+        if (!fullQuality) {
+            decodeDiskThumb(diskThumb)?.let {
                 cache.put(local, it)
                 return it
             }
@@ -259,19 +321,7 @@ object PlaybackArtworkLoader {
             }
         }
         if (resultBitmap != null && !fullQuality) {
-            runCatching {
-                diskThumb.parentFile?.mkdirs()
-                val tmp = java.io.File(diskThumb.parentFile, "${diskThumb.name}.tmp")
-                tmp.outputStream().use { out ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        resultBitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        resultBitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
-                    }
-                }
-                tmp.renameTo(diskThumb)
-            }
+            writeDiskThumb(context, diskThumb, resultBitmap)
             cache.put(local, resultBitmap)
             Log.d(TAG, "artwork ready: ${item.title}")
         }
@@ -288,6 +338,92 @@ object PlaybackArtworkLoader {
         if (uriString.isNullOrBlank() || bitmap == null || bitmap.isRecycled) return
         val cacheKey = if (fullQuality) "$uriString|full" else uriString
         cache.put(cacheKey, bitmap)
+    }
+
+    /**
+     * Fast RAM + disk WebP lookup for list thumbnails (`!fullQuality`). Never spawns ffmpeg,
+     * `MediaMetadataRetriever`, or network calls — just a single stat + tiny WebP decode (~1–2 ms).
+     */
+    suspend fun peekOrLoadDiskThumb(context: Context, uriString: String?): Bitmap? {
+        if (uriString.isNullOrBlank()) return null
+        cache.get(uriString)?.takeIf { !it.isRecycled }?.let { return it }
+        val appCtx = context.applicationContext
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            decodeDiskThumb(diskThumbFile(appCtx, uriString))?.also { bmp ->
+                cache.put(uriString, bmp)
+            }
+        }
+    }
+
+    /**
+     * Persists a non-sensitive list thumbnail (e.g. History / Play remote artwork) into the
+     * bounded `art_thumbs` WebP cache on `Dispatchers.IO` so future cold launches decode in ~2 ms
+     * without waking Picasso/OkHttp or hitting the network.
+     */
+    fun persistDiskThumbAsync(context: Context, uriString: String?, bitmap: Bitmap?) {
+        if (uriString.isNullOrBlank() || bitmap == null || bitmap.isRecycled) return
+        cache.put(uriString, bitmap)
+        val appCtx = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            val file = diskThumbFile(appCtx, uriString)
+            if (!file.exists() || file.length() <= 0L) {
+                writeDiskThumb(appCtx, file, bitmap)
+            }
+        }
+    }
+
+    /**
+     * Bounded first-screen warm-up: prefetches only the first [maxItems] visible rows' thumbnails
+     * into RAM with capped concurrency (3) so cold launches avoid placeholder pop-in without
+     * thrashing memory or CPU on mid-range devices.
+     */
+    fun prefetchFirstScreen(
+        context: Context,
+        entries: List<Pair<String?, String?>>,
+        maxItems: Int = 10,
+    ) {
+        if (entries.isEmpty()) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val targets = entries.take(maxItems.coerceIn(1, 16))
+        for ((primaryRaw, fallbackRaw) in targets) {
+            val primary = primaryRaw?.takeIf { it.isNotBlank() }
+            val fallback = fallbackRaw?.takeIf { it.isNotBlank() }
+            if (primary == null && fallback == null) continue
+            if (peekBitmap(primary, false) != null || peekBitmap(fallback, false) != null) continue
+
+            scope.launch(Dispatchers.IO) {
+                prefetchSemaphore.withPermit {
+                    if (peekBitmap(primary, false) != null || peekBitmap(fallback, false) != null) {
+                        return@withPermit
+                    }
+                    if (primary != null && decodeDiskThumb(diskThumbFile(appCtx, primary))?.also {
+                            cache.put(primary, it)
+                        } != null
+                    ) {
+                        return@withPermit
+                    }
+                    if (fallback != null && decodeDiskThumb(diskThumbFile(appCtx, fallback))?.also {
+                            cache.put(fallback, it)
+                        } != null
+                    ) {
+                        return@withPermit
+                    }
+                    val localToDecode = when {
+                        primary != null &&
+                            !primary.startsWith("http://", ignoreCase = true) &&
+                            !primary.startsWith("https://", ignoreCase = true) -> primary
+                        fallback != null &&
+                            !fallback.startsWith("http://", ignoreCase = true) &&
+                            !fallback.startsWith("https://", ignoreCase = true) -> fallback
+                        else -> null
+                    }
+                    if (localToDecode != null) {
+                        runCatching { loadUriBitmap(appCtx, localToDecode, fullQuality = false) }
+                    }
+                }
+            }
+        }
     }
 
     /** Evicts in-memory LRU bitmaps and securely deletes the cached disk thumbnail for [uriString]. */
@@ -318,12 +454,9 @@ object PlaybackArtworkLoader {
         // Fast disk-cache check before waiting on heavy decode permits or spawning deduplicated tasks
         if (!fullQuality) {
             val fastHit = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                val diskThumb = diskThumbFile(context, uriString)
-                if (diskThumb.exists() && diskThumb.length() > 0L) {
-                    runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.also {
-                        cache.put(cacheKey, it)
-                    }
-                } else null
+                decodeDiskThumb(diskThumbFile(context, uriString))?.also {
+                    cache.put(cacheKey, it)
+                }
             }
             if (fastHit != null) return fastHit
         }
@@ -374,8 +507,8 @@ object PlaybackArtworkLoader {
         val diskThumb = diskThumbFile(context, uriString)
 
         // 1. Check low-quality disk cache if not fullQuality
-        if (!fullQuality && diskThumb.exists() && diskThumb.length() > 0L) {
-            runCatching { BitmapFactory.decodeFile(diskThumb.absolutePath) }.getOrNull()?.let {
+        if (!fullQuality) {
+            decodeDiskThumb(diskThumb)?.let {
                 cache.put(cacheKey, it)
                 return it
             }
@@ -474,19 +607,7 @@ object PlaybackArtworkLoader {
 
         // Cache low-quality thumbnail on disk
         if (bitmap != null && !fullQuality) {
-            runCatching {
-                diskThumb.parentFile?.mkdirs()
-                val tmp = java.io.File(diskThumb.parentFile, "${diskThumb.name}.tmp")
-                tmp.outputStream().use { out ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        bitmap.compress(Bitmap.CompressFormat.WEBP, 85, out)
-                    }
-                }
-                tmp.renameTo(diskThumb)
-            }
+            writeDiskThumb(context, diskThumb, bitmap)
         }
 
         if (bitmap != null) {
@@ -581,7 +702,7 @@ object PlaybackArtworkLoader {
         }
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = if (targetSize <= THUMBNAIL_SIZE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
         if (decoded.width > targetSize * 1.5f || decoded.height > targetSize * 1.5f) {
@@ -605,4 +726,6 @@ object PlaybackArtworkLoader {
 
     private const val TAG = "PlaybackArt"
     private const val THUMBNAIL_SIZE = 256
+    private const val MAX_DISK_CACHE_BYTES = 25L * 1024 * 1024
+    private const val DISK_PRUNE_INTERVAL = 40
 }
