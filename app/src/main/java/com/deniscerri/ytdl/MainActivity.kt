@@ -184,8 +184,8 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    fun findShellNavController(): NavController? {
-        if (!::navController.isInitialized) {
+    fun findShellNavController(allowInit: Boolean = true): NavController? {
+        if (allowInit && !::navController.isInitialized) {
             ensureNavHostInitialized(initialSavedStateForNav)
         }
         return if (::navController.isInitialized) navController else null
@@ -352,11 +352,21 @@ class MainActivity : BaseActivity() {
         navHostInitializing = true
         try {
             val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
-            val host = existing ?: NavHostFragment.create(0).also { fragment ->
-                supportFragmentManager.beginTransaction()
-                    .replace(R.id.frame_layout, fragment)
-                    .setPrimaryNavigationFragment(fragment)
-                    .commitNowAllowingStateLoss()
+            val host = existing ?: try {
+                NavHostFragment.create(0).also { fragment ->
+                    supportFragmentManager.beginTransaction()
+                        .replace(R.id.frame_layout, fragment)
+                        .setPrimaryNavigationFragment(fragment)
+                        .commitNowAllowingStateLoss()
+                }
+            } catch (_: IllegalStateException) {
+                // FragmentManager is mid-transaction; retry cleanly on the next looper tick.
+                navContainerView.post {
+                    if (!isDestroyed && !isFinishing) {
+                        ensureNavHostInitialized(savedInstanceState)
+                    }
+                }
+                return
             }
             navHostFragment = host
             navController = host.navController

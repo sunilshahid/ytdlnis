@@ -53,7 +53,10 @@ abstract class ComposeFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        (activity as? MainActivity)?.findShellNavController()?.let { nav ->
+        // Never trigger a re-entrant FragmentManager commitNow() while the opening tab transaction
+        // is executing; MainActivity.initNavController() binds tabContainerView and all tab_*
+        // fragments on the next frame once NavHostFragment is attached.
+        (activity as? MainActivity)?.findShellNavController(allowInit = false)?.let { nav ->
             Navigation.setViewNavController(view, nav)
         }
     }
