@@ -1912,7 +1912,10 @@ class VaultCryptoAndEnvelopeTest {
                 val runner = async {
                     VaultStorage.runStartupRecoveryInternal(
                         stages = listOf(
-                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to { gateSignal.await() },
+                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
+                                gateSignal.await()
+                                0
+                            },
                         ),
                     )
                 }
@@ -1920,7 +1923,10 @@ class VaultCryptoAndEnvelopeTest {
                     kotlinx.coroutines.delay(30L)
                     VaultStorage.runStartupRecoveryInternal(
                         stages = listOf(
-                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to { fail("Must await running recovery job") },
+                            VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
+                                fail("Must await running recovery job")
+                                0
+                            },
                         ),
                     )
                     passedBarrier = true
@@ -2284,22 +2290,24 @@ class VaultCryptoAndEnvelopeTest {
             VaultStorage.resetStartupRecoveryForTest(markSucceeded = false)
             val runs = mutableMapOf<VaultStorage.RecoveryStage, Int>()
             var failSelected = true
-            val stages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Unit>> = listOf(
+            val stages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Int>> = listOf(
                 VaultStorage.RecoveryStage.WIPE_HOOK to {
                     runs[VaultStorage.RecoveryStage.WIPE_HOOK] = (runs[VaultStorage.RecoveryStage.WIPE_HOOK] ?: 0) + 1
-                    Unit
+                    0
                 },
                 VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS to {
                     runs[VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS] = (runs[VaultStorage.RecoveryStage.ORPHAN_TEMP_DIRS] ?: 0) + 1
                     if (failSelected) throw java.io.IOException("Transient temp dir error")
+                    0
                 },
                 VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
                     runs[VaultStorage.RecoveryStage.INCOMPLETE_INGESTS] = (runs[VaultStorage.RecoveryStage.INCOMPLETE_INGESTS] ?: 0) + 1
-                    Unit
+                    0
                 },
                 VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
                     runs[VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS] = (runs[VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS] ?: 0) + 1
                     if (failSelected) throw java.io.IOException("Transient export recovery error")
+                    0
                 },
             )
 
@@ -2326,11 +2334,12 @@ class VaultCryptoAndEnvelopeTest {
             val stageStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
             val allowFinish = kotlinx.coroutines.CompletableDeferred<Unit>()
             var recoveryCompleted = false
-            val cancelStages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Unit>> = listOf(
+            val cancelStages: List<Pair<VaultStorage.RecoveryStage, suspend () -> Int>> = listOf(
                 VaultStorage.RecoveryStage.INCOMPLETE_INGESTS to {
                     stageStarted.complete(Unit)
                     allowFinish.await()
                     recoveryCompleted = true
+                    0
                 },
             )
             runBlocking {
@@ -2344,6 +2353,54 @@ class VaultCryptoAndEnvelopeTest {
                 assertTrue("App-owned recovery job must complete even if initiating caller cancelled", recoveryCompleted)
                 assertTrue(callerBResult.succeeded)
             }
+
+            // 3) Incomplete stages (remaining pending records > 0, e.g. disconnected SD card) remain
+            //    eligible for selective retry without marking wipeCleanupFailed or re-running completed stages
+            VaultStorage.resetStartupRecoveryForTest(markSucceeded = false)
+            var hookRuns = 0
+            var traceRuns = 0
+            var exportRuns = 0
+            var traceRemaining = 2
+            var exportRemaining = 1
+            val incompleteStagesList: List<Pair<VaultStorage.RecoveryStage, suspend () -> Int>> = listOf(
+                VaultStorage.RecoveryStage.WIPE_HOOK to {
+                    hookRuns++
+                    0
+                },
+                VaultStorage.RecoveryStage.PENDING_TRACE_CLEANUPS to {
+                    traceRuns++
+                    traceRemaining
+                },
+                VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
+                    exportRuns++
+                    exportRemaining
+                },
+            )
+            val partialRes = runBlocking {
+                VaultStorage.runStartupRecoveryInternal(forceRetryFailed = false, stages = incompleteStagesList)
+            }
+            assertFalse("Remaining pending records must keep succeeded=false", partialRes.succeeded)
+            assertFalse("Incomplete external cleanup must NOT brick Vault unlock", partialRes.wipeCleanupFailed)
+            assertEquals(setOf(VaultStorage.RecoveryStage.WIPE_HOOK), partialRes.completedStages)
+            assertEquals(
+                mapOf(
+                    VaultStorage.RecoveryStage.PENDING_TRACE_CLEANUPS to 2,
+                    VaultStorage.RecoveryStage.INTERRUPTED_EXPORT_TEMPS to 1,
+                ),
+                partialRes.incompleteStages,
+            )
+
+            // Reconnect storage -> selective retry runs ONLY incomplete stages
+            traceRemaining = 0
+            exportRemaining = 0
+            val drainedRes = runBlocking {
+                VaultStorage.runStartupRecoveryInternal(forceRetryFailed = true, stages = incompleteStagesList)
+            }
+            assertTrue(drainedRes.succeeded)
+            assertTrue(drainedRes.incompleteStages.isEmpty())
+            assertEquals(1, hookRuns)
+            assertEquals(2, traceRuns)
+            assertEquals(2, exportRuns)
         } finally {
             VaultStorage.resetStartupRecoveryForTest(markSucceeded = true)
         }
@@ -2409,13 +2466,67 @@ class VaultCryptoAndEnvelopeTest {
             )
             assertFalse(timedOut)
 
-            // 3) VaultWipeResult distinguishes internal cryptographic erasure from unresolved external artifacts
+            // 3) VaultWipeResult distinguishes internal cryptographic erasure, unresolved external
+            //    artifacts, and unverified sweep errors/timeouts
             val erasedWithUnreachableSd = VaultWipeResult(allClean = true, unresolvedExternalCount = 2)
             assertTrue(erasedWithUnreachableSd.allClean)
+            assertFalse(erasedWithUnreachableSd.externalCleanupVerified)
             assertFalse(erasedWithUnreachableSd.allExternalVerifiedRemoved)
+            val erasedWithUnverifiedSweep = VaultWipeResult(
+                allClean = true,
+                unresolvedExternalCount = 0,
+                externalCleanupVerified = false,
+            )
+            assertTrue(erasedWithUnverifiedSweep.allClean)
+            assertFalse(erasedWithUnverifiedSweep.externalCleanupVerified)
+            assertFalse(
+                "Exception/timeout during external sweep must NEVER report allExternalVerifiedRemoved",
+                erasedWithUnverifiedSweep.allExternalVerifiedRemoved,
+            )
             val failedInternalKey = VaultWipeResult(allClean = false, errors = listOf("envelope_key:IOException"), unresolvedExternalCount = 0)
             assertFalse(failedInternalKey.allClean)
             assertFalse(failedInternalKey.allExternalVerifiedRemoved)
+
+            // 4) Stale PendingTraceCleanup carrying admittedWipeGen from before wipe MUST NOT recreate
+            //    a journal or Keystore key inside cleanupTracesInDir()
+            val tokenBeforeWipe = com.deniscerri.ytdl.vault.ingest.VaultImporter.PendingTraceCleanup(
+                uuid = "stale-os-delete-uuid",
+                filePath = "/storage/emulated/0/Movies/test.mp4",
+                contentUri = null,
+                playbackMediaId = null,
+                historyId = null,
+                admittedWipeGen = staleWipeGen,
+            )
+            val keyCallsBefore = keyProviderCalls
+            val cleanupRan = runBlocking {
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.cleanupTracesInDir(
+                    cleanupDir = cleanupDir,
+                    token = tokenBeforeWipe,
+                    runCleanup = { true },
+                )
+            }
+            assertTrue(cleanupRan)
+            assertEquals("Stale cleanupTraces must NEVER recreate Keystore key after wipe", keyCallsBefore, keyProviderCalls)
+            assertEquals("Stale cleanupTraces must create ZERO journal files after wipe", 0, cleanupDir.listFiles()!!.size)
+
+            // 5) Pre-wipe external sweep enforces a strict timeout bound on hung providers and surfaces
+            //    unverified state on both timeout and exception
+            val hungStartMs = System.nanoTime()
+            val timeoutOutcome = VaultStorage.runBoundedExternalSweep(timeoutMs = 80L) {
+                Thread.sleep(5_000L)
+                VaultStorage.ExternalSweepOutcome(unresolvedCount = 0, verified = true)
+            }
+            val hungElapsedMs = (System.nanoTime() - hungStartMs) / 1_000_000L
+            assertTrue("Hung provider sweep must time out", timeoutOutcome.timedOut)
+            assertFalse("Timed-out sweep must report verified=false", timeoutOutcome.verified)
+            assertTrue("Bounded sweep must cut off promptly instead of waiting 5s (elapsed=${hungElapsedMs}ms)", hungElapsedMs < 1_000L)
+
+            val thrownOutcome = VaultStorage.runBoundedExternalSweep(timeoutMs = 500L) {
+                throw IllegalStateException("provider crashed")
+            }
+            assertFalse(thrownOutcome.timedOut)
+            assertFalse("Throwing sweep must report verified=false", thrownOutcome.verified)
+            assertTrue(thrownOutcome.unresolvedCount >= 1)
         } finally {
             VaultRepository.activeExportTxIds.remove(activeTx)
             codec.testWrapKeyProvider = null

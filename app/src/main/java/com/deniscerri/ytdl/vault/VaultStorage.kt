@@ -27,7 +27,10 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Manages the app-private, backup-excluded directory layout for the Private Vault:
@@ -89,11 +92,20 @@ object VaultStorage {
     data class StartupRecoveryResult(
         val completedStages: Set<RecoveryStage>,
         val failedStages: Map<RecoveryStage, String>,
+        val incompleteStages: Map<RecoveryStage, Int> = emptyMap(),
     ) {
-        val succeeded: Boolean get() = failedStages.isEmpty()
+        val succeeded: Boolean get() = failedStages.isEmpty() && incompleteStages.isEmpty()
         val wipeCleanupFailed: Boolean get() = RecoveryStage.PENDING_WIPE_CLEANUP in failedStages
     }
 
+    internal data class ExternalSweepOutcome(
+        val unresolvedCount: Int,
+        val verified: Boolean,
+        val timedOut: Boolean = false,
+        val error: String? = null,
+    )
+
+    internal const val EXTERNAL_SWEEP_TIMEOUT_MS = 2_000L
     private const val RECOVERY_RETRY_COOLDOWN_MS = 3_000L
     private val recoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val recoveryLock = Any()
@@ -362,9 +374,67 @@ object VaultStorage {
     }
 
     /**
+     * Runs a pre-wipe external cleanup sweep on an isolated daemon worker with a strict timeout
+     * bound so a hung SAF/removable-storage provider can never delay cryptographic key destruction
+     * inside [wipeEntireVault] (R-06).
+     */
+    internal fun runBoundedExternalSweep(
+        timeoutMs: Long = EXTERNAL_SWEEP_TIMEOUT_MS,
+        sweep: () -> ExternalSweepOutcome,
+    ): ExternalSweepOutcome {
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<ExternalSweepOutcome?>(null)
+        val errorRef = AtomicReference<Throwable?>(null)
+        val worker = Thread(
+            {
+                try {
+                    resultRef.set(sweep())
+                } catch (t: Throwable) {
+                    errorRef.set(t)
+                } finally {
+                    latch.countDown()
+                }
+            },
+            "vault-wipe-ext-sweep",
+        ).apply { isDaemon = true }
+        worker.start()
+
+        val finished = try {
+            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            worker.interrupt()
+            return ExternalSweepOutcome(
+                unresolvedCount = 1,
+                verified = false,
+                timedOut = true,
+                error = "external_sweep_timeout",
+            )
+        }
+        errorRef.get()?.let { err ->
+            return ExternalSweepOutcome(
+                unresolvedCount = 1,
+                verified = false,
+                timedOut = false,
+                error = err.javaClass.simpleName,
+            )
+        }
+        return resultRef.get() ?: ExternalSweepOutcome(
+            unresolvedCount = 1,
+            verified = false,
+            timedOut = false,
+            error = "external_sweep_empty",
+        )
+    }
+
+    /**
      * Runs all crash-recovery stages inside an application-owned coroutine scope (immune to caller
      * cancellation), isolating each stage so a single failure never skips later stages, and allowing
-     * controlled selective retry of only failed stages on subsequent calls (R-05, M-07).
+     * controlled selective retry of failed or incomplete stages (e.g. disconnected removable storage)
+     * on subsequent calls (R-05, M-07).
      */
     suspend fun runStartupRecoveryOnce(
         context: Context,
@@ -376,24 +446,28 @@ object VaultStorage {
             stages = listOf(
                 RecoveryStage.WIPE_HOOK to {
                     com.deniscerri.ytdl.vault.download.VaultDownloadQueue.registerWipeHook()
+                    0
                 },
                 RecoveryStage.PENDING_WIPE_CLEANUP to {
                     val res = retryPendingCleanupIfNeeded(appCtx)
                     if (res != null && !res.allClean) {
                         throw IOException("Pending vault wipe incomplete: ${res.errors.joinToString()}")
                     }
+                    0
                 },
                 RecoveryStage.ORPHAN_TEMP_DIRS to {
                     wipeOrphanedTempDirs(appCtx)
+                    0
                 },
                 RecoveryStage.INCOMPLETE_INGESTS to {
                     recoverIncompleteIngests(appCtx)
+                    0
                 },
                 RecoveryStage.PENDING_TRACE_CLEANUPS to {
-                    com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanups(appCtx)
+                    com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsReturningRemaining(appCtx)
                 },
                 RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
-                    VaultRepository.cleanupInterruptedExportTemps(appCtx)
+                    VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx).pendingRetry
                 },
             ),
         )
@@ -402,7 +476,8 @@ object VaultStorage {
     /**
      * Suspends until startup recovery completes (triggering recovery lazily on an app-owned scope
      * if needed). Fails closed if critical pending-wipe cleanup did not succeed; non-wipe stage
-     * failures do not permanently brick Vault access and are selectively retried on later calls.
+     * failures or remaining external-storage retries do not brick Vault access and are selectively
+     * retried on later calls.
      */
     suspend fun awaitStartupRecovery(context: Context): StartupRecoveryResult {
         val res = runStartupRecoveryOnce(context, forceRetryFailed = false)
@@ -415,7 +490,7 @@ object VaultStorage {
     internal suspend fun runStartupRecoveryInternal(
         forceRetryFailed: Boolean = false,
         nowMs: () -> Long = { System.currentTimeMillis() },
-        stages: List<Pair<RecoveryStage, suspend () -> Unit>>,
+        stages: List<Pair<RecoveryStage, suspend () -> Int>>,
     ): StartupRecoveryResult {
         val jobToAwait: Deferred<StartupRecoveryResult> = synchronized(recoveryLock) {
             val running = activeRecoveryJob
@@ -437,11 +512,16 @@ object VaultStorage {
                 val pendingStages = stages.filter { (stage, _) -> stage !in completedRecoveryStages }
                 val started = recoveryScope.async {
                     val failed = LinkedHashMap<RecoveryStage, String>()
+                    val incomplete = LinkedHashMap<RecoveryStage, Int>()
                     for ((stage, action) in pendingStages) {
                         try {
-                            action()
-                            synchronized(recoveryLock) {
-                                completedRecoveryStages.add(stage)
+                            val remaining = action().coerceAtLeast(0)
+                            if (remaining == 0) {
+                                synchronized(recoveryLock) {
+                                    completedRecoveryStages.add(stage)
+                                }
+                            } else {
+                                incomplete[stage] = remaining
                             }
                         } catch (t: Throwable) {
                             failed[stage] = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
@@ -451,6 +531,7 @@ object VaultStorage {
                         val result = StartupRecoveryResult(
                             completedStages = completedRecoveryStages.toSet(),
                             failedStages = failed.toMap(),
+                            incompleteStages = incomplete.toMap(),
                         )
                         lastRecoveryResult = result
                         lastRecoveryAttemptMs = nowMs()
@@ -708,7 +789,7 @@ object VaultStorage {
             generationFile(appCtx).let { if (it.exists()) it.readText() else "pending" }
         }.getOrNull()
         if (generation.isNullOrBlank() || !markerMatches(marker, generation)) {
-            return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"))
+            return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"), externalCleanupVerified = false)
         }
         if (!marker.exists()) runCatching {
             val tmp = File(marker.parentFile, marker.name + ".writing")
@@ -719,7 +800,7 @@ object VaultStorage {
             }
             check(tmp.renameTo(marker))
         }.getOrElse {
-            return VaultWipeResult(false, emptyList(), listOf("marker_write"))
+            return VaultWipeResult(false, emptyList(), listOf("marker_write"), externalCleanupVerified = false)
         }
         runCatching { onWipeCancelQueue?.invoke(appCtx) }
             .onFailure { errors.add("cancel_queue:${it.javaClass.simpleName}") }
@@ -735,22 +816,41 @@ object VaultStorage {
             },
         )
 
-        // Best-effort pre-key-deletion sweep of unpublished external export temps and trace records
-        // (never deletes PUBLISHED user exports). Unreachable external storage does NOT block
-        // cryptographic erasure, but is reported separately via unresolvedExternalCount (R-06).
-        val exportSweep = runCatching {
-            VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx, persistRetryUpdates = false)
-        }.getOrNull()
-        val traceRemaining = runCatching {
-            runBlocking(Dispatchers.IO) {
-                com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsReturningRemaining(appCtx)
+        // Bounded best-effort pre-key-deletion sweep of unpublished external export temps and trace
+        // records (never deletes PUBLISHED user exports). A hung SAF/removable-storage provider is
+        // cut off after EXTERNAL_SWEEP_TIMEOUT_MS so cryptographic erasure is never delayed, while
+        // any timeout or exception explicitly sets externalCleanupVerified = false (R-06).
+        val sweepOutcome = runBoundedExternalSweep(timeoutMs = EXTERNAL_SWEEP_TIMEOUT_MS) {
+            var sweepOk = true
+            var unresolved = 0
+            val exportSweep = runCatching {
+                VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx, persistRetryUpdates = false)
+            }.onFailure {
+                sweepOk = false
+            }.getOrNull()
+            if (exportSweep != null) {
+                unresolved += exportSweep.pendingRetry + exportSweep.abandonedByTtl
             }
-        }.getOrDefault(0)
-        val unresolvedExternal = (exportSweep?.pendingRetry ?: 0) +
-            (exportSweep?.abandonedByTtl ?: 0) +
-            VaultRepository.activeExportTxIds.size +
-            com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.size +
-            traceRemaining
+            val traceRemaining = runCatching {
+                runBlocking(Dispatchers.IO) {
+                    com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsReturningRemaining(appCtx)
+                }
+            }.onFailure {
+                sweepOk = false
+            }.getOrNull()
+            if (traceRemaining != null) {
+                unresolved += traceRemaining
+            }
+            unresolved += VaultRepository.activeExportTxIds.size +
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.size
+            ExternalSweepOutcome(
+                unresolvedCount = unresolved,
+                verified = sweepOk && unresolved == 0,
+                error = if (sweepOk) null else "external_sweep_error",
+            )
+        }
+        val unresolvedExternal = sweepOutcome.unresolvedCount
+        val externalVerified = sweepOutcome.verified && unresolvedExternal == 0
 
         // Coordinate Keystore key destruction + vault directory wipe under journalWriteLock so no
         // stale operation can recreate a Keystore key or journal after erasure (R-06).
@@ -815,6 +915,7 @@ object VaultStorage {
             remainingPaths = dirResult.remainingPaths,
             errors = allErrors,
             unresolvedExternalCount = unresolvedExternal,
+            externalCleanupVerified = externalVerified,
         )
     }
 

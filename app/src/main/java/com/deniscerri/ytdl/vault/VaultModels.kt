@@ -878,12 +878,16 @@ sealed class VaultEnvelopeLoadState {
  * - [unresolvedExternalCount] tracks any unpublished external export/trace artifacts that could
  *   not be verified removed before wipe (e.g. disconnected removable storage), keeping internal
  *   cryptographic erasure distinct from external plaintext verification (R-06).
+ * - [externalCleanupVerified] is true ONLY when the pre-wipe external sweep completed within its
+ *   bounded timeout without throwing and left zero unresolved external artifacts.
  */
 data class VaultWipeResult(
     val allClean: Boolean,
     val remainingPaths: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
     val unresolvedExternalCount: Int = 0,
+    val externalCleanupVerified: Boolean = (unresolvedExternalCount == 0),
 ) {
-    val allExternalVerifiedRemoved: Boolean get() = allClean && unresolvedExternalCount == 0
+    val allExternalVerifiedRemoved: Boolean
+        get() = allClean && externalCleanupVerified && unresolvedExternalCount == 0
 }

@@ -77,7 +77,8 @@ object VaultImporter {
         val fileLastModified: Long = -1L,
         val historyUrl: String? = null,
         val historyThumbUrl: String? = null,
-        val historyTitle: String? = null
+        val historyTitle: String? = null,
+        val admittedWipeGen: Long = -1L,
     )
 
     internal data class SerializedTraceCleanup(
@@ -339,6 +340,9 @@ object VaultImporter {
         VaultStorage.awaitStartupRecovery(context)
         val session = VaultSessionManager.snapshotOrNull()
             ?: throw IllegalStateException("Vault is locked")
+        // Capture wipe generation at import admission BEFORE writing any encrypted bundle so a
+        // full wipe racing with this import can never be adopted as a post-wipe generation (R-06).
+        val admittedWipeGen = VaultStorage.wipeGeneration.get()
         val decoy = session.isDecoy
         val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
         val uuid = UUID.randomUUID().toString()
@@ -475,11 +479,15 @@ object VaultImporter {
                 fileLastModified = sourceLastModifiedBeforeDelete,
                 historyUrl = matchedHistory?.url,
                 historyThumbUrl = matchedHistory?.thumb,
-                historyTitle = matchedHistory?.title
+                historyTitle = matchedHistory?.title,
+                admittedWipeGen = admittedWipeGen,
             )
 
-            // Final pre-commit session check BEFORE touching the plaintext original.
+            // Final pre-commit session & wipe-epoch check BEFORE touching the plaintext original.
             if (!session.isActive()) throw IOException("Expired import session")
+            if (VaultStorage.wipeGeneration.get() != admittedWipeGen || VaultStorage.hasPendingCleanup(context)) {
+                throw IOException("Vault wiped during import")
+            }
 
             // DURABLE COMMIT BOUNDARY (H-01 & M-03):
             // Once the complete 4-file encrypted bundle is durably written, clear the ingest
@@ -489,7 +497,6 @@ object VaultImporter {
             committed = true
             VaultStorage.commitIngestTransaction(itemsDir, uuid)
             val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
-            val startWipeGen = VaultStorage.wipeGeneration.get()
             finalizeCommittedMove(
                 uuid = uuid,
                 resolvedTitle = resolvedTitle,
@@ -498,7 +505,7 @@ object VaultImporter {
                 deleteSource = { attemptSourceDeletion(context, resolvedFilePath, request.contentUri) },
                 runCleanup = { cleanupTracesTracked(context, it) },
                 persistRecordImpl = { d, r ->
-                    persistPendingTraceCleanup(d, r, context = context, expectedWipeGen = startWipeGen)
+                    persistPendingTraceCleanup(d, r, context = context, expectedWipeGen = admittedWipeGen)
                 },
             )
         } catch (t: Throwable) {
@@ -802,8 +809,26 @@ object VaultImporter {
      * file has been deleted (including post-OS-delete confirmation callbacks).
      */
     suspend fun cleanupTraces(context: Context, token: PendingTraceCleanup) {
-        val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
-        val startWipeGen = VaultStorage.wipeGeneration.get()
+        val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+        cleanupTracesInDir(
+            cleanupDir = cleanupDir,
+            token = token,
+            context = context,
+            runCleanup = { cleanupTracesTracked(context, it) },
+        )
+    }
+
+    internal suspend fun cleanupTracesInDir(
+        cleanupDir: File,
+        token: PendingTraceCleanup,
+        context: Context? = null,
+        runCleanup: suspend (PendingTraceCleanup) -> Boolean,
+    ): Boolean {
+        val expectedWipeGen = if (token.admittedWipeGen >= 0L) {
+            token.admittedWipeGen
+        } else {
+            VaultStorage.wipeGeneration.get()
+        }
         activeTraceCleanupUuids.add(token.uuid)
         try {
             val existingRecord = File(cleanupDir, "${token.uuid}$TRACE_CLEANUP_SUFFIX")
@@ -812,14 +837,15 @@ object VaultImporter {
                     cleanupDir,
                     SerializedTraceCleanup.fromPending(token),
                     context = context,
-                    expectedWipeGen = startWipeGen,
+                    expectedWipeGen = expectedWipeGen,
                 )
                 true
             }.getOrDefault(false)
-            val ok = runCatching { cleanupTracesTracked(context, token) }.getOrDefault(false)
-            if (ok && persisted) {
+            val ok = runCatching { runCleanup(token) }.getOrDefault(false)
+            if (ok && persisted && VaultStorage.wipeGeneration.get() == expectedWipeGen) {
                 clearPendingTraceCleanup(cleanupDir, token.uuid)
             }
+            return ok
         } finally {
             activeTraceCleanupUuids.remove(token.uuid)
         }
