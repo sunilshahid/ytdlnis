@@ -78,6 +78,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
     private var incognito: Boolean = false
     private var vaultMode: Boolean = false
     private var pendingVaultToggleApply: (() -> Unit)? = null
+    private var isSubmitting by mutableStateOf(false)
 
     private val vaultSetupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -253,6 +254,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         incognito = activeIncognito,
                         vaultMode = activeVaultMode,
                         scrollState = sheetScrollState,
+                        isSubmitting = isSubmitting,
                         onFormatPillBoundsChanged = { formatPillBounds = it },
                         onAudioPillBoundsChanged = { audioPillBounds = it },
                         onEvent = { event -> state = state.reduce(event) },
@@ -488,25 +490,55 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
     }
 
     private fun queueAndDismiss(items: List<DownloadItem>) {
+        if (isSubmitting) return
+        isSubmitting = true
         lifecycleScope.launch {
-            resultViewModel.cancelUpdateItemData()
-            resultViewModel.cancelUpdateFormatsItemData()
-            val result = withContext(Dispatchers.IO) {
-                downloadViewModel.queueDownloads(items, ignoreDuplicates)
-            }
-            if (result.message.isNotBlank()) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(requireContext(), result.message, Toast.LENGTH_LONG).show()
+            try {
+                resultViewModel.cancelUpdateItemData()
+                resultViewModel.cancelUpdateFormatsItemData()
+                val result = withContext(Dispatchers.IO) {
+                    downloadViewModel.queueDownloads(items, ignoreDuplicates)
                 }
-            }
-            withContext(Dispatchers.Main) {
-                if (activity is ShareActivity && result.duplicateDownloadIDs.isNotEmpty()) {
-                    val bundle = bundleOf(
-                        Pair("duplicates", ArrayList(result.duplicateDownloadIDs))
-                    )
-                    findNavController().navigate(R.id.action_downloadBottomSheetDialog_to_downloadsAlreadyExistDialog2, bundle)
-                } else {
-                    dismiss()
+                if (result.message.isNotBlank() && isAdded) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(requireContext(), result.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    if (!isAdded) return@withContext
+                    if (activity is ShareActivity && result.duplicateDownloadIDs.isNotEmpty()) {
+                        val bundle = bundleOf(
+                            Pair("duplicates", ArrayList(result.duplicateDownloadIDs))
+                        )
+                        runCatching {
+                            findNavController().navigate(
+                                R.id.action_downloadBottomSheetDialog_to_downloadsAlreadyExistDialog2,
+                                bundle
+                            )
+                        }.onFailure {
+                            val dupDialog = DownloadsAlreadyExistDialog().apply {
+                                arguments = bundle
+                            }
+                            dupDialog.show(parentFragmentManager, "downloadsAlreadyExist")
+                            dismissAllowingStateLoss()
+                        }
+                    } else {
+                        dismissAllowingStateLoss()
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                isSubmitting = false
+                throw ce
+            } catch (t: Throwable) {
+                isSubmitting = false
+                if (isAdded) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            requireContext(),
+                            t.message ?: "Failed to start download",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         }

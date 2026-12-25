@@ -1,11 +1,14 @@
 package com.deniscerri.ytdl.ui.compose.downloadcard
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -540,7 +543,9 @@ fun FormatSelectionDialogOverlay(
         isClosing = true
         scope.launch {
             if (!reduceMotion) {
-                progress.animateTo(0f, motionScheme.fastSpatialSpec())
+                // Use a bounded tween instead of an asymptotic spring so the full-screen Dialog
+                // unmounts briskly without an invisible settling tail blocking taps underneath.
+                progress.animateTo(0f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
             }
             onDismissFinished()
         }
@@ -559,6 +564,12 @@ fun FormatSelectionDialogOverlay(
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         SideEffect {
             dialogWindow?.setDimAmount(0f)
+            if (isClosing) {
+                dialogWindow?.addFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                )
+            }
         }
 
         val rootLoc = remember { IntArray(2) }

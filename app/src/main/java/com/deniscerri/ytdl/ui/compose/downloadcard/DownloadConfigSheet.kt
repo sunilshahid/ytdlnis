@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -63,6 +65,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -116,6 +120,7 @@ fun DownloadConfigSheet(
     onOpenUrlClick: () -> Unit,
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
+    isSubmitting: Boolean = false,
     onFormatPillBoundsChanged: (Rect) -> Unit = {},
     onAudioPillBoundsChanged: (Rect) -> Unit = {},
 ) {
@@ -358,10 +363,27 @@ fun DownloadConfigSheet(
             }
 
             // Sticky Settings-style Bottom Gradient Bar (Cancel + Download)
+            // Disallow parent BottomSheetBehavior touch interception while pressing the action bar
+            // so slight thumb jitter on Cancel/Download never gets stolen as a sheet drag.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .pointerInput(view) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed }) {
+                                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                                }
+                            }
+                        }
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
                     .background(
                         Brush.verticalGradient(
                             0.00f to cs.surface.copy(alpha = 0.00f),
@@ -382,26 +404,44 @@ fun DownloadConfigSheet(
                             HapticUtil.performTabSelect(context, view)
                             onDismiss()
                         },
+                        enabled = !isSubmitting,
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(stringResource(R.string.cancel))
                     }
                     Button(
                         onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            onDownloadClick()
+                            if (!isSubmitting) {
+                                HapticUtil.performTabSelect(context, view)
+                                onDownloadClick()
+                            }
                         },
+                        enabled = !isSubmitting,
                         shape = CircleShape,
-                        modifier = Modifier.weight(1.5f),
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .heightIn(min = 48.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_download_rounded),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.download))
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = cs.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.downloading))
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_download_rounded),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.download))
+                        }
                     }
                 }
             }
