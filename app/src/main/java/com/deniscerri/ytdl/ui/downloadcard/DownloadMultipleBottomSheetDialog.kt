@@ -133,7 +133,11 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
                         },
                         onApplyBatchDownloadType = { newType ->
                             itemsList = itemsList.map { item ->
-                                item.copy(type = newType)
+                                if (newType != DownloadType.video && item.vaultMode) {
+                                    item.copy(type = newType, vaultMode = false)
+                                } else {
+                                    item.copy(type = newType)
+                                }
                             }
                         },
                         onApplyBatchContainer = { newContainer ->
@@ -167,6 +171,7 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
                         },
                         onApplyBatchSponsorBlock = { enabled ->
                             itemsList = itemsList.map { item ->
+                                if (item.vaultMode) return@map item
                                 val filters = if (enabled) arrayListOf("sponsor", "intro", "outro") else arrayListOf<String>()
                                 item.videoPreferences.sponsorBlockFilters = filters
                                 item.audioPreferences.sponsorBlockFilters = ArrayList(filters)

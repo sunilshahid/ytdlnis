@@ -853,12 +853,17 @@ object VaultEnvelopeEngine {
         pinChars: CharArray?
     ): VaultEnvelope {
         if (!enabled || pinChars == null || pinChars.isEmpty()) {
-            // Populate indistinguishable chaff bytes even when Stealth Mode is off.
+            // Populate indistinguishable chaff bytes even when Stealth Mode is off,
+            // and reset accumulated stealth throttle counters cleanly.
             return envelope.copy(
                 stealthEnabled = false,
                 stealthPinVersion = VaultEnvelope.STEALTH_PIN_V2_ARGON2,
                 stealthPinSaltB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)),
                 stealthPinHmacB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)),
+                stealthFailures = 0,
+                stealthDelayStart = 0L,
+                stealthDelayElapsed = 0L,
+                stealthDelayBoot = -1,
             )
         }
         val salt = VaultCryptoPrimitives.randomBytes(16)
@@ -884,7 +889,11 @@ object VaultEnvelopeEngine {
                     VaultEnvelope.STEALTH_PIN_V2_PBKDF2
                 },
                 stealthPinSaltB64 = VaultCryptoPrimitives.encodeBase64(salt),
-                stealthPinHmacB64 = VaultCryptoPrimitives.encodeBase64(verifier)
+                stealthPinHmacB64 = VaultCryptoPrimitives.encodeBase64(verifier),
+                stealthFailures = 0,
+                stealthDelayStart = 0L,
+                stealthDelayElapsed = 0L,
+                stealthDelayBoot = -1,
             )
         } finally {
             verifier.fill(0)

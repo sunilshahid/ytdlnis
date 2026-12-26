@@ -88,6 +88,14 @@ class ObserveSourcesFragment : ComposeFragment() {
         val networkTick by ObserveNetworkGuard.networkChangeTicks.collectAsState()
         var refreshTick by remember { mutableStateOf(0L) }
         val effectiveTick = networkTick + refreshTick
+        val vaultStealthEnabled = remember(effectiveTick) {
+            runCatching {
+                com.deniscerri.ytdl.vault.VaultRepository.isStealthEnabled(requireContext())
+            }.getOrDefault(false)
+        }
+        val visibleItems = remember(items, vaultStealthEnabled) {
+            if (vaultStealthEnabled) items.filterNot { it.downloadItemTemplate.vaultMode } else items
+        }
         val settingsSummary = remember(effectiveTick) {
             ObserveNetworkGuard.buildSettingsSummary(requireContext())
         }
@@ -143,7 +151,7 @@ class ObserveSourcesFragment : ComposeFragment() {
         }
 
         ObserveSourcesScreen(
-            items = items,
+            items = visibleItems,
             runningIds = runningIds,
             enqueuedIds = enqueuedIds,
             networkTick = effectiveTick,
@@ -177,8 +185,12 @@ class ObserveSourcesFragment : ComposeFragment() {
         )
 
         selectedDetailsItem?.let { item ->
-            // Keep the item in details sync with the latest DB state
-            val latestItem = items.find { it.id == item.id } ?: item
+            // Keep the item in details sync with the latest DB state (and hide if Stealth engaged)
+            val latestItem = visibleItems.find { it.id == item.id }
+            if (latestItem == null) {
+                selectedDetailsItem = null
+                return@let
+            }
             ObserveSourceDetailsSheet(
                 item = latestItem,
                 isRunning = runningIds.contains(latestItem.id),
@@ -260,7 +272,11 @@ class ObserveSourcesFragment : ComposeFragment() {
                 title = stringResource(R.string.confirm_delete_history),
                 message = stringResource(R.string.confirm_delete_sources_desc),
                 onConfirm = {
-                    observeSourcesViewModel.deleteAll()
+                    if (vaultStealthEnabled) {
+                        visibleItems.forEach { observeSourcesViewModel.delete(it) }
+                    } else {
+                        observeSourcesViewModel.deleteAll()
+                    }
                     showDeleteAllConfirm = false
                 },
                 onDismiss = { showDeleteAllConfirm = false },

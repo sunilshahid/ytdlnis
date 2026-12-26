@@ -245,13 +245,21 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
         // Stealth Vault Trigger (runs slow Argon2id/PBKDF2 PIN check off the main thread)
         lifecycleScope.launch(Dispatchers.IO) {
             val appCtx = context?.applicationContext ?: return@launch
-            if (com.deniscerri.ytdl.vault.VaultRepository.matchesStealthTrigger(appCtx, query)) {
+            val stealthResult = com.deniscerri.ytdl.vault.VaultRepository.checkStealthTrigger(appCtx, query)
+            if (stealthResult == com.deniscerri.ytdl.vault.VaultRepository.StealthCheckResult.MATCHED) {
                 withContext(Dispatchers.Main) {
                     if (isAdded) {
                         uiState = uiState.copy(searchQuery = "")
                         startActivity(com.deniscerri.ytdl.vault.ui.VaultActivity.createIntent(requireContext()))
                     }
                 }
+                return@launch
+            }
+            // Never leak a throttled or mistyped Stealth PIN to YouTube or searchHistory (VA-H05).
+            if (stealthResult == com.deniscerri.ytdl.vault.VaultRepository.StealthCheckResult.THROTTLED ||
+                (pinLike && com.deniscerri.ytdl.vault.VaultRepository.isStealthEnabled(appCtx))
+            ) {
+                resultViewModel.deleteAll()
                 return@launch
             }
 

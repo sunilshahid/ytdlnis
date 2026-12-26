@@ -47,8 +47,8 @@ import kotlinx.coroutines.withContext
  * Replaces configure_download_bottom_sheet.xml.
  */
 class ConfigureDownloadBottomSheetDialog(
-    private val currentDownloadItem: DownloadItem,
-    private val listener: OnDownloadItemUpdateListener
+    private var currentDownloadItem: DownloadItem? = null,
+    private var listener: OnDownloadItemUpdateListener? = null
 ) : BottomSheetDialogFragment() {
 
     interface OnDownloadItemUpdateListener {
@@ -58,8 +58,8 @@ class ConfigureDownloadBottomSheetDialog(
     private lateinit var downloadViewModel: DownloadViewModel
     private lateinit var ytdlpViewModel: YTDLPViewModel
     private lateinit var sharedPreferences: SharedPreferences
-    private var vaultMode: Boolean = currentDownloadItem.vaultMode
-    private var incognito: Boolean = currentDownloadItem.incognito || vaultMode
+    private var vaultMode: Boolean = false
+    private var incognito: Boolean = false
     private var pendingVaultToggleApply: (() -> Unit)? = null
 
     private val vaultSetupLauncher = registerForActivityResult(
@@ -77,6 +77,20 @@ class ConfigureDownloadBottomSheetDialog(
         downloadViewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
         ytdlpViewModel = ViewModelProvider(requireActivity())[YTDLPViewModel::class.java]
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(requireContext())
+        if (currentDownloadItem == null || listener == null) {
+            // Process/config-change recreation without live listener cannot safely deliver edits;
+            // dismiss cleanly instead of crashing with Fragment$InstantiationException (VA-H06).
+            dismissAllowingStateLoss()
+            return
+        }
+        vaultMode = savedInstanceState?.getBoolean("cfg_vault_mode") ?: (currentDownloadItem?.vaultMode == true)
+        incognito = (savedInstanceState?.getBoolean("cfg_incognito") ?: (currentDownloadItem?.incognito == true)) || vaultMode
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("cfg_vault_mode", vaultMode)
+        outState.putBoolean("cfg_incognito", incognito)
     }
 
     override fun onStart() {
@@ -92,6 +106,8 @@ class ConfigureDownloadBottomSheetDialog(
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        val currentDownloadItem = this.currentDownloadItem ?: return View(requireContext())
+        val listener = this.listener ?: return View(requireContext())
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -169,12 +185,14 @@ class ConfigureDownloadBottomSheetDialog(
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
                             activeVaultMode = state.vaultMode
+                            vaultMode = state.vaultMode
                         },
                         onToggleIncognito = {
                             if (activeVaultMode) {
                                 Toast.makeText(requireContext(), R.string.vault_save_enabled, Toast.LENGTH_SHORT).show()
                             } else {
                                 activeIncognito = !activeIncognito
+                                incognito = activeIncognito
                                 state = state.reduce(DownloadConfigEvent.ToggleIncognito(activeIncognito))
                             }
                         },
@@ -184,6 +202,9 @@ class ConfigureDownloadBottomSheetDialog(
                             } else if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
                                 pendingVaultToggleApply = {
                                     activeVaultMode = true
+                                    vaultMode = true
+                                    activeIncognito = true
+                                    incognito = true
                                     state = state.reduce(DownloadConfigEvent.ToggleVaultMode(true))
                                 }
                                 Toast.makeText(requireContext(), R.string.vault_setup_required_prompt, Toast.LENGTH_SHORT).show()
@@ -192,6 +213,11 @@ class ConfigureDownloadBottomSheetDialog(
                                 )
                             } else {
                                 activeVaultMode = !activeVaultMode
+                                vaultMode = activeVaultMode
+                                if (activeVaultMode) {
+                                    activeIncognito = true
+                                    incognito = true
+                                }
                                 state = state.reduce(DownloadConfigEvent.ToggleVaultMode(activeVaultMode))
                             }
                         },

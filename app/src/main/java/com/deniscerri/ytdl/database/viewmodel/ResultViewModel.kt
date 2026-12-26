@@ -510,15 +510,18 @@ class ResultViewModel(private val application: Application) : AndroidViewModel(a
         updateResultData.value = null
     }
 
-    suspend fun cancelUpdateFormatsItemData() = viewModelScope.launch(Dispatchers.IO) {
+    suspend fun cancelUpdateFormatsItemData() {
+        val job = updateFormatsResultDataJob
+        updateFormatsResultDataJob = null
+        job?.cancel()
+        runCatching { job?.join() }
         updatingFormats.emit(false)
         updatingFormats.value = false
         updateFormatsResultData.emit(null)
         updateFormatsResultData.value = null
-        updateFormatsResultDataJob?.cancel(CancellationException())
     }
 
-    suspend fun updateFormatItemData(result: ResultItem){
+    suspend fun updateFormatItemData(result: ResultItem, vaultSafe: Boolean = false){
         if (updateFormatsResultDataJob?.isActive == true) return
         updateFormatsResultData.emit(null)
         updateFormatsResultData.value = null
@@ -526,22 +529,26 @@ class ResultViewModel(private val application: Application) : AndroidViewModel(a
         updateFormatsResultDataJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 updatingFormats.value = true
-                val formats = getFormats(result.url)
+                val formats = getFormats(result.url, ignoreInfoJSON = vaultSafe)
                 ensureActive()
                 if (formats.isNotEmpty()) {
-                    getItemByURL(result.url)?.apply {
-                        this.formats = formats.toMutableList()
-                        update(this)
+                    if (!vaultSafe) {
+                        getItemByURL(result.url)?.apply {
+                            this.formats = formats.toMutableList()
+                            update(this)
+                        }
                     }
                     updateFormatsResultData.emit(formats.toMutableList())
                 }
             } catch (e: CancellationException) {
 
             } catch (e: Exception) {
-                uiState.update {
-                    it.copy(processing = false, errorMessage = e.message.toString())
+                if (!vaultSafe) {
+                    uiState.update {
+                        it.copy(processing = false, errorMessage = e.message.toString())
+                    }
                 }
-                Log.e(tag, "Error updating formats: $e")
+                Log.e(tag, "Error updating formats: ${e.javaClass.simpleName}")
             } finally {
                 updatingFormats.emit(false)
                 updatingFormats.value = false

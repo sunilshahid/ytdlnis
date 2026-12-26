@@ -128,6 +128,8 @@ data class VaultFailedDownload(
     val originalDir: String = "",
     val errorReason: String = "",
     val failedAtMs: Long = System.currentTimeMillis(),
+    val container: String = "",
+    val removeAudio: Boolean = false,
 ) {
     fun toJsonString(): String = JsonObject().apply {
         addProperty("id", id)
@@ -141,6 +143,8 @@ data class VaultFailedDownload(
         addProperty("originalDir", originalDir)
         addProperty("errorReason", errorReason)
         addProperty("failedAtMs", failedAtMs)
+        if (container.isNotBlank()) addProperty("container", container)
+        if (removeAudio) addProperty("removeAudio", true)
     }.toString()
 
     companion object {
@@ -164,6 +168,8 @@ data class VaultFailedDownload(
                 originalDir = o.str("originalDir"),
                 errorReason = o.str("errorReason"),
                 failedAtMs = o.lng("failedAtMs", System.currentTimeMillis()),
+                container = o.str("container"),
+                removeAudio = o.get("removeAudio")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
             )
         }
     }

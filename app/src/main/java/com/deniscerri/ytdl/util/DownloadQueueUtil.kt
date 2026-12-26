@@ -41,7 +41,13 @@ class DownloadQueueUtil(private val context: Context) {
         val (vaultItems, normalItems) = items.partition { it.vaultMode }
         val vaultQueuedList = if (vaultItems.isNotEmpty()) {
             val count = com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(context, vaultItems)
-            if (count > 0) vaultItems.filter { it.url.isNotBlank() } else emptyList()
+            if (count > 0) {
+                vaultItems.filter {
+                    it.type == com.deniscerri.ytdl.database.enums.DownloadType.video && it.url.isNotBlank()
+                }
+            } else {
+                emptyList()
+            }
         } else {
             emptyList()
         }

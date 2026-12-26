@@ -41,21 +41,16 @@ object EphemeralCookieExporter {
 
             // Preferred path: export the live persistent WebView session.
             if (youtubeAccountCookies && YouTubeSessionEngine.hasValidSession()) {
-                val liveFile = YouTubeSessionEngine.exportEphemeralCookieFile(context, jobId)
                 if (targetDir != null) {
-                    try {
-                        if (hasCookieLines(liveFile)) {
-                            liveFile.copyTo(ephemeralFile, overwrite = true)
-                            if (hasCookieLines(ephemeralFile)) return ephemeralFile
-                        }
-                    } finally {
-                        if (secureOverwrite) {
-                            com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(liveFile)
-                        } else {
-                            runCatching { liveFile.delete() }
-                        }
+                    // VA-M04: Write directly into `targetDir/cookies.txt` without ever staging
+                    // a plaintext `cookies_job_observe_*.txt` file inside public `cacheDir/auth_cookies/`.
+                    val netscape = YouTubeSessionEngine.buildNetscapeCookies()
+                    if (netscape.isNotBlank()) {
+                        ephemeralFile.writeText(netscape)
+                        if (hasCookieLines(ephemeralFile)) return ephemeralFile
                     }
                 } else {
+                    val liveFile = YouTubeSessionEngine.exportEphemeralCookieFile(context, jobId)
                     if (hasCookieLines(liveFile)) return liveFile
                     runCatching { liveFile.delete() }
                 }

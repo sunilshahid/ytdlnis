@@ -326,34 +326,86 @@ object VaultRepository {
         }
     }
 
-    fun matchesStealthTrigger(context: Context, query: String): Boolean = synchronized(envelopeLock) {
-        val env = loadEnvelopeOrNull(context) ?: return false
-        if (!env.stealthEnabled || !env.hasStealthPin() || query.isBlank()) return false
+    enum class StealthCheckResult { MATCHED, THROTTLED, NOT_MATCHED }
+
+    internal fun looksLikeStealthPin(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("*") || trimmed.startsWith("#")) return true
+        return trimmed.all { it.isDigit() || it == '*' || it == '#' }
+    }
+
+    /**
+     * Evaluates a Home search query against the Stealth PIN without burning failure attempts on
+     * normal URLs, multi-word searches, or non-PIN queries (VA-H05). Single-token legacy
+     * alphanumeric PINs are still matched when not throttled.
+     */
+    fun checkStealthTrigger(context: Context, query: String): StealthCheckResult = synchronized(envelopeLock) {
+        val trimmed = query.trim()
+        if (trimmed.length !in 4..32 ||
+            trimmed.any { it.isWhitespace() } ||
+            trimmed.contains("://") ||
+            trimmed.contains("/") ||
+            trimmed.startsWith("www.", ignoreCase = true)
+        ) {
+            return StealthCheckResult.NOT_MATCHED
+        }
+        val env = loadEnvelopeOrNull(context) ?: return StealthCheckResult.NOT_MATCHED
+        if (!env.stealthEnabled || !env.hasStealthPin()) return StealthCheckResult.NOT_MATCHED
+        val pinShaped = looksLikeStealthPin(trimmed)
         val wall = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         val boot = currentBootCount(context)
         val delay = if (env.stealthFailures < 5) 0L else (2000L shl (env.stealthFailures - 5).coerceAtMost(6)).coerceAtMost(120000L)
         if (delay > 0 && VaultEnvelope.computeMonotonicRemainingMs(
                 env.stealthDelayStart + delay, env.stealthDelayStart, env.stealthDelayElapsed + delay,
-                env.stealthDelayBoot, wall, elapsed, boot) > 0) return false
-        val chars = query.trim().toCharArray()
+                env.stealthDelayBoot, wall, elapsed, boot
+            ) > 0
+        ) {
+            return if (pinShaped) StealthCheckResult.THROTTLED else StealthCheckResult.NOT_MATCHED
+        }
+        val chars = trimmed.toCharArray()
         try {
             val matched = VaultEnvelopeEngine.matchesStealthPinChars(env, chars)
-            val next = if (matched && env.stealthPinVersion == VaultEnvelope.STEALTH_PIN_V1_HMAC)
-                VaultEnvelopeEngine.withStealthTrigger(env, enabled = true, pinChars = chars) else env
-            saveEnvelope(context, next.copy(
-                stealthFailures = if (matched) 0 else (env.stealthFailures + 1).coerceAtMost(11),
-                stealthDelayStart = if (matched) 0 else wall,
-                stealthDelayElapsed = if (matched) 0 else elapsed,
-                stealthDelayBoot = if (matched) -1 else boot
-            ))
-            matched
+            if (matched) {
+                val upgraded = if (env.stealthPinVersion == VaultEnvelope.STEALTH_PIN_V1_HMAC) {
+                    VaultEnvelopeEngine.withStealthTrigger(env, enabled = true, pinChars = chars)
+                } else {
+                    env
+                }
+                if (upgraded !== env || env.stealthFailures != 0 || env.stealthDelayStart != 0L) {
+                    saveEnvelope(
+                        context,
+                        upgraded.copy(
+                            stealthFailures = 0,
+                            stealthDelayStart = 0L,
+                            stealthDelayElapsed = 0L,
+                            stealthDelayBoot = -1,
+                        )
+                    )
+                }
+                return StealthCheckResult.MATCHED
+            }
+            if (pinShaped) {
+                saveEnvelope(
+                    context,
+                    env.copy(
+                        stealthFailures = (env.stealthFailures + 1).coerceAtMost(11),
+                        stealthDelayStart = wall,
+                        stealthDelayElapsed = elapsed,
+                        stealthDelayBoot = boot,
+                    )
+                )
+            }
+            StealthCheckResult.NOT_MATCHED
         } catch (_: Exception) {
-            false
+            StealthCheckResult.NOT_MATCHED
         } finally {
             chars.fill('\u0000')
         }
     }
+
+    fun matchesStealthTrigger(context: Context, query: String): Boolean =
+        checkStealthTrigger(context, query) == StealthCheckResult.MATCHED
 
     private fun saveEnvelope(context: Context, envelope: VaultEnvelope) {
         synchronized(envelopeLock) {

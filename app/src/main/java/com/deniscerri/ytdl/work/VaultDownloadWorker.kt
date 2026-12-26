@@ -50,6 +50,8 @@ class VaultDownloadWorker(
 
     override fun shouldReleaseServerOnFinish(): Boolean = true
 
+    override suspend fun shouldUseBgUtilsServer(): Boolean = false
+
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val notifUtil = NotificationUtil(App.instance)
         val workNotif = notifUtil.createNeutralWorkerNotification()
@@ -96,7 +98,12 @@ class VaultDownloadWorker(
             }
 
             if (!VaultDownloadQueue.hasPendingOrActive() && activeCoroutines.none { it.isActive }) {
-                break
+                // VA-H08: Brief double-check before exiting to avoid losing a racing enqueue under KEEP.
+                delay(150L)
+                if (!VaultDownloadQueue.hasPendingOrActive()) {
+                    break
+                }
+                continue
             }
 
             // Wake up immediately on queue signal (enqueue, completion, tuning change) or 600ms tick
@@ -109,9 +116,18 @@ class VaultDownloadWorker(
         // Wait briefly for any finishing sealing jobs if worker wasn't stopped externally
         if (!isStopped) {
             activeCoroutines.forEach { runCatching { it.join() } }
+            if (VaultDownloadQueue.hasPendingOrActive() && !VaultDownloadQueue.isPausedAll.value) {
+                // Re-enqueue so newly arrived jobs during teardown are never stranded by KEEP (VA-H08).
+                VaultDownloadQueue.notifyTuningChanged(context)
+            }
+            runCatching { WorkManager.getInstance(context.applicationContext).pruneWork() }
+            return Result.success()
         }
-        runCatching { WorkManager.getInstance(context.applicationContext).pruneWork() }
-        return Result.success()
+        return if (VaultDownloadQueue.hasPendingOrActive() && !VaultDownloadQueue.isPausedAll.value) {
+            Result.retry()
+        } else {
+            Result.success()
+        }
     }
 
     private suspend fun executeVaultJob(
@@ -147,11 +163,21 @@ class VaultDownloadWorker(
                 prefs.sponsorBlockFilters.isEmpty() && !prefs.liveFromStart) {
                 "Vault streaming does not support edits, chapters, or subtitle burning"
             }
+            // VA-M02: Enforce Observe source's Home/Unmetered Wi-Fi policy for Observe-originated jobs.
+            val observeSrcId = job.observeSourceId
+            if (observeSrcId != null) {
+                val gate = com.deniscerri.ytdl.util.ObserveNetworkGuard.evaluateNetworkForRun(context, observeSrcId)
+                if (!gate.allowed) {
+                    com.deniscerri.ytdl.util.ObserveNetworkGuard.markPendingWifiCheck(context, observeSrcId, gate.reason)
+                    VaultDownloadQueue.requeueOnWorkerStop(vaultUuid, "Waiting for Wi-Fi…")
+                    return
+                }
+            }
             val url = item.url.trim()
             require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
             val host = android.net.Uri.parse(url).host.orEmpty().lowercase()
             val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
-            val useCookies = sharedPreferences.getBoolean("use_cookies", false)
+            val useCookies = job.forceUseCookies || sharedPreferences.getBoolean("use_cookies", false)
             if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
             val cookies = if (useCookies) vaultCookies(youtube) else ""
             val videoId = item.format.format_id
@@ -226,6 +252,12 @@ class VaultDownloadWorker(
             }
             if (sharedPreferences.getBoolean("force_ipv4", false)) {
                 request.addOption("-4")
+            }
+            if (sharedPreferences.getBoolean("use_header", false)) {
+                val customUa = sharedPreferences.getString("useragent_header", "").orEmpty().trim()
+                if (customUa.isNotBlank()) {
+                    request.addOption("--add-header", "User-Agent:$customUa")
+                }
             }
             val proxy = sharedPreferences.getString("proxy", "").orEmpty().trim()
             if (proxy.isNotBlank()) {
@@ -319,13 +351,22 @@ class VaultDownloadWorker(
             )
             VaultDownloadQueue.completeJob(context, vaultUuid)
         } catch (t: Throwable) {
-            VaultDownloadQueue.failJob(
-                context = context,
-                job = job,
-                errorReason = if (unexpectedWrite.get()) "Unexpected temporary file" else t.message ?: t.javaClass.simpleName,
-            )
+            // VA-H08: External WorkManager stop (Wi-Fi constraint drop / OS background limit)
+            // should requeue the job rather than converting it into a permanent `.fail.enc` error.
+            if (isStopped && !unexpectedWrite.get() && generation == VaultStorage.wipeGeneration.get() &&
+                !VaultDownloadQueue.isPausedAll.value
+            ) {
+                VaultDownloadQueue.requeueOnWorkerStop(vaultUuid)
+            } else {
+                VaultDownloadQueue.failJob(
+                    context = context,
+                    job = job,
+                    errorReason = if (unexpectedWrite.get()) "Unexpected temporary file" else t.message ?: t.javaClass.simpleName,
+                )
+            }
         } finally {
             observer.stopWatching()
+            runCatching { com.deniscerri.ytdl.util.extractors.newpipe.potoken.PoTokenCoordinator.clearPlayerTokenCache() }
             VaultDownloadQueue.scrubJobCookieFiles(context, vaultUuid)
             VaultStorage.releaseTempDirForJob(context, vaultUuid)
         }
@@ -511,7 +552,7 @@ class VaultDownloadWorker(
                     if in_args:
                         ext_args[f'ffmpeg_i{idx}'] = in_args
 
-                out_args = ['-loglevel', 'error', '-xerror']
+                out_args = ['-loglevel', 'error', '-xerror', '-avoid_negative_ts', 'make_zero']
                 if ff_threads > 0:
                     out_args.extend(['-threads', str(ff_threads)])
                 if remove_audio:

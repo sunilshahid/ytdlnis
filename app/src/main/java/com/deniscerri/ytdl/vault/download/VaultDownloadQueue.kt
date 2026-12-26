@@ -46,6 +46,9 @@ data class VaultDownloadJob(
     val progress: Int = 0,
     val statusLine: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
+    val forceUseCookies: Boolean = false,
+    val observeSourceId: Long? = null,
+    val observeDedupToken: String? = null,
 )
 
 /**
@@ -102,6 +105,13 @@ object VaultDownloadQueue {
         _jobs.value.mapTo(HashSet()) { it.jobUuid }
     }
 
+    /** Tokens currently active/queued/paused for [sourceId] so Observe never double-enqueues them. */
+    fun activeObserveTokens(sourceId: Long): Set<String> = synchronized(lock) {
+        _jobs.value
+            .filter { it.observeSourceId == sourceId && !it.observeDedupToken.isNullOrBlank() }
+            .mapTo(HashSet()) { it.observeDedupToken!! }
+    }
+
     /** Clears all in-RAM queue metadata on fatal crash or emergency shutdown. */
     fun clearInMemoryState() {
         synchronized(lock) {
@@ -112,19 +122,81 @@ object VaultDownloadQueue {
     }
 
     /**
-     * Enqueues one or more video items directly into the isolated Private Vault download queue.
-     * Scrubs pre-download traces (`results`, `searchHistory`, `Processing`, `info.json`, Picasso)
-     * immediately before starting [VaultDownloadWorker].
+     * Canonical sanitizer for Vault streaming downloads (VA-H01): strips unsupported global defaults
+     * (`sponsorBlockFilters`, `recodeVideo`, `burnSubs`, `splitByChapters`, `liveFromStart`,
+     * `cropValues`, `downloadSections`, `extraCommands`, multi-audio > 1 track) and splits merged
+     * `videoId+audioId` selectors so VaultDownloadWorker never rejects valid quality choices.
      */
-    suspend fun enqueue(context: Context, rawItems: List<DownloadItem>): Int {
+    internal fun sanitizeForVaultStreaming(raw: DownloadItem, jobUuid: String): DownloadItem {
+        val rawFmtId = raw.format.format_id.trim()
+        val splitParts = if (rawFmtId.contains('+')) {
+            rawFmtId.split('+').map { it.trim() }.filter { it.isNotBlank() }
+        } else {
+            emptyList()
+        }
+        val cleanFormat = if (splitParts.size == 2) {
+            raw.format.copy(format_id = splitParts[0])
+        } else {
+            raw.format.copy()
+        }
+        val singleAudioIds = ArrayList<String>().apply {
+            val existing = raw.videoPreferences.audioFormatIDs
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() && !it.contains("kbps_ytdlnisgeneric") }
+            val chosen = existing ?: splitParts.getOrNull(1)
+            if (!chosen.isNullOrBlank()) add(chosen)
+        }
+        val cleanVideoPrefs = raw.videoPreferences.copy(
+            embedSubs = false,
+            writeSubs = false,
+            writeAutoSubs = false,
+            burnSubs = false,
+            splitByChapters = false,
+            alsoDownloadAsAudio = false,
+            recodeVideo = false,
+            cropValues = "",
+            liveFromStart = false,
+            sponsorBlockFilters = arrayListOf(),
+            audioFormatIDs = singleAudioIds,
+        )
+        return raw.copy(
+            id = 0L,
+            type = DownloadType.video,
+            format = cleanFormat,
+            downloadPath = "",
+            downloadSections = "",
+            customFileNameTemplate = jobUuid,
+            extraCommands = "",
+            SaveThumb = false,
+            incognito = true,
+            downloadStartTime = 0L,
+            logID = null,
+            vaultMode = true,
+            vaultJobUuid = jobUuid,
+            videoPreferences = cleanVideoPrefs,
+        )
+    }
+
+    /**
+     * Enqueues one or more video items directly into the isolated Private Vault download queue.
+     * Uses commit-first handoff (VA-C01): only deletes any replaced public Room row (`raw.id > 0L`)
+     * AFTER the Vault envelope is verified loaded and `.inflight.enc` is durably sealed.
+     */
+    suspend fun enqueue(
+        context: Context,
+        rawItems: List<DownloadItem>,
+        forceUseCookies: Boolean = false,
+        observeSourceId: Long? = null,
+        observeDedupTokens: Map<String, String> = emptyMap(),
+    ): Int {
         val appCtx = context.applicationContext
         registerWipeHook()
         if (rawItems.isEmpty()) return 0
 
-        // V-02: Scrub pre-download plaintext traces from Room, info.json, and image caches immediately.
-        VaultTraceScrubber.scrubPreDownloadTraces(appCtx, rawItems)
-
-        if (!VaultRepository.isInitialized(appCtx)) return 0
+        // VA-M04 / VA-C01: Verify Vault envelope is validly loaded BEFORE modifying any Room rows.
+        if (VaultRepository.loadEnvelopeState(appCtx) !is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded) {
+            return 0
+        }
 
         // V-04 / V-10: Private Vault only accepts video downloads.
         val validItems = rawItems.filter { it.type == DownloadType.video && it.url.isNotBlank() }
@@ -132,24 +204,13 @@ object VaultDownloadQueue {
 
         val gson = Gson()
         val addedJobs = mutableListOf<VaultDownloadJob>()
+        val acceptedRawItems = mutableListOf<DownloadItem>()
         val pausedNow = _isPausedAll.value
+        val db = com.deniscerri.ytdl.database.DBManager.getInstance(appCtx)
 
         for (raw in validItems) {
             val jobUuid = raw.vaultJobUuid.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-            val cleanVideoPrefs = raw.videoPreferences.copy(alsoDownloadAsAudio = false)
-            val sanitized = raw.copy(
-                id = 0L,
-                downloadPath = "",
-                customFileNameTemplate = jobUuid,
-                extraCommands = "",
-                SaveThumb = false,
-                incognito = true,
-                downloadStartTime = 0L,
-                logID = null,
-                vaultMode = true,
-                vaultJobUuid = jobUuid,
-                videoPreferences = cleanVideoPrefs,
-            )
+            val sanitized = sanitizeForVaultStreaming(raw, jobUuid)
             val origDir = raw.downloadPath.takeIf { it.isNotBlank() } ?: FileUtil.getDefaultVideoPath()
             val stub = VaultFailedDownload(
                 id = jobUuid,
@@ -163,18 +224,44 @@ object VaultDownloadQueue {
                 originalDir = origDir,
                 errorReason = "",
                 failedAtMs = System.currentTimeMillis(),
+                container = sanitized.container,
+                removeAudio = sanitized.videoPreferences.removeAudio,
             )
-            VaultRepository.sealInFlightDownloadStub(appCtx, stub)
+            if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub)) {
+                continue
+            }
 
+            // VA-C01: Commit-first handoff — now that `.inflight.enc` is durably sealed, cancel
+            // and delete any pre-existing Room download row (`Queued`/`Scheduled`/`Saved`/`Error`...)
+            // and its log/cache dir so DownloadWorker can never also download it in plaintext.
+            if (raw.id > 0L) {
+                runCatching { RuntimeManager.getInstance().destroyProcessById(raw.id.toString()) }
+                raw.logID?.let { logId -> runCatching { db.logDao.delete(logId) } }
+                runCatching { db.downloadDao.delete(raw.id) }
+                runCatching {
+                    val publicCacheDir = File(FileUtil.getCacheDownloadsPath(appCtx), raw.id.toString())
+                    if (publicCacheDir.exists()) publicCacheDir.deleteRecursively()
+                }
+            }
+
+            acceptedRawItems.add(raw)
             addedJobs.add(
                 VaultDownloadJob(
                     jobUuid = jobUuid,
                     item = sanitized,
                     originalDownloadPath = origDir,
                     status = if (pausedNow) VaultDownloadStatus.PAUSED else VaultDownloadStatus.QUEUED,
+                    forceUseCookies = forceUseCookies,
+                    observeSourceId = observeSourceId,
+                    observeDedupToken = observeDedupTokens[raw.url],
                 )
             )
         }
+
+        if (addedJobs.isEmpty()) return 0
+
+        // V-02: Scrub pre-download plaintext traces from Room, info.json, and image caches.
+        VaultTraceScrubber.scrubPreDownloadTraces(appCtx, acceptedRawItems)
 
         synchronized(lock) {
             val existingUuids = _jobs.value.mapTo(HashSet()) { it.jobUuid }
@@ -191,15 +278,14 @@ object VaultDownloadQueue {
         return addedJobs.size
     }
 
-    /** Retries a sealed failed/interrupted Vault download and shreds its `.fail.enc` notice. */
+    /** Retries a sealed failed/interrupted Vault download and shreds its `.fail.enc` notice only after enqueue succeeds (VA-L02). */
     suspend fun retryFailed(context: Context, failed: VaultFailedDownload): Boolean {
         val appCtx = context.applicationContext
-        VaultRepository.dismissSealedFailedDownload(appCtx, failed.id)
         val parsedFormat = failed.formatJson.takeIf { it.isNotBlank() }?.let { json ->
             runCatching { Gson().fromJson(json, Format::class.java) }.getOrNull()
         } ?: Format()
         val sp = PreferenceManager.getDefaultSharedPreferences(appCtx)
-        val container = parsedFormat.container.ifBlank {
+        val container = failed.container.ifBlank {
             sp.getString("video_format", "").orEmpty().ifBlank { "mkv" }
         }
         val item = DownloadItem(
@@ -219,7 +305,7 @@ object VaultDownloadQueue {
             downloadSize = "",
             playlistTitle = "",
             audioPreferences = AudioPreferences(),
-            videoPreferences = VideoPreferences(),
+            videoPreferences = VideoPreferences(removeAudio = failed.removeAudio),
             extraCommands = "",
             customFileNameTemplate = "",
             SaveThumb = false,
@@ -232,7 +318,10 @@ object VaultDownloadQueue {
             vaultJobUuid = "",
         )
         val count = enqueue(appCtx, listOf(item))
-        _completedVersion.value = _completedVersion.value + 1L
+        if (count > 0) {
+            VaultRepository.dismissSealedFailedDownload(appCtx, failed.id)
+            _completedVersion.value = _completedVersion.value + 1L
+        }
         return count > 0
     }
 
@@ -395,11 +484,48 @@ object VaultDownloadQueue {
         }
     }
 
-    internal fun completeJob(context: Context, jobUuid: String) {
-        userCancelledUuids.remove(jobUuid)
-        VaultRepository.removeInFlightDownloadStub(context.applicationContext, jobUuid)
+    internal fun requeueOnWorkerStop(jobUuid: String, reasonLine: String = "Waiting to resume…") {
         synchronized(lock) {
+            if (_isPausedAll.value) return
+            _jobs.value = _jobs.value.map { job ->
+                if (job.jobUuid == jobUuid &&
+                    (job.status == VaultDownloadStatus.ACTIVE || job.status == VaultDownloadStatus.SEALING)
+                ) {
+                    job.copy(status = VaultDownloadStatus.QUEUED, statusLine = reasonLine)
+                } else job
+            }
+        }
+        _signal.tryEmit(Unit)
+    }
+
+    internal suspend fun completeJob(context: Context, jobUuid: String) {
+        val appCtx = context.applicationContext
+        val startWipeGen = VaultStorage.wipeGeneration.get()
+        userCancelledUuids.remove(jobUuid)
+        VaultRepository.removeInFlightDownloadStub(appCtx, jobUuid)
+        val completedJob: VaultDownloadJob?
+        synchronized(lock) {
+            completedJob = _jobs.value.firstOrNull { it.jobUuid == jobUuid }
             _jobs.value = _jobs.value.filterNot { it.jobUuid == jobUuid }
+        }
+        // VA-H01 / VA-M02: Commit Observe `vh:` dedup token only after encrypted ingest actually succeeds.
+        val srcId = completedJob?.observeSourceId
+        val dedupToken = completedJob?.observeDedupToken
+        if (srcId != null && !dedupToken.isNullOrBlank() &&
+            VaultStorage.wipeGeneration.get() == startWipeGen &&
+            !VaultStorage.hasPendingCleanup(appCtx)
+        ) {
+            runCatching {
+                val dao = com.deniscerri.ytdl.database.DBManager.getInstance(appCtx).observeSourcesDao
+                val src = dao.getAllSources().firstOrNull { it.id == srcId }
+                if (src != null && src.downloadItemTemplate.vaultMode &&
+                    VaultStorage.wipeGeneration.get() == startWipeGen &&
+                    !src.alreadyProcessedLinks.contains(dedupToken)
+                ) {
+                    src.alreadyProcessedLinks.add(dedupToken)
+                    dao.update(src)
+                }
+            }
         }
         _completedVersion.value = _completedVersion.value + 1L
         _signal.tryEmit(Unit)
@@ -435,6 +561,8 @@ object VaultDownloadQueue {
             originalDir = job.originalDownloadPath,
             errorReason = errorReason.trim().take(240),
             failedAtMs = System.currentTimeMillis(),
+            container = job.item.container,
+            removeAudio = job.item.videoPreferences.removeAudio,
         )
         VaultRepository.sealFailedDownloadNotice(appCtx, failedNotice)
         VaultRepository.removeInFlightDownloadStub(appCtx, uuid)

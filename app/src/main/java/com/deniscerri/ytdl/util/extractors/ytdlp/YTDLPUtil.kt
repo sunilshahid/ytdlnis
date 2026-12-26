@@ -174,7 +174,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
     private fun YTDLRequest.applyDefaultOptionsForFetchingData(
         url: String?,
-        additionalCookieFile: File? = null
+        additionalCookieFile: File? = null,
+        isVaultTarget: Boolean = false,
+        vaultTempDir: File? = null,
     ) {
         addOption("--skip-download")
         addOption("--quiet")
@@ -199,7 +201,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             // A read-only per-resolve snapshot keeps concurrent playback resolutions from
             // sharing (or corrupting) one mutable cookie file.
             addOption("--cookies", additionalCookieFile.absolutePath)
-        } else if (sharedPreferences.getBoolean("use_cookies", false)){
+        } else if (!isVaultTarget && sharedPreferences.getBoolean("use_cookies", false)){
             FileUtil.getCookieFile(context){
                 addOption("--cookies", it)
             }
@@ -215,11 +217,17 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         if (proxy!!.isNotBlank()){
             addOption("--proxy", proxy)
         }
-        addOption("-P", FileUtil.getCachePath(context) + "/tmp")
+        if (isVaultTarget && vaultTempDir != null) {
+            addOption("-P", vaultTempDir.absolutePath)
+        } else {
+            addOption("-P", FileUtil.getCachePath(context) + "/tmp")
+        }
 
         if (sharedPreferences.getBoolean("no_check_certificates", false)) {
             addOption("--no-check-certificates")
         }
+
+        if (isVaultTarget) return
 
         var extraCommands = commandTemplateDao.getAllTemplatesAsDataFetchingExtraCommands()
 
@@ -552,8 +560,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             request = builtRequest
             if (isWatchLater || effectiveTarget.isYoutubeURL()) {
                 val poBundle = PoTokenCoordinator.getOrMintForYtDlp(
-                    context,
-                    if (effectiveTarget.isURL()) effectiveTarget else null
+                    context = context,
+                    url = if (effectiveTarget.isURL()) effectiveTarget else null,
+                    skipCache = isVaultTarget,
                 )
                 builtRequest.setYoutubeExtractorArgs(effectiveTarget, poBundle)
             }
@@ -565,12 +574,27 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             builtRequest.applyDefaultOptionsForFetchingData(
                 url = if (effectiveTarget.isURL()) effectiveTarget else null,
                 additionalCookieFile = cookieFile,
+                isVaultTarget = isVaultTarget,
+                vaultTempDir = vaultTempDir,
             )
 
             val callerJob = currentCoroutineContext().job
             val finalResults = mutableListOf<ResultItem>()
+            val envOverrides = if (isVaultTarget && vaultTempDir != null) {
+                mapOf(
+                    "TMPDIR" to vaultTempDir.absolutePath,
+                    "HOME" to vaultTempDir.absolutePath,
+                    "XDG_CACHE_HOME" to vaultTempDir.absolutePath,
+                )
+            } else {
+                emptyMap()
+            }
             RuntimeManager.getInstance().runKillable { processId ->
-                RuntimeManager.getInstance().execute(builtRequest, processId) { _, _, line ->
+                RuntimeManager.getInstance().execute(
+                    request = builtRequest,
+                    processId = processId,
+                    envOverrides = envOverrides,
+                ) { _, _, line ->
                     if (!callerJob.isActive) return@execute
                     if (line.isBlank()) return@execute
                     runCatching {
@@ -1329,7 +1353,10 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
 
     internal suspend fun prepareVaultExtractor(request: YTDLRequest, url: String) {
-        request.setYoutubeExtractorArgs(url, PoTokenCoordinator.getOrMintForYtDlp(context, url))
+        request.setYoutubeExtractorArgs(
+            url,
+            PoTokenCoordinator.getOrMintForYtDlp(context, url, skipCache = true),
+        )
     }
 
     private fun YTDLRequest.setYoutubeExtractorArgs(url: String?, poTokenBundle: PoTokenBundle? = null) {

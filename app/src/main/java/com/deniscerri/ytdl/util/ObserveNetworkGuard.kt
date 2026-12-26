@@ -565,7 +565,10 @@ object ObserveNetworkGuard {
         }
         val hours = defaultPrefs(context).getString(KEY_DEFAULT_INTERVAL_HOURS, "2")?.toIntOrNull() ?: 2
         val intervalLabel = if (hours >= 24) "Daily" else "Every ${hours}h"
-        val targetLabel = if (isDefaultVaultTarget(context)) " · Private Vault" else ""
+        val stealth = runCatching {
+            com.deniscerri.ytdl.vault.VaultRepository.isStealthEnabled(context)
+        }.getOrDefault(false)
+        val targetLabel = if (isDefaultVaultTarget(context) && !stealth) " · Private Vault" else ""
         return "$netLabel · $intervalLabel$targetLabel"
     }
 

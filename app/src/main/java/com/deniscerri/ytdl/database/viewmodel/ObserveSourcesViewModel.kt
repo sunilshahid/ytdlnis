@@ -99,21 +99,37 @@ class ObserveSourcesViewModel(private val application: Application) : AndroidVie
 
     suspend fun markCurrentAsProcessed(item: ObserveSourcesItem) {
         val db = DBManager.getInstance(application)
+        val isVaultTarget = item.downloadItemTemplate.vaultMode
         val isWatchLater = com.deniscerri.ytdl.util.ObserveNetworkGuard.isWatchLaterUrl(item.url)
         val useCookies = com.deniscerri.ytdl.util.ObserveNetworkGuard.getSourceUseCookies(application, item.id, item.url)
         val flatPlaylist = com.deniscerri.ytdl.util.ObserveNetworkGuard.isFlatPlaylistEnabled(application)
         val urls = runCatching {
-            if (isWatchLater || useCookies || flatPlaylist) {
+            if (isVaultTarget || isWatchLater || useCookies || flatPlaylist) {
                 com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil(application, db.commandTemplateDao)
-                    .getObserveSourceResults(item.url, useCookies = useCookies, forceFlatPlaylist = flatPlaylist || isWatchLater)
+                    .getObserveSourceResults(
+                        url = item.url,
+                        useCookies = useCookies,
+                        forceFlatPlaylist = flatPlaylist || isWatchLater,
+                        isVaultTarget = isVaultTarget,
+                    )
             } else {
                 val resultRepo = ResultRepository(db.resultDao, db.commandTemplateDao, application)
                 resultRepo.getResultsFromSource(item.url, resetResults = false, addToResults = false, singleItem = false)
             }
         }.getOrElse { emptyList() }.map { it.url }
-        item.alreadyProcessedLinks = urls.toMutableList()
-        item.ignoredLinks = mutableListOf()
-        com.deniscerri.ytdl.util.ObserveNetworkGuard.markSynced(application, item.id, urls, isWatchLater)
+        if (isVaultTarget) {
+            // VA-H02: Never write plaintext Vault video URLs to Room or global `observe_synced_ids`.
+            item.alreadyProcessedLinks = urls.map { url ->
+                com.deniscerri.ytdl.work.background.ObserveSourceWorker.vaultDedupToken(
+                    com.deniscerri.ytdl.util.ObserveNetworkGuard.canonicalVideoKey(url)
+                )
+            }.distinct().toMutableList()
+            item.ignoredLinks = mutableListOf()
+        } else {
+            item.alreadyProcessedLinks = urls.toMutableList()
+            item.ignoredLinks = mutableListOf()
+            com.deniscerri.ytdl.util.ObserveNetworkGuard.markSynced(application, item.id, urls, isWatchLater)
+        }
         repository.update(item)
     }
 }

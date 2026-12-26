@@ -501,6 +501,22 @@ data class DownloadConfigState(
                 vaultMode = enableVault,
                 incognito = if (enableVault) true else incognito,
                 alsoDownloadAsAudio = if (enableVault) false else alsoDownloadAsAudio,
+                saveThumbnail = if (enableVault) false else saveThumbnail,
+                burnSubtitles = if (enableVault) false else burnSubtitles,
+                splitByChapters = if (enableVault) false else splitByChapters,
+                sponsorBlock = if (enableVault) false else sponsorBlock,
+                sponsorBlockFilters = if (enableVault) emptyList() else sponsorBlockFilters,
+                recodeVideo = if (enableVault) false else recodeVideo,
+                liveFromStart = if (enableVault) false else liveFromStart,
+                cutStart = if (enableVault) "" else cutStart,
+                cutEnd = if (enableVault) "" else cutEnd,
+                cutSections = if (enableVault) "" else cutSections,
+                cropValues = if (enableVault) "" else cropValues,
+                cropEnabled = if (enableVault) false else cropEnabled,
+                extraCommands = if (enableVault) "" else extraCommands,
+                multiAudioEnabled = if (enableVault) false else multiAudioEnabled,
+                isScheduled = if (enableVault) false else isScheduled,
+                scheduledTime = if (enableVault) 0L else scheduledTime,
             )
         }
         is DownloadConfigEvent.SetScheduled -> copy(isScheduled = event.scheduled, scheduledTime = event.time)
@@ -544,6 +560,9 @@ data class DownloadConfigState(
         item.SaveThumb = if (effectiveVaultMode) false else saveThumbnail
         item.incognito = incognito || effectiveVaultMode
         item.vaultMode = effectiveVaultMode
+        if (effectiveVaultMode) {
+            item.downloadSections = ""
+        }
 
         if (customFileNameTemplate.isNotBlank()) {
             item.customFileNameTemplate = customFileNameTemplate
@@ -551,22 +570,22 @@ data class DownloadConfigState(
         item.extraCommands = if (effectiveVaultMode) "" else extraCommands
 
         // Video Preferences
-        item.videoPreferences.embedSubs = embedSubtitles
-        item.videoPreferences.writeSubs = writeSubtitles
-        item.videoPreferences.writeAutoSubs = writeAutoSubtitles
-        item.videoPreferences.burnSubs = burnSubtitles
+        item.videoPreferences.embedSubs = if (effectiveVaultMode) false else embedSubtitles
+        item.videoPreferences.writeSubs = if (effectiveVaultMode) false else writeSubtitles
+        item.videoPreferences.writeAutoSubs = if (effectiveVaultMode) false else writeAutoSubtitles
+        item.videoPreferences.burnSubs = if (effectiveVaultMode) false else burnSubtitles
         item.videoPreferences.subsLanguages = subtitleLanguages
         item.videoPreferences.addChapters = embedChapters
-        item.videoPreferences.splitByChapters = splitByChapters
+        item.videoPreferences.splitByChapters = if (effectiveVaultMode) false else splitByChapters
         item.videoPreferences.embedThumbnail = embedThumbnail
         item.videoPreferences.removeAudio = removeAudio
         item.videoPreferences.alsoDownloadAsAudio = if (effectiveVaultMode) false else alsoDownloadAsAudio
-        item.videoPreferences.recodeVideo = recodeVideo
+        item.videoPreferences.recodeVideo = if (effectiveVaultMode) false else recodeVideo
         item.videoPreferences.compatibilityMode = compatibilityMode
-        item.videoPreferences.liveFromStart = liveFromStart
-        item.videoPreferences.waitForVideoMinutes = waitForVideoMinutes
-        item.videoPreferences.cropValues = cropValues
-        if (downloadType == DownloadType.video && !removeAudio && multiAudioEnabled && selectedMultiAudioIds.isNotEmpty()) {
+        item.videoPreferences.liveFromStart = if (effectiveVaultMode) false else liveFromStart
+        item.videoPreferences.waitForVideoMinutes = if (effectiveVaultMode) 0 else waitForVideoMinutes
+        item.videoPreferences.cropValues = if (effectiveVaultMode) "" else cropValues
+        if (!effectiveVaultMode && downloadType == DownloadType.video && !removeAudio && multiAudioEnabled && selectedMultiAudioIds.isNotEmpty()) {
             val orderedIds = buildList {
                 defaultMultiAudioId?.takeIf { it in selectedMultiAudioIds }?.let { add(it) }
                 selectedMultiAudioIds.forEach { id -> if (id !in this) add(id) }
@@ -579,7 +598,7 @@ data class DownloadConfigState(
         } else if (selectedAudioFormat != null) {
             item.videoPreferences.audioFormatIDs = arrayListOf(selectedAudioFormat.format_id)
         }
-        item.videoPreferences.sponsorBlockFilters = ArrayList(sponsorBlockFilters)
+        item.videoPreferences.sponsorBlockFilters = if (effectiveVaultMode) arrayListOf() else ArrayList(sponsorBlockFilters)
 
         // Audio Preferences
         item.audioPreferences.bitrate = audioBitrate

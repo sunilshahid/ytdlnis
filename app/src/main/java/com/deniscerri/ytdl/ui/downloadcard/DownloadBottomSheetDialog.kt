@@ -113,8 +113,16 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
             return
         }
 
-        vaultMode = currentDownloadItem?.vaultMode == true
-        incognito = (currentDownloadItem?.incognito ?: sharedPreferences.getBoolean("incognito", false)) || vaultMode
+        vaultMode = savedInstanceState?.getBoolean("state_vault_mode")
+            ?: (currentDownloadItem?.vaultMode == true)
+        incognito = (savedInstanceState?.getBoolean("state_incognito")
+            ?: (currentDownloadItem?.incognito ?: sharedPreferences.getBoolean("incognito", false))) || vaultMode
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("state_vault_mode", vaultMode)
+        outState.putBoolean("state_incognito", incognito)
     }
 
     override fun onStart() {
@@ -170,17 +178,24 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         sharedPreferences.getString("audio_format", "mp3").orEmpty().lowercase()
                     }
                     var state by remember {
+                        val initial = DownloadConfigState.fromDownloadItem(
+                            item = baseItem,
+                            genericAudioFormats = genericAudioFormats,
+                            bestFetchedAudio = initialBestAudio,
+                            defaultVideoFormat = defaultVideoFmt,
+                            defaultAudioFormat = defaultAudioFmt,
+                            defaultCommandFormat = defaultCmdFmt,
+                            defaultVideoContainer = prefVideoCont,
+                            defaultAudioContainer = prefAudioCont,
+                        )
                         mutableStateOf(
-                            DownloadConfigState.fromDownloadItem(
-                                item = baseItem,
-                                genericAudioFormats = genericAudioFormats,
-                                bestFetchedAudio = initialBestAudio,
-                                defaultVideoFormat = defaultVideoFmt,
-                                defaultAudioFormat = defaultAudioFmt,
-                                defaultCommandFormat = defaultCmdFmt,
-                                defaultVideoContainer = prefVideoCont,
-                                defaultAudioContainer = prefAudioCont,
-                            )
+                            if (vaultMode && initial.downloadType == DownloadType.video) {
+                                initial.reduce(DownloadConfigEvent.ToggleVaultMode(true))
+                            } else if (incognito && !initial.incognito) {
+                                initial.reduce(DownloadConfigEvent.ToggleIncognito(true))
+                            } else {
+                                initial
+                            }
                         )
                     }
 
@@ -261,12 +276,14 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         onDownloadTypeChange = { newType ->
                             state = state.reduce(DownloadConfigEvent.SelectDownloadType(newType))
                             activeVaultMode = state.vaultMode
+                            vaultMode = state.vaultMode
                         },
                         onToggleIncognito = {
                             if (activeVaultMode) {
                                 Toast.makeText(requireContext(), R.string.vault_save_enabled, Toast.LENGTH_SHORT).show()
                             } else {
                                 activeIncognito = !activeIncognito
+                                incognito = activeIncognito
                                 state = state.reduce(DownloadConfigEvent.ToggleIncognito(activeIncognito))
                             }
                         },
@@ -276,6 +293,9 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                             } else if (!activeVaultMode && !com.deniscerri.ytdl.vault.VaultRepository.isInitialized(requireContext())) {
                                 pendingVaultToggleApply = {
                                     activeVaultMode = true
+                                    vaultMode = true
+                                    incognito = true
+                                    activeIncognito = true
                                     state = state.reduce(DownloadConfigEvent.ToggleVaultMode(true))
                                 }
                                 Toast.makeText(requireContext(), R.string.vault_setup_required_prompt, Toast.LENGTH_SHORT).show()
@@ -284,6 +304,11 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                 )
                             } else {
                                 activeVaultMode = !activeVaultMode
+                                vaultMode = activeVaultMode
+                                if (activeVaultMode) {
+                                    activeIncognito = true
+                                    incognito = true
+                                }
                                 state = state.reduce(DownloadConfigEvent.ToggleVaultMode(activeVaultMode))
                             }
                         },
@@ -393,7 +418,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                         state.applyToDownloadItem(baseItem.copy())
                                     )
                                     lifecycleScope.launch {
-                                        resultViewModel.updateFormatItemData(targetResult)
+                                        resultViewModel.updateFormatItemData(targetResult, vaultSafe = activeVaultMode)
                                     }
                                 }
                             } else null,

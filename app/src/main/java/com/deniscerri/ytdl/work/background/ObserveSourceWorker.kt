@@ -41,6 +41,9 @@ class ObserveSourceWorker(
 
     override fun shouldReleaseServerOnFinish(): Boolean = true
 
+    override suspend fun shouldUseBgUtilsServer(): Boolean =
+        preparedItem?.downloadItemTemplate?.vaultMode != true
+
     override suspend fun shouldRunBeforeServerSetup(): Boolean {
         val sourceID = inputData.getLong("id", 0L)
         if (sourceID == 0L) return false
@@ -50,9 +53,17 @@ class ObserveSourceWorker(
         val item = runCatching { repo.getByID(sourceID) }.getOrNull() ?: return false
         if (item.status == ObserveSourcesRepository.SourceStatus.STOPPED) return false
 
+        // VA-M04: Abort cleanly before fetching or advancing runCount when Vault envelope is unavailable.
+        val isVaultTarget = item.downloadItemTemplate.vaultMode
+        if (isVaultTarget &&
+            com.deniscerri.ytdl.vault.VaultRepository.loadEnvelopeState(context) !is
+                com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded
+        ) {
+            return false
+        }
+
         // Step 1: Check network & Trusted Home Wi-Fi policy BEFORE starting any foreground service
         // or auxiliary PO-token server.
-        val isVaultTarget = item.downloadItemTemplate.vaultMode
         val logLabel = if (isVaultTarget) "source #$sourceID" else item.name
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
@@ -133,10 +144,17 @@ class ObserveSourceWorker(
 
         val item = preparedItem ?: runCatching { repo.getByID(sourceID) }.getOrNull() ?: return Result.success()
         if (item.status == ObserveSourcesRepository.SourceStatus.STOPPED) return Result.success()
+        val startWipeGen = com.deniscerri.ytdl.vault.VaultStorage.wipeGeneration.get()
 
         // Re-verify network right before showing any foreground notification (in case Wi-Fi changed
         // while waiting for auxiliary services).
         val isVaultTarget = item.downloadItemTemplate.vaultMode
+        if (isVaultTarget &&
+            com.deniscerri.ytdl.vault.VaultRepository.loadEnvelopeState(context) !is
+                com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded
+        ) {
+            return Result.success()
+        }
         val logLabel = if (isVaultTarget) "source #$sourceID" else item.name
         val gate = ObserveNetworkGuard.evaluateNetworkForRun(context, sourceID)
         if (!gate.allowed) {
@@ -236,6 +254,11 @@ class ObserveSourceWorker(
             val processedKeys = item.alreadyProcessedLinks.mapTo(HashSet()) { entry ->
                 if (entry.startsWith(VAULT_HASH_PREFIX)) entry else ObserveNetworkGuard.canonicalVideoKey(entry)
             }
+            val activeVaultTokens = if (isVaultTarget) {
+                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.activeObserveTokens(sourceID)
+            } else {
+                emptySet()
+            }
             val toProcess = mutableListOf<ResultItem>()
             val newlyIgnoredUrls = mutableListOf<String>()
 
@@ -273,7 +296,7 @@ class ObserveSourceWorker(
 
                 if (item.alreadyProcessedLinks.contains(url) ||
                     canonicalKey in processedKeys ||
-                    (vaultToken != null && vaultToken in processedKeys) ||
+                    (vaultToken != null && (vaultToken in processedKeys || vaultToken in activeVaultTokens)) ||
                     (!isVaultTarget && ObserveNetworkGuard.isAlreadySynced(context, sourceID, url, isWatchLater))
                 ) {
                     continue
@@ -309,31 +332,46 @@ class ObserveSourceWorker(
                     downloadItem.incognito = true
                     downloadItem.SaveThumb = false
                     downloadItem.videoPreferences.alsoDownloadAsAudio = false
+                    downloadItem.videoPreferences.burnSubs = false
+                    downloadItem.videoPreferences.recodeVideo = false
+                    downloadItem.videoPreferences.splitByChapters = false
+                    downloadItem.videoPreferences.sponsorBlockFilters = arrayListOf()
+                    downloadItem.videoPreferences.liveFromStart = false
+                    downloadItem.videoPreferences.cropValues = ""
+                    downloadItem.downloadSections = ""
+                    downloadItem.extraCommands = ""
                 }
                 downloadItems.add(downloadItem)
             }
 
             if (downloadItems.isNotEmpty()) {
-                val enqueueResult = DownloadQueueUtil(context).enqueue(downloadItems)
-                val duplicateIds = enqueueResult.duplicates.mapTo(HashSet()) { it.downloadItemID }
-                val duplicateUrls = if (duplicateIds.isNotEmpty()) {
-                    downloadItems.filter { it.id in duplicateIds }.map { it.url }
-                } else {
-                    emptyList()
-                }
-                val confirmedUrls = (
-                    enqueueResult.queued.map { it.url } +
-                        enqueueResult.vaultQueued.map { it.url } +
-                        duplicateUrls
-                    ).distinct()
-                if (confirmedUrls.isNotEmpty()) {
-                    if (isVaultTarget) {
-                        // Store one-way SHA-256 tokens instead of plaintext URLs, and never write
-                        // Vault video IDs to global SharedPreferences (`observe_synced_ids`).
-                        item.alreadyProcessedLinks.addAll(
-                            confirmedUrls.map { vaultDedupToken(ObserveNetworkGuard.canonicalVideoKey(it)) }
+                if (isVaultTarget) {
+                    // VA-H01 / VA-M02: Route directly with per-source cookie & network metadata;
+                    // `VaultDownloadQueue.completeJob` appends `vh:` dedup tokens only once ingest commits.
+                    if (com.deniscerri.ytdl.vault.VaultStorage.wipeGeneration.get() == startWipeGen &&
+                        !com.deniscerri.ytdl.vault.VaultStorage.hasPendingCleanup(context)
+                    ) {
+                        val dedupByUrl = downloadItems.associate { dl ->
+                            dl.url to vaultDedupToken(ObserveNetworkGuard.canonicalVideoKey(dl.url))
+                        }
+                        com.deniscerri.ytdl.vault.download.VaultDownloadQueue.enqueue(
+                            context = context,
+                            rawItems = downloadItems,
+                            forceUseCookies = useCookies || isWatchLater,
+                            observeSourceId = sourceID,
+                            observeDedupTokens = dedupByUrl,
                         )
+                    }
+                } else {
+                    val enqueueResult = DownloadQueueUtil(context).enqueue(downloadItems)
+                    val duplicateIds = enqueueResult.duplicates.mapTo(HashSet()) { it.downloadItemID }
+                    val duplicateUrls = if (duplicateIds.isNotEmpty()) {
+                        downloadItems.filter { it.id in duplicateIds }.map { it.url }
                     } else {
+                        emptyList()
+                    }
+                    val confirmedUrls = (enqueueResult.queued.map { it.url } + duplicateUrls).distinct()
+                    if (confirmedUrls.isNotEmpty()) {
                         item.alreadyProcessedLinks.addAll(confirmedUrls)
                         ObserveNetworkGuard.markSynced(
                             context = context,
@@ -343,6 +381,16 @@ class ObserveSourceWorker(
                         )
                     }
                 }
+            }
+
+            // VA-H03: If Vault was wiped or this source was deleted while fetch ran, never write back
+            // `last_check_ms_<id>` or re-arm alarms.
+            if (isVaultTarget &&
+                (com.deniscerri.ytdl.vault.VaultStorage.wipeGeneration.get() != startWipeGen ||
+                    withContext(Dispatchers.IO) { repo.getAll().none { it.id == sourceID } })
+            ) {
+                finished = true
+                return Result.success()
             }
 
             item.runCount += 1
@@ -375,7 +423,7 @@ class ObserveSourceWorker(
         private const val OBSERVE_FETCH_TIMEOUT_MS = 90_000L
         private const val VAULT_HASH_PREFIX = "vh:"
 
-        private fun vaultDedupToken(canonicalKey: String): String {
+        internal fun vaultDedupToken(canonicalKey: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(canonicalKey.toByteArray(StandardCharsets.UTF_8))
             return VAULT_HASH_PREFIX + digest.joinToString("") { "%02x".format(it) }

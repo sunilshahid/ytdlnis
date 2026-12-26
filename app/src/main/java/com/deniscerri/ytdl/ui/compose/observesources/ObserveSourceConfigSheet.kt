@@ -499,11 +499,20 @@ fun ObserveSourceConfigContent(
             }
         }
 
+        val finalTemplate = if (baseTemplate.vaultMode) {
+            com.deniscerri.ytdl.vault.download.VaultDownloadQueue.sanitizeForVaultStreaming(
+                raw = baseTemplate,
+                jobUuid = "",
+            )
+        } else {
+            baseTemplate
+        }
+
         val finalItem = ObserveSourcesItem(
             id = currentItem?.id ?: 0,
             name = title.trim(),
             url = url.trim(),
-            downloadItemTemplate = baseTemplate,
+            downloadItemTemplate = finalTemplate,
             everyNr = everyNr.toIntOrNull() ?: 1,
             everyCategory = selectedCategory,
             everyTime = everyTime,
@@ -942,10 +951,13 @@ fun ObserveSourceConfigContent(
                         }
                     }
 
+                    val vaultDisabledLabel = if (vaultStealthEnabled) "Unavailable for encrypted target" else "Disabled in Private Vault"
+
                     ObserveSectionHeader(title = stringResource(R.string.subtitles))
                     ObserveSegmentedGroup {
                         ObserveRowSurface(
                             reduceMotion = reduceMotion,
+                            enabled = !vaultMode,
                             onClick = {
                                 HapticUtil.performToggle(context, view)
                                 embedSubs = !embedSubs
@@ -964,31 +976,47 @@ fun ObserveSourceConfigContent(
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    if (subsLanguages.isNotBlank()) {
+                                    val subSummary = if (vaultMode) {
+                                        vaultDisabledLabel
+                                    } else if (subsLanguages.isNotBlank()) {
+                                        "Lang: $subsLanguages"
+                                    } else null
+                                    if (!subSummary.isNullOrBlank()) {
                                         Text(
-                                            text = "Lang: $subsLanguages",
+                                            text = subSummary,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = cs.onSurfaceVariant,
                                         )
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { showSubtitleLangDialog = true }) {
+                                    TextButton(
+                                        enabled = !vaultMode,
+                                        onClick = { showSubtitleLangDialog = true }
+                                    ) {
                                         Text("Languages")
                                     }
-                                    YtdlSwitch(checked = embedSubs, onCheckedChange = { embedSubs = it })
+                                    YtdlSwitch(
+                                        checked = embedSubs && !vaultMode,
+                                        enabled = !vaultMode,
+                                        onCheckedChange = { embedSubs = it }
+                                    )
                                 }
                             }
                         }
                         ObserveSwitchRow(
                             title = stringResource(R.string.save_subs),
-                            checked = writeSubs,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = writeSubs && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { writeSubs = it },
                         )
                         ObserveSwitchRow(
                             title = stringResource(R.string.save_auto_subs),
-                            checked = writeAutoSubs,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = writeAutoSubs && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { writeAutoSubs = it },
                         )
@@ -998,13 +1026,15 @@ fun ObserveSourceConfigContent(
                     ObserveSegmentedGroup {
                         ObserveSwitchRow(
                             title = stringResource(R.string.embed_thumb),
-                            checked = videoEmbedThumb,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = videoEmbedThumb && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { videoEmbedThumb = it },
                         )
                         ObserveSwitchRow(
                             title = stringResource(R.string.save_thumb),
-                            subtitle = if (vaultMode) "Disabled in Private Vault" else null,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
                             checked = saveThumb && !vaultMode,
                             enabled = !vaultMode,
                             reduceMotion = reduceMotion,
@@ -1012,13 +1042,17 @@ fun ObserveSourceConfigContent(
                         )
                         ObserveSwitchRow(
                             title = stringResource(R.string.add_chapters),
-                            checked = addChapters,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = addChapters && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { addChapters = it },
                         )
                         ObserveSwitchRow(
                             title = stringResource(R.string.split_by_chapters),
-                            checked = videoSplitChapters,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = videoSplitChapters && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { videoSplitChapters = it },
                         )
@@ -1027,15 +1061,17 @@ fun ObserveSourceConfigContent(
                     ObserveSectionHeader(title = "SponsorBlock & Playback")
                     ObserveSegmentedGroup {
                         ObserveSponsorBlockRow(
-                            enabled = sponsorBlockEnabled,
+                            enabled = sponsorBlockEnabled && !vaultMode,
                             count = sponsorBlockFilters.size,
                             reduceMotion = reduceMotion,
+                            interactive = !vaultMode,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
                             onToggle = { sponsorBlockEnabled = it },
                             onPickCategories = { showSponsorBlockDialog = true },
                         )
                         ObserveSwitchRow(
                             title = "Also Download As Audio",
-                            subtitle = if (vaultMode) "Unavailable in Private Vault" else null,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
                             checked = alsoDownloadAsAudio && !vaultMode,
                             enabled = !vaultMode,
                             reduceMotion = reduceMotion,
@@ -1049,13 +1085,17 @@ fun ObserveSourceConfigContent(
                         )
                         ObserveSwitchRow(
                             title = stringResource(R.string.recode_video),
-                            checked = recodeVideo,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = recodeVideo && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { recodeVideo = it },
                         )
                         ObserveSwitchRow(
                             title = "Compatibility Mode",
-                            checked = compatibilityMode,
+                            subtitle = if (vaultMode) vaultDisabledLabel else null,
+                            checked = compatibilityMode && !vaultMode,
+                            enabled = !vaultMode,
                             reduceMotion = reduceMotion,
                             onCheckedChange = { compatibilityMode = it },
                         )
@@ -1066,11 +1106,11 @@ fun ObserveSourceConfigContent(
                         ObserveActionRow(
                             title = "Download Target",
                             summary = if (vaultMode) {
-                                "Private Vault (Encrypted Queue)"
+                                if (vaultStealthEnabled) "Encrypted Queue" else "Private Vault (Encrypted Queue)"
                             } else {
                                 downloadPath.takeIf { it.isNotBlank() }?.let { FileUtil.formatPath(it) } ?: "Default Video folder"
                             },
-                            iconRes = if (vaultMode) R.drawable.ic_lock else R.drawable.baseline_folder_24,
+                            iconRes = if (vaultMode && !vaultStealthEnabled) R.drawable.ic_lock else R.drawable.baseline_folder_24,
                             reduceMotion = reduceMotion,
                             enabled = !vaultMode,
                             onClick = { editingTextField = "path" },
@@ -1328,11 +1368,12 @@ fun ObserveSourceConfigContent(
             Spacer(Modifier.height(14.dp))
 
             // Observe Behavior Toggles (ALL existing toggles preserved + Cookies toggle)
+            val ruleVaultDisabled = if (vaultStealthEnabled) "Disabled for encrypted target" else "Disabled in Private Vault"
             ObserveSectionHeader(title = "Observe Rules")
             ObserveSegmentedGroup {
                 ObserveSwitchRow(
                     title = stringResource(R.string.retry_missing_downloads),
-                    subtitle = if (vaultMode) "Disabled in Private Vault" else null,
+                    subtitle = if (vaultMode) ruleVaultDisabled else null,
                     checked = retryMissingDownloads && !vaultMode,
                     enabled = !vaultMode,
                     reduceMotion = reduceMotion,
@@ -1346,7 +1387,7 @@ fun ObserveSourceConfigContent(
                 )
                 ObserveSwitchRow(
                     title = stringResource(R.string.sync_with_source),
-                    subtitle = if (vaultMode) "Disabled in Private Vault" else null,
+                    subtitle = if (vaultMode) ruleVaultDisabled else null,
                     checked = syncWithSource && !vaultMode,
                     enabled = !vaultMode,
                     reduceMotion = reduceMotion,
@@ -1856,6 +1897,8 @@ private fun ObserveSponsorBlockRow(
     enabled: Boolean,
     count: Int,
     reduceMotion: Boolean,
+    interactive: Boolean = true,
+    subtitle: String? = null,
     onToggle: (Boolean) -> Unit,
     onPickCategories: () -> Unit,
 ) {
@@ -1863,6 +1906,7 @@ private fun ObserveSponsorBlockRow(
     val view = LocalView.current
     ObserveRowSurface(
         reduceMotion = reduceMotion,
+        enabled = interactive,
         onClick = {
             HapticUtil.performToggle(context, view)
             onToggle(!enabled)
@@ -1881,9 +1925,10 @@ private fun ObserveSponsorBlockRow(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
-                if (enabled && count > 0) {
+                val desc = subtitle ?: if (enabled && count > 0) "$count active" else null
+                if (!desc.isNullOrBlank()) {
                     Text(
-                        text = "$count active",
+                        text = desc,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1891,12 +1936,13 @@ private fun ObserveSponsorBlockRow(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
+                    enabled = interactive,
                     onClick = {
                         HapticUtil.performTabSelect(context, view)
                         onPickCategories()
                     }
                 ) { Text("Categories") }
-                YtdlSwitch(checked = enabled, onCheckedChange = onToggle)
+                YtdlSwitch(checked = enabled, enabled = interactive, onCheckedChange = onToggle)
             }
         }
     }

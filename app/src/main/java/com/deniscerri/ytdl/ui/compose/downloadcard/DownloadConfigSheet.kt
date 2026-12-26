@@ -283,17 +283,19 @@ fun DownloadConfigSheet(
                         )
                     }
 
-                    ConfigQuickTile(
-                        iconRes = R.drawable.ic_schedule_rounded,
-                        contentDesc = stringResource(R.string.schedule),
-                        selected = false,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            onScheduleClick()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (!vaultMode) {
+                        ConfigQuickTile(
+                            iconRes = R.drawable.ic_schedule_rounded,
+                            contentDesc = stringResource(R.string.schedule),
+                            selected = false,
+                            reduceMotion = reduceMotion,
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onScheduleClick()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -995,7 +997,7 @@ private fun VideoOptionsSection(
                 }
             }
 
-            if (!state.removeAudio) {
+            if (!state.removeAudio && !state.vaultMode) {
                 MultiAudioSectionRows(
                     tracks = multiAudioTracks,
                     hasMultiAudioTracks = hasMultiAudioTracks,
@@ -1072,7 +1074,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = stringResource(R.string.burn_subs),
-                checked = state.burnSubtitles,
+                subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
+                checked = state.burnSubtitles && !state.vaultMode,
+                enabled = !state.vaultMode,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleBurnSubtitles(it)) }
             )
@@ -1089,7 +1093,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = stringResource(R.string.save_thumb),
-                checked = state.saveThumbnail,
+                subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
+                checked = state.saveThumbnail && !state.vaultMode,
+                enabled = !state.vaultMode,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSaveThumbnail(it)) }
             )
@@ -1101,7 +1107,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = stringResource(R.string.split_by_chapters),
-                checked = state.splitByChapters,
+                subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
+                checked = state.splitByChapters && !state.vaultMode,
+                enabled = !state.vaultMode,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleSplitByChapters(it)) }
             )
@@ -1110,13 +1118,15 @@ private fun VideoOptionsSection(
         // SponsorBlock & Playback Options Group
         ConfigSectionHeader(title = "SponsorBlock & Playback")
         ConfigSegmentedGroup {
-            SponsorBlockRow(
-                enabled = state.sponsorBlock,
-                selectedFilters = state.sponsorBlockFilters,
-                reduceMotion = reduceMotion,
-                onToggle = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) },
-                onPickCategories = onPickSponsorBlock,
-            )
+            if (!state.vaultMode) {
+                SponsorBlockRow(
+                    enabled = state.sponsorBlock,
+                    selectedFilters = state.sponsorBlockFilters,
+                    reduceMotion = reduceMotion,
+                    onToggle = { onEvent(DownloadConfigEvent.ToggleSponsorBlock(it)) },
+                    onPickCategories = onPickSponsorBlock,
+                )
+            }
             ConfigSwitchRow(
                 title = "Also Download As Audio",
                 subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
@@ -1133,7 +1143,9 @@ private fun VideoOptionsSection(
             )
             ConfigSwitchRow(
                 title = stringResource(R.string.recode_video),
-                checked = state.recodeVideo,
+                subtitle = if (state.vaultMode) "Unavailable in Private Vault" else null,
+                checked = state.recodeVideo && !state.vaultMode,
+                enabled = !state.vaultMode,
                 reduceMotion = reduceMotion,
                 onCheckedChange = { onEvent(DownloadConfigEvent.ToggleRecodeVideo(it)) }
             )
@@ -1148,87 +1160,89 @@ private fun VideoOptionsSection(
         }
 
         // Live Stream Group
-        ConfigSectionHeader(title = stringResource(R.string.live_stream))
-        ConfigSegmentedGroup {
-            ConfigSwitchRow(
-                title = stringResource(R.string.live_from_start),
-                checked = state.liveFromStart,
-                reduceMotion = reduceMotion,
-                onCheckedChange = { onEvent(DownloadConfigEvent.ToggleLiveFromStart(it)) }
-            )
-            val waitEnabled = state.waitForVideoMinutes > 0
-            ConfigRowSurface(
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performToggle(context, view)
-                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (waitEnabled) 0 else 1))
-                },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+        if (!state.vaultMode) {
+            ConfigSectionHeader(title = stringResource(R.string.live_stream))
+            ConfigSegmentedGroup {
+                ConfigSwitchRow(
+                    title = stringResource(R.string.live_from_start),
+                    checked = state.liveFromStart,
+                    reduceMotion = reduceMotion,
+                    onCheckedChange = { onEvent(DownloadConfigEvent.ToggleLiveFromStart(it)) }
+                )
+                val waitEnabled = state.waitForVideoMinutes > 0
+                ConfigRowSurface(
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        HapticUtil.performToggle(context, view)
+                        onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (waitEnabled) 0 else 1))
+                    },
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.wait_for_video),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (waitEnabled) {
-                                Text(
-                                    text = "${stringResource(R.string.retry_every)} ${state.waitForVideoMinutes} min",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        YtdlSwitch(
-                            checked = waitEnabled,
-                            onCheckedChange = { enabled ->
-                                onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (enabled) 1 else 0))
-                            },
-                        )
-                    }
-
-                    AnimatedVisibility(visible = waitEnabled) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    HapticUtil.performStepTick(context, view)
-                                    val next = (state.waitForVideoMinutes - 1).coerceAtLeast(1)
-                                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
-                                },
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Text("−", fontWeight = FontWeight.Bold)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.wait_for_video),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (waitEnabled) {
+                                    Text(
+                                        text = "${stringResource(R.string.retry_every)} ${state.waitForVideoMinutes} min",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                            Text(
-                                text = "${state.waitForVideoMinutes} min",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                            )
-                            FilledTonalIconButton(
-                                onClick = {
-                                    HapticUtil.performStepTick(context, view)
-                                    val next = (state.waitForVideoMinutes + 1).coerceAtMost(120)
-                                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
+                            YtdlSwitch(
+                                checked = waitEnabled,
+                                onCheckedChange = { enabled ->
+                                    onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(if (enabled) 1 else 0))
                                 },
-                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(visible = waitEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("+", fontWeight = FontWeight.Bold)
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        HapticUtil.performStepTick(context, view)
+                                        val next = (state.waitForVideoMinutes - 1).coerceAtLeast(1)
+                                        onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Text("−", fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = "${state.waitForVideoMinutes} min",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                )
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        HapticUtil.performStepTick(context, view)
+                                        val next = (state.waitForVideoMinutes + 1).coerceAtMost(120)
+                                        onEvent(DownloadConfigEvent.SetWaitForVideoMinutes(next))
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Text("+", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -1237,40 +1251,42 @@ private fun VideoOptionsSection(
         }
 
         // Tools & Output Group
-        ConfigSectionHeader(title = "Tools & Output")
-        ConfigSegmentedGroup {
-            CutActionRow(
-                cutStart = state.cutStart,
-                cutEnd = state.cutEnd,
-                cutSections = state.cutSections,
-                reduceMotion = reduceMotion,
-                onPickCut = onPickCut,
-            )
-            ConfigActionRow(
-                title = stringResource(R.string.crop),
-                summary = if (state.cropValues.isNotBlank()) "Cropped (${state.cropValues})" else null,
-                iconRes = R.drawable.ic_crop_rounded,
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onPickCrop()
-                }
-            )
-            ConfigActionRow(
-                title = stringResource(R.string.extra_commands),
-                summary = state.extraCommands.takeIf { it.isNotBlank() },
-                iconRes = R.drawable.ic_terminal_rounded,
-                reduceMotion = reduceMotion,
-                onClick = {
-                    HapticUtil.performTabSelect(context, view)
-                    onPickExtraCommands()
-                }
-            )
-            FilenameTemplateRow(
-                template = state.customFileNameTemplate,
-                reduceMotion = reduceMotion,
-                onPickFilenameTemplate = onPickFilenameTemplate,
-            )
+        if (!state.vaultMode) {
+            ConfigSectionHeader(title = "Tools & Output")
+            ConfigSegmentedGroup {
+                CutActionRow(
+                    cutStart = state.cutStart,
+                    cutEnd = state.cutEnd,
+                    cutSections = state.cutSections,
+                    reduceMotion = reduceMotion,
+                    onPickCut = onPickCut,
+                )
+                ConfigActionRow(
+                    title = stringResource(R.string.crop),
+                    summary = if (state.cropValues.isNotBlank()) "Cropped (${state.cropValues})" else null,
+                    iconRes = R.drawable.ic_crop_rounded,
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onPickCrop()
+                    }
+                )
+                ConfigActionRow(
+                    title = stringResource(R.string.extra_commands),
+                    summary = state.extraCommands.takeIf { it.isNotBlank() },
+                    iconRes = R.drawable.ic_terminal_rounded,
+                    reduceMotion = reduceMotion,
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onPickExtraCommands()
+                    }
+                )
+                FilenameTemplateRow(
+                    template = state.customFileNameTemplate,
+                    reduceMotion = reduceMotion,
+                    onPickFilenameTemplate = onPickFilenameTemplate,
+                )
+            }
         }
     }
 }

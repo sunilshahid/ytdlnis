@@ -925,7 +925,8 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
     suspend fun queueDownloads(items: List<DownloadItem>, ignoreDuplicates : Boolean = false) : QueueDownloadsResult {
         // Automatically check and attach word-synced TTML / synced lyrics for audio items
         items.forEach { item ->
-            if (item.type == DownloadType.audio &&
+            if (!item.vaultMode &&
+                item.type == DownloadType.audio &&
                 (item.audioPreferences.embedLyrics || item.audioPreferences.embedTtml) &&
                 item.audioPreferences.customLyricsFile.isBlank()
             ) {

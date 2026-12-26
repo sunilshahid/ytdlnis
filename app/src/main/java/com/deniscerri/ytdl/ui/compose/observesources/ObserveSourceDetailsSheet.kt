@@ -191,6 +191,7 @@ fun ObserveSourceDetailsSheet(
                     container = MaterialTheme.colorScheme.primaryContainer,
                     content = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
+                val isVaultSource = item.downloadItemTemplate.vaultMode
                 ObserveChip(
                     text = context.getString(
                         R.string.observe_processed_chip,
@@ -198,14 +199,14 @@ fun ObserveSourceDetailsSheet(
                     ),
                     container = MaterialTheme.colorScheme.primaryContainer,
                     content = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = if (item.alreadyProcessedLinks.isNotEmpty()) {
+                    onClick = if (item.alreadyProcessedLinks.isNotEmpty() && !isVaultSource) {
                         {
                             onShowLinkList(
                                 context.getString(
                                     R.string.observe_processed_chip,
                                     item.alreadyProcessedLinks.size,
                                 ),
-                                item.alreadyProcessedLinks,
+                                item.alreadyProcessedLinks.filterNot { it.startsWith("vh:") },
                             )
                         }
                     } else {
@@ -220,15 +221,17 @@ fun ObserveSourceDetailsSheet(
                         ),
                         container = MaterialTheme.colorScheme.primaryContainer,
                         content = MaterialTheme.colorScheme.onPrimaryContainer,
-                        onClick = {
-                            onShowLinkList(
-                                context.getString(
-                                    R.string.observe_skipped_chip,
-                                    item.ignoredLinks.size,
-                                ),
-                                item.ignoredLinks,
-                            )
-                        },
+                        onClick = if (!isVaultSource) {
+                            {
+                                onShowLinkList(
+                                    context.getString(
+                                        R.string.observe_skipped_chip,
+                                        item.ignoredLinks.size,
+                                    ),
+                                    item.ignoredLinks.filterNot { it.startsWith("vh:") },
+                                )
+                            }
+                        } else null,
                     )
                 }
             }
