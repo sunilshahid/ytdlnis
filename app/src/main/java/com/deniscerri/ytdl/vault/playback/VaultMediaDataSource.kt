@@ -34,10 +34,12 @@ class VaultMediaDataSource private constructor(
 
     private var closed = false
 
-    // GCM chunk cache (single 64 KiB chunk max, zeroized on close)
+    // GCM chunk cache (single 64 KiB chunk max, zeroized on close) + reusable keySpec/ciphertext buffer (VA-L05)
     private var gcmCipher: Cipher? = Cipher.getInstance("AES/GCM/NoPadding")
+    private var itemKeySpec: SecretKeySpec? = SecretKeySpec(itemKey, "AES")
     private var cachedChunkIndex: Long = -1L
     private var cachedChunkPlain: ByteArray? = ByteArray(header.chunkSize)
+    private var cachedChunkEnc: ByteArray? = ByteArray(header.chunkSize + VaultCryptoPrimitives.GCM_TAG_BYTES)
     private var cachedChunkValidLen: Int = 0
 
     @Synchronized
@@ -79,8 +81,11 @@ class VaultMediaDataSource private constructor(
         if (closed) return
         closed = true
         itemKey.fill(0)
+        itemKeySpec = null
         cachedChunkPlain?.fill(0)
         cachedChunkPlain = null
+        cachedChunkEnc?.fill(0)
+        cachedChunkEnc = null
         cachedChunkIndex = -1L
         cachedChunkValidLen = 0
         gcmCipher = null
@@ -131,6 +136,7 @@ class VaultMediaDataSource private constructor(
     @Throws(IOException::class)
     private fun loadAndVerifyChunk(chunkIndex: Long) {
         val cipher = gcmCipher ?: throw IOException("Cipher uninitialized")
+        val keySpec = itemKeySpec ?: throw IOException("Key zeroized")
         val chunkSizeLong = header.chunkSize.toLong()
         val chunkStartPlain = chunkIndex * chunkSizeLong
         val expectedPlainLenLong = minOf(chunkSizeLong, header.payloadLength - chunkStartPlain)
@@ -138,24 +144,26 @@ class VaultMediaDataSource private constructor(
             throw IOException("Invalid chunk length at chunk $chunkIndex")
         }
         val expectedPlainLen = expectedPlainLenLong.toInt()
+        val encLen = expectedPlainLen + VaultCryptoPrimitives.GCM_TAG_BYTES
         val encChunkStride = chunkSizeLong + VaultCryptoPrimitives.GCM_TAG_BYTES.toLong()
         val fileOffset = VaultHeader.HEADER_SIZE.toLong() + (chunkIndex * encChunkStride)
 
-        val encBuf = ByteArray(expectedPlainLen + VaultCryptoPrimitives.GCM_TAG_BYTES)
+        val encBuf = cachedChunkEnc?.takeIf { it.size >= encLen }
+            ?: ByteArray(header.chunkSize + VaultCryptoPrimitives.GCM_TAG_BYTES).also { cachedChunkEnc = it }
         try {
             raf.seek(fileOffset)
-            raf.readFully(encBuf)
+            raf.readFully(encBuf, 0, encLen)
 
             val nonce = VaultCryptoPrimitives.gcmChunkNonce(header.baseNonce, chunkIndex)
             val aad = VaultCryptoPrimitives.gcmChunkAad(uuid, chunkIndex)
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                SecretKeySpec(itemKey, "AES"),
+                keySpec,
                 GCMParameterSpec(VaultCryptoPrimitives.GCM_TAG_BITS, nonce)
             )
             cipher.updateAAD(aad)
             val plainOut = cachedChunkPlain ?: ByteArray(header.chunkSize).also { cachedChunkPlain = it }
-            val decryptedLen = cipher.doFinal(encBuf, 0, encBuf.size, plainOut, 0)
+            val decryptedLen = cipher.doFinal(encBuf, 0, encLen, plainOut, 0)
             if (decryptedLen != expectedPlainLen) {
                 plainOut.fill(0)
                 cachedChunkIndex = -1L
@@ -171,7 +179,7 @@ class VaultMediaDataSource private constructor(
             if (t is IOException) throw t
             throw IOException("Failed to decrypt vault chunk $chunkIndex", t)
         } finally {
-            encBuf.fill(0)
+            encBuf.fill(0, 0, encLen)
         }
     }
 

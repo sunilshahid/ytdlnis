@@ -48,6 +48,7 @@ class App : Application() {
             try {
                 EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
                 com.deniscerri.ytdl.vault.VaultStorage.runStartupRecoveryOnce(this@App)
+                com.deniscerri.ytdl.vault.VaultRepository.checkpointWipes(this@App)
                 DBManager.getInstance(this@App).downloadDao.deleteAllVaultDownloads()
             } catch (e: Exception) {
                 CrashListener.recordNonFatal("AppStartupVault", e)

@@ -207,7 +207,7 @@ object VaultMediaExtractor {
         }
     }
 
-    private fun extractScaledFrame(retriever: MediaMetadataRetriever): Bitmap? =
+    private fun extractScaledFrame(retriever: MediaMetadataRetriever): Bitmap? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             retriever.getScaledFrameAtTime(
                 1_000_000L,
@@ -225,5 +225,10 @@ object VaultMediaExtractor {
             retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Throwable) {
+        null
+    }
 
 }

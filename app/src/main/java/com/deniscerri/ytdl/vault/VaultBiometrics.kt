@@ -12,11 +12,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import java.nio.charset.StandardCharsets
 import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -37,27 +39,41 @@ object VaultBiometrics {
     private const val KEY_ALIAS = "ytdlnis_vault_bio_v1"
     private val BIO_AAD = "ytdlnis-vault-bio-dek-v1".toByteArray(StandardCharsets.UTF_8)
 
-    fun isSupported(context: Context): Boolean {
+    /**
+     * Distinguishes definitive "no biometrics enrolled" (`false`) from enrolled (`true`) vs
+     * transient hardware-busy / lockout states (`null`) so temporary sensor hiccups never
+     * permanently delete a valid hardware key (VA-H17).
+     */
+    fun hasEnrolledBiometrics(context: Context): Boolean? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bm = context.getSystemService(BiometricManager::class.java) ?: return false
-            bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-                BiometricManager.BIOMETRIC_SUCCESS
+            val bm = context.getSystemService(BiometricManager::class.java) ?: return null
+            when (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+                BiometricManager.BIOMETRIC_SUCCESS -> true
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+                BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> false
+                else -> null
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val bm = context.getSystemService(BiometricManager::class.java) ?: return false
+            val bm = context.getSystemService(BiometricManager::class.java) ?: return null
             @Suppress("DEPRECATION")
-            bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+            when (bm.canAuthenticate()) {
+                BiometricManager.BIOMETRIC_SUCCESS -> true
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+                BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> false
+                else -> null
+            }
         } else {
             runCatching {
                 val fm = context.getSystemService("fingerprint") ?: return@runCatching false
                 val detected = fm.javaClass.getMethod("isHardwareDetected").invoke(fm) as? Boolean ?: false
                 val enrolled = fm.javaClass.getMethod("hasEnrolledFingerprints").invoke(fm) as? Boolean ?: false
                 detected && enrolled
-            }.getOrElse {
-                context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
-            }
+            }.getOrNull()
         }
     }
+
+    fun isSupported(context: Context): Boolean = hasEnrolledBiometrics(context) == true
 
     fun isHardwareBacked(): Boolean = runCatching {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -141,6 +157,10 @@ object VaultBiometrics {
             UnlockCipherResult.Ready(cipher)
         } catch (_: KeyPermanentlyInvalidatedException) {
             UnlockCipherResult.Invalidated
+        } catch (_: UserNotAuthenticatedException) {
+            // VA-H17: UserNotAuthenticatedException extends InvalidKeyException; treat as transient,
+            // never permanently invalidating a valid biometric key.
+            UnlockCipherResult.Error("Biometric authentication required")
         } catch (_: UnrecoverableKeyException) {
             UnlockCipherResult.Invalidated
         } catch (_: InvalidKeyException) {
@@ -158,7 +178,8 @@ object VaultBiometrics {
 
     /** Synchronously verifies whether the enrolled hardware biometric key is still valid. */
     fun checkEnrolledKeyStillValid(context: Context, ivB64: String?): Boolean {
-        if (!isSupported(context)) return false
+        val enrolled = hasEnrolledBiometrics(context)
+        if (enrolled == false) return false
         val iv = ivB64?.let { runCatching { VaultCryptoPrimitives.decodeBase64(it) }.getOrNull() }
             ?: return false
         return when (createUnlockCipher(iv)) {
@@ -202,12 +223,18 @@ object VaultBiometrics {
         }
 
         val cancelSignal = CancellationSignal()
+        val completed = AtomicBoolean(false)
+        fun deliverOnce(res: Result<Pair<String, String>>) {
+            if (!completed.compareAndSet(false, true)) return
+            if (res.isFailure) deleteKey(context)
+            onResult(res)
+        }
         val builder = BiometricPrompt.Builder(context)
             .setTitle(title)
             .setSubtitle(subtitle)
             .setNegativeButton(cancelText, context.mainExecutor) { _, _ ->
                 cancelSignal.cancel()
-                onResult(Result.failure(SecurityException("Canceled")))
+                deliverOnce(Result.failure(SecurityException("Canceled")))
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
@@ -222,13 +249,13 @@ object VaultBiometrics {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     val authedCipher = result.cryptoObject?.cipher
                     if (authedCipher == null) {
-                        onResult(Result.failure(SecurityException("Missing CryptoObject cipher")))
+                        deliverOnce(Result.failure(SecurityException("Missing CryptoObject cipher")))
                         return
                     }
                     val dek = dekProvider()
                     if (dek == null || dek.size != VaultCryptoPrimitives.AES_KEY_BYTES) {
                         dek?.fill(0)
-                        onResult(Result.failure(SecurityException("Vault locked before biometric wrap")))
+                        deliverOnce(Result.failure(SecurityException("Vault locked before biometric wrap")))
                         return
                     }
                     val wrapped = try {
@@ -246,11 +273,11 @@ object VaultBiometrics {
                     } finally {
                         dek.fill(0)
                     }
-                    onResult(wrapped)
+                    deliverOnce(wrapped)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    onResult(Result.failure(SecurityException(errString?.toString() ?: "Biometric error")))
+                    deliverOnce(Result.failure(SecurityException(errString?.toString() ?: "Biometric error")))
                 }
             }
         )
@@ -292,12 +319,15 @@ object VaultBiometrics {
             }
             is UnlockCipherResult.Ready -> {
                 val cancelSignal = CancellationSignal()
+                val completed = AtomicBoolean(false)
                 val builder = BiometricPrompt.Builder(context)
                     .setTitle(title)
                     .setSubtitle(subtitle)
                     .setNegativeButton(cancelText, context.mainExecutor) { _, _ ->
                         cancelSignal.cancel()
-                        onError("Canceled")
+                        if (completed.compareAndSet(false, true)) {
+                            onError("Canceled")
+                        }
                     }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
@@ -310,6 +340,7 @@ object VaultBiometrics {
                     context.mainExecutor,
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            if (!completed.compareAndSet(false, true)) return
                             val authedCipher = result.cryptoObject?.cipher
                             if (authedCipher == null) {
                                 onError("Missing CryptoObject cipher")
@@ -339,9 +370,10 @@ object VaultBiometrics {
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                            if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
-                                errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE
-                            ) {
+                            if (!completed.compareAndSet(false, true)) return
+                            // VA-H17: BIOMETRIC_ERROR_HW_UNAVAILABLE is transient (sensor busy / thermal);
+                            // only BIOMETRIC_ERROR_NO_BIOMETRICS permanently invalidates enrollment.
+                            if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS) {
                                 deleteKey(context)
                                 onInvalidated()
                             } else {

@@ -76,7 +76,8 @@ object VaultIngestSeal {
     fun unsealSecret(
         privateKeyDer: ByteArray,
         sealedBytes: ByteArray,
-        contextLabel: ByteArray? = null
+        contextLabel: ByteArray? = null,
+        allowLegacyUnlabeled: Boolean = false,
     ): ByteArray {
         val priv: PrivateKey = KeyFactory.getInstance("RSA")
             .generatePrivate(PKCS8EncodedKeySpec(privateKeyDer))
@@ -85,8 +86,10 @@ object VaultIngestSeal {
             try {
                 cipher.init(Cipher.DECRYPT_MODE, priv, oaepSpec(contextLabel))
                 return cipher.doFinal(sealedBytes)
-            } catch (_: Throwable) {
-                // Backward-compatible fallback for transient pre-label `.wrap.enc` / `.fail.enc` files.
+            } catch (t: Throwable) {
+                if (!allowLegacyUnlabeled) throw t
+                // Backward-compatible fallback strictly for callers that cryptographically bind
+                // `uuid` via inner GCM AAD on legacy pre-label `.wrap.enc` / `.fail.enc` files.
             }
         }
         cipher.init(Cipher.DECRYPT_MODE, priv, oaepSpec(null))

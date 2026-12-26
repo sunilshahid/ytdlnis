@@ -777,11 +777,17 @@ object VaultImporter {
             val fileUuid = file.name.removeSuffix(TRACE_CLEANUP_SUFFIX)
             if (fileUuid in activeUuids) continue
             val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
-            val plain = VaultEnvelopeCodec.decryptAuxBlob(raw, TRACE_CLEANUP_PURPOSE)
-            if (plain == null) {
-                // Corrupt or belongs to a wiped Keystore key; discard safely.
-                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
-                continue
+            val plain = when (val dec = VaultEnvelopeCodec.decryptAuxBlobResult(raw, TRACE_CLEANUP_PURPOSE)) {
+                is VaultEnvelopeCodec.AuxDecryptResult.Plaintext -> dec.bytes
+                is VaultEnvelopeCodec.AuxDecryptResult.TransientError -> {
+                    // VA-L07: Transient Keystore hiccup — preserve record for next startup retry.
+                    continue
+                }
+                is VaultEnvelopeCodec.AuxDecryptResult.InvalidOrCorrupted -> {
+                    // Corrupt or belongs to a wiped Keystore key; discard safely.
+                    VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                    continue
+                }
             }
             val record = try {
                 SerializedTraceCleanup.fromJsonString(String(plain, StandardCharsets.UTF_8))

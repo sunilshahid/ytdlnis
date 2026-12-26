@@ -13,19 +13,28 @@ internal class VaultStreamIndex(
 ) {
     data class Table(val positions: LongArray, val timesUs: LongArray)
     private data class Box(val id: Long, val start: Long, val data: Long, val end: Long)
+    private class BudgetReachedException : Exception()
+
     private val scratch = ByteArray(8)
     private val positions = ArrayList<Long>()
     private val times = ArrayList<Long>()
+    private var baseTimeUs = -1L
+    private var stride = 1
+    private var seenEntries = 0
     private var budget = 250_000
 
     fun scan(): Table? = try {
-        when (number(0, 4)) {
-            0x1a45dfa3L -> matroska()
-            else -> if (number(4, 4) == 0x66747970L) mp4()
+        try {
+            when (number(0, 4)) {
+                0x1a45dfa3L -> matroska()
+                else -> if (number(4, 4) == 0x66747970L) mp4()
+            }
+        } catch (_: BudgetReachedException) {
+            // VA-H12: Preserve collected seek entries instead of discarding the entire table on budget cap.
         }
         if (times.isEmpty()) null else Table(positions.toLongArray(), times.toLongArray())
     } catch (_: IOException) {
-        null
+        if (times.size >= 2) Table(positions.toLongArray(), times.toLongArray()) else null
     } finally {
         scratch.fill(0)
     }
@@ -35,18 +44,44 @@ internal class VaultStreamIndex(
     }
 
     private fun number(at: Long, size: Int, end: Long = length): Long {
-        checkBounds(--budget >= 0 && size in 1..8 && at >= 0 && at <= end - size &&
+        if (--budget < 0) throw BudgetReachedException()
+        checkBounds(size in 1..8 && at >= 0 && at <= end - size &&
             !Thread.currentThread().isInterrupted && read(at, scratch, size) == size)
         var n = 0L
         for (i in 0 until size) n = (n shl 8) or (scratch[i].toLong() and 255)
         return n
     }
 
-    private fun add(position: Long, time: Long) {
-        checkBounds(time >= 0 && times.size < 20_000)
-        if (times.isNotEmpty() && time <= times.last()) return
+    private fun add(position: Long, rawTimeUs: Long) {
+        checkBounds(rawTimeUs >= 0L)
+        if (baseTimeUs < 0L) {
+            baseTimeUs = rawTimeUs
+        }
+        val normalizedUs = (rawTimeUs - baseTimeUs).coerceAtLeast(0L)
+        if (times.isNotEmpty() && normalizedUs <= times.last()) return
+        val idx = seenEntries++
+        if (stride > 1 && idx % stride != 0) return
+        if (times.size >= MAX_ENTRIES) {
+            // VA-H12: Decimate 2x to keep long multi-hour videos seekable within bounded RAM.
+            decimateHalf()
+            stride *= 2
+            if (idx % stride != 0) return
+        }
         positions.add(position)
-        times.add(if (times.isEmpty()) 0L else time)
+        times.add(if (times.isEmpty()) 0L else normalizedUs)
+    }
+
+    private fun decimateHalf() {
+        var write = 0
+        for (readIdx in 0 until positions.size step 2) {
+            positions[write] = positions[readIdx]
+            times[write] = times[readIdx]
+            write++
+        }
+        while (positions.size > write) {
+            positions.removeAt(positions.lastIndex)
+            times.removeAt(times.lastIndex)
+        }
     }
 
     private fun atoms(start: Long, end: Long) = sequence {
@@ -87,12 +122,22 @@ internal class VaultStreamIndex(
                 0x6d6f6f66L -> { // moof from +frag_keyframe
                     if (videoId < 0 || scale <= 0) return
                     for (traf in atoms(atom.data, atom.end).filter { it.id == 0x74726166L }) {
-                        if (traf.child(0x74666864)?.field(4) != videoId) continue
-                        val tfdt = traf.child(0x74666474) ?: continue
-                        val ticks = tfdt.field(4, if (tfdt.field(0, 1) == 1L) 8 else 4)
-                        checkBounds(ticks in 0..Long.MAX_VALUE / 1_000_000)
-                        add(atom.start, ticks * 1_000_000 / scale)
-                        break
+                        // VA-H12: Single-pass child scan for tfhd + tfdt inside traf.
+                        var trackId = -1L
+                        var tfdtTicks = -1L
+                        for (child in atoms(traf.data, traf.end)) {
+                            when (child.id) {
+                                0x74666864L -> trackId = child.field(4)
+                                0x74666474L -> tfdtTicks = child.field(4, if (child.field(0, 1) == 1L) 8 else 4)
+                            }
+                            if (trackId >= 0L && trackId != videoId) break
+                            if (trackId == videoId && tfdtTicks >= 0L) break
+                        }
+                        if (trackId == videoId && tfdtTicks >= 0L) {
+                            checkBounds(tfdtTicks in 0..Long.MAX_VALUE / 1_000_000)
+                            add(atom.start, tfdtTicks * 1_000_000 / scale)
+                            break
+                        }
                     }
                 }
             }
@@ -122,7 +167,12 @@ internal class VaultStreamIndex(
         }
     }
 
-    private fun Box.value() = number(data, (end - data).toInt(), end)
+    /** VA-H12: In EBML/Matroska, a 0-byte unsigned integer encodes the value 0 (e.g. `E7 80`). */
+    private fun Box.value(): Long {
+        val len = end - data
+        checkBounds(len in 0L..8L)
+        return if (len == 0L) 0L else number(data, len.toInt(), end)
+    }
 
     private fun matroska() {
         val segment = elements(0, length).firstOrNull { it.id == 0x18538067L } ?: return
@@ -134,11 +184,27 @@ internal class VaultStreamIndex(
                     checkBounds(scale > 0)
                 }
                 0x1f43b675L -> {
-                    val ticks = elements(element.data, element.end).firstOrNull { it.id == 0xe7L }?.value() ?: continue
+                    // VA-H12: Cap Cluster child probes before 0xE7 (Timestamp) so malformed clusters
+                    // cannot exhaust budget scanning SimpleBlocks.
+                    var probes = 0
+                    var ticks = -1L
+                    for (child in elements(element.data, element.end)) {
+                        if (child.id == 0xe7L) {
+                            ticks = child.value()
+                            break
+                        }
+                        if (++probes >= MAX_CLUSTER_CHILD_PROBES) break
+                    }
+                    if (ticks < 0L) continue
                     checkBounds(ticks in 0..Long.MAX_VALUE / scale)
                     add(element.start, ticks * scale / 1000)
                 }
             }
         }
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 20_000
+        private const val MAX_CLUSTER_CHILD_PROBES = 16
     }
 }

@@ -915,6 +915,7 @@ object VaultStorage {
             val wm = WorkManager.getInstance(appCtx)
             wm.cancelAllWorkByTag(com.deniscerri.ytdl.vault.download.VaultDownloadQueue.WORK_TAG)
             wm.cancelAllWorkByTag("vault_download")
+            wm.cancelUniqueWork(com.deniscerri.ytdl.work.VaultCooldownCheckpointWorker.UNIQUE_WORK_NAME)
         }.onFailure { errors.add("cancel_wm:${it.javaClass.simpleName}") }
         runCatching { com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.clearAll() }
         runCatching { com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear() }

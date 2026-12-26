@@ -33,7 +33,7 @@ object VaultFileCipher {
     ): VaultHeader {
         require(VaultHeader.isAuthenticatedGcmVersion(cipherVersion))
         val streaming = plaintextLength == UNKNOWN_LENGTH
-        require(streaming || plaintextLength in 0L..VaultHeader.MAX_PAYLOAD_BYTES)
+        require(streaming || plaintextLength in 1L..VaultHeader.MAX_PAYLOAD_BYTES)
         require(!streaming || cipherVersion == VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5)
         outputFile.parentFile?.mkdirs()
 

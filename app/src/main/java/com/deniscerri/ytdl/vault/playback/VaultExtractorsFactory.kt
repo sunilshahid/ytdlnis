@@ -51,12 +51,6 @@ internal class VaultExtractorsFactory(
 
     private fun buildIndex(uuid: String, reportedUs: Long): SeekMap? {
         if (!VaultSessionManager.isGenerationActive(generation)) return null
-        val meta = VaultRepository.loadItemMetaSync(context, uuid)
-        val durationUs = when {
-            reportedUs > 0 -> reportedUs
-            meta != null && meta.durationMs in 1..Long.MAX_VALUE / 1000 -> meta.durationMs * 1000
-            else -> return null
-        }
         val source = VaultMediaDataSource.openOrNull(itemsDir, uuid) {
             if (VaultSessionManager.isGenerationActive(generation)) VaultSessionManager.getKeyCopyOrNull() else null
         } ?: return null
@@ -66,6 +60,15 @@ internal class VaultExtractorsFactory(
             }.scan()
         } ?: return null
         if (!VaultSessionManager.isGenerationActive(generation)) return null
+        val meta = VaultRepository.loadItemMetaSync(context, uuid)
+        // VA-H12: Scan BEFORE resolving durationUs so piped videos with missing header/meta
+        // duration still recover a seekable SeekMap from `index.timesUs.last()`.
+        val durationUs = when {
+            reportedUs > 0L -> reportedUs
+            meta != null && meta.durationMs in 1..Long.MAX_VALUE / 1000 -> meta.durationMs * 1000L
+            index.timesUs.isNotEmpty() && index.timesUs.last() > 0L -> index.timesUs.last()
+            else -> return null
+        }
         return IndexSeekMap(index.positions, index.timesUs, durationUs)
     }
 }

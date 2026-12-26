@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.vault
 
 import com.deniscerri.ytdl.vault.crypto.VaultArgon2
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
+import com.deniscerri.ytdl.vault.crypto.VaultDevicePepper
 import com.deniscerri.ytdl.vault.crypto.VaultIngestSeal
 import java.nio.charset.StandardCharsets
 
@@ -34,6 +35,13 @@ object VaultEnvelopeEngine {
 
     /** Thrown when an envelope mandates Argon2id but `libvault_argon2.so` is unavailable (fail closed). */
     class KdfUnavailableException(message: String) : IllegalStateException(message)
+
+    /**
+     * Thrown when Device-Bound Mode is enabled and AndroidKeyStore hardware pepper is missing or
+     * temporarily unavailable, preventing hardware hiccups from burning unlock attempts (VA-H14).
+     */
+    class DevicePepperUnavailableException(message: String, cause: Throwable? = null) :
+        IllegalStateException(message, cause)
 
     private fun backoffMsForAttempts(attempts: Int): Long = when {
         attempts < 3 -> 0L
@@ -314,6 +322,8 @@ object VaultEnvelopeEngine {
         bootCount: Int = -1,
         devicePepper: ByteArray? = null,
         devicePepperForSalt: ((ByteArray) -> ByteArray?)? = null,
+        devicePepperResultForSalt: ((ByteArray) -> VaultDevicePepper.PepperResult)? = null,
+        legacyRescuePepperForSalt: ((ByteArray) -> ByteArray?)? = null,
         keyfileBytes: ByteArray? = null,
     ): UnlockOutcome {
         if (envelope.isPendingAutoWipeElapsed(nowMs, nowElapsedMs, bootCount)) {
@@ -331,13 +341,22 @@ object VaultEnvelopeEngine {
             return UnlockOutcome.LockedOut(remLockout)
         }
 
+        var pepperUnavailableCause: Throwable? = null
+        var pepperUnavailable = false
+
         if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.isNotEmpty()) {
             val v3Match = tryUnlockSymmetricSlots(
                 envelope = envelope,
                 passwordChars = passwordChars,
                 devicePepper = devicePepper,
                 devicePepperForSalt = devicePepperForSalt,
+                devicePepperResultForSalt = devicePepperResultForSalt,
+                legacyRescuePepperForSalt = legacyRescuePepperForSalt,
                 keyfileBytes = keyfileBytes,
+                onPepperUnavailable = { cause ->
+                    pepperUnavailable = true
+                    if (pepperUnavailableCause == null) pepperUnavailableCause = cause
+                },
             )
             if (v3Match != null) {
                 return v3Match
@@ -352,6 +371,18 @@ object VaultEnvelopeEngine {
             if (legacyMatch != null) {
                 return legacyMatch
             }
+            if (envelope.deviceBoundEnabled && devicePepper == null && devicePepperResultForSalt != null) {
+                pepperUnavailable = true
+            }
+        }
+
+        // VA-H14: If Device-Bound hardware pepper failed/was missing and no unpeppered slot matched,
+        // throw BEFORE incrementing failedAttempts or triggering Auto-Wipe.
+        if (envelope.deviceBoundEnabled && pepperUnavailable) {
+            throw DevicePepperUnavailableException(
+                "Device-Bound hardware key is temporarily unavailable. Unlock your device screen lock and try again.",
+                pepperUnavailableCause,
+            )
         }
 
         // Mismatch: centralized backoff + auto-wipe / 24h pending auto-wipe policy (C-01)
@@ -366,12 +397,54 @@ object VaultEnvelopeEngine {
         )
     }
 
+    /**
+     * Read-only slot match probe (never mutates failedAttempts/lockout) used to reject
+     * Primary/Decoy password collisions during rotation or recovery (VA-H19).
+     */
+    fun matchesOppositeSlotReadOnly(
+        envelope: VaultEnvelope,
+        candidatePasswordChars: CharArray,
+        expectedOtherIsDecoy: Boolean,
+        devicePepper: ByteArray? = null,
+        devicePepperForSalt: ((ByteArray) -> ByteArray?)? = null,
+        legacyRescuePepperForSalt: ((ByteArray) -> ByteArray?)? = null,
+        keyfileBytes: ByteArray? = null,
+    ): Boolean {
+        val match = if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.isNotEmpty()) {
+            tryUnlockSymmetricSlots(
+                envelope = envelope,
+                passwordChars = candidatePasswordChars,
+                devicePepper = devicePepper,
+                devicePepperForSalt = devicePepperForSalt,
+                devicePepperResultForSalt = null,
+                legacyRescuePepperForSalt = legacyRescuePepperForSalt,
+                keyfileBytes = keyfileBytes,
+                onPepperUnavailable = {},
+            )
+        } else {
+            tryUnlockLegacyV1V2(
+                envelope = envelope,
+                passwordChars = candidatePasswordChars,
+                devicePepper = devicePepper,
+                keyfileBytes = keyfileBytes,
+            )
+        } ?: return false
+        return try {
+            match.isDecoy == expectedOtherIsDecoy
+        } finally {
+            match.dek.fill(0)
+        }
+    }
+
     private fun tryUnlockSymmetricSlots(
         envelope: VaultEnvelope,
         passwordChars: CharArray,
         devicePepper: ByteArray?,
         devicePepperForSalt: ((ByteArray) -> ByteArray?)?,
+        devicePepperResultForSalt: ((ByteArray) -> VaultDevicePepper.PepperResult)?,
+        legacyRescuePepperForSalt: ((ByteArray) -> ByteArray?)?,
         keyfileBytes: ByteArray?,
+        onPepperUnavailable: (Throwable?) -> Unit,
     ): UnlockOutcome.Success? {
         var matchedOutcome: UnlockOutcome.Success? = null
 
@@ -387,24 +460,41 @@ object VaultEnvelopeEngine {
             val slotA2Mem = slot.argon2MemoryKiB ?: envelope.argon2MemoryKiB
             val slotA2Iter = slot.argon2Iterations ?: envelope.argon2Iterations
             val slotA2Par = slot.argon2Parallelism ?: envelope.argon2Parallelism
+            val slotAad = if (slot.legacyHkdfDecoy) DECOY_WRAP_AAD else SLOT_WRAP_AAD_V3
 
-            val slotPepper = if (envelope.deviceBoundEnabled) {
-                devicePepperForSalt?.invoke(salt) ?: devicePepper
+            var slotPepper: ByteArray? = null
+            if (envelope.deviceBoundEnabled && !slot.legacyHkdfDecoy) {
+                if (devicePepperResultForSalt != null) {
+                    when (val res = devicePepperResultForSalt(salt)) {
+                        is VaultDevicePepper.PepperResult.Available -> slotPepper = res.bytes
+                        is VaultDevicePepper.PepperResult.MissingKey -> onPepperUnavailable(null)
+                        is VaultDevicePepper.PepperResult.TransientError -> onPepperUnavailable(res.cause)
+                    }
+                } else {
+                    slotPepper = devicePepperForSalt?.invoke(salt) ?: devicePepper
+                }
+            }
+            // VA-H13: When Device-Bound was previously turned off, try the retained hardware key
+            // as a backward-compatible rescue candidate so pre-update peppered Decoys still open.
+            val rescuePepper = if (!envelope.deviceBoundEnabled && !slot.legacyHkdfDecoy) {
+                legacyRescuePepperForSalt?.invoke(salt)
             } else {
                 null
             }
-            val slotKeyfile = if (envelope.keyfileEnabled) keyfileBytes else null
+            val slotKeyfile = if (envelope.keyfileEnabled && !slot.legacyHkdfDecoy) keyfileBytes else null
             val primaryExtra = combineOptionalSecrets(slotPepper, slotKeyfile)
             val pepperOnlyExtra = if (slotPepper != null && slotKeyfile != null) {
                 combineOptionalSecrets(slotPepper, null)
             } else {
                 null
             }
+            val rescueExtra = if (rescuePepper != null) combineOptionalSecrets(rescuePepper, null) else null
 
-            val candidates = ArrayList<ByteArray?>(3)
+            val candidates = ArrayList<ByteArray?>(4)
             if (primaryExtra != null) candidates.add(primaryExtra)
             if (pepperOnlyExtra != null) candidates.add(pepperOnlyExtra)
             candidates.add(null)
+            if (rescueExtra != null) candidates.add(rescueExtra)
 
             try {
                 for (extra in candidates) {
@@ -419,14 +509,14 @@ object VaultEnvelopeEngine {
                         extraSecret = extra,
                     )
                     val dek = try {
-                        VaultCryptoPrimitives.decryptGcm(kek, iv, ct, SLOT_WRAP_AAD_V3)
+                        VaultCryptoPrimitives.decryptGcm(kek, iv, ct, slotAad)
                     } catch (_: Throwable) {
                         null
                     } finally {
                         kek.fill(0)
                     }
                     if (dek != null) {
-                        val isPrimary = canDecryptIngestPrivateKey(envelope, dek)
+                        val isPrimary = !slot.legacyHkdfDecoy && canDecryptIngestPrivateKey(envelope, dek)
                         val isDecoy = !isPrimary
                         if (matchedOutcome == null) {
                             val updatedEnv = if (!isDecoy) {
@@ -468,8 +558,10 @@ object VaultEnvelopeEngine {
                 }
             } finally {
                 slotPepper?.let { if (it !== devicePepper) it.fill(0) }
+                rescuePepper?.fill(0)
                 primaryExtra?.fill(0)
                 pepperOnlyExtra?.fill(0)
+                rescueExtra?.fill(0)
             }
         }
         return matchedOutcome
@@ -631,6 +723,20 @@ object VaultEnvelopeEngine {
                         argon2Parallelism = envelope.argon2Parallelism,
                     )
                 }
+            } else if (envelope.hasLegacyDecoy()) {
+                // VA-H15: Preserve legacy v1/v2 Decoy ciphertext verbatim with `legacyHkdfDecoy = true`
+                // so upgrading Primary to v3 never silently destroys an existing Decoy vault.
+                VaultKeySlot(
+                    saltB64 = envelope.decoySaltB64!!,
+                    wrappedDekIvB64 = envelope.decoyWrappedDekIvB64!!,
+                    wrappedDekCtB64 = envelope.decoyWrappedDekCtB64!!,
+                    kdfAlgorithm = envelope.kdfAlgorithm,
+                    kdfIterations = envelope.kdfIterations,
+                    argon2MemoryKiB = envelope.argon2MemoryKiB,
+                    argon2Iterations = envelope.argon2Iterations,
+                    argon2Parallelism = envelope.argon2Parallelism,
+                    legacyHkdfDecoy = true,
+                )
             } else {
                 VaultKeySlot.randomChaff(
                     kdfAlgorithm = kdfAlgo,
@@ -687,7 +793,7 @@ object VaultEnvelopeEngine {
         newPasswordChars: CharArray,
         decoySlotIndex: Int,
         newSaltOverride: ByteArray? = null,
-        devicePepper: ByteArray? = null,
+        @Suppress("UNUSED_PARAMETER") devicePepper: ByteArray? = null,
     ): VaultEnvelope {
         val newSalt = newSaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
         val kdfAlgo = if (envelope.kdfAlgorithm == VaultEnvelope.KDF_ARGON2ID && VaultArgon2.isAvailable) {
@@ -695,9 +801,10 @@ object VaultEnvelopeEngine {
         } else {
             envelope.kdfAlgorithm
         }
-        val extraSecret = combineOptionalSecrets(devicePepper, null)
-        val newKek = try {
-            deriveKek(
+        // VA-H13: Decoy slots intentionally omit devicePepper so toggling Device-Bound on Primary
+        // never strands the Decoy slot.
+        if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
+            val newKek = deriveKek(
                 passwordChars = newPasswordChars,
                 salt = newSalt,
                 kdfAlgorithm = kdfAlgo,
@@ -705,34 +812,54 @@ object VaultEnvelopeEngine {
                 argon2MemoryKiB = envelope.argon2MemoryKiB,
                 argon2Iterations = envelope.argon2Iterations,
                 argon2Parallelism = envelope.argon2Parallelism,
-                extraSecret = extraSecret,
+                extraSecret = null,
             )
-        } finally {
-            extraSecret?.fill(0)
-        }
-        return try {
-            val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
-            val ct = VaultCryptoPrimitives.encryptGcm(newKek, iv, currentDecoyDek, SLOT_WRAP_AAD_V3)
-            val newDecoySlot = VaultKeySlot(
-                saltB64 = VaultCryptoPrimitives.encodeBase64(newSalt),
-                wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
-                wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
-                kdfAlgorithm = kdfAlgo,
-                kdfIterations = envelope.kdfIterations,
-                argon2MemoryKiB = envelope.argon2MemoryKiB,
-                argon2Iterations = envelope.argon2Iterations,
-                argon2Parallelism = envelope.argon2Parallelism,
-            )
-            if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
+            return try {
+                val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+                val ct = VaultCryptoPrimitives.encryptGcm(newKek, iv, currentDecoyDek, SLOT_WRAP_AAD_V3)
+                val newDecoySlot = VaultKeySlot(
+                    saltB64 = VaultCryptoPrimitives.encodeBase64(newSalt),
+                    wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
+                    wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+                    kdfAlgorithm = kdfAlgo,
+                    kdfIterations = envelope.kdfIterations,
+                    argon2MemoryKiB = envelope.argon2MemoryKiB,
+                    argon2Iterations = envelope.argon2Iterations,
+                    argon2Parallelism = envelope.argon2Parallelism,
+                    legacyHkdfDecoy = false,
+                )
                 val safeIdx = decoySlotIndex.coerceIn(0, 1)
                 val updatedSlots = envelope.slots.toMutableList()
                 updatedSlots[safeIdx] = newDecoySlot
                 envelope.copy(slots = updatedSlots)
-            } else {
-                envelope
+            } finally {
+                newKek.fill(0)
             }
+        }
+        // VA-H15: Support rotating legacy v1/v2 Decoy passwords cleanly without silently no-oping.
+        val (decoyAuth, legacyKek) = deriveAuthAndKek(
+            passwordChars = newPasswordChars,
+            salt = newSalt,
+            kdfAlgorithm = kdfAlgo,
+            pbkdf2Iterations = envelope.kdfIterations,
+            argon2MemoryKiB = envelope.argon2MemoryKiB,
+            argon2Iterations = envelope.argon2Iterations,
+            argon2Parallelism = envelope.argon2Parallelism,
+            extraSecret = null,
+        )
+        return try {
+            val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+            val ct = VaultCryptoPrimitives.encryptGcm(legacyKek, iv, currentDecoyDek, DECOY_WRAP_AAD)
+            envelope.copy(
+                decoyConfigured = true,
+                decoySaltB64 = VaultCryptoPrimitives.encodeBase64(newSalt),
+                decoyPasswordHashB64 = VaultCryptoPrimitives.encodeBase64(decoyAuth),
+                decoyWrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(iv),
+                decoyWrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(ct),
+            )
         } finally {
-            newKek.fill(0)
+            decoyAuth.fill(0)
+            legacyKek.fill(0)
         }
     }
 
@@ -741,25 +868,21 @@ object VaultEnvelopeEngine {
         decoyPasswordChars: CharArray,
         primarySlotIndex: Int = 0,
         decoySaltOverride: ByteArray? = null,
-        devicePepper: ByteArray? = null,
+        @Suppress("UNUSED_PARAMETER") devicePepper: ByteArray? = null,
     ): VaultEnvelope {
         val decoyDek = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES)
         val decoySalt = decoySaltOverride?.copyOf() ?: VaultCryptoPrimitives.randomBytes(16)
-        val extraSecret = combineOptionalSecrets(devicePepper, null)
-        val decoyKek = try {
-            deriveKek(
-                passwordChars = decoyPasswordChars,
-                salt = decoySalt,
-                kdfAlgorithm = envelope.kdfAlgorithm,
-                pbkdf2Iterations = envelope.kdfIterations,
-                argon2MemoryKiB = envelope.argon2MemoryKiB,
-                argon2Iterations = envelope.argon2Iterations,
-                argon2Parallelism = envelope.argon2Parallelism,
-                extraSecret = extraSecret,
-            )
-        } finally {
-            extraSecret?.fill(0)
-        }
+        // VA-H13: Never pepper new Decoy slots so toggling Device-Bound never strands Decoy.
+        val decoyKek = deriveKek(
+            passwordChars = decoyPasswordChars,
+            salt = decoySalt,
+            kdfAlgorithm = envelope.kdfAlgorithm,
+            pbkdf2Iterations = envelope.kdfIterations,
+            argon2MemoryKiB = envelope.argon2MemoryKiB,
+            argon2Iterations = envelope.argon2Iterations,
+            argon2Parallelism = envelope.argon2Parallelism,
+            extraSecret = null,
+        )
         return try {
             if (envelope.version >= VaultEnvelope.CURRENT_VERSION && envelope.slots.size >= 2) {
                 val iv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
@@ -773,6 +896,7 @@ object VaultEnvelopeEngine {
                     argon2MemoryKiB = envelope.argon2MemoryKiB,
                     argon2Iterations = envelope.argon2Iterations,
                     argon2Parallelism = envelope.argon2Parallelism,
+                    legacyHkdfDecoy = false,
                 )
                 val safePrimaryIdx = primarySlotIndex.coerceIn(0, 1)
                 val updatedSlots = envelope.slots.toMutableList()

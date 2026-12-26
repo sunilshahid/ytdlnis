@@ -55,16 +55,19 @@ class VaultDataSource(
     private var activeUuid: String? = null
     private var header: VaultHeader? = null
     private var itemKey: ByteArray? = null
+    private var itemKeySpec: SecretKeySpec? = null
     private var raf: RandomAccessFile? = null
 
     private var currentPosition: Long = 0L
     private var bytesRemaining: Long = 0L
     private var opened = false
+    private var transferStartedFlag = false
 
-    // GCM chunk cache (single chunk max = 64 KiB)
+    // GCM chunk cache (single chunk max = 64 KiB) + reusable ciphertext read buffer (VA-L05)
     private var gcmCipher: Cipher? = null
     private var cachedChunkIndex: Long = -1L
     private var cachedChunkPlain: ByteArray? = null
+    private var cachedChunkEnc: ByteArray? = null
     private var cachedChunkValidLen: Int = 0
 
     @Throws(IOException::class)
@@ -137,6 +140,7 @@ class VaultDataSource(
                 activeUuid = uuid
                 header = verifiedHeader
                 itemKey = derivedKey
+                itemKeySpec = SecretKeySpec(derivedKey, "AES")
                 currentPosition = dataSpec.position
                 bytesRemaining = remaining
                 raf = randomAccess
@@ -148,7 +152,13 @@ class VaultDataSource(
                     cachedChunkPlain?.fill(0)
                     cachedChunkPlain = ByteArray(verifiedHeader.chunkSize)
                 }
+                val encSize = verifiedHeader.chunkSize + VaultCryptoPrimitives.GCM_TAG_BYTES
+                if (cachedChunkEnc == null || cachedChunkEnc!!.size != encSize) {
+                    cachedChunkEnc?.fill(0)
+                    cachedChunkEnc = ByteArray(encSize)
+                }
                 opened = true
+                transferStartedFlag = false
             }
 
             if (!VaultSessionManager.registerActiveResource(this, openingGeneration)) {
@@ -156,6 +166,19 @@ class VaultDataSource(
                 throw IOException("Vault is locked")
             }
 
+            // VA-M16: Only invoke transferStarted() when still opened under stateLock so an
+            // asynchronous lock-time close() can never trigger an unmatched transferEnded().
+            val shouldStartTransfer = synchronized(stateLock) {
+                if (opened) {
+                    transferStartedFlag = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!shouldStartTransfer) {
+                throw IOException("Vault is locked")
+            }
             transferStarted(dataSpec)
             return remaining
         } catch (t: Throwable) {
@@ -216,7 +239,7 @@ class VaultDataSource(
             throw IOException("Vault locked")
         }
         val randomAccess = raf ?: throw IOException("Stream closed")
-        val key = itemKey ?: throw IOException("Key zeroized")
+        val keySpec = itemKeySpec ?: itemKey?.let { SecretKeySpec(it, "AES") } ?: throw IOException("Key zeroized")
         val uuid = activeUuid ?: throw IOException("Missing UUID")
         val cipher = gcmCipher ?: throw IOException("Cipher uninitialized")
 
@@ -227,24 +250,26 @@ class VaultDataSource(
             throw IOException("Invalid chunk length at chunk $chunkIndex")
         }
         val expectedPlainLen = expectedPlainLenLong.toInt()
+        val encLen = expectedPlainLen + VaultCryptoPrimitives.GCM_TAG_BYTES
         val encChunkStride = chunkSizeLong + VaultCryptoPrimitives.GCM_TAG_BYTES.toLong()
         val fileOffset = VaultHeader.HEADER_SIZE.toLong() + (chunkIndex * encChunkStride)
 
-        val encBuf = ByteArray(expectedPlainLen + VaultCryptoPrimitives.GCM_TAG_BYTES)
+        val encBuf = cachedChunkEnc?.takeIf { it.size >= encLen }
+            ?: ByteArray(hdr.chunkSize + VaultCryptoPrimitives.GCM_TAG_BYTES).also { cachedChunkEnc = it }
         try {
             randomAccess.seek(fileOffset)
-            randomAccess.readFully(encBuf)
+            randomAccess.readFully(encBuf, 0, encLen)
 
             val nonce = VaultCryptoPrimitives.gcmChunkNonce(hdr.baseNonce, chunkIndex)
             val aad = VaultCryptoPrimitives.gcmChunkAad(uuid, chunkIndex)
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                SecretKeySpec(key, "AES"),
+                keySpec,
                 GCMParameterSpec(VaultCryptoPrimitives.GCM_TAG_BITS, nonce)
             )
             cipher.updateAAD(aad)
             val plainOut = cachedChunkPlain ?: ByteArray(hdr.chunkSize).also { cachedChunkPlain = it }
-            val decryptedLen = cipher.doFinal(encBuf, 0, encBuf.size, plainOut, 0)
+            val decryptedLen = cipher.doFinal(encBuf, 0, encLen, plainOut, 0)
             if (decryptedLen != expectedPlainLen) {
                 plainOut.fill(0)
                 cachedChunkIndex = -1L
@@ -260,25 +285,26 @@ class VaultDataSource(
             if (t is IOException) throw t
             throw IOException("Vault chunk authentication failed at chunk $chunkIndex", t)
         } finally {
-            encBuf.fill(0)
+            encBuf.fill(0, 0, encLen)
         }
     }
 
     override fun getUri(): Uri? = synchronized(stateLock) { activeUri }
 
     override fun close() {
-        val wasOpened = synchronized(stateLock) {
+        val shouldEndTransfer = synchronized(stateLock) {
             closeLocked()
         }
         VaultSessionManager.unregisterActiveResource(this)
-        if (wasOpened) {
+        if (shouldEndTransfer) {
             transferEnded()
         }
     }
 
     private fun closeLocked(): Boolean {
-        val wasOpened = opened
+        val wasStarted = transferStartedFlag
         opened = false
+        transferStartedFlag = false
         activeUri = null
         activeUuid = null
         header = null
@@ -289,10 +315,13 @@ class VaultDataSource(
         currentPosition = 0L
         itemKey?.fill(0)
         itemKey = null
+        itemKeySpec = null
         cachedChunkPlain?.fill(0)
         cachedChunkPlain = null
+        cachedChunkEnc?.fill(0)
+        cachedChunkEnc = null
         runCatching { raf?.close() }
         raf = null
-        return wasOpened
+        return wasStarted
     }
 }

@@ -41,14 +41,36 @@ object VaultSessionManager {
         internal var revoked: Boolean = false
         internal var wiped: Boolean = false
 
+        /** Single-use lease token preventing accidental double-release corruption (VA-M13). */
+        inner class LeaseToken internal constructor() : Closeable {
+            private val released = java.util.concurrent.atomic.AtomicBoolean(false)
+            override fun close() {
+                if (released.compareAndSet(false, true)) {
+                    releaseLease()
+                }
+            }
+        }
+
         @androidx.annotation.VisibleForTesting
         internal fun peekDekForTest(): ByteArray = dekBytes
 
         suspend fun cancelOnLock() {
             val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job] ?: return
             val hook = Closeable { job.cancel() }
-            cancellation = hook
-            if (!registerActiveResource(hook, generation)) {
+            val oldHook: Closeable?
+            val registered = synchronized(lock) {
+                if (revoked || wiped || !_isUnlocked.value || VaultSessionManager.generation != generation) {
+                    oldHook = null
+                    false
+                } else {
+                    oldHook = cancellation
+                    cancellation = hook
+                    activeResources.add(hook)
+                    true
+                }
+            }
+            oldHook?.let { unregisterActiveResource(it) }
+            if (!registered) {
                 close()
                 throw java.util.concurrent.CancellationException("Vault locked")
             }
@@ -71,6 +93,9 @@ object VaultSessionManager {
             }
         }
 
+        /** Acquires a single-use [LeaseToken], or returns `null` if locked/revoked. */
+        fun acquireLeaseToken(): LeaseToken? = if (tryAcquireLease()) LeaseToken() else null
+
         /** Releases a lease acquired via [tryAcquireLease] and immediately wipes [dekBytes] if revoked. */
         fun releaseLease() {
             synchronized(lock) {
@@ -83,14 +108,10 @@ object VaultSessionManager {
             }
         }
 
-        /** Runs [block] while holding an active lease on [dekBytes]; throws [SecurityException] if locked. */
+        /** Runs [block] while holding a single-use lease on [dekBytes]; throws [SecurityException] if locked. */
         inline fun <T> withActiveLease(block: (dek: ByteArray) -> T): T {
-            if (!tryAcquireLease()) throw SecurityException("Private Vault is locked")
-            return try {
-                block(dekBytes)
-            } finally {
-                releaseLease()
-            }
+            val token = acquireLeaseToken() ?: throw SecurityException("Private Vault is locked")
+            return token.use { block(dekBytes) }
         }
 
         internal fun revokeUnderLock() {
@@ -102,9 +123,10 @@ object VaultSessionManager {
         }
 
         override fun close() {
-            cancellation?.let { unregisterActiveResource(it) }
-            cancellation = null
+            val hookToRemove: Closeable?
             synchronized(lock) {
+                hookToRemove = cancellation
+                cancellation = null
                 revoked = true
                 if (inUseCount == 0) {
                     if (!wiped) {
@@ -114,6 +136,7 @@ object VaultSessionManager {
                     activeSnapshots.remove(this)
                 }
             }
+            hookToRemove?.let { unregisterActiveResource(it) }
         }
     }
 
@@ -307,17 +330,21 @@ object VaultSessionManager {
         }
     }
 
-    fun registerPlayer(player: ExoPlayer?) {
-        val releaseImmediately = synchronized(lock) {
-            if (player != null && !_isUnlocked.value) {
-                true
+    fun registerPlayer(player: ExoPlayer?, expectedGeneration: Long = generation()) {
+        val toRelease: ExoPlayer? = synchronized(lock) {
+            if (player == null) {
+                activePlayer = null
+                null
+            } else if (!_isUnlocked.value || generation != expectedGeneration) {
+                player
             } else {
+                val previous = activePlayer?.takeIf { it !== player }
                 activePlayer = player
-                false
+                previous
             }
         }
-        if (releaseImmediately && player != null) {
-            runOnMainOrImmediate { releasePlayer(player) }
+        if (toRelease != null) {
+            runOnMainOrImmediate { releasePlayer(toRelease) }
         }
     }
 

@@ -46,6 +46,7 @@ class VaultTheftDetector internal constructor(
 
     private var linearAccelSensor: Sensor? = null
     private var rawAccelSensor: Sensor? = null
+    private var gravitySensor: Sensor? = null
     private var gyroSensor: Sensor? = null
     private var proximitySensor: Sensor? = null
 
@@ -62,16 +63,19 @@ class VaultTheftDetector internal constructor(
     private var tiltGyroThresholdRadS = 3.6f
     private var proximityNearCm = 3.0f
 
-    // Low-pass gravity filter for devices without virtual TYPE_LINEAR_ACCELERATION
+    // Gravity reference (prefers TYPE_GRAVITY sensor before low-pass accelerometer filter, VA-M15)
     private val gravity = FloatArray(3)
     private var gravityInit = false
+    private var hasHardwareGravitySample = false
 
-    // Sustained-yank impulse accumulator
+    // Sustained-yank signed 3-axis velocity vector accumulator (VA-M15: oscillatory shakes cancel out)
     private var lastAccelAtMs = 0L
     private var yankBurstStartMs = 0L
     private var yankBurstLastSampleMs = 0L
     private var yankBurstSamples = 0
-    private var yankBurstDeltaV = 0f
+    private var yankBurstDvX = 0f
+    private var yankBurstDvY = 0f
+    private var yankBurstDvZ = 0f
     private var yankBurstPeak = 0f
 
     // Fusion timestamps (uptimeMillis)
@@ -92,6 +96,7 @@ class VaultTheftDetector internal constructor(
 
         linearAccelSensor = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         rawAccelSensor = if (linearAccelSensor == null) sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+        gravitySensor = if (rawAccelSensor != null) sm.getDefaultSensor(Sensor.TYPE_GRAVITY) else null
         gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         proximitySensor = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)
         proximityNearCm = ((proximitySensor?.maximumRange ?: 5f).coerceAtMost(4.0f) * 0.85f).coerceAtLeast(1.0f)
@@ -102,11 +107,15 @@ class VaultTheftDetector internal constructor(
 
         resetRuntimeState(SystemClock.uptimeMillis())
         active = true
-        runCatching {
-            sm.registerListener(this, primaryMotion, SensorManager.SENSOR_DELAY_GAME)
-            gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-            proximitySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        }.onFailure {
+        val ok = runCatching {
+            val primaryOk = sm.registerListener(this, primaryMotion, SensorManager.SENSOR_DELAY_GAME)
+            if (!primaryOk) return@runCatching false
+            gravitySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            val gyroOk = gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) } == true
+            val proxOk = proximitySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) } == true
+            gyroOk || proxOk
+        }.getOrDefault(false)
+        if (!ok) {
             stop()
         }
     }
@@ -127,6 +136,7 @@ class VaultTheftDetector internal constructor(
         runCatching { sensorManager?.unregisterListener(this) }
         linearAccelSensor = null
         rawAccelSensor = null
+        gravitySensor = null
         gyroSensor = null
         proximitySensor = null
     }
@@ -164,6 +174,7 @@ class VaultTheftDetector internal constructor(
     private fun resetRuntimeState(nowMs: Long) {
         triggered = false
         gravityInit = false
+        hasHardwareGravitySample = false
         lastAccelAtMs = 0L
         resetYankBurst()
         lastYankAtMs = 0L
@@ -178,7 +189,9 @@ class VaultTheftDetector internal constructor(
         yankBurstStartMs = 0L
         yankBurstLastSampleMs = 0L
         yankBurstSamples = 0
-        yankBurstDeltaV = 0f
+        yankBurstDvX = 0f
+        yankBurstDvY = 0f
+        yankBurstDvZ = 0f
         yankBurstPeak = 0f
     }
 
@@ -188,8 +201,14 @@ class VaultTheftDetector internal constructor(
 
         when (event.sensor.type) {
             Sensor.TYPE_LINEAR_ACCELERATION -> {
-                val mag = magnitude3(event.values[0], event.values[1], event.values[2])
-                onLinearAccelSample(mag, now)
+                onLinearAccelSample(event.values[0], event.values[1], event.values[2], now)
+            }
+            Sensor.TYPE_GRAVITY -> {
+                gravity[0] = event.values[0]
+                gravity[1] = event.values[1]
+                gravity[2] = event.values[2]
+                gravityInit = true
+                hasHardwareGravitySample = true
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (!gravityInit) {
@@ -199,15 +218,16 @@ class VaultTheftDetector internal constructor(
                     gravityInit = true
                     return
                 }
-                val alpha = 0.82f
-                gravity[0] = alpha * gravity[0] + (1f - alpha) * event.values[0]
-                gravity[1] = alpha * gravity[1] + (1f - alpha) * event.values[1]
-                gravity[2] = alpha * gravity[2] + (1f - alpha) * event.values[2]
+                if (!hasHardwareGravitySample) {
+                    val alpha = 0.82f
+                    gravity[0] = alpha * gravity[0] + (1f - alpha) * event.values[0]
+                    gravity[1] = alpha * gravity[1] + (1f - alpha) * event.values[1]
+                    gravity[2] = alpha * gravity[2] + (1f - alpha) * event.values[2]
+                }
                 val lx = event.values[0] - gravity[0]
                 val ly = event.values[1] - gravity[1]
                 val lz = event.values[2] - gravity[2]
-                val mag = magnitude3(lx, ly, lz)
-                onLinearAccelSample(mag, now)
+                onLinearAccelSample(lx, ly, lz, now)
             }
             Sensor.TYPE_GYROSCOPE -> {
                 onGyroSample(event.values[0], event.values[1], event.values[2], now)
@@ -220,7 +240,9 @@ class VaultTheftDetector internal constructor(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    internal fun onLinearAccelSample(mag: Float, now: Long) {
+    internal fun onLinearAccelSample(mag: Float, now: Long) = onLinearAccelSample(mag, 0f, 0f, now)
+
+    internal fun onLinearAccelSample(ax: Float, ay: Float, az: Float, now: Long) {
         if (!active || triggered) return
         val dtSec = if (lastAccelAtMs > 0L) {
             ((now - lastAccelAtMs) / 1000f).coerceIn(0.005f, 0.060f)
@@ -234,6 +256,7 @@ class VaultTheftDetector internal constructor(
             return
         }
 
+        val mag = magnitude3(ax, ay, az)
         if (mag >= yankSampleThresholdMs2) {
             if (yankBurstStartMs == 0L ||
                 (now - yankBurstLastSampleMs) > YANK_SAMPLE_GAP_MS ||
@@ -241,18 +264,23 @@ class VaultTheftDetector internal constructor(
             ) {
                 yankBurstStartMs = now
                 yankBurstSamples = 1
-                yankBurstDeltaV = mag * dtSec
+                yankBurstDvX = ax * dtSec
+                yankBurstDvY = ay * dtSec
+                yankBurstDvZ = az * dtSec
                 yankBurstPeak = mag
             } else {
                 yankBurstSamples++
-                yankBurstDeltaV += mag * dtSec
+                yankBurstDvX += ax * dtSec
+                yankBurstDvY += ay * dtSec
+                yankBurstDvZ += az * dtSec
                 if (mag > yankBurstPeak) yankBurstPeak = mag
             }
             yankBurstLastSampleMs = now
 
+            val netDeltaV = magnitude3(yankBurstDvX, yankBurstDvY, yankBurstDvZ)
             val sustainedYank =
-                (yankBurstSamples >= yankMinSamples && yankBurstDeltaV >= yankMinDeltaV) ||
-                    (yankBurstSamples >= 2 && yankBurstPeak >= yankExtremePeakMs2 && yankBurstDeltaV >= yankExtremeDeltaV)
+                (yankBurstSamples >= yankMinSamples && netDeltaV >= yankMinDeltaV) ||
+                    (yankBurstSamples >= 2 && yankBurstPeak >= yankExtremePeakMs2 && netDeltaV >= yankExtremeDeltaV)
             if (sustainedYank) {
                 handleSustainedYank(now)
             }

@@ -466,6 +466,8 @@ data class VaultKeySlot(
     val argon2MemoryKiB: Int? = null,
     val argon2Iterations: Int? = null,
     val argon2Parallelism: Int? = null,
+    /** True only for legacy v1/v2 Decoy slots migrated into v3 (wrapped with DECOY_WRAP_AAD, VA-H15). */
+    val legacyHkdfDecoy: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("s", saltB64)
@@ -476,6 +478,7 @@ data class VaultKeySlot(
         if (argon2MemoryKiB != null) put("am", argon2MemoryKiB)
         if (argon2Iterations != null) put("ai", argon2Iterations)
         if (argon2Parallelism != null) put("ap", argon2Parallelism)
+        if (legacyHkdfDecoy) put("lh", true)
     }
 
     companion object {
@@ -488,6 +491,7 @@ data class VaultKeySlot(
             argon2MemoryKiB = if (o.has("am") && !o.isNull("am")) o.optInt("am") else null,
             argon2Iterations = if (o.has("ai") && !o.isNull("ai")) o.optInt("ai") else null,
             argon2Parallelism = if (o.has("ap") && !o.isNull("ap")) o.optInt("ap") else null,
+            legacyHkdfDecoy = o.optBoolean("lh", false),
         )
 
         fun randomChaff(
@@ -572,11 +576,13 @@ data class VaultEnvelope(
     val pendingResetScheduledAtMs: Long = 0L,
     val pendingResetUntilElapsedMs: Long = 0L,
     val pendingResetBootCount: Int = -1,
+    val pendingResetAccumulatedUptimeMs: Long = 0L,
     /** Distinct automatic pending-destruction state when failed attempts hit threshold under 24h cooldown. */
     val pendingAutoWipeAtMs: Long = 0L,
     val pendingAutoWipeScheduledAtMs: Long = 0L,
     val pendingAutoWipeUntilElapsedMs: Long = 0L,
     val pendingAutoWipeBootCount: Int = -1,
+    val pendingAutoWipeAccumulatedUptimeMs: Long = 0L,
     val deviceBoundEnabled: Boolean = false,
     val keyfileEnabled: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
@@ -621,6 +627,7 @@ data class VaultEnvelope(
         nowWallMs = nowWallMs,
         nowElapsedMs = nowElapsedMs,
         currentBootCount = currentBootCount,
+        accumulatedUptimeMs = pendingResetAccumulatedUptimeMs,
     )
 
     fun hasPendingAutoWipe(): Boolean = pendingAutoWipeAtMs > 0L
@@ -637,6 +644,7 @@ data class VaultEnvelope(
         nowWallMs = nowWallMs,
         nowElapsedMs = nowElapsedMs,
         currentBootCount = currentBootCount,
+        accumulatedUptimeMs = pendingAutoWipeAccumulatedUptimeMs,
     )
 
     fun isPendingAutoWipeElapsed(
@@ -646,19 +654,65 @@ data class VaultEnvelope(
     ): Boolean = hasPendingAutoWipe() &&
         remainingAutoWipeCooldownMs(nowWallMs, nowElapsedMs, currentBootCount) == 0L
 
-    // Preserve only elapsed time observed on a trusted monotonic clock.
-    fun checkpointWipes(wall: Long, elapsed: Long, boot: Int): VaultEnvelope {
-        if (boot < 0) return this
+    /**
+     * Preserves observed monotonic uptime across reboots WITHOUT overwriting the immutable
+     * `pending*AtMs` / `pending*ScheduledAtMs` wall deadlines (VA-H16). Normal reboots never
+     * reset the 24-hour countdown back to 24h, while offline clock jumps remain blocked.
+     */
+    fun checkpointWipes(@Suppress("UNUSED_PARAMETER") wall: Long, elapsed: Long, boot: Int): VaultEnvelope {
+        if (boot < 0 || elapsed < 0L) return this
         var result = this
-        if (pendingResetAtMs > 0) {
-            val left = remainingResetCooldownMs(wall, elapsed, boot)
-            if (left > 0) result = result.copy(pendingResetAtMs = wall + left,
-                pendingResetScheduledAtMs = wall, pendingResetUntilElapsedMs = elapsed + left, pendingResetBootCount = boot)
+        if (pendingResetAtMs > 0L) {
+            val scheduledDuration = if (pendingResetScheduledAtMs > 0L && pendingResetAtMs > pendingResetScheduledAtMs) {
+                pendingResetAtMs - pendingResetScheduledAtMs
+            } else 0L
+            val newAccum = when {
+                pendingResetBootCount == boot && pendingResetUntilElapsedMs > 0L -> {
+                    val remOnBoot = (pendingResetUntilElapsedMs - elapsed).coerceAtLeast(0L)
+                    (scheduledDuration - remOnBoot).coerceIn(pendingResetAccumulatedUptimeMs, scheduledDuration)
+                }
+                pendingResetBootCount >= 0 && pendingResetBootCount != boot -> {
+                    (pendingResetAccumulatedUptimeMs + elapsed).coerceAtMost(scheduledDuration)
+                }
+                else -> pendingResetAccumulatedUptimeMs
+            }
+            val remBudget = (scheduledDuration - newAccum).coerceAtLeast(0L)
+            val newUntilElapsed = if (pendingResetBootCount == boot && pendingResetUntilElapsedMs > 0L) {
+                pendingResetUntilElapsedMs
+            } else {
+                elapsed + remBudget
+            }
+            result = result.copy(
+                pendingResetUntilElapsedMs = newUntilElapsed,
+                pendingResetBootCount = boot,
+                pendingResetAccumulatedUptimeMs = newAccum,
+            )
         }
         if (hasPendingAutoWipe()) {
-            val left = remainingAutoWipeCooldownMs(wall, elapsed, boot)
-            if (left > 0) result = result.copy(pendingAutoWipeAtMs = wall + left,
-                pendingAutoWipeScheduledAtMs = wall, pendingAutoWipeUntilElapsedMs = elapsed + left, pendingAutoWipeBootCount = boot)
+            val scheduledDuration = if (pendingAutoWipeScheduledAtMs > 0L && pendingAutoWipeAtMs > pendingAutoWipeScheduledAtMs) {
+                pendingAutoWipeAtMs - pendingAutoWipeScheduledAtMs
+            } else 0L
+            val newAccum = when {
+                pendingAutoWipeBootCount == boot && pendingAutoWipeUntilElapsedMs > 0L -> {
+                    val remOnBoot = (pendingAutoWipeUntilElapsedMs - elapsed).coerceAtLeast(0L)
+                    (scheduledDuration - remOnBoot).coerceIn(pendingAutoWipeAccumulatedUptimeMs, scheduledDuration)
+                }
+                pendingAutoWipeBootCount >= 0 && pendingAutoWipeBootCount != boot -> {
+                    (pendingAutoWipeAccumulatedUptimeMs + elapsed).coerceAtMost(scheduledDuration)
+                }
+                else -> pendingAutoWipeAccumulatedUptimeMs
+            }
+            val remBudget = (scheduledDuration - newAccum).coerceAtLeast(0L)
+            val newUntilElapsed = if (pendingAutoWipeBootCount == boot && pendingAutoWipeUntilElapsedMs > 0L) {
+                pendingAutoWipeUntilElapsedMs
+            } else {
+                elapsed + remBudget
+            }
+            result = result.copy(
+                pendingAutoWipeUntilElapsedMs = newUntilElapsed,
+                pendingAutoWipeBootCount = boot,
+                pendingAutoWipeAccumulatedUptimeMs = newAccum,
+            )
         }
         return result
     }
@@ -668,6 +722,7 @@ data class VaultEnvelope(
         pendingResetScheduledAtMs = 0L,
         pendingResetUntilElapsedMs = 0L,
         pendingResetBootCount = -1,
+        pendingResetAccumulatedUptimeMs = 0L,
     )
 
     fun clearPendingAutoWipe(): VaultEnvelope = copy(
@@ -675,6 +730,7 @@ data class VaultEnvelope(
         pendingAutoWipeScheduledAtMs = 0L,
         pendingAutoWipeUntilElapsedMs = 0L,
         pendingAutoWipeBootCount = -1,
+        pendingAutoWipeAccumulatedUptimeMs = 0L,
     )
 
     fun toJsonString(): String = JSONObject().apply {
@@ -728,10 +784,12 @@ data class VaultEnvelope(
         put("pendingResetScheduledAtMs", pendingResetScheduledAtMs)
         put("pendingResetUntilElapsedMs", pendingResetUntilElapsedMs)
         put("pendingResetBootCount", pendingResetBootCount)
+        put("pendingResetAccumulatedUptimeMs", pendingResetAccumulatedUptimeMs)
         put("pendingAutoWipeAtMs", pendingAutoWipeAtMs)
         put("pendingAutoWipeScheduledAtMs", pendingAutoWipeScheduledAtMs)
         put("pendingAutoWipeUntilElapsedMs", pendingAutoWipeUntilElapsedMs)
         put("pendingAutoWipeBootCount", pendingAutoWipeBootCount)
+        put("pendingAutoWipeAccumulatedUptimeMs", pendingAutoWipeAccumulatedUptimeMs)
         put("deviceBoundEnabled", deviceBoundEnabled)
         put("keyfileEnabled", keyfileEnabled)
         put("screenshotProtectionEnabled", screenshotProtectionEnabled)
@@ -754,7 +812,8 @@ data class VaultEnvelope(
             savedBootCount: Int,
             nowWallMs: Long,
             nowElapsedMs: Long,
-            currentBootCount: Int
+            currentBootCount: Int,
+            accumulatedUptimeMs: Long = 0L,
         ): Long {
             if (targetWallMs <= 0L) return 0L
             if (savedBootCount >= 0 && currentBootCount == savedBootCount &&
@@ -773,11 +832,12 @@ data class VaultEnvelope(
                 (targetWallMs - nowWallMs).coerceAtLeast(0L)
             }
             // After a reboot, never allow a manual forward OS clock jump to clear a lockout or
-            // 24-hour reset cooldown: enforce at least the full scheduled duration of post-boot
-            // monotonic uptime whenever wall clock appears to have jumped past the deadline.
+            // 24-hour reset cooldown: enforce the remaining unelapsed monotonic budget across
+            // reboots while honoring all trusted uptime accumulated on prior boots (VA-H16).
             val postBootMonotonicRemaining =
                 if (nowElapsedMs >= 0L && savedBootCount >= 0 && currentBootCount != savedBootCount) {
-                    (scheduledDuration - nowElapsedMs).coerceAtLeast(0L)
+                    val remainingBudget = (scheduledDuration - accumulatedUptimeMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+                    (remainingBudget - nowElapsedMs).coerceAtLeast(0L)
                 } else {
                     0L
                 }
@@ -854,10 +914,12 @@ data class VaultEnvelope(
                 pendingResetScheduledAtMs = o.optLong("pendingResetScheduledAtMs", 0L),
                 pendingResetUntilElapsedMs = o.optLong("pendingResetUntilElapsedMs", 0L),
                 pendingResetBootCount = o.optInt("pendingResetBootCount", -1),
+                pendingResetAccumulatedUptimeMs = o.optLong("pendingResetAccumulatedUptimeMs", 0L),
                 pendingAutoWipeAtMs = o.optLong("pendingAutoWipeAtMs", 0L),
                 pendingAutoWipeScheduledAtMs = o.optLong("pendingAutoWipeScheduledAtMs", 0L),
                 pendingAutoWipeUntilElapsedMs = o.optLong("pendingAutoWipeUntilElapsedMs", 0L),
                 pendingAutoWipeBootCount = o.optInt("pendingAutoWipeBootCount", -1),
+                pendingAutoWipeAccumulatedUptimeMs = o.optLong("pendingAutoWipeAccumulatedUptimeMs", 0L),
                 deviceBoundEnabled = o.optBoolean("deviceBoundEnabled", false),
                 keyfileEnabled = o.optBoolean("keyfileEnabled", false),
                 screenshotProtectionEnabled = o.optBoolean("screenshotProtectionEnabled", true),
