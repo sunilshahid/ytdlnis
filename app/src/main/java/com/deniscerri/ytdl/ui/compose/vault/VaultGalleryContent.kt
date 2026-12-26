@@ -516,6 +516,9 @@ fun VaultItemGridCard(
         label = "grid_card_scale"
     )
 
+    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+    val latestOnLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -523,15 +526,15 @@ fun VaultItemGridCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(isSelectionMode) {
+            .pointerInput(item.meta.id, isSelectionMode) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
                         tryAwaitRelease()
                         isPressed = false
                     },
-                    onTap = { onClick() },
-                    onLongPress = { onLongClick() }
+                    onTap = { latestOnClick() },
+                    onLongPress = { latestOnLongClick() }
                 )
             },
         shape = RoundedCornerShape(16.dp),
@@ -733,6 +736,9 @@ fun VaultItemListCard(
         label = "list_card_scale"
     )
 
+    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+    val latestOnLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -740,15 +746,15 @@ fun VaultItemListCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(isSelectionMode) {
+            .pointerInput(item.meta.id, isSelectionMode) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
                         tryAwaitRelease()
                         isPressed = false
                     },
-                    onTap = { onClick() },
-                    onLongPress = { onLongClick() }
+                    onTap = { latestOnClick() },
+                    onLongPress = { latestOnLongClick() }
                 )
             },
         shape = RoundedCornerShape(16.dp),

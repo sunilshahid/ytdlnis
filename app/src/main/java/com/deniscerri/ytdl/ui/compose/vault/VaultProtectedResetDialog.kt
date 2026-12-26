@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +92,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.vault.VaultBiometrics
+import com.deniscerri.ytdl.vault.VaultEnvelopeLoadState
 import com.deniscerri.ytdl.vault.VaultPasswordPolicy
 import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.crypto.VaultKeyfile
@@ -130,6 +130,7 @@ fun VaultProtectedResetDialog(
     onRecovered: () -> Unit = {},
     onAuthOverlayStateChange: (Boolean) -> Unit = {},
     onStateChanged: () -> Unit = {},
+    dismissOnStop: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -137,16 +138,31 @@ fun VaultProtectedResetDialog(
 
     var envelopeLoaded by remember { mutableStateOf(false) }
     var envelope by remember { mutableStateOf<com.deniscerri.ytdl.vault.VaultEnvelope?>(null) }
-    // Default to Delete view only if a 24h reset cooldown is already pending; otherwise show Recovery Phrase first.
+    var isCorruptedEnvelope by remember { mutableStateOf(false) }
+    // Default to Delete view if corrupted or a 24h reset cooldown is already pending; otherwise show Recovery Phrase first.
     var showDeleteMode by remember { mutableStateOf(false) }
     var clockTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(context) {
-        val loaded = withContext(Dispatchers.IO) {
-            VaultRepository.loadEnvelopeOrNull(context)
+        val state = withContext(Dispatchers.IO) {
+            VaultRepository.loadEnvelopeState(context)
         }
-        envelope = loaded
-        showDeleteMode = (loaded?.pendingResetAtMs ?: 0L) > 0L
+        when (state) {
+            is VaultEnvelopeLoadState.Loaded -> {
+                envelope = state.envelope
+                isCorruptedEnvelope = false
+                showDeleteMode = state.envelope.pendingResetAtMs > 0L
+            }
+            is VaultEnvelopeLoadState.Corrupted -> {
+                envelope = null
+                isCorruptedEnvelope = true
+                showDeleteMode = true
+            }
+            is VaultEnvelopeLoadState.Missing -> {
+                envelope = null
+                isCorruptedEnvelope = false
+            }
+        }
         envelopeLoaded = true
     }
 
@@ -168,18 +184,42 @@ fun VaultProtectedResetDialog(
     var isUpdatingResetState by remember { mutableStateOf(false) }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeAuthCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
+    var authOverlayInFlight by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var deviceSecure by remember(context) { mutableStateOf(VaultBiometrics.isDeviceSecure(context)) }
 
-    DisposableEffect(lifecycleOwner, context) {
+    fun setAuthOverlay(inFlight: Boolean) {
+        authOverlayInFlight = inFlight
+        onAuthOverlayStateChange(inFlight)
+    }
+
+    fun wipeSensitiveInputs() {
+        newPasswordVisible = false
+        confirmPasswordVisible = false
+        phraseState.clearText()
+        newPasswordState.wipeAndClear()
+        confirmPasswordState.wipeAndClear()
+    }
+
+    DisposableEffect(lifecycleOwner, context, dismissOnStop) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 newPasswordVisible = false
                 confirmPasswordVisible = false
+                if (!authOverlayInFlight) {
+                    wipeSensitiveInputs()
+                }
+            }
+            if (event == Lifecycle.Event.ON_STOP && dismissOnStop && !authOverlayInFlight && !isWiping && !isRecovering && !isUpdatingResetState) {
+                wipeSensitiveInputs()
+                onDismiss()
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSecure = VaultBiometrics.isDeviceSecure(context)
+                if (authOverlayInFlight && activeAuthCancellation == null && pendingAuthAction == null) {
+                    setAuthOverlay(false)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -190,16 +230,17 @@ fun VaultProtectedResetDialog(
         onDispose {
             activeAuthCancellation?.cancel()
             activeAuthCancellation = null
-            phraseState.clearText()
-            newPasswordState.clearText()
-            confirmPasswordState.clearText()
+            if (authOverlayInFlight) {
+                setAuthOverlay(false)
+            }
+            wipeSensitiveInputs()
         }
     }
 
     val legacyAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        onAuthOverlayStateChange(false)
+        setAuthOverlay(false)
         val action = pendingAuthAction
         pendingAuthAction = null
         if (result.resultCode == Activity.RESULT_OK) {
@@ -214,16 +255,18 @@ fun VaultProtectedResetDialog(
     }
 
     val env = envelope
-    if (env == null) {
+    if (env == null && !isCorruptedEnvelope) {
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
 
     // Initialize lockout countdown from envelope on open
     LaunchedEffect(env) {
-        val rem = VaultRepository.getRemainingLockoutMs(context, env)
-        if (rem > 0L) {
-            lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + rem
+        if (env != null) {
+            val rem = VaultRepository.getRemainingLockoutMs(context, env)
+            if (rem > 0L) {
+                lockoutDeadlineElapsedMs = SystemClock.elapsedRealtime() + rem
+            }
         }
     }
 
@@ -245,13 +288,14 @@ fun VaultProtectedResetDialog(
         }
     }
 
-    val pendingAtMs = env.pendingResetAtMs
+    val pendingAtMs = env?.pendingResetAtMs ?: 0L
     // Re-evaluate using monotonic clock (elapsedRealtime + BOOT_COUNT) on each clockTick (V-11)
     @Suppress("UNUSED_EXPRESSION")
     clockTick
-    val cooldownRemainingMs = VaultRepository.getRemainingResetCooldownMs(context, env)
-    val isCooldownScheduled = pendingAtMs > 0L && cooldownRemainingMs > 0L
-    val isReadyToWipe = !env.resetCooldownEnabled || (pendingAtMs > 0L && cooldownRemainingMs == 0L)
+    val cooldownRemainingMs = env?.let { VaultRepository.getRemainingResetCooldownMs(context, it) } ?: 0L
+    val isCooldownScheduled = !isCorruptedEnvelope && pendingAtMs > 0L && cooldownRemainingMs > 0L
+    val isReadyToWipe = isCorruptedEnvelope ||
+        (env != null && (!env.resetCooldownEnabled || (pendingAtMs > 0L && cooldownRemainingMs == 0L)))
 
     // Refresh cooldown clock every 15s while screen is visible
     LaunchedEffect(showDeleteMode, isCooldownScheduled) {
@@ -284,19 +328,19 @@ fun VaultProtectedResetDialog(
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             activeAuthCancellation?.cancel()
-            onAuthOverlayStateChange(true)
+            setAuthOverlay(true)
             activeAuthCancellation = VaultBiometrics.authenticateDeviceOwnerApi30Plus(
                 context = context,
                 title = title,
                 subtitle = subtitle,
                 onSuccess = {
                     activeAuthCancellation = null
-                    onAuthOverlayStateChange(false)
+                    setAuthOverlay(false)
                     onAuthenticated()
                 },
                 onFailure = {
                     activeAuthCancellation = null
-                    onAuthOverlayStateChange(false)
+                    setAuthOverlay(false)
                     Toast.makeText(context, R.string.vault_reset_auth_failed, Toast.LENGTH_SHORT).show()
                 }
             )
@@ -304,7 +348,7 @@ fun VaultProtectedResetDialog(
             val intent = VaultBiometrics.createLegacyDeviceCredentialIntent(context, title, subtitle)
             if (intent != null) {
                 pendingAuthAction = onAuthenticated
-                onAuthOverlayStateChange(true)
+                setAuthOverlay(true)
                 legacyAuthLauncher.launch(intent)
             } else {
                 // Fail closed when device reports secure lock screen but credential intent is unavailable.
@@ -317,7 +361,11 @@ fun VaultProtectedResetDialog(
         isWiping = true
         scope.launch {
             runCatching {
-                VaultRepository.resetAndWipeForNewVault(context)
+                if (isCorruptedEnvelope) {
+                    VaultRepository.forceResetCorruptedVault(context)
+                } else {
+                    VaultRepository.resetAndWipeForNewVault(context)
+                }
             }.onSuccess { wipeResult ->
                 isWiping = false
                 if (!wipeResult.allClean) {
@@ -334,7 +382,7 @@ fun VaultProtectedResetDialog(
     }
 
     fun submitRecovery() {
-        if (isRecovering || lockoutRemainingSec > 0) return
+        if (isRecovering || lockoutRemainingSec > 0 || isCorruptedEnvelope) return
         val nwSeq = newPasswordState.text
         val cfSeq = confirmPasswordState.text
 
@@ -368,16 +416,19 @@ fun VaultProtectedResetDialog(
         isRecovering = true
 
         scope.launch {
-            val result = runCatching {
-                VaultRepository.recoverWithPhraseAndSetPassword(context, phChars, nwChars)
+            val result = try {
+                runCatching {
+                    VaultRepository.recoverWithPhraseAndSetPassword(context, phChars, nwChars)
+                }
+            } finally {
+                phChars.fill('\u0000')
+                nwChars.fill('\u0000')
             }
             isRecovering = false
             result.onSuccess { res ->
                 when (res) {
                     is VaultRepository.PhraseRecoveryResult.Success -> {
-                        phraseState.clearText()
-                        newPasswordState.clearText()
-                        confirmPasswordState.clearText()
+                        wipeSensitiveInputs()
                         onStateChanged()
                         Toast.makeText(
                             context,
@@ -396,9 +447,7 @@ fun VaultProtectedResetDialog(
                         }
                         onStateChanged()
                         if (res.autoWiped) {
-                            phraseState.clearText()
-                            newPasswordState.clearText()
-                            confirmPasswordState.clearText()
+                            wipeSensitiveInputs()
                             Toast.makeText(context, R.string.vault_auto_wiped, Toast.LENGTH_LONG).show()
                             onResetComplete()
                         } else if (res.pendingAutoWipeScheduled) {
@@ -563,7 +612,11 @@ fun VaultProtectedResetDialog(
 
                     Text(
                         text = stringResource(
-                            if (showDeleteMode) R.string.vault_forgot_delete_intro else R.string.vault_forgot_recovery_intro
+                            when {
+                                isCorruptedEnvelope -> R.string.vault_corrupted_reset_intro
+                                showDeleteMode -> R.string.vault_forgot_delete_intro
+                                else -> R.string.vault_forgot_recovery_intro
+                            }
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
@@ -775,14 +828,14 @@ fun VaultProtectedResetDialog(
                                             Spacer(Modifier.height(10.dp))
                                             OutlinedButton(
                                                 onClick = {
-                                                    onAuthOverlayStateChange(true)
+                                                    setAuthOverlay(true)
                                                     runCatching {
                                                         context.startActivity(
                                                             Intent(Settings.ACTION_SECURITY_SETTINGS)
                                                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                                         )
                                                     }.onFailure {
-                                                        onAuthOverlayStateChange(false)
+                                                        setAuthOverlay(false)
                                                     }
                                                 },
                                                 shape = RoundedCornerShape(50),
@@ -879,6 +932,23 @@ fun VaultProtectedResetDialog(
                                     }
 
                                     isReadyToWipe -> {
+                                        if (isCorruptedEnvelope) {
+                                            Surface(
+                                                shape = RoundedCornerShape(18.dp),
+                                                color = cs.errorContainer.copy(alpha = 0.50f),
+                                                border = BorderStroke(1.dp, cs.error.copy(alpha = 0.30f)),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.vault_corrupted_reset_banner),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = cs.onErrorContainer,
+                                                    modifier = Modifier.padding(14.dp),
+                                                )
+                                            }
+                                            Spacer(Modifier.height(14.dp))
+                                        }
                                         Text(
                                             text = stringResource(R.string.vault_reset_type_prompt),
                                             style = MaterialTheme.typography.bodyMedium,
@@ -1020,13 +1090,14 @@ fun VaultProtectedResetDialog(
                         }
                     }
 
-                    if (!busyNow) {
+                    if (!busyNow && !isCorruptedEnvelope) {
                         Spacer(Modifier.height(14.dp))
                         if (!showDeleteMode) {
                             TextButton(
                                 onClick = {
                                     recoveryError = null
                                     confirmText = ""
+                                    wipeSensitiveInputs()
                                     showDeleteMode = true
                                 },
                                 shape = RoundedCornerShape(50),

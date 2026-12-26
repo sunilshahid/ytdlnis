@@ -18,9 +18,11 @@ import java.util.Locale
 /** Shared by the Compose screens and the existing credential dialogs. Never save the words. */
 internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boolean) : LinearLayout(context) {
     private val fields = mutableListOf<EditText>()
+    private val numberLabels = mutableListOf<TextView>()
+    private val hintLabel = TextView(context).apply { setText(R.string.vault_words_paste) }
     private val message = TextView(context)
-    private val normal = message.currentTextColor
-    private val invalid = if (android.graphics.Color.red(normal) > 128) 0xffff9292.toInt() else 0xffb3261e.toInt()
+    private var normal = message.currentTextColor
+    private var invalid = if (android.graphics.Color.red(normal) > 128) 0xffff9292.toInt() else 0xffb3261e.toInt()
     private val valid = mutableStateOf(false)
     val isValid get() = valid.value
     private var updating = false
@@ -30,7 +32,7 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
         orientation = VERTICAL
         isSaveEnabled = false
         if (Build.VERSION.SDK_INT >= 26) importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-        addView(TextView(context).apply { setText(R.string.vault_words_paste) })
+        addView(hintLabel)
         // Match onboarding order: 1–2 in the first row through 11–12 in the last.
         repeat(6) {
             val row = LinearLayout(context)
@@ -63,17 +65,19 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
                     doAfterTextChanged { if (!updating && it != null) changed(index, it) }
                 }
                 fields.add(box)
+                val numberLabel = TextView(context).apply {
+                    text = "${index + 1}."
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = 12f
+                    alpha = 0.8f
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                numberLabels.add(numberLabel)
                 val cell = LinearLayout(context).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = dp(48)
                     setPadding(dp(8), 0, dp(4), 0)
-                    addView(TextView(context).apply {
-                        text = "${index + 1}."
-                        typeface = android.graphics.Typeface.MONOSPACE
-                        textSize = 12f
-                        alpha = 0.8f
-                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                    })
+                    addView(numberLabel)
                     addView(box, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                     setOnClickListener {
                         box.requestFocus()
@@ -87,6 +91,16 @@ internal class RecoveryWordGrid(context: Context, private val allowLegacy: Boole
             }
         }
         addView(message)
+        validate()
+    }
+
+    /** Updates theme-matched colors from Compose MaterialTheme (VA-H27). */
+    fun applyColors(normalColor: Int, invalidColor: Int) {
+        if (normal == normalColor && invalid == invalidColor) return
+        normal = normalColor
+        invalid = invalidColor
+        hintLabel.setTextColor(normalColor)
+        numberLabels.forEach { it.setTextColor(normalColor) }
         validate()
     }
 

@@ -186,7 +186,18 @@ object VideoPlayerOverlays {
         val isSupported: Boolean,
     )
 
-    fun resolveCaptionStyle(prefs: SharedPreferences): ResolvedCaptionStyle {
+    /** Volatile in-RAM caption style override strictly for Vault playback sessions (never persisted to plaintext prefs, VA-M18). */
+    @Volatile
+    private var vaultSessionCaptionStyle: ResolvedCaptionStyle? = null
+
+    fun clearVaultSessionCaptionStyle() {
+        vaultSessionCaptionStyle = null
+    }
+
+    fun resolveCaptionStyle(prefs: SharedPreferences, isVaultSession: Boolean = false): ResolvedCaptionStyle {
+        if (isVaultSession) {
+            vaultSessionCaptionStyle?.let { return it }
+        }
         val applyEmbedded = prefs.getBoolean(PREF_SUB_EMBEDDED_STYLES, true)
         val fontScale = if (prefs.contains(PREF_CAPTION_FONT_SCALE)) {
             prefs.getFloat(PREF_CAPTION_FONT_SCALE, 1.0f).coerceIn(0.6f, 2.5f)
@@ -261,14 +272,19 @@ object VideoPlayerOverlays {
         }
     }
 
-    fun applySubtitleStyle(playerView: PlayerView, context: Context, overrideSubtitleView: SubtitleView? = null) {
-        applySubtitleStyle(overrideSubtitleView ?: playerView.subtitleView, context)
+    fun applySubtitleStyle(
+        playerView: PlayerView,
+        context: Context,
+        overrideSubtitleView: SubtitleView? = null,
+        isVaultSession: Boolean = false,
+    ) {
+        applySubtitleStyle(overrideSubtitleView ?: playerView.subtitleView, context, isVaultSession)
     }
 
-    fun applySubtitleStyle(subtitleView: SubtitleView?, context: Context) {
+    fun applySubtitleStyle(subtitleView: SubtitleView?, context: Context, isVaultSession: Boolean = false) {
         val target = subtitleView ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        val style = resolveCaptionStyle(prefs)
+        val style = resolveCaptionStyle(prefs, isVaultSession = isVaultSession)
         val dm = context.resources.displayMetrics
         val viewW = target.width.takeIf { it > 0 } ?: dm.widthPixels
         val viewH = target.height.takeIf { it > 0 } ?: dm.heightPixels
@@ -314,7 +330,11 @@ object VideoPlayerOverlays {
      * with consistent sizing across Fit, Zoom, and Stretch modes.
      */
     @androidx.annotation.OptIn(UnstableApi::class)
-    fun mountViewportSubtitleView(playerView: PlayerView, context: Context): SubtitleView {
+    fun mountViewportSubtitleView(
+        playerView: PlayerView,
+        context: Context,
+        isVaultSession: Boolean = false,
+    ): SubtitleView {
         playerView.subtitleView?.let { builtIn ->
             builtIn.setCues(emptyList())
             builtIn.visibility = View.GONE
@@ -361,7 +381,7 @@ object VideoPlayerOverlays {
             val oldW = oldRight - oldLeft
             val oldH = oldBottom - oldTop
             if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0) {
-                view.post { applySubtitleStyle(view as SubtitleView, view.context) }
+                view.post { applySubtitleStyle(view as SubtitleView, view.context, isVaultSession = isVaultSession) }
             }
         }
 
@@ -641,6 +661,21 @@ object VideoPlayerOverlays {
         }
     }
 
+    fun computeChapterJumpMs(chapters: List<PlaybackChapter>, positionMs: Long, delta: Int): Long? {
+        if (chapters.isEmpty()) return null
+        val activeIdx = PlaybackExtrasCodec.findActiveChapterIndex(chapters, positionMs).coerceIn(0, chapters.lastIndex)
+        val targetIdx = if (delta < 0) {
+            if (positionMs - chapters[activeIdx].startMs > 3_000L || activeIdx == 0) {
+                activeIdx
+            } else {
+                activeIdx - 1
+            }
+        } else {
+            (activeIdx + delta).coerceIn(0, chapters.lastIndex)
+        }
+        return chapters[targetIdx].startMs
+    }
+
     fun showSubtitlesSheet(
         context: Context,
         player: Player?,
@@ -651,6 +686,8 @@ object VideoPlayerOverlays {
         isVaultSession: Boolean = false,
         onSubtitlePreferenceChanged: ((enabled: Boolean, lang: String?) -> Unit)? = null,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
+        onDialogCreated: ((BottomSheetDialog) -> Unit)? = null,
+        onUserInteraction: (() -> Unit)? = null,
         onSelectionChanged: () -> Unit
     ) {
         val controller = player ?: return
@@ -711,6 +748,7 @@ object VideoPlayerOverlays {
                 setBackgroundResource(outValue.resourceId)
                 setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
                 setOnClickListener {
+                    onUserInteraction?.invoke()
                     onClick()
                     dialog.dismiss()
                 }
@@ -818,7 +856,7 @@ object VideoPlayerOverlays {
                                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
                                 .build()
                         }
-                        applySubtitleStyle(playerView, context, subtitleViewOverride)
+                        applySubtitleStyle(playerView, context, subtitleViewOverride, isVaultSession = isVaultSession)
                         onSelectionChanged()
                     }
                 }
@@ -832,8 +870,10 @@ object VideoPlayerOverlays {
                 YtdlnisTheme {
                     CaptionStylePickerSection(
                         prefs = prefs,
+                        isVaultSession = isVaultSession,
                         onStyleUpdated = {
-                            applySubtitleStyle(playerView, context, subtitleViewOverride)
+                            onUserInteraction?.invoke()
+                            applySubtitleStyle(playerView, context, subtitleViewOverride, isVaultSession = isVaultSession)
                         },
                     )
                 }
@@ -842,6 +882,7 @@ object VideoPlayerOverlays {
         container.addView(captionStyleCompose)
 
         dialog.setContentView(rootScroll)
+        onDialogCreated?.invoke(dialog)
         onDialogVisibilityChange?.invoke(true)
         dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
@@ -1237,6 +1278,8 @@ object VideoPlayerOverlays {
         secureWindow: Boolean = false,
         isVaultSession: Boolean = false,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
+        onDialogCreated: ((BottomSheetDialog) -> Unit)? = null,
+        onUserInteraction: (() -> Unit)? = null,
         onSelectionChanged: () -> Unit = {},
     ) {
         val controller = player ?: return
@@ -1418,6 +1461,7 @@ object VideoPlayerOverlays {
                                         .alpha(if (opt.isSupported) 1f else 0.5f)
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable(enabled = clickable) {
+                                            onUserInteraction?.invoke()
                                             HapticUtil.performTabSelect(context, view)
                                             if (controller.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
                                                 val builder = controller.trackSelectionParameters.buildUpon()
@@ -1503,6 +1547,7 @@ object VideoPlayerOverlays {
             }
         }
         dialog.setContentView(composeView)
+        onDialogCreated?.invoke(dialog)
         onDialogVisibilityChange?.invoke(true)
         dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
@@ -1511,6 +1556,7 @@ object VideoPlayerOverlays {
     @androidx.compose.runtime.Composable
     private fun CaptionStylePickerSection(
         prefs: SharedPreferences,
+        isVaultSession: Boolean = false,
         onStyleUpdated: () -> Unit,
     ) {
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -1519,12 +1565,53 @@ object VideoPlayerOverlays {
         var version by remember { mutableIntStateOf(0) }
         @Suppress("UNUSED_EXPRESSION")
         version
-        val resolved = resolveCaptionStyle(prefs)
+        val resolved = resolveCaptionStyle(prefs, isVaultSession = isVaultSession)
 
-        fun updatePref(block: SharedPreferences.Editor.() -> Unit) {
-            prefs.edit().apply(block).apply()
+        fun updateVaultStyle(transform: (ResolvedCaptionStyle) -> ResolvedCaptionStyle) {
+            val base = vaultSessionCaptionStyle ?: resolveCaptionStyle(prefs, isVaultSession = true)
+            vaultSessionCaptionStyle = transform(base)
             version++
             onStyleUpdated()
+        }
+
+        fun updatePref(
+            vaultTransform: (ResolvedCaptionStyle) -> ResolvedCaptionStyle,
+            block: SharedPreferences.Editor.() -> Unit,
+        ) {
+            if (isVaultSession) {
+                updateVaultStyle(vaultTransform)
+            } else {
+                prefs.edit().apply(block).apply()
+                version++
+                onStyleUpdated()
+            }
+        }
+
+        fun rebuildCustomStyle(
+            cur: ResolvedCaptionStyle,
+            fg: Int = cur.fgColor,
+            bgBase: Int = cur.bgBaseRgb,
+            opacity: Int = cur.bgOpacityPercent,
+            edge: Int = cur.edgeType,
+        ): ResolvedCaptionStyle {
+            val alphaByte = (opacity.coerceIn(0, 100) * 255f / 100f).roundToInt().coerceIn(0, 255)
+            val bgWithAlpha = Color.argb(alphaByte, Color.red(bgBase), Color.green(bgBase), Color.blue(bgBase))
+            val edgeColor = if (edge == CaptionStyleCompat.EDGE_TYPE_NONE) {
+                Color.TRANSPARENT
+            } else if (ColorUtils.calculateLuminance(fg) < 0.25) {
+                Color.WHITE
+            } else {
+                Color.BLACK
+            }
+            return cur.copy(
+                preset = CaptionStylePreset.CUSTOM,
+                fgColor = fg,
+                bgColorWithAlpha = bgWithAlpha,
+                bgBaseRgb = bgBase,
+                bgOpacityPercent = opacity.coerceIn(0, 100),
+                edgeType = edge,
+                edgeColor = edgeColor,
+            )
         }
 
         Column(
@@ -1603,7 +1690,29 @@ object VideoPlayerOverlays {
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         HapticUtil.performTabSelect(context, view)
-                                        updatePref {
+                                        updatePref(
+                                            vaultTransform = { cur ->
+                                                if (presetOpt == CaptionStylePreset.CUSTOM) {
+                                                    rebuildCustomStyle(cur)
+                                                } else {
+                                                    val opacityPct = (Color.alpha(presetOpt.bgColorArgb) * 100f / 255f)
+                                                        .roundToInt().coerceIn(0, 100)
+                                                    cur.copy(
+                                                        preset = presetOpt,
+                                                        fgColor = presetOpt.fgColor,
+                                                        bgColorWithAlpha = presetOpt.bgColorArgb,
+                                                        bgBaseRgb = Color.rgb(
+                                                            Color.red(presetOpt.bgColorArgb),
+                                                            Color.green(presetOpt.bgColorArgb),
+                                                            Color.blue(presetOpt.bgColorArgb),
+                                                        ),
+                                                        bgOpacityPercent = opacityPct,
+                                                        edgeType = presetOpt.edgeType,
+                                                        edgeColor = presetOpt.edgeColor,
+                                                    )
+                                                }
+                                            },
+                                        ) {
                                             putString(PREF_CAPTION_PRESET, presetOpt.name)
                                         }
                                     },
@@ -1694,7 +1803,7 @@ object VideoPlayerOverlays {
                                         )
                                         .clickable {
                                             HapticUtil.performToggle(context, view)
-                                            updatePref {
+                                            updatePref(vaultTransform = { cur -> rebuildCustomStyle(cur, fg = argb) }) {
                                                 putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
                                                 putInt(PREF_CAPTION_TEXT_COLOR, argb)
                                             }
@@ -1729,7 +1838,7 @@ object VideoPlayerOverlays {
                                         )
                                         .clickable {
                                             HapticUtil.performToggle(context, view)
-                                            updatePref {
+                                            updatePref(vaultTransform = { cur -> rebuildCustomStyle(cur, bgBase = argb) }) {
                                                 putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
                                                 putInt(PREF_CAPTION_BG_COLOR, argb)
                                             }
@@ -1749,7 +1858,7 @@ object VideoPlayerOverlays {
                                 value = resolved.bgOpacityPercent.toFloat(),
                                 onValueChange = { v ->
                                     val snapped = ((v / 5f).roundToInt() * 5).coerceIn(0, 100)
-                                    updatePref {
+                                    updatePref(vaultTransform = { cur -> rebuildCustomStyle(cur, opacity = snapped) }) {
                                         putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
                                         putInt(PREF_CAPTION_BG_OPACITY, snapped)
                                     }
@@ -1787,7 +1896,7 @@ object VideoPlayerOverlays {
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             HapticUtil.performTabSelect(context, view)
-                                            updatePref {
+                                            updatePref(vaultTransform = { cur -> rebuildCustomStyle(cur, edge = edgeVal) }) {
                                                 putString(PREF_CAPTION_PRESET, CaptionStylePreset.CUSTOM.name)
                                                 putInt(PREF_CAPTION_EDGE_TYPE, edgeVal)
                                             }
@@ -1844,7 +1953,7 @@ object VideoPlayerOverlays {
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 HapticUtil.performTabSelect(context, view)
-                                updatePref {
+                                updatePref(vaultTransform = { cur -> cur.copy(fontScale = scaleVal) }) {
                                     putFloat(PREF_CAPTION_FONT_SCALE, scaleVal)
                                 }
                             },
@@ -1882,7 +1991,9 @@ object VideoPlayerOverlays {
                 YtdlSwitch(
                     checked = resolved.applyEmbeddedStyles,
                     onCheckedChange = { enabled ->
-                        updatePref { putBoolean(PREF_SUB_EMBEDDED_STYLES, enabled) }
+                        updatePref(vaultTransform = { cur -> cur.copy(applyEmbeddedStyles = enabled) }) {
+                            putBoolean(PREF_SUB_EMBEDDED_STYLES, enabled)
+                        }
                     },
                 )
             }
@@ -1914,6 +2025,8 @@ object VideoPlayerOverlays {
         isVaultSession: Boolean = false,
         onSubtitlePreferenceChanged: ((enabled: Boolean, lang: String?) -> Unit)? = null,
         onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
+        onDialogCreated: ((BottomSheetDialog) -> Unit)? = null,
+        onUserInteraction: (() -> Unit)? = null,
     ) {
         val dialog = BottomSheetDialog(context)
         if (isVaultSession || secureWindow) {
@@ -2015,6 +2128,7 @@ object VideoPlayerOverlays {
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
+                                                    onUserInteraction?.invoke()
                                                     HapticUtil.performTabSelect(context, view)
                                                     selectedSpeed = spd
                                                     onSpeedSelected(spd)
@@ -2076,6 +2190,7 @@ object VideoPlayerOverlays {
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .clickable {
+                                                    onUserInteraction?.invoke()
                                                     HapticUtil.performTabSelect(context, view)
                                                     selectedResize = mode
                                                     onResizeModeSelected(mode)
@@ -2160,6 +2275,7 @@ object VideoPlayerOverlays {
                             title = context.getString(R.string.audio_track),
                             valueText = audioSummary,
                         ) {
+                            onUserInteraction?.invoke()
                             // Open child sheet BEFORE dismissing parent so Vault's internalOverlayCount
                             // stays > 0 across the transition and never triggers a blackout pause flicker.
                             showAudioTrackSheet(
@@ -2169,6 +2285,8 @@ object VideoPlayerOverlays {
                                 secureWindow = secureWindow,
                                 isVaultSession = isVaultSession,
                                 onDialogVisibilityChange = onDialogVisibilityChange,
+                                onDialogCreated = onDialogCreated,
+                                onUserInteraction = onUserInteraction,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
                             dialog.dismiss()
@@ -2179,6 +2297,7 @@ object VideoPlayerOverlays {
                             title = context.getString(R.string.subtitles),
                             valueText = subtitleSummary,
                         ) {
+                            onUserInteraction?.invoke()
                             showSubtitlesSheet(
                                 context = context,
                                 player = player,
@@ -2189,6 +2308,8 @@ object VideoPlayerOverlays {
                                 isVaultSession = isVaultSession,
                                 onSubtitlePreferenceChanged = onSubtitlePreferenceChanged,
                                 onDialogVisibilityChange = onDialogVisibilityChange,
+                                onDialogCreated = onDialogCreated,
+                                onUserInteraction = onUserInteraction,
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
                             dialog.dismiss()
@@ -2260,6 +2381,7 @@ object VideoPlayerOverlays {
             }
         }
         dialog.setContentView(composeView)
+        onDialogCreated?.invoke(dialog)
         onDialogVisibilityChange?.invoke(true)
         dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()

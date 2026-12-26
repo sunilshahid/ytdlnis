@@ -145,12 +145,31 @@ class MediaViewOptionsSheet : ComposeSheetFragment() {
         }
     }
 
+    private fun shouldProtectVaultSheet(): Boolean {
+        val ctx = context ?: return true
+        val globalIncognito = runCatching {
+            androidx.preference.PreferenceManager.getDefaultSharedPreferences(ctx).getBoolean("incognito", false)
+        }.getOrDefault(false)
+        return globalIncognito || VaultRepository.isScreenshotProtectionEnabled(ctx)
+    }
+
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
+        val dialog = super.onCreateDialog(savedInstanceState)
+        if (mode == Mode.VAULT || mode == Mode.VAULT_PICKER) {
+            VaultRuntimeGuard.hardenWindow(
+                window = dialog.window,
+                protectScreenshots = shouldProtectVaultSheet(),
+            )
+        }
+        return dialog
+    }
+
     override fun onStart() {
         super.onStart()
         if (mode == Mode.VAULT || mode == Mode.VAULT_PICKER) {
             VaultRuntimeGuard.hardenWindow(
                 window = dialog?.window,
-                protectScreenshots = VaultRepository.isScreenshotProtectionEnabled(requireContext()),
+                protectScreenshots = shouldProtectVaultSheet(),
             )
         }
     }

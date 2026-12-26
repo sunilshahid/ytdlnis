@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -113,11 +113,11 @@ fun VaultSettingsContent(
     var showDisableScreenshotDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
-        onDispose { stealthPinState.clearText() }
+        onDispose { stealthPinState.wipeAndClear() }
     }
     LaunchedEffect(settings.stealthEnabled) {
         if (!settings.stealthEnabled) {
-            stealthPinState.clearText()
+            stealthPinState.wipeAndClear()
         }
     }
 
@@ -238,6 +238,7 @@ fun VaultSettingsContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -433,7 +434,7 @@ fun VaultSettingsContent(
                                         onClick = {
                                             val seq = stealthPinState.text
                                             val chars = CharArray(seq.length) { i -> seq[i] }
-                                            stealthPinState.clearText()
+                                            stealthPinState.wipeAndClear()
                                             onSaveStealthPin(chars)
                                         },
                                         enabled = stealthPinState.text.length >= 4,

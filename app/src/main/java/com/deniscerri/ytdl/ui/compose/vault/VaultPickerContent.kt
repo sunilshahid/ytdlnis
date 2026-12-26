@@ -131,7 +131,13 @@ fun VaultPickerContent(
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
                         LiquidGlassIconButton(
-                            onClick = { isSearchExpanded = !isSearchExpanded },
+                            onClick = {
+                                val next = !isSearchExpanded
+                                isSearchExpanded = next
+                                if (!next && state.searchQuery.isNotEmpty()) {
+                                    onSearchChange("")
+                                }
+                            },
                             glowColor = MaterialTheme.colorScheme.primary,
                             size = 38.dp,
                         ) {
@@ -393,6 +399,8 @@ private fun PickerGridCard(
         label = "picker_grid_scale"
     )
 
+    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -400,14 +408,14 @@ private fun PickerGridCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(Unit) {
+            .pointerInput(media.mediaId) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
                         tryAwaitRelease()
                         isPressed = false
                     },
-                    onTap = { onClick() }
+                    onTap = { latestOnClick() }
                 )
             },
         shape = RoundedCornerShape(16.dp),
@@ -547,6 +555,8 @@ private fun PickerListCard(
         label = "picker_list_scale"
     )
 
+    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -554,14 +564,14 @@ private fun PickerListCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(Unit) {
+            .pointerInput(media.mediaId) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
                         tryAwaitRelease()
                         isPressed = false
                     },
-                    onTap = { onClick() }
+                    onTap = { latestOnClick() }
                 )
             },
         shape = RoundedCornerShape(16.dp),

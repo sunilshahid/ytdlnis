@@ -208,6 +208,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var keepOpenOnBack = false
     private var inactivityLockSeconds = 120
     private var theftSensitivity = VaultTheftSensitivity.BALANCED
+    private var activeSessionGeneration: Long = -1L
+    private val activeOverlayDialogs = LinkedHashSet<com.google.android.material.bottomsheet.BottomSheetDialog>()
     private var internalOverlayCount = 0
     private var panicLocked = false
     private var exitingToGallery = false
@@ -333,6 +335,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         val handoff = VaultSessionManager.consumePlaybackHandoff(handoffToken)
         val sessionSnapshot = VaultSessionManager.snapshotOrNull()
         val isDecoy = sessionSnapshot?.isDecoy ?: false
+        activeSessionGeneration = sessionSnapshot?.generation ?: -1L
         sessionSnapshot?.close()
 
         if (handoff == null || sessionSnapshot == null || !VaultSessionManager.isUnlocked.value) {
@@ -439,8 +442,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             if (panicLocked || smoothExitInFlight || isFinishing || isDestroyed || !VaultSessionManager.isUnlocked.value) {
                 return@launch
             }
-            cachedScreenshotProtectionEnabled = secure
-            VaultRuntimeGuard.applyWindowSecurity(this@VaultVideoPlayerActivity, secure)
+            cachedScreenshotProtectionEnabled = secure || isGlobalIncognitoEnabled()
+            VaultRuntimeGuard.applyWindowSecurity(this@VaultVideoPlayerActivity, cachedScreenshotProtectionEnabled)
             keepOpenOnBack = vaultSettings?.keepOpenOnPlayerBack ?: false
             inactivityLockSeconds = vaultSettings?.inactivityLockSeconds ?: 120
             theftSensitivity = vaultSettings?.theftLockSensitivity ?: VaultTheftSensitivity.BALANCED
@@ -461,7 +464,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         pv.resizeMode = resizeMode
         // Mount a viewport-bounded SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
         // so pinch-to-zoom never crops subtitles at the bottom or side edges.
-        centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this)
+        centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this, isVaultSession = true)
         // The vault controller is the PlayerView's real controller (player_view_host_vault.xml),
         // so there is exactly one control set and no leftover main-player controls.
         val timeBar = playerView.findViewById<DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
@@ -698,6 +701,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
 
         val speedBtn = playerView.findViewById<TextView>(R.id.vault_player_speed)
+        speedBtn?.text = formatPillSpeed(originalPlaybackSpeed)
         speedBtn?.setOnClickListener {
             speedIndex = (speedIndex + 1) % speeds.size
             val spd = speeds[speedIndex]
@@ -710,7 +714,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         playerView.findViewById<ImageButton>(R.id.vault_player_settings)?.setOnClickListener {
             val p = player ?: return@setOnClickListener
-            val secure = cachedScreenshotProtectionEnabled
+            val secure = cachedScreenshotProtectionEnabled || isGlobalIncognitoEnabled()
             VideoPlayerOverlays.showPlayerSettingsSheet(
                 context = this,
                 player = p,
@@ -753,14 +757,27 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                         }
                     }
                 },
+                onDialogCreated = { d ->
+                    activeOverlayDialogs.add(d)
+                },
+                onUserInteraction = {
+                    if (::inactivityWatchdog.isInitialized) inactivityWatchdog.poke()
+                },
                 onDialogVisibilityChange = { visible ->
+                    if (!visible) {
+                        activeOverlayDialogs.removeAll { !it.isShowing }
+                    }
                     onInternalOverlayChanged(visible)
                 },
             )
         }
 
-        playerView.findViewById<ImageButton>(R.id.vault_player_screen_lock)?.setOnClickListener {
-            setLocked(!screenControlsLocked)
+        playerView.useController = !screenControlsLocked
+        playerView.findViewById<ImageButton>(R.id.vault_player_screen_lock)?.apply {
+            setImageResource(if (screenControlsLocked) R.drawable.ic_lock else R.drawable.ic_unlock)
+            setOnClickListener {
+                setLocked(!screenControlsLocked)
+            }
         }
 
         playerView.findViewById<ImageButton>(R.id.vault_player_prev)?.setOnClickListener {
@@ -775,7 +792,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause)?.setOnClickListener {
             val p = player ?: return@setOnClickListener
-            if (p.isPlaying) p.pause() else p.play()
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                if (p.playbackState == Player.STATE_ENDED) {
+                    p.seekTo(0L)
+                }
+                p.play()
+            }
             updatePlayPauseIcon()
         }
 
@@ -820,7 +844,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             }
         }
 
-        VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
+        VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView, isVaultSession = true)
         player?.let { p ->
             centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(p.currentCues.cues))
         }
@@ -941,6 +965,19 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun isGlobalIncognitoEnabled(): Boolean =
+        runCatching { PreferenceManager.getDefaultSharedPreferences(this).getBoolean("incognito", false) }
+            .getOrDefault(false)
+
+    private fun dismissAllOverlayDialogs() {
+        val copy = activeOverlayDialogs.toList()
+        activeOverlayDialogs.clear()
+        internalOverlayCount = 0
+        for (d in copy) {
+            runCatching { if (d.isShowing) d.dismiss() }
+        }
+    }
+
     private fun onInternalOverlayChanged(visible: Boolean) {
         internalOverlayCount = (internalOverlayCount + if (visible) 1 else -1).coerceAtLeast(0)
         if (visible && uiState.isBlackout) {
@@ -954,7 +991,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         playerView.subtitleView?.visibility = View.GONE
         centeredSubtitleView?.visibility = if (active) View.VISIBLE else View.GONE
         if (active) {
-            VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView)
+            VideoPlayerOverlays.applySubtitleStyle(playerView, this, centeredSubtitleView, isVaultSession = true)
             player?.let { p ->
                 centeredSubtitleView?.setCues(VideoPlayerOverlays.centerSubtitleCues(p.currentCues.cues))
             }
@@ -992,10 +1029,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             ),
             extensionsEnabled = true,
             loadControlOverride = vaultLoadControl,
+            handleAudioFocus = true,
         )
         applyEncryptedVaultSubtitlePreference(built)
         player = built
-        VaultSessionManager.registerPlayer(built)
+        VaultSessionManager.registerPlayer(built, expectedGeneration = activeSessionGeneration)
 
         if (::playerView.isInitialized) {
             playerView.player = built
@@ -1550,7 +1588,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 showUnifiedFeedback(R.drawable.ic_lyrics_forward, "+10s", progress = pct)
             }
             else -> {
-                if (p.isPlaying) p.pause() else p.play()
+                if (p.isPlaying) {
+                    p.pause()
+                } else {
+                    if (p.playbackState == Player.STATE_ENDED) {
+                        p.seekTo(0L)
+                    }
+                    p.play()
+                }
                 updatePlayPauseIcon()
                 showUnifiedFeedback(
                     if (p.isPlaying) R.drawable.ic_lyrics_play else R.drawable.ic_lyrics_pause,
@@ -1820,6 +1865,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        dismissAllOverlayDialogs()
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         if (!smoothExitInFlight && !exitingToGallery) {
@@ -1843,6 +1889,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dismissAllOverlayDialogs()
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         clearScrubPreview()
@@ -1877,12 +1924,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         player = null
         zeroingAllocator?.wipeAllTracked()
         zeroingAllocator = null
+        VideoPlayerOverlays.clearVaultSessionCaptionStyle()
         VaultSessionManager.registerPlayer(null)
     }
 
     private fun triggerPanicLockAndExit() {
         if (panicLocked) return
         panicLocked = true
+        dismissAllOverlayDialogs()
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         uiState = uiState.copy(isBlackout = true)

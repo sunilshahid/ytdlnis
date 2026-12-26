@@ -55,6 +55,7 @@ fun VaultScreen(
     onUnlockBiometric: () -> Unit,
     onPickUnlockKeyfile: () -> Unit,
     onForgotPassword: () -> Unit,
+    onCooldownElapsed: () -> Unit = {},
     // Gallery
     onItemClick: (VaultUiItem) -> Unit,
     onItemLongClick: (VaultUiItem) -> Unit,
@@ -185,6 +186,8 @@ fun VaultScreen(
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
                         onForgotPassword = onForgotPassword,
+                        allowPasswordManagerAutofill = state.allowPasswordManagerAutofill,
+                        onCooldownElapsed = onCooldownElapsed,
                         isBlackout = state.isBlackout,
                         onBackClick = onBackClick
                     )

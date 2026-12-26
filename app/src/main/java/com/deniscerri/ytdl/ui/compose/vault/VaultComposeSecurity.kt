@@ -42,7 +42,9 @@ fun VaultNoPersonalizedLearningProvider(
                     override fun createInputConnection(outAttributes: EditorInfo): InputConnection {
                         val connection = request.createInputConnection(outAttributes)
                         outAttributes.imeOptions =
-                            outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                            outAttributes.imeOptions or
+                                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
+                                EditorInfo.IME_FLAG_NO_EXTRACT_UI
                         return connection
                     }
                 }

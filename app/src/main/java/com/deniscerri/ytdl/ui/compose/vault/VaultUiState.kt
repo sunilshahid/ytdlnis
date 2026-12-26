@@ -89,6 +89,7 @@ data class VaultUiState(
     val pendingAutoWipeRemainingMs: Long = 0L,
     val keyfileRequired: Boolean = false,
     val selectedKeyfileLabel: String? = null,
+    val allowPasswordManagerAutofill: Boolean = false,
     // Busy overlay
     val isBusy: Boolean = false,
     val busyLabel: String = "",

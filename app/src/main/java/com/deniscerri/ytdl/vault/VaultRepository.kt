@@ -984,6 +984,81 @@ object VaultRepository {
     }
 
     /**
+     * Verifies the Primary Master Password (and optional current keyfile) before launching a
+     * `.ytdlkey` creation picker so wrong passwords never write an orphaned keyfile (VA-M21).
+     * Enforces identical lockout/auto-wipe rules as [updateKeyProtection].
+     */
+    suspend fun verifyPrimaryPasswordForKeyProtection(
+        context: Context,
+        currentPasswordChars: CharArray,
+        currentKeyfileBytes: ByteArray? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
+            snap.use { session ->
+                if (session.isDecoy || !session.isActive()) return@withContext false
+                synchronized(envelopeLock) {
+                    val env = loadEnvelopeOrNull(context) ?: return@withContext false
+                    val nowWall = System.currentTimeMillis()
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val bootCount = currentBootCount(context)
+                    val oldLegacyPepper = if (env.deviceBoundEnabled && env.vaultSaltB64.isNotBlank()) {
+                        VaultDevicePepper.computePepper(
+                            context,
+                            VaultCryptoPrimitives.decodeBase64(env.vaultSaltB64),
+                            createIfMissing = false,
+                        )
+                    } else null
+                    try {
+                        val outcome = VaultEnvelopeEngine.unlockWithPassword(
+                            envelope = env,
+                            passwordChars = currentPasswordChars,
+                            nowMs = nowWall,
+                            nowElapsedMs = nowElapsed,
+                            bootCount = bootCount,
+                            devicePepper = oldLegacyPepper,
+                            devicePepperResultForSalt = if (env.deviceBoundEnabled) {
+                                { salt -> VaultDevicePepper.computePepperResult(context, salt, createIfMissing = false) }
+                            } else null,
+                            keyfileBytes = currentKeyfileBytes,
+                        )
+                        when (outcome) {
+                            is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> false
+                            is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
+                                if (outcome.autoWiped) {
+                                    VaultStorage.wipeEntireVault(context)
+                                } else {
+                                    saveEnvelope(context, outcome.updatedEnvelope)
+                                }
+                                false
+                            }
+                            is VaultEnvelopeEngine.UnlockOutcome.Success -> {
+                                try {
+                                    if (outcome.isDecoy) {
+                                        false
+                                    } else {
+                                        if (outcome.updatedEnvelope != env) {
+                                            saveEnvelope(context, outcome.updatedEnvelope)
+                                        }
+                                        true
+                                    }
+                                } finally {
+                                    outcome.dek.fill(0)
+                                }
+                            }
+                        }
+                    } finally {
+                        oldLegacyPepper?.fill(0)
+                    }
+                }
+            }
+        } finally {
+            currentPasswordChars.fill('\u0000')
+            currentKeyfileBytes?.fill(0)
+        }
+    }
+
+    /**
      * Rewraps the Vault DEK with updated Device-Bound Keystore pepper and/or optional 2FA Keyfile.
      * Automatically clears Biometric Quick Unlock when 2FA Keyfile is enabled (V-08).
      */
@@ -1802,8 +1877,20 @@ object VaultRepository {
                                 purpose = VaultSidecarCrypto.PURPOSE_THUMB
                             )
                             try {
-                                BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)?.takeIf { decoded ->
-                                    VaultSessionManager.registerBitmap(decoded, session.generation)
+                                val opts = BitmapFactory.Options().apply { inMutable = true }
+                                BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size, opts)?.let { decoded ->
+                                    val mutableBmp = if (decoded.isMutable) {
+                                        decoded
+                                    } else {
+                                        val copy = runCatching { decoded.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }.getOrNull()
+                                        if (copy != null) {
+                                            runCatching { decoded.recycle() }
+                                            copy
+                                        } else {
+                                            decoded
+                                        }
+                                    }
+                                    mutableBmp.takeIf { VaultSessionManager.registerBitmap(it, session.generation) }
                                 }
                             } finally {
                                 thumbBytes.fill(0)
@@ -1817,13 +1904,24 @@ object VaultRepository {
                         fun openSource() = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
                             runCatching { session.withActiveLease { it.copyOf() } }.getOrNull()
                         }
-                        val frame = runCatching {
+                        val rawFrame = runCatching {
                             openSource()?.use {
                                 com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readEncryptedPreview(it)
                             }
                         }.getOrNull() ?: openSource()?.use {
                             com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readPipedPreview(it, session.generation)
                         } ?: return@runCatching null
+                        val frame = if (rawFrame.isMutable) {
+                            rawFrame
+                        } else {
+                            val copy = runCatching { rawFrame.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }.getOrNull()
+                            if (copy != null) {
+                                runCatching { rawFrame.recycle() }
+                                copy
+                            } else {
+                                rawFrame
+                            }
+                        }
                         // VA-M16: Encode thumbnail WebP BEFORE registering `frame` with
                         // VaultSessionManager so an async lock cannot concurrently recycle `frame`
                         // while Skia is reading its pixels on Dispatchers.IO.

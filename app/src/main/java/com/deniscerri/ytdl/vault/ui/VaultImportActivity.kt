@@ -77,10 +77,12 @@ class VaultImportActivity : AppCompatActivity() {
     private var activeOsDelete: PendingOsDelete? = null
 
     private var externalPromptInFlight = false
+    private var dialogAuthOverlayInFlight = false
     private var unlockingInFlight = false
     private var importingInFlight = false
     private var completedOrAborted = false
     private var lockoutJob: Job? = null
+    private var rootComposeView: ComposeView? = null
     private var cachedRequests: List<VaultImporter.MoveSourceRequest> = emptyList()
     private var selectedKeyfileBytes: ByteArray? = null
     private var pendingOnboardingPasswordChars: CharArray? = null
@@ -200,6 +202,7 @@ class VaultImportActivity : AppCompatActivity() {
         inactivityWatchdog = VaultRuntimeGuard.InactivityWatchdog { panicLockAndFinish() }
 
         val composeView = ComposeView(this).apply {
+            rootComposeView = this
             VaultRuntimeGuard.hardenView(this)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -229,23 +232,36 @@ class VaultImportActivity : AppCompatActivity() {
                                 .onFailure { setExternalPromptInFlight(false) }
                         },
                         onUnlockBiometric = { triggerBiometricUnlock(cachedRequests) },
-                        onForgotPassword = { showProtectedResetDialog = true },
+                        onForgotPassword = {
+                            if (!unlockingInFlight && !importingInFlight) {
+                                showProtectedResetDialog = true
+                                applyCurrentWindowSecurity()
+                            }
+                        },
+                        onCooldownElapsed = { ensureUnlockedThenMove(cachedRequests) },
                     )
 
                     if (showProtectedResetDialog) {
                         VaultProtectedResetDialog(
-                            onDismiss = { showProtectedResetDialog = false },
+                            onDismiss = {
+                                showProtectedResetDialog = false
+                                dialogAuthOverlayInFlight = false
+                                applyCurrentWindowSecurity()
+                            },
                             onResetComplete = {
                                 showProtectedResetDialog = false
+                                dialogAuthOverlayInFlight = false
                                 showSetupStep()
                             },
                             onRecovered = {
                                 showProtectedResetDialog = false
+                                dialogAuthOverlayInFlight = false
                                 stopLockoutTicker()
                                 syncRuntimeProtections()
                                 startImport(cachedRequests)
                             },
                             onAuthOverlayStateChange = { inFlight ->
+                                dialogAuthOverlayInFlight = inFlight
                                 setExternalPromptInFlight(inFlight)
                             },
                             onStateChanged = {
@@ -279,8 +295,20 @@ class VaultImportActivity : AppCompatActivity() {
                     VaultImportStage.SETUP_KEYFILE -> {
                         clearOnboardingSecrets()
                         uiState = uiState.copy(stage = VaultImportStage.SETUP, setupError = null)
+                        applyCurrentWindowSecurity()
                     }
-                    VaultImportStage.SETUP_RECOVERY -> handleOnboardingFinishRecovery(cachedRequests)
+                    VaultImportStage.SETUP_RECOVERY -> {
+                        val warn = com.google.android.material.dialog.MaterialAlertDialogBuilder(this@VaultImportActivity)
+                            .setTitle(R.string.vault_onboarding_recovery_leave_title)
+                            .setMessage(R.string.vault_onboarding_recovery_leave_msg)
+                            .setPositiveButton(R.string.vault_onboarding_recovery_leave_continue) { _, _ ->
+                                handleOnboardingFinishRecovery(cachedRequests)
+                            }
+                            .setNegativeButton(R.string.vault_onboarding_recovery_leave_stay, null)
+                            .create()
+                        warn.show()
+                        VaultRuntimeGuard.hardenWindow(warn.window, protectScreenshots = true)
+                    }
                     else -> completeAndLock(RESULT_CANCELED)
                 }
             }
@@ -313,6 +341,16 @@ class VaultImportActivity : AppCompatActivity() {
             this,
             protectScreenshots = forceSecure || VaultRepository.isScreenshotProtectionEnabled(this)
         )
+        val allowAutofill = stage == VaultImportStage.UNLOCK &&
+            !showProtectedResetDialog &&
+            isPasswordManagerEnabled()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            rootComposeView?.importantForAutofill = if (allowAutofill) {
+                android.view.View.IMPORTANT_FOR_AUTOFILL_AUTO
+            } else {
+                android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
+        }
     }
 
     private fun setExternalPromptInFlight(inFlight: Boolean) {
@@ -339,13 +377,21 @@ class VaultImportActivity : AppCompatActivity() {
 
     private fun syncRuntimeProtections() {
         applyCurrentWindowSecurity()
-        if (VaultSessionManager.isUnlocked.value && !completedOrAborted) {
+        // VA-H23: Never arm theft/inactivity auto-lock while recording the one-time recovery phrase.
+        if (VaultSessionManager.isUnlocked.value && !completedOrAborted && uiState.stage != VaultImportStage.SETUP_RECOVERY) {
             val s = runCatching { VaultRepository.loadSettings(this) }.getOrDefault(VaultSettings())
             theftDetector.start(s.theftLockSensitivity)
             inactivityWatchdog.arm(s.inactivityLockSeconds)
         } else {
             theftDetector.stop()
             inactivityWatchdog.disarm()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::theftDetector.isInitialized) {
+            theftDetector.notifyOrientationChanged()
         }
     }
 
@@ -360,7 +406,12 @@ class VaultImportActivity : AppCompatActivity() {
         VaultRepository.loadEnvelopeOrNull(this)?.passwordManagerEnabled == true
 
     private fun shouldAllowPasswordManagerPause(): Boolean =
-        !unlockingInFlight && !importingInFlight && !VaultSessionManager.isUnlocked.value && isPasswordManagerEnabled()
+        !unlockingInFlight &&
+            !importingInFlight &&
+            !VaultSessionManager.isUnlocked.value &&
+            uiState.stage == VaultImportStage.UNLOCK &&
+            !showProtectedResetDialog &&
+            isPasswordManagerEnabled()
 
     private fun parseRequests(i: Intent): List<VaultImporter.MoveSourceRequest> {
         val entries = VaultSessionManager.consumeImportHandoff(i.getStringExtra(EXTRA_IMPORT_HANDOFF_TOKEN))
@@ -617,7 +668,10 @@ class VaultImportActivity : AppCompatActivity() {
             pendingResetRemainingMs = remResetMs,
             hasPendingAutoWipe = env.hasPendingAutoWipe(),
             pendingAutoWipeRemainingMs = remAutoWipeMs,
-            keyfileRequired = env.keyfileEnabled
+            keyfileRequired = env.keyfileEnabled,
+            allowPasswordManagerAutofill = env.passwordManagerEnabled,
+            isBusy = false,
+            busyLabel = "",
         )
         applyCurrentWindowSecurity()
 
@@ -671,7 +725,11 @@ class VaultImportActivity : AppCompatActivity() {
             recoveryPhraseChars?.fill('\u0000')
             null
         }
-        uiState = uiState.copy(unlockError = null)
+        uiState = uiState.copy(
+            unlockError = null,
+            isBusy = true,
+            busyLabel = getString(R.string.vault_unlocking_progress),
+        )
         unlockingInFlight = true
         lifecycleScope.launch {
             val outcome = runCatching {
@@ -686,16 +744,19 @@ class VaultImportActivity : AppCompatActivity() {
                             VaultRuntimeGuard.scrubClipboard(this@VaultImportActivity)
                         }
                         unlockingInFlight = false
+                        uiState = uiState.copy(isBusy = false, busyLabel = "")
                         stopLockoutTicker()
                         syncRuntimeProtections()
                         startImport(requests)
                     }
                     is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> {
                         unlockingInFlight = false
+                        uiState = uiState.copy(isBusy = false, busyLabel = "")
                         startLockoutTicker(res.remainingMs)
                     }
                     is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                         unlockingInFlight = false
+                        uiState = uiState.copy(isBusy = false, busyLabel = "")
                         if (res.autoWiped) {
                             Toast.makeText(
                                 this@VaultImportActivity,
@@ -733,7 +794,7 @@ class VaultImportActivity : AppCompatActivity() {
                 } else {
                     err.message ?: getString(R.string.vault_wrong_password)
                 }
-                uiState = uiState.copy(unlockError = errMsg)
+                uiState = uiState.copy(isBusy = false, busyLabel = "", unlockError = errMsg)
             }
         }
     }
@@ -767,9 +828,14 @@ class VaultImportActivity : AppCompatActivity() {
                 activeBiometricCancellation = null
                 setExternalPromptInFlight(false)
                 unlockingInFlight = true
+                uiState = uiState.copy(
+                    isBusy = true,
+                    busyLabel = getString(R.string.vault_unlocking_progress),
+                )
                 lifecycleScope.launch {
                     val ok = VaultRepository.finishBiometricUnlock(this@VaultImportActivity, dek, authGeneration)
                     unlockingInFlight = false
+                    uiState = uiState.copy(isBusy = false, busyLabel = "")
                     if (ok) {
                         if (!isPasswordManagerEnabled()) {
                             VaultRuntimeGuard.scrubClipboard(this@VaultImportActivity)
@@ -838,6 +904,7 @@ class VaultImportActivity : AppCompatActivity() {
 
         val baseLabel = getString(R.string.vault_moving_progress)
         showBusy(if (batchTotalCount > 1) "$baseLabel (1/$batchTotalCount)" else baseLabel)
+        syncRuntimeProtections()
 
         lifecycleScope.launch {
             for ((index, req) in requests.withIndex()) {
@@ -953,6 +1020,8 @@ class VaultImportActivity : AppCompatActivity() {
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         stopLockoutTicker()
+        selectedKeyfileBytes?.fill(0)
+        selectedKeyfileBytes = null
         clearOnboardingSecrets()
         VaultSessionManager.lockAndZeroize()
         setResult(resultCode)
@@ -970,6 +1039,8 @@ class VaultImportActivity : AppCompatActivity() {
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
         stopLockoutTicker()
+        selectedKeyfileBytes?.fill(0)
+        selectedKeyfileBytes = null
         clearOnboardingSecrets()
         showProtectedResetDialog = false
         uiState = uiState.copy(isBlackout = true, onboardingRecoveryWords = emptyList())
@@ -1019,7 +1090,7 @@ class VaultImportActivity : AppCompatActivity() {
             panicLockAndFinish()
             return
         }
-        if (activeBiometricCancellation == null) {
+        if (activeBiometricCancellation == null && !dialogAuthOverlayInFlight) {
             setExternalPromptInFlight(false)
         }
         if (!completedOrAborted) {
@@ -1030,12 +1101,18 @@ class VaultImportActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!completedOrAborted && !externalPromptInFlight && !showProtectedResetDialog) {
+        // VA-M20: Only veil on transient focus loss when unlocked (avoid wiping typed passwords on volume/IME popups).
+        if (!completedOrAborted &&
+            !externalPromptInFlight &&
+            !showProtectedResetDialog &&
+            VaultSessionManager.isUnlocked.value
+        ) {
             uiState = uiState.copy(isBlackout = !hasFocus)
         }
     }
 
     override fun onDestroy() {
+        rootComposeView = null
         cancelActiveBiometrics()
         setExternalPromptInFlight(false)
         if (::theftDetector.isInitialized) theftDetector.stop()

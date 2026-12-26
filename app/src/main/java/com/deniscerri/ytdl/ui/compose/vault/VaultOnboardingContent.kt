@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.ui.compose.vault
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -305,6 +307,7 @@ fun VaultOnboardingRecoveryContent(
 ) {
     val cs = MaterialTheme.colorScheme
     var copied by remember(recoveryWords) { mutableStateOf(false) }
+    var backupConfirmed by remember(recoveryWords) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -485,13 +488,52 @@ fun VaultOnboardingRecoveryContent(
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(16.dp))
+
+            // VA-H23: Explicit backup acknowledgment before dismissing the one-time 12-word recovery phrase
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { backupConfirmed = !backupConfirmed },
+                shape = RoundedCornerShape(16.dp),
+                color = cs.surfaceContainerHigh,
+                border = BorderStroke(
+                    1.dp,
+                    if (backupConfirmed) cs.primary.copy(alpha = 0.6f) else cs.outlineVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = backupConfirmed,
+                        onCheckedChange = { backupConfirmed = it },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.vault_onboarding_recovery_confirm_saved),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
 
             Button(
                 onClick = onContinueToVault,
+                enabled = backupConfirmed,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = cs.primary,
                     contentColor = cs.onPrimary,
+                    disabledContainerColor = cs.primary.copy(alpha = 0.40f),
+                    disabledContentColor = cs.onPrimary.copy(alpha = 0.75f),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

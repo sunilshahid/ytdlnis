@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,12 +51,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,6 +67,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 
@@ -86,6 +92,8 @@ fun VaultUnlockContent(
     selectedKeyfileLabel: String? = null,
     onPickKeyfile: (() -> Unit)? = null,
     onForgotPassword: (() -> Unit)? = null,
+    allowPasswordManagerAutofill: Boolean = false,
+    onCooldownElapsed: () -> Unit = {},
     isBlackout: Boolean = false,
     onBackClick: (() -> Unit)? = null,
 ) {
@@ -94,10 +102,22 @@ fun VaultUnlockContent(
     var passwordVisible by remember { mutableStateOf(false) }
     var useRecoveryPhrase by remember { mutableStateOf(false) }
     val recoveryPhraseState = rememberRecoveryWords(allowLegacy = true)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                passwordVisible = false
+                recoveryPhraseState.clearText()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            passwordState.clearText()
+            passwordState.wipeAndClear()
             recoveryPhraseState.clearText()
         }
     }
@@ -105,7 +125,7 @@ fun VaultUnlockContent(
     LaunchedEffect(isBlackout) {
         if (isBlackout) {
             passwordVisible = false
-            passwordState.clearText()
+            passwordState.wipeAndClear()
             recoveryPhraseState.clearText()
         }
     }
@@ -130,7 +150,7 @@ fun VaultUnlockContent(
         if (isLockedOut || isBusy || !hasPasswordInput) return
         val pwSeq = passwordState.text
         val pwChars = CharArray(pwSeq.length) { i -> pwSeq[i] }
-        passwordState.clearText()
+        passwordState.wipeAndClear()
 
         val phraseChars = if (useRecoveryPhrase) {
             recoveryPhraseState.readChars().also { recoveryPhraseState.clearText() }
@@ -164,6 +184,7 @@ fun VaultUnlockContent(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -280,7 +301,15 @@ fun VaultUnlockContent(
                             focusedLabelColor = cs.primary,
                             cursorColor = cs.primary,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { base ->
+                                if (allowPasswordManagerAutofill) {
+                                    base.semantics { contentType = ContentType.Password }
+                                } else {
+                                    base
+                                }
+                            },
                         shape = RoundedCornerShape(16.dp)
                     )
 
@@ -438,11 +467,13 @@ fun VaultUnlockContent(
                     if (hasPendingAutoWipe) {
                         var rem by remember(pendingAutoWipeRemainingMs) { mutableStateOf(pendingAutoWipeRemainingMs) }
                         LaunchedEffect(pendingAutoWipeRemainingMs) {
+                            if (pendingAutoWipeRemainingMs <= 0L) return@LaunchedEffect
                             val end = android.os.SystemClock.elapsedRealtime() + pendingAutoWipeRemainingMs
                             while (rem > 0L) {
                                 kotlinx.coroutines.delay(1000L)
                                 rem = (end - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                             }
+                            onCooldownElapsed()
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
@@ -459,7 +490,18 @@ fun VaultUnlockContent(
                     }
 
                     if (hasPendingReset) {
-                        val rem = pendingResetRemainingMs.coerceAtLeast(0L)
+                        var rem by remember(pendingResetRemainingMs) {
+                            mutableStateOf(pendingResetRemainingMs.coerceAtLeast(0L))
+                        }
+                        LaunchedEffect(pendingResetRemainingMs) {
+                            if (pendingResetRemainingMs <= 0L) return@LaunchedEffect
+                            val end = android.os.SystemClock.elapsedRealtime() + pendingResetRemainingMs
+                            while (rem > 0L) {
+                                kotlinx.coroutines.delay(1000L)
+                                rem = (end - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                            }
+                            onCooldownElapsed()
+                        }
                         Spacer(Modifier.height(14.dp))
                         Text(
                             text = if (rem > 0L) {

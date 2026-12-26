@@ -60,6 +60,9 @@ data class VaultImportUiState(
     val pendingAutoWipeRemainingMs: Long = 0L,
     val keyfileRequired: Boolean = false,
     val selectedKeyfileLabel: String? = null,
+    val allowPasswordManagerAutofill: Boolean = false,
+    val isBusy: Boolean = false,
+    val busyLabel: String = "",
     val progressMessage: String = "",
     val isBlackout: Boolean = false,
 )
@@ -79,6 +82,7 @@ fun VaultImportScreen(
     onPickUnlockKeyfile: () -> Unit = {},
     onUnlockBiometric: () -> Unit,
     onForgotPassword: (() -> Unit)? = null,
+    onCooldownElapsed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     VaultNoPersonalizedLearningProvider {
@@ -180,6 +184,8 @@ fun VaultImportScreen(
                         canBiometricUnlock = state.canBiometricUnlock,
                         onUnlockPassword = onUnlockPassword,
                         onUnlockBiometric = onUnlockBiometric,
+                        isBusy = state.isBusy,
+                        busyLabel = state.busyLabel,
                         hasPendingReset = state.hasPendingReset,
                         pendingResetRemainingMs = state.pendingResetRemainingMs,
                         hasPendingAutoWipe = state.hasPendingAutoWipe,
@@ -188,6 +194,8 @@ fun VaultImportScreen(
                         selectedKeyfileLabel = state.selectedKeyfileLabel,
                         onPickKeyfile = onPickUnlockKeyfile,
                         onForgotPassword = onForgotPassword,
+                        allowPasswordManagerAutofill = state.allowPasswordManagerAutofill,
+                        onCooldownElapsed = onCooldownElapsed,
                         isBlackout = state.isBlackout,
                         onBackClick = onCancel
                     )

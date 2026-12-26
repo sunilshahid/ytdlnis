@@ -23,7 +23,8 @@ object VideoPlayerUtil {
         context: Context,
         mediaSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory? = null,
         extensionsEnabled: Boolean = true,
-        loadControlOverride: androidx.media3.exoplayer.LoadControl? = null
+        loadControlOverride: androidx.media3.exoplayer.LoadControl? = null,
+        handleAudioFocus: Boolean = false,
     ) : ExoPlayer {
         val dataSourceFactory = DefaultDataSource.Factory(context)
         val audioAttributes = AudioAttributes.Builder()
@@ -61,7 +62,7 @@ object VideoPlayerUtil {
             .setTrackSelector(DefaultTrackSelector(context))
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, false)
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
             .build()
             .apply {
                 skipSilenceEnabled = false

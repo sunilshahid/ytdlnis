@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
 import com.deniscerri.ytdl.vault.VaultPasswordPolicy
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +69,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.vault.VaultSettings
@@ -92,10 +95,22 @@ fun VaultSetupContent(
     var selectedAutoWipe by remember { mutableIntStateOf(VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD) }
     var localHintError by remember { mutableStateOf<String?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                passwordVisible = false
+                confirmVisible = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            passwordState.clearText()
-            confirmState.clearText()
+            passwordState.wipeAndClear()
+            confirmState.wipeAndClear()
         }
     }
 
@@ -103,8 +118,8 @@ fun VaultSetupContent(
         if (isBlackout) {
             passwordVisible = false
             confirmVisible = false
-            passwordState.clearText()
-            confirmState.clearText()
+            passwordState.wipeAndClear()
+            confirmState.wipeAndClear()
         }
     }
 
@@ -146,8 +161,8 @@ fun VaultSetupContent(
             }
             else -> {
                 localHintError = null
-                passwordState.clearText()
-                confirmState.clearText()
+                passwordState.wipeAndClear()
+                confirmState.wipeAndClear()
                 onCreateVault(pwChars, cfChars, selectedAutoWipe)
             }
         }
@@ -176,6 +191,7 @@ fun VaultSetupContent(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

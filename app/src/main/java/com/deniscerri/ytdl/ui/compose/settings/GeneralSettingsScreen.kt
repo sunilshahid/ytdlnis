@@ -362,6 +362,7 @@ fun GeneralSettingsScreen(
 
     if (showVaultResetDialog) {
         VaultProtectedResetDialog(
+            dismissOnStop = true,
             onDismiss = {
                 showVaultResetDialog = false
                 vaultStateTick++

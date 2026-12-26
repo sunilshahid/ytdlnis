@@ -165,10 +165,19 @@ object VaultSessionManager {
     )
 
     private interface TrackedGraphic {
+        fun zeroPixelsIfLive()
         fun recycleIfLive()
     }
 
     private class TrackedBitmap(private val ref: WeakReference<Bitmap>) : TrackedGraphic {
+        override fun zeroPixelsIfLive() {
+            ref.get()?.let { bmp ->
+                runCatching {
+                    if (!bmp.isRecycled && bmp.isMutable) bmp.eraseColor(0)
+                }
+            }
+        }
+
         override fun recycleIfLive() {
             ref.get()?.let { bmp ->
                 runCatching {
@@ -179,6 +188,7 @@ object VaultSessionManager {
     }
 
     private class TrackedRecycleCallback(private val onRecycle: () -> Unit) : TrackedGraphic {
+        override fun zeroPixelsIfLive() = Unit
         override fun recycleIfLive() {
             runCatching { onRecycle() }
         }
@@ -440,9 +450,35 @@ object VaultSessionManager {
     }
 
     private fun dispatchRecycle(graphics: List<TrackedGraphic>) {
-        runOnMainOrImmediate {
+        // VA-H24: Synchronously zero mutable pixel buffers immediately (0ms plaintext exposure),
+        // then defer Bitmap.recycle() across two Choreographer frame ticks on Main so Compose's
+        // RenderThread never crashes trying to draw a recycled bitmap mid-frame.
+        for (g in graphics) {
+            g.zeroPixelsIfLive()
+        }
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null) {
             for (g in graphics) {
                 g.recycleIfLive()
+            }
+            return
+        }
+        runOnMainOrImmediate {
+            val scheduled = runCatching {
+                val choreographer = android.view.Choreographer.getInstance()
+                choreographer.postFrameCallback {
+                    choreographer.postFrameCallback {
+                        for (g in graphics) {
+                            g.recycleIfLive()
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+            if (!scheduled) {
+                for (g in graphics) {
+                    g.recycleIfLive()
+                }
             }
         }
     }
