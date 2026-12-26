@@ -123,6 +123,12 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
             }
         }
 
+        fun clearBreadcrumbs() {
+            synchronized(breadcrumbLock) {
+                breadcrumbs.clear()
+            }
+        }
+
         fun recordNonFatal(tag: String, throwable: Throwable, extra: String? = null) {
             val app = cachedAppContext ?: return
             val fullTrace = runCatching { throwable.stackTraceToString() }
@@ -174,8 +180,8 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
                 .orEmpty()
             for (file in files) {
                 val content = runCatching { file.readText() }.getOrNull().orEmpty()
-                if (content.isBlank()) {
-                    file.delete()
+                if (content.isBlank() || isVaultSensitiveText(content)) {
+                    runCatching { com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(file) }
                     continue
                 }
                 val firstHeader = content.lineSequence()
@@ -355,17 +361,26 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
         }
 
         private val urlRedactionRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
-        private val storagePathRedactionRegex = Regex("""/storage/\S+""")
+        private val storagePathRedactionRegex = Regex("""/(?:storage|data)/\S+""")
 
         private fun isVaultSensitiveText(text: String): Boolean {
             if (text.isEmpty()) return false
             return text.contains(".vault.", ignoreCase = true) ||
                 text.contains("vault://", ignoreCase = true) ||
                 text.contains("vault_tmp", ignoreCase = true) ||
+                text.contains("no_backup/vault", ignoreCase = true) ||
                 text.contains("VaultDownload", ignoreCase = true) ||
                 text.contains("VaultActivity", ignoreCase = true) ||
                 text.contains("VaultVideoPlayer", ignoreCase = true) ||
-                text.contains("VaultImport", ignoreCase = true)
+                text.contains("VaultImport", ignoreCase = true) ||
+                text.contains("streamVault", ignoreCase = true) ||
+                text.contains("VaultResolver", ignoreCase = true) ||
+                text.contains("prepareVaultExtractor", ignoreCase = true) ||
+                text.contains("media_sync", ignoreCase = true) ||
+                text.contains("AppStartupVault", ignoreCase = true) ||
+                text.contains("observe_default_vault_target", ignoreCase = true) ||
+                text.contains("VST2") ||
+                text.contains("VERR")
         }
 
         private fun captureLogcatTail(): String = runCatching {
@@ -375,7 +390,13 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
             val out = proc.inputStream.bufferedReader().use { it.readText() }
             proc.destroy()
             out.lineSequence()
-                .filterNot { it.contains("vault", ignoreCase = true) }
+                .filterNot { line ->
+                    line.contains("vault", ignoreCase = true) ||
+                        line.contains("media_sync", ignoreCase = true) ||
+                        line.contains("observe", ignoreCase = true) ||
+                        line.contains("PoToken", ignoreCase = true) ||
+                        line.contains("SessionOrchestrator", ignoreCase = true)
+                }
                 .map { line ->
                     line.replace(urlRedactionRegex, "<redacted-url>")
                         .replace(storagePathRedactionRegex, "<redacted-path>")

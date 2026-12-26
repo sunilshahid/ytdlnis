@@ -398,6 +398,7 @@ object VaultSessionManager {
         }
 
         runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+        runCatching { com.deniscerri.ytdl.util.CrashListener.clearBreadcrumbs() }
         for (listener in onLockListeners) {
             runCatching { listener() }
         }

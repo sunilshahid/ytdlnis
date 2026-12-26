@@ -71,6 +71,12 @@ object DownloadPreviewMemoryCache {
         cache.put(key, bitmap)
     }
 
+    fun evict(url: String?) {
+        if (url.isNullOrBlank()) return
+        cache.remove(url)
+        cache.remove("$url|full")
+    }
+
     fun clear() {
         cache.evictAll()
     }

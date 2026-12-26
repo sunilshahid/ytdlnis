@@ -296,11 +296,15 @@ object VaultImporter {
                     fos.flush()
                     fos.fd.sync()
                 }
-                if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) {
-                    throw IOException("Vault wiped during ingest")
-                }
-                if (!tmpWrap.renameTo(wrapFile)) {
-                    throw IOException("Failed to write sealed vault item key")
+                val published = VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                    if (cancelled() || !itemsDir.exists()) return@withVaultWriteAdmission false
+                    tmpWrap.renameTo(wrapFile)
+                } ?: false
+                if (!published) {
+                    throw IOException(
+                        if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) "Vault wiped during ingest"
+                        else "Failed to write sealed vault item key"
+                    )
                 }
             } catch (t: Throwable) {
                 VaultStorage.overwriteAndDelete(tmpWrap)
@@ -311,6 +315,9 @@ object VaultImporter {
             committed = true
             VaultStorage.commitIngestTransaction(itemsDir, uuid)
 
+            // VA-H18: Mark ingest inactive BEFORE reconciling so unlocked Flow A downloads
+            // promote immediately instead of being skipped by `isIngestActive(uuid)`.
+            VaultStorage.markIngestInactive(uuid)
             VaultRepository.reconcilePendingIfUnlocked(context)
             uuid
         } catch (t: Throwable) {
@@ -369,9 +376,14 @@ object VaultImporter {
             val matchedHistory = lookupHistoryItem(context, request.historyId, resolvedFilePath)
 
             val declaredSize = localFile?.length() ?: sourceUri?.let { queryUriDisplayNameAndSize(context, it).second }
-            val displayName = request.originalFileName?.takeIf { it.isNotBlank() }
+            val rawDisplayName = request.originalFileName?.takeIf { it.isNotBlank() }
                 ?: localFile?.name ?: sourceUri?.let { queryUriDisplayName(context, it) }
                 ?: "video_${System.currentTimeMillis()}.mp4"
+            val displayName = VaultStorage.sanitizeExportFileName(
+                rawName = rawDisplayName,
+                fallbackTitle = request.title,
+                mimeType = request.mimeType ?: inferMimeType(rawDisplayName),
+            )
             extracted = when {
                 localFile != null -> VaultMediaExtractor.extractFromFile(localFile)
                 sourceUri != null -> VaultMediaExtractor.extractFromUri(context, sourceUri)
@@ -379,9 +391,21 @@ object VaultImporter {
             }
             val input = localFile?.inputStream() ?: sourceUri?.let { context.contentResolver.openInputStream(it) }
                 ?: throw IOException("Unable to read selected video")
+            val progressTotal = declaredSize?.takeIf { it > 0L }
+                ?: request.sizeBytes.takeIf { it > 0L }
+                ?: -1L
             val plaintextLength = input.use {
-                VaultFileCipher.encryptStream(it, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
-                    onProgress = onProgress, isCancelled = { !session.isActive() }).payloadLength
+                VaultFileCipher.encryptStream(
+                    it,
+                    VaultFileCipher.UNKNOWN_LENGTH,
+                    videoFile,
+                    itemSeed,
+                    uuid,
+                    onProgress = onProgress?.let { cb ->
+                        { written, total -> cb(written, if (total > 0L) total else progressTotal) }
+                    },
+                    isCancelled = { !session.isActive() },
+                ).payloadLength
             }
             if (declaredSize != null && declaredSize > 0 && plaintextLength < declaredSize) {
                 throw IOException("Short read. Keeping original video.")
@@ -866,16 +890,34 @@ object VaultImporter {
                     }
                 }
                 runCatching { PlaybackArtworkLoader.evict(context, path) }
+                runCatching { PlaybackArtworkLoader.evict(context, Uri.fromFile(File(path)).toString()) }
+                runCatching { com.deniscerri.ytdl.ui.play.device.DeviceMediaRepository.scrubPathFromMetaCache(context, path) }
                 runCatching { MediaScannerConnection.scanFile(context, arrayOf(path), null, null) }
             }
             if (uriString != null) {
                 runCatching { PlaybackArtworkLoader.evict(context, uriString) }
             }
 
+            val absPathNormalized = path?.let { runCatching { File(it).absolutePath }.getOrDefault(it) }
             val mediaIds = buildSet {
                 token.playbackMediaId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                token.historyId?.let { add("dl:$it") }
                 if (path != null) {
                     add("local:$path")
+                    add("device:video:file:${path.lowercase(Locale.ROOT)}")
+                }
+                if (absPathNormalized != null) {
+                    add("local:$absPathNormalized")
+                    add("device:video:file:${absPathNormalized.lowercase(Locale.ROOT)}")
+                }
+                token.contentUri?.let { uri ->
+                    if (isMediaStoreUri(uri)) {
+                        runCatching { ContentUris.parseId(uri) }.getOrNull()?.takeIf { it > 0L }?.let { id ->
+                            add("device:video:$id")
+                        }
+                    } else {
+                        resolveMediaDocumentsVideoId(uri)?.let { id -> add("device:video:$id") }
+                    }
                 }
                 if (uriString != null) {
                     add(uriString)
@@ -927,8 +969,14 @@ object VaultImporter {
                     }
                 }
                 if (path != null) {
+                    val targetAbs = absPathNormalized ?: path
                     db.historyDao.getAllHistoryList()
-                        .filter { item -> item.downloadPath.any { it == path } }
+                        .filter { item ->
+                            item.downloadPath.any { p ->
+                                p.equals(path, ignoreCase = true) ||
+                                    runCatching { File(p).absolutePath }.getOrDefault(p).equals(targetAbs, ignoreCase = true)
+                            }
+                        }
                         .forEach { item -> removePathFromHistoryItem(db, item, path) }
                 }
             }.onFailure { allOk = false }
@@ -971,24 +1019,40 @@ object VaultImporter {
         deleteFileImpl: (File) -> Boolean = { VaultStorage.overwriteAndDelete(it) },
     ): Boolean = runCatching {
         val absPath = File(path).absolutePath
-        val raw = "$absPath|$length|$lastModified|480-kf"
-        val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
-        val hex = digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
-        val dir = File(scrubRootDir, hex)
-        if (!dir.exists()) return@runCatching true
-        if (!dir.isDirectory) return@runCatching deleteFileImpl(dir) && !dir.exists()
+        // VA-H09: Shred strips generated by current ScrubThumbnailStore.CACHE_VERSION ("360-kf2")
+        // AND legacy "480-kf" cache strips.
+        val versions = linkedSetOf(
+            com.deniscerri.ytdl.ui.play.ScrubThumbnailStore.CACHE_VERSION,
+            "480-kf",
+        )
         var allRemoved = true
-        val children = dir.listFiles() ?: return@runCatching false
-        for (child in children) {
-            val ok = if (child.isFile) {
-                deleteFileImpl(child) && !child.exists()
-            } else {
-                child.deleteRecursively() && !child.exists()
+        for (version in versions) {
+            val raw = "$absPath|$length|$lastModified|$version"
+            val digest = MessageDigest.getInstance("MD5").digest(raw.toByteArray())
+            val hex = digest.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+            val dir = File(scrubRootDir, hex)
+            if (!dir.exists()) continue
+            if (!dir.isDirectory) {
+                if (!deleteFileImpl(dir) || dir.exists()) allRemoved = false
+                continue
             }
-            if (!ok) allRemoved = false
+            val children = dir.listFiles()
+            if (children == null) {
+                allRemoved = false
+                continue
+            }
+            for (child in children) {
+                val ok = if (child.isFile) {
+                    deleteFileImpl(child) && !child.exists()
+                } else {
+                    child.deleteRecursively() && !child.exists()
+                }
+                if (!ok) allRemoved = false
+            }
+            val dirRemoved = dir.delete() || !dir.exists()
+            if (!dirRemoved) allRemoved = false
         }
-        val dirRemoved = dir.delete() || !dir.exists()
-        allRemoved && dirRemoved
+        allRemoved
     }.getOrDefault(false)
 
     private fun shredArtThumbs(
@@ -1047,7 +1111,11 @@ object VaultImporter {
             db.historyDao.delete(item.id)
             return
         }
-        val remaining = item.downloadPath.filterNot { it == path }
+        val targetAbs = runCatching { File(path).absolutePath }.getOrDefault(path)
+        val remaining = item.downloadPath.filterNot { p ->
+            p.equals(path, ignoreCase = true) ||
+                runCatching { File(p).absolutePath }.getOrDefault(p).equals(targetAbs, ignoreCase = true)
+        }
         if (remaining.isEmpty()) {
             db.historyDao.delete(item.id)
         } else {
@@ -1076,6 +1144,9 @@ object VaultImporter {
         // resort for non-MediaStore paths or legacy-storage devices where the OS flow is
         // unavailable.
         val mediaUri = providedUri?.takeIf { isMediaStoreUri(it) }
+            ?: providedUri?.let { resolveMediaDocumentsVideoId(it)?.let { id ->
+                ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+            } }
             ?: filePath?.let { findMediaStoreVideoUri(context, it) }
 
         if (mediaUri != null) {
@@ -1106,15 +1177,15 @@ object VaultImporter {
             // further user interaction. For MediaStore-backed items never overwrite before the
             // OS confirmation (the user may cancel the sheet).
             if (localFile != null && localFile.exists()) {
-                VaultStorage.overwriteAndDelete(localFile)
+                VaultStorage.shredMediaHeadAndTailAndDelete(localFile)
                 if (!localFile.exists()) {
                     runCatching { context.contentResolver.delete(mediaUri, null, null) }
                     return SourceDeleteResult.Deleted
                 }
             }
         } else if (localFile != null && localFile.exists()) {
-            // Not MediaStore-backed: scrub the plaintext before removing the file.
-            VaultStorage.overwriteAndDelete(localFile)
+            // Not MediaStore-backed: scrub media head/tail + truncate before removing the file.
+            VaultStorage.shredMediaHeadAndTailAndDelete(localFile)
             if (!localFile.exists()) return SourceDeleteResult.Deleted
         }
 
@@ -1139,6 +1210,17 @@ object VaultImporter {
 
     private fun isMediaStoreUri(uri: Uri): Boolean =
         uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY
+
+    /** Maps Android 10+ SAF `com.android.providers.media.documents` `video:<id>` URIs to MediaStore IDs (VA-M17). */
+    private fun resolveMediaDocumentsVideoId(uri: Uri): Long? {
+        if (uri.scheme != "content" || uri.authority != "com.android.providers.media.documents") return null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parts = docId.split(":")
+        if (parts.size == 2 && parts[0].equals("video", ignoreCase = true)) {
+            return parts[1].toLongOrNull()?.takeIf { it > 0L }
+        }
+        return null
+    }
 
     private fun findMediaStoreVideoUri(context: Context, filePath: String): Uri? {
         return runCatching {

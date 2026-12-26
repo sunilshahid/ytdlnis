@@ -125,9 +125,10 @@ object PoTokenCoordinator {
         url: String?,
         forceRefresh: Boolean = false,
         allowSessionCookies: Boolean = true,
+        skipCache: Boolean = false,
     ): PoTokenBundle? {
         val videoId = PoTokenFormatting.extractYoutubeVideoId(url)
-        return getOrMintBundle(context, videoId, forceRefresh, allowSessionCookies)
+        return getOrMintBundle(context, videoId, forceRefresh, allowSessionCookies, skipCache)
     }
 
     fun getCachedOrMintOnWorker(
@@ -189,6 +190,7 @@ object PoTokenCoordinator {
         videoId: String?,
         forceRefresh: Boolean,
         allowSessionCookies: Boolean = true,
+        skipCache: Boolean = false,
     ): PoTokenBundle? {
         ensureLifecycleHook()
         if (!supportsWebView) {
@@ -204,7 +206,7 @@ object PoTokenCoordinator {
         val signedIn = allowSessionCookies && !incognito && YouTubeSessionEngine.hasValidSession()
         val cookiesEnabled = allowSessionCookies && !incognito && isCookiesEnabled(appContext)
 
-        if (!forceRefresh) {
+        if (!forceRefresh && !skipCache) {
             getCachedBundleIfValid(appContext, videoId, allowSessionCookies)?.let { cached ->
                 if (videoId.isNullOrBlank() || !cached.playerToken.isNullOrBlank()) {
                     return cached
@@ -213,7 +215,7 @@ object PoTokenCoordinator {
         }
 
         return mutex.withLock {
-            if (!forceRefresh) {
+            if (!forceRefresh && !skipCache) {
                 getCachedBundleIfValid(appContext, videoId, allowSessionCookies)?.let { cached ->
                     if (videoId.isNullOrBlank() || !cached.playerToken.isNullOrBlank()) {
                         return@withLock cached
@@ -222,7 +224,7 @@ object PoTokenCoordinator {
             }
 
             if (incognito || !allowSessionCookies) {
-                return@withLock mintAnonymousBundleLocked(appContext, videoId, forceRefresh)
+                return@withLock mintAnonymousBundleLocked(appContext, videoId, forceRefresh, skipCache)
             }
 
             when (policy) {
@@ -231,18 +233,18 @@ object PoTokenCoordinator {
                         lastErrorMessage = "Session PO token policy requires a signed-in YouTube account"
                         return@withLock null
                     }
-                    mintSessionBundleLocked(appContext, videoId, forceRefresh)
+                    mintSessionBundleLocked(appContext, videoId, forceRefresh, skipCache)
                 }
                 PoTokenPolicy.ANONYMOUS_ONLY -> {
-                    mintAnonymousBundleLocked(appContext, videoId, forceRefresh)
+                    mintAnonymousBundleLocked(appContext, videoId, forceRefresh, skipCache)
                 }
                 PoTokenPolicy.AUTO -> {
                     if (signedIn && cookiesEnabled) {
                         // Never fall back to an anonymous visitorData + anonymous PO token while
                         // authenticated cookies are still attached — mixing the two triggers 403/bot checks.
-                        mintSessionBundleLocked(appContext, videoId, forceRefresh)
+                        mintSessionBundleLocked(appContext, videoId, forceRefresh, skipCache)
                     } else {
-                        mintAnonymousBundleLocked(appContext, videoId, forceRefresh)
+                        mintAnonymousBundleLocked(appContext, videoId, forceRefresh, skipCache)
                     }
                 }
                 PoTokenPolicy.MANUAL_ONLY -> null
@@ -253,7 +255,8 @@ object PoTokenCoordinator {
     private suspend fun mintSessionBundleLocked(
         context: Context,
         videoId: String?,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        skipCache: Boolean = false,
     ): PoTokenBundle? {
         if (!YouTubeSessionEngine.hasValidSession() || YouTubeSessionEngine.getYoutubeCookieHeader().isNullOrBlank()) {
             lastErrorMessage = "No active YouTube session cookies"
@@ -276,8 +279,8 @@ object PoTokenCoordinator {
             !existingBundle.isExpired() &&
             existingBundle.visitorData == sessionVisitorData
         ) {
-            return attachPlayerTokenLocked(existingGen, existingBundle, videoId, retryOnError = {
-                mintSessionBundleLocked(context, videoId, forceRefresh = true)
+            return attachPlayerTokenLocked(existingGen, existingBundle, videoId, skipCache = skipCache, retryOnError = {
+                mintSessionBundleLocked(context, videoId, forceRefresh = true, skipCache = skipCache)
             })
         }
 
@@ -307,7 +310,7 @@ object PoTokenCoordinator {
             cachedGenerator = generator
             cachedBundle = bundle
             lastErrorMessage = null
-            attachPlayerTokenLocked(generator, bundle, videoId, retryOnError = null)
+            attachPlayerTokenLocked(generator, bundle, videoId, skipCache = skipCache, retryOnError = null)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to mint signed-in PO token", t)
             lastErrorMessage = "Signed-in BotGuard failed: ${t.message ?: "unknown error"}"
@@ -321,7 +324,8 @@ object PoTokenCoordinator {
     private suspend fun mintAnonymousBundleLocked(
         context: Context,
         videoId: String?,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        skipCache: Boolean = false,
     ): PoTokenBundle? {
         val existingGen = cachedGenerator
         val existingBundle = cachedBundle
@@ -332,8 +336,8 @@ object PoTokenCoordinator {
             existingBundle.source == PoTokenSource.ANONYMOUS_WEBVIEW &&
             !existingBundle.isExpired()
         ) {
-            return attachPlayerTokenLocked(existingGen, existingBundle, videoId, retryOnError = {
-                mintAnonymousBundleLocked(context, videoId, forceRefresh = true)
+            return attachPlayerTokenLocked(existingGen, existingBundle, videoId, skipCache = skipCache, retryOnError = {
+                mintAnonymousBundleLocked(context, videoId, forceRefresh = true, skipCache = skipCache)
             })
         }
 
@@ -377,7 +381,7 @@ object PoTokenCoordinator {
             cachedGenerator = generator
             cachedBundle = bundle
             lastErrorMessage = null
-            attachPlayerTokenLocked(generator, bundle, videoId, retryOnError = null)
+            attachPlayerTokenLocked(generator, bundle, videoId, skipCache = skipCache, retryOnError = null)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to mint anonymous PO token", t)
             lastErrorMessage = "Anonymous BotGuard failed: ${t.message ?: "unknown error"}"
@@ -392,18 +396,23 @@ object PoTokenCoordinator {
         generator: PoTokenWebView,
         bundle: PoTokenBundle,
         videoId: String?,
+        skipCache: Boolean = false,
         retryOnError: (suspend () -> PoTokenBundle?)?
     ): PoTokenBundle? {
         val targetVideoId = videoId?.takeIf { it.isNotBlank() } ?: return bundle
-        lookupPlayerTokenLocked(bundle, targetVideoId)?.let { cached ->
-            return bundle.copy(playerToken = cached)
+        if (!skipCache) {
+            lookupPlayerTokenLocked(bundle, targetVideoId)?.let { cached ->
+                return bundle.copy(playerToken = cached)
+            }
         }
 
         return try {
             val playerPot = generator.generatePoToken(targetVideoId)
-            synchronized(playerTokenCache) {
-                playerTokenCache[playerCacheKey(bundle, targetVideoId)] =
-                    playerPot to (System.currentTimeMillis() + PLAYER_TOKEN_TTL_MS)
+            if (!skipCache) {
+                synchronized(playerTokenCache) {
+                    playerTokenCache[playerCacheKey(bundle, targetVideoId)] =
+                        playerPot to (System.currentTimeMillis() + PLAYER_TOKEN_TTL_MS)
+                }
             }
             bundle.copy(playerToken = playerPot)
         } catch (t: Throwable) {

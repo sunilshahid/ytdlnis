@@ -77,7 +77,12 @@ object BgUtilsPoTokenGeneratorUtil {
 
                     // If relativePath is blank, it was the root folder itself, so skip it
                     if (relativePath.isNotEmpty()) {
+                        val canonicalRoot = serverFolder.canonicalPath + File.separator
                         val outputFile = File(serverFolder, relativePath)
+                        val canonicalTarget = outputFile.canonicalPath
+                        if (!canonicalTarget.startsWith(canonicalRoot)) {
+                            throw SecurityException("Zip entry escapes target directory: $relativePath")
+                        }
 
                         if (entry.isDirectory) {
                             outputFile.mkdirs()

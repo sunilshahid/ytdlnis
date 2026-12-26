@@ -87,7 +87,12 @@ open class WebViewActivity : BaseActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     public override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        url = intent.getStringExtra("url") ?: return finish()
+        val rawUrl = intent.getStringExtra("url")?.trim().orEmpty()
+        val parsedScheme = runCatching { android.net.Uri.parse(rawUrl).scheme?.lowercase() }.getOrNull()
+        if (rawUrl.isBlank() || (parsedScheme != "https" && parsedScheme != "http")) {
+            return finish()
+        }
+        url = rawUrl
         description = intent.getStringExtra("description") ?: ""
 
         val incognito = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -165,6 +170,8 @@ open class WebViewActivity : BaseActivity() {
             settings.run {
                 javaScriptEnabled = true
                 javaScriptCanOpenWindowsAutomatically = true
+                allowFileAccess = false
+                allowContentAccess = false
 
                 if (!incognito) {
                     cacheMode = WebSettings.LOAD_DEFAULT

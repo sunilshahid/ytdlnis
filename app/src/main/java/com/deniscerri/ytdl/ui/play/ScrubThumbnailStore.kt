@@ -423,31 +423,31 @@ class ScrubThumbnailStore(
 
     private fun fileNameFor(index: Int): String = String.format(Locale.ROOT, "%05d.jpg", index)
 
-    private companion object {
-        const val TAG = "ScrubThumbnailStore"
-        const val CACHE_DIR = "scrub_thumbs"
-        const val INDEX_FILE = "index.json"
+    internal companion object {
+        private const val TAG = "ScrubThumbnailStore"
+        private const val CACHE_DIR = "scrub_thumbs"
+        private const val INDEX_FILE = "index.json"
 
         /** Strips built with other tile sizes or buggy pre-map batches must not be reused. */
-        const val CACHE_VERSION = "360-kf2"
+        internal const val CACHE_VERSION = "360-kf2"
 
         /** Compact 360px wide (~2.5-4 KB/JPG) stays sharp on the 144dp mini preview card. */
-        const val THUMB_WIDTH = 360
+        private const val THUMB_WIDTH = 360
 
         /** Upper bound on stored frames (~0.5 MB per 24-min video); longer files sample evenly. */
-        const val MAX_FRAMES = 160
+        private const val MAX_FRAMES = 160
 
         /** First fast spread batch covering the entire timeline; capped to match BATCH_FRAMES. */
-        const val INITIAL_SEED_FRAMES = 8
+        private const val INITIAL_SEED_FRAMES = 8
 
         /** Seeked inputs per ffmpeg run: bounds simultaneous AV1 libdav1d decoder RAM. */
-        const val BATCH_FRAMES = 8
+        private const val BATCH_FRAMES = 8
 
         /** Total disk LRU budget for cached external scrub strips. */
-        const val MAX_CACHE_BYTES = 40L * 1024 * 1024
+        private const val MAX_CACHE_BYTES = 40L * 1024 * 1024
 
         /** How far past the published strip a lookup may go while batches are still landing. */
-        const val EDGE_TOLERANCE_MS = 4_000L
+        private const val EDGE_TOLERANCE_MS = 4_000L
 
         const val PROBE_TIMEOUT_MS = 120_000L
         const val BATCH_TIMEOUT_MS = 120_000L

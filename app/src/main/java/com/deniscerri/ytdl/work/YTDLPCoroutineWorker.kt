@@ -29,6 +29,12 @@ abstract class YTDLPCoroutineWorker(
      */
     open fun shouldReleaseServerOnFinish(): Boolean = false
 
+    /**
+     * Override to `false` for privacy-sensitive workers (e.g. Private Vault) so starting a
+     * background job never posts the public non-secret BgUtils server foreground notification (VA-M06).
+     */
+    open suspend fun shouldUseBgUtilsServer(): Boolean = true
+
     abstract suspend fun runWork(): Result
 
     override suspend fun doWork(): Result {
@@ -40,7 +46,7 @@ abstract class YTDLPCoroutineWorker(
         val useBgUtilPoTokenServer = sharedPreferences.getBoolean("use_bgutils_potoken_generator", false)
         val bgUtilsMethod = sharedPreferences.getString("bgutils_potoken_method", "server")
 
-        val requiresServer = useBgUtilPoTokenServer && bgUtilsMethod == "server"
+        val requiresServer = useBgUtilPoTokenServer && bgUtilsMethod == "server" && shouldUseBgUtilsServer()
         var serverAcquired = false
 
         return try {

@@ -31,6 +31,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Manages the app-private, backup-excluded directory layout for the Private Vault:
@@ -72,8 +75,90 @@ object VaultStorage {
      * deletion and directory erasure in [wipeEntireVault] so a stale operation can never recreate
      * a Keystore key or journal after wipe (R-06).
      *
-     * Strict lock hierarchy (never reversed): `envelopeLock` -> `journalWriteLock` -> `tempDirLock`.
+     * Strict lock hierarchy (never reversed):
+     * `envelopeLock` -> `journalWriteLock` -> `vaultFilesLock` -> `tempDirLock`.
      */
+    internal val vaultFilesLock = ReentrantReadWriteLock()
+
+    /**
+     * Runs a fast vault file-write/rename admission check under the shared [vaultFilesLock] read
+     * lock while guaranteeing [wipeEntireVault] cannot delete/re-create concurrently (VA-C02).
+     * Returns `null` when the vault was wiped or has a cleanup pending.
+     */
+    internal inline fun <T> withVaultWriteAdmission(
+        context: Context,
+        expectedWipeGen: Long,
+        block: () -> T,
+    ): T? = vaultFilesLock.read {
+        if (hasPendingCleanup(context) || wipeGeneration.get() != expectedWipeGen) {
+            return@read null
+        }
+        block()
+    }
+
+    /**
+     * Central export filename sanitizer (VA-H11): strips SAF document prefixes (`primary:Movies/...`)
+     * and path separators, removes illegal filesystem characters, rejects `.`/`..`, and preserves
+     * extension within 180 UTF-8 bytes.
+     */
+    internal fun sanitizeExportFileName(
+        rawName: String?,
+        fallbackTitle: String = "",
+        mimeType: String = "video/mp4",
+    ): String {
+        val defaultExt = when (mimeType.trim().lowercase(java.util.Locale.ROOT)) {
+            "video/webm" -> "webm"
+            "video/x-matroska" -> "mkv"
+            "video/quicktime" -> "mov"
+            "video/x-msvideo" -> "avi"
+            "video/3gpp" -> "3gp"
+            else -> "mp4"
+        }
+        fun cleanLeaf(input: String): String {
+            var leaf = input.trim()
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+            // SAF ExternalStorageProvider lastPathSegment can look like "primary:clip.mp4"
+            if (leaf.contains(':')) {
+                val afterColon = leaf.substringAfterLast(':').trim()
+                if (afterColon.isNotBlank()) leaf = afterColon
+            }
+            leaf = leaf.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
+                .replace(Regex("""\s+"""), " ")
+                .trim(' ', '.')
+            if (leaf == "." || leaf == ".." || leaf.isBlank()) return ""
+            return leaf
+        }
+
+        val cleanedRaw = rawName?.let(::cleanLeaf).orEmpty()
+        val chosen = if (cleanedRaw.isNotEmpty()) {
+            cleanedRaw
+        } else {
+            val base = cleanLeaf(fallbackTitle).ifEmpty { "Private Video" }
+            if (base.contains('.')) base else "$base.$defaultExt"
+        }
+
+        val dot = chosen.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < chosen.length - 1 && (chosen.length - dot) <= 10
+        val ext = if (hasExt) chosen.substring(dot) else ".$defaultExt"
+        var base = (if (hasExt) chosen.substring(0, dot) else chosen).trim(' ', '.')
+        if (base.isEmpty() || base == "." || base == "..") base = "Private Video"
+
+        val maxBaseBytes = (180 - ext.toByteArray(Charsets.UTF_8).size).coerceAtLeast(16)
+        if (base.toByteArray(Charsets.UTF_8).size > maxBaseBytes) {
+            val sb = StringBuilder()
+            var used = 0
+            for (ch in base) {
+                val len = ch.toString().toByteArray(Charsets.UTF_8).size
+                if (used + len > maxBaseBytes) break
+                sb.append(ch)
+                used += len
+            }
+            base = sb.toString().trim(' ', '.').ifEmpty { "Private Video" }
+        }
+        return "$base$ext"
+    }
+
     internal val journalWriteLock = Any()
 
     // Serializes registration + removal so the startup sweep can never delete a staging dir
@@ -728,8 +813,28 @@ object VaultStorage {
         check(Thread.holdsLock(VaultRepository.envelopeLock))
         check(!hasPendingCleanup(context) && !VaultRepository.isInitialized(context))
         val dir = vaultDir(context, createIfMissing = false)
-        check(!dir.exists() || dir.listFiles()?.all { it.name == ".nomedia" || (it.isDirectory && it.list()?.isEmpty() == true) } == true) {
-            "Incomplete vault. Existing files must be recovered before setup."
+        if (dir.exists()) {
+            val hasRecoverableMedia = dir.walkTopDown().any { f ->
+                f.isFile && (f.name.endsWith(".video.enc") || f.name == ENVELOPE_OPAQUE_FILE_NAME || f.name == ENVELOPE_LEGACY_FILE_NAME)
+            }
+            val onlyEmptyOrNoMedia = dir.walkTopDown().all { f ->
+                f.isDirectory || f.name == ".nomedia"
+            }
+            if (!onlyEmptyOrNoMedia) {
+                check(!hasRecoverableMedia) {
+                    "Incomplete vault. Existing files must be recovered before setup."
+                }
+                // VA-C02: Self-heal unreferenced non-media remnants (e.g. post-wipe `.nomedia`,
+                // orphaned `.tmp`, or stale notice files when no envelope or `.video.enc` exists)
+                // so Vault setup is never permanently bricked.
+                val cleaned = wipeDirectoriesAndVerify(
+                    vaultDir = dir,
+                    tmpDir = File(context.applicationContext.noBackupFilesDir, TMP_DIR_NAME),
+                )
+                check(cleaned.allClean) {
+                    "Incomplete vault. Existing files must be recovered before setup."
+                }
+            }
         }
         FileOutputStream(generationFile(context)).use {
             it.write(java.util.UUID.randomUUID().toString().toByteArray())
@@ -804,15 +909,27 @@ object VaultStorage {
         }
         runCatching { onWipeCancelQueue?.invoke(appCtx) }
             .onFailure { errors.add("cancel_queue:${it.javaClass.simpleName}") }
+        // VA-H03: Always cancel vault WorkManager jobs and volatile pending store even on cold-start
+        // wipes triggered before VaultDownloadQueue registers `onWipeCancelQueue`.
+        runCatching {
+            val wm = WorkManager.getInstance(appCtx)
+            wm.cancelAllWorkByTag(com.deniscerri.ytdl.vault.download.VaultDownloadQueue.WORK_TAG)
+            wm.cancelAllWorkByTag("vault_download")
+        }.onFailure { errors.add("cancel_wm:${it.javaClass.simpleName}") }
+        runCatching { com.deniscerri.ytdl.vault.ingest.VaultPendingDownloadStore.clearAll() }
+        runCatching { com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear() }
+        runCatching { com.deniscerri.ytdl.util.CrashListener.clearBreadcrumbs() }
 
-        // R-06: Bounded shutdown wait (without holding journalWriteLock) so in-flight export/trace
-        // rollbacks triggered by lockAndZeroize() can finish cleanly before we sweep journals and
-        // destroy the auxiliary Keystore key.
+        // R-06 / VA-C02: Bounded shutdown wait (without holding journalWriteLock or vaultFilesLock)
+        // so in-flight export/trace/ingest rollbacks triggered by lockAndZeroize() and queue cancel
+        // can finish cleanly before we sweep journals and destroy Keystore keys.
         awaitActiveTransactionsDrain(
             timeoutMs = 2_000L,
             isIdle = {
                 VaultRepository.activeExportTxIds.isEmpty() &&
-                    com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.isEmpty()
+                    com.deniscerri.ytdl.vault.ingest.VaultImporter.activeTraceCleanupUuids.isEmpty() &&
+                    activeIngestUuids.isEmpty() &&
+                    activeJobTempUuids.isEmpty()
             },
         )
 
@@ -852,61 +969,71 @@ object VaultStorage {
         val unresolvedExternal = sweepOutcome.unresolvedCount
         val externalVerified = sweepOutcome.verified && unresolvedExternal == 0
 
-        // Coordinate Keystore key destruction + vault directory wipe under journalWriteLock so no
-        // stale operation can recreate a Keystore key or journal after erasure (R-06).
+        // Coordinate Keystore key destruction + vault directory wipe under journalWriteLock and
+        // vaultFilesLock.write so no stale operation can recreate a Keystore key, journal, sidecar,
+        // or `.nomedia` after erasure (R-06, VA-C02, VA-H03).
         val dirResult = synchronized(journalWriteLock) {
-            wipeGeneration.incrementAndGet()
-            runCatching { check(VaultBiometrics.deleteKey(appCtx)) }
-                .onFailure { errors.add("bio_key:${it.javaClass.simpleName}") }
-            runCatching { check(VaultDevicePepper.deleteKey()) }
-                .onFailure { errors.add("pepper_key:${it.javaClass.simpleName}") }
-            runCatching { check(VaultEnvelopeCodec.deleteKey()) }
-                .onFailure { errors.add("envelope_key:${it.javaClass.simpleName}") }
-            runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+            vaultFilesLock.write {
+                wipeGeneration.incrementAndGet()
+                runCatching { check(VaultBiometrics.deleteKey(appCtx)) }
+                    .onFailure { errors.add("bio_key:${it.javaClass.simpleName}") }
+                runCatching { check(VaultDevicePepper.deleteKey()) }
+                    .onFailure { errors.add("pepper_key:${it.javaClass.simpleName}") }
+                runCatching { check(VaultEnvelopeCodec.deleteKey()) }
+                    .onFailure { errors.add("envelope_key:${it.javaClass.simpleName}") }
+                runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
+                runCatching { com.deniscerri.ytdl.search.SemanticSearchEngine.invalidateSettingsCache(appCtx) }
 
-            // Purge default prefs markers linking Observe Sources to the Private Vault.
-            runCatching {
-                PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
-                    .remove("observe_default_vault_target")
-                    .remove("observe_synced_ids")
-                    .commit().also { check(it) }
-            }.onFailure { errors.add("prefs:${it.javaClass.simpleName}") }
-
-            // Purge vault-related Room rows synchronously when off main thread, plus checkpoint WAL.
-            val dbPurge: suspend () -> Unit = {
-                val db = DBManager.getInstance(appCtx)
-                runCatching { db.downloadDao.deleteAllVaultDownloads() }
-                    .onFailure { errors.add("db_downloads:${it.javaClass.simpleName}") }
+                // Purge default prefs markers linking Observe Sources to the Private Vault.
                 runCatching {
-                    val vaultSources = db.observeSourcesDao.getAllSources()
-                        .filter { it.downloadItemTemplate.vaultMode }
-                    for (src in vaultSources) {
-                        db.observeSourcesDao.delete(src.id)
-                    }
-                }.onFailure { errors.add("db_observe:${it.javaClass.simpleName}") }
-                runCatching {
-                    db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-                }.onFailure { errors.add("db_wal:${it.javaClass.simpleName}") }
-            }
-            runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
-                .onFailure { errors.add("db_purge") }
+                    PreferenceManager.getDefaultSharedPreferences(appCtx).edit()
+                        .remove("observe_default_vault_target")
+                        .commit().also { check(it) }
+                }.onFailure { errors.add("prefs:${it.javaClass.simpleName}") }
 
-            runCatching { WorkManager.getInstance(appCtx).pruneWork() }
+                // Purge vault-related Room rows, Observe alarms/workers, and separate Observe prefs,
+                // plus checkpoint WAL (VA-H03).
+                val dbPurge: suspend () -> Unit = {
+                    val db = DBManager.getInstance(appCtx)
+                    runCatching { db.downloadDao.deleteAllVaultDownloads() }
+                        .onFailure { errors.add("db_downloads:${it.javaClass.simpleName}") }
+                    runCatching {
+                        val scheduler = com.deniscerri.ytdl.util.ObserveAlarmScheduler(appCtx)
+                        val vaultSources = db.observeSourcesDao.getAllSources()
+                            .filter { it.downloadItemTemplate.vaultMode }
+                        for (src in vaultSources) {
+                            runCatching { scheduler.cancel(src.id) }
+                            runCatching {
+                                com.deniscerri.ytdl.util.ObserveNetworkGuard.clearSourceMeta(appCtx, src.id)
+                            }
+                            db.observeSourcesDao.delete(src.id)
+                        }
+                    }.onFailure { errors.add("db_observe:${it.javaClass.simpleName}") }
+                    runCatching {
+                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                    }.onFailure { errors.add("db_wal:${it.javaClass.simpleName}") }
+                }
+                runCatching { runBlocking(Dispatchers.IO) { dbPurge() } }
+                    .onFailure { errors.add("db_purge") }
 
-            // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
-            synchronized(tempDirLock) {
-                val res = wipeDirectoriesAndVerify(
-                    vaultDir = File(appCtx.noBackupFilesDir, VAULT_DIR_NAME),
-                    tmpDir = File(appCtx.noBackupFilesDir, TMP_DIR_NAME),
-                )
-                activeJobTempUuids.clear()
-                res
+                runCatching { WorkManager.getInstance(appCtx).pruneWork() }
+
+                // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
+                synchronized(tempDirLock) {
+                    val res = wipeDirectoriesAndVerify(
+                        vaultDir = File(appCtx.noBackupFilesDir, VAULT_DIR_NAME),
+                        tmpDir = File(appCtx.noBackupFilesDir, TMP_DIR_NAME),
+                    )
+                    activeJobTempUuids.clear()
+                    res
+                }
             }
         }
 
         val allErrors = errors.apply { addAll(dirResult.errors) }
         var verifiedClean = dirResult.remainingPaths.isEmpty() && allErrors.isEmpty()
         if (verifiedClean) {
+            runCatching { overwriteAndDelete(generationFile(appCtx), renameAfterZero = false) }
             verifiedClean = runCatching { marker.delete() && !marker.exists() }.getOrDefault(false)
             if (!verifiedClean) errors.add("marker_delete")
         }
@@ -1103,6 +1230,58 @@ object VaultStorage {
                     raf.setLength(0L)
                     raf.fd.sync()
                 }
+            }
+        }
+        val target = if (renameAfterZero && !file.name.startsWith(".tmp_") && file.length() == 0L) {
+            renameToRandomOpaque(file)
+        } else {
+            file
+        }
+        return runCatching { (target.delete() || !target.exists()) && !file.exists() }.getOrDefault(false)
+    }
+
+    /**
+     * Bounded secure removal for large media files (> 4 MiB): zeroes the head and tail (destroying
+     * container headers, moov/EBML/Cues indices, and trailing atoms), truncates to 0 bytes, fsyncs,
+     * and unlinks without stalling 30s or doubling F2FS allocation on multi-GB files (VA-M17).
+     * Small files (<= 4 MiB) are overwritten completely via [overwriteAndDelete].
+     */
+    fun shredMediaHeadAndTailAndDelete(
+        file: File,
+        maxShredBytes: Long = 4L * 1024L * 1024L,
+        renameAfterZero: Boolean = true,
+    ): Boolean {
+        if (!file.exists()) return true
+        if (!file.isFile) return runCatching { file.delete() || !file.exists() }.getOrDefault(false)
+        val size = file.length()
+        if (size <= maxShredBytes) {
+            return overwriteAndDelete(file, renameAfterZero = renameAfterZero)
+        }
+        runCatching {
+            val half = (maxShredBytes / 2L).coerceAtLeast(SHRED_CHUNK_BYTES.toLong())
+            val zeros = ByteArray(SHRED_CHUNK_BYTES)
+            RandomAccessFile(file, "rw").use { raf ->
+                // Zero head
+                var rem = minOf(half, size)
+                raf.seek(0L)
+                while (rem > 0L) {
+                    val chunk = minOf(zeros.size.toLong(), rem).toInt()
+                    raf.write(zeros, 0, chunk)
+                    rem -= chunk
+                }
+                // Zero tail
+                val tailStart = (size - half).coerceAtLeast(half)
+                if (tailStart < size) {
+                    rem = size - tailStart
+                    raf.seek(tailStart)
+                    while (rem > 0L) {
+                        val chunk = minOf(zeros.size.toLong(), rem).toInt()
+                        raf.write(zeros, 0, chunk)
+                        rem -= chunk
+                    }
+                }
+                raf.setLength(0L)
+                raf.fd.sync()
             }
         }
         val target = if (renameAfterZero && !file.name.startsWith(".tmp_") && file.length() == 0L) {

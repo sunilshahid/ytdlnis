@@ -100,12 +100,38 @@ class DeviceMediaRepository(context: Context) {
     private val metaCacheLock = Any()
     private val metaCache = LinkedHashMap<String, ScannedMeta>()
 
-    private companion object {
-        const val MAX_SCAN_FILES = 4000
-        const val MAX_SCAN_DEPTH = 6
-        const val META_CACHE_KEY = "device_scan_meta_v1"
-        const val META_CACHE_MAX = 1500
-        const val WARM_UP_PARALLELISM = 3
+    companion object {
+        private const val MAX_SCAN_FILES = 4000
+        private const val MAX_SCAN_DEPTH = 6
+        private const val META_CACHE_KEY = "device_scan_meta_v1"
+        private const val META_CACHE_MAX = 1500
+        private const val WARM_UP_PARALLELISM = 3
+
+        /** Removes a vaulted file's cached plaintext metadata entry from SharedPreferences (VA-H10). */
+        fun scrubPathFromMetaCache(context: Context, path: String) {
+            if (path.isBlank()) return
+            val targetAbs = runCatching { File(path).absolutePath }.getOrDefault(path)
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+            val raw = prefs.getString(META_CACHE_KEY, null) ?: return
+            runCatching {
+                val entries = JSONArray(raw)
+                val kept = JSONArray()
+                var removed = false
+                for (i in 0 until entries.length()) {
+                    val obj = entries.optJSONObject(i) ?: continue
+                    val p = obj.optString("p")
+                    val pAbs = runCatching { File(p).absolutePath }.getOrDefault(p)
+                    if (p.equals(path, ignoreCase = true) || pAbs.equals(targetAbs, ignoreCase = true)) {
+                        removed = true
+                    } else {
+                        kept.put(obj)
+                    }
+                }
+                if (removed) {
+                    prefs.edit { putString(META_CACHE_KEY, kept.toString()) }
+                }
+            }
+        }
     }
 
     suspend fun load(

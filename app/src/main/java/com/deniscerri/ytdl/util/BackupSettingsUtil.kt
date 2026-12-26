@@ -83,11 +83,14 @@ object BackupSettingsUtil {
             prefs.remove("observe_home_wifi_bssid")
             prefs.keys.filter { it.startsWith("vault_") }.forEach { prefs.remove(it) }
 
-            val res = prefs.map { BackupSettingsItem(
-                key = it.key,
-                value = it.value.toString(),
-                type = it.value!!::class.simpleName
-            ) }
+            val res = prefs.mapNotNull { entry ->
+                val v = entry.value ?: return@mapNotNull null
+                BackupSettingsItem(
+                    key = entry.key,
+                    value = v.toString(),
+                    type = v::class.simpleName
+                )
+            }
 
             val arr = JsonArray()
             res.forEach {
@@ -133,7 +136,7 @@ object BackupSettingsUtil {
                 downloadRepository.getQueuedDownloads()
             }
             val arr = JsonArray()
-            items.reversed().forEach {
+            items.filterNot { it.vaultMode || it.incognito }.reversed().forEach {
                 arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
             }
             return arr
@@ -147,7 +150,7 @@ object BackupSettingsUtil {
                 downloadRepository.getScheduledDownloads()
             }
             val arr = JsonArray()
-            items.reversed().forEach {
+            items.filterNot { it.vaultMode || it.incognito }.reversed().forEach {
                 arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
             }
             return arr
@@ -161,7 +164,7 @@ object BackupSettingsUtil {
                 downloadRepository.getCancelledDownloads()
             }
             val arr = JsonArray()
-            items.reversed().forEach {
+            items.filterNot { it.vaultMode || it.incognito }.reversed().forEach {
                 arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
             }
             return arr
@@ -175,7 +178,7 @@ object BackupSettingsUtil {
                 downloadRepository.getErroredDownloads()
             }
             val arr = JsonArray()
-            items.reversed().forEach {
+            items.filterNot { it.vaultMode || it.incognito }.reversed().forEach {
                 arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
             }
             return arr
@@ -189,7 +192,7 @@ object BackupSettingsUtil {
                 downloadRepository.getSavedDownloads()
             }
             val arr = JsonArray()
-            items.reversed().forEach {
+            items.filterNot { it.vaultMode || it.incognito }.reversed().forEach {
                 arr.add(JsonParser.parseString(Gson().toJson(it)).asJsonObject)
             }
             return arr

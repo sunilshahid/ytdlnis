@@ -297,6 +297,17 @@ object SemanticSearchEngine {
         }
     }
 
+    fun invalidateSettingsCache(context: Context) {
+        synchronized(settingsCacheLock) {
+            settingsEmbeddingCache = null
+            settingsEmbeddingFingerprint = 0L
+            val cacheFile = File(context.applicationContext.filesDir, SETTINGS_CACHE_FILE)
+            runCatching {
+                com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(cacheFile, renameAfterZero = false)
+            }
+        }
+    }
+
     private fun computeSettingsFingerprint(keyAndTexts: List<Pair<String, String>>): Long {
         var h = 1125899906842597L
         h = 31L * h + dim

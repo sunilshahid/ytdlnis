@@ -530,15 +530,9 @@
         <activity
             android:name=".ui.more.cookies.WebViewActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|locale"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="standard"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="ytdlnis.WebViewActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:windowSoftInputMode="adjustResize" />
 
         <activity android:name=".ui.more.cookies.WebViewActivityIncognito" android:process=":incognito_process" />
 

@@ -164,25 +164,31 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
         val result = kotlin.runCatching {
             data.settings?.apply {
                 val prefs = this
-                PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true){
+                val existingPrefs = PreferenceManager.getDefaultSharedPreferences(context)
+                val preservedVaultDefault = existingPrefs.getBoolean("observe_default_vault_target", false)
+                existingPrefs.edit(commit = true){
                     clear()
                     prefs.forEach {
                         val key = it.key
+                        if (key.startsWith("vault_") || key == "observe_default_vault_target" || key == "observe_synced_ids") {
+                            return@forEach
+                        }
                         when(it.type){
-                            "String" -> {
-                                putString(key, it.value)
-                            }
-                            "Boolean" -> {
-                                putBoolean(key, it.value.toBoolean())
-                            }
-                            "Int" -> {
-                                putInt(key, it.value.toInt())
-                            }
-                            "HashSet" -> {
-                                val value = it.value.replace("(\")|(\\[)|(])|([ \\t])".toRegex(), "").split(",")
+                            "String" -> putString(key, it.value)
+                            "Boolean" -> putBoolean(key, it.value.toBoolean())
+                            "Int" -> it.value.toIntOrNull()?.let { v -> putInt(key, v) }
+                            "Long" -> it.value.toLongOrNull()?.let { v -> putLong(key, v) }
+                            "Float" -> it.value.toFloatOrNull()?.let { v -> putFloat(key, v) }
+                            "HashSet", "LinkedHashSet" -> {
+                                val value = it.value.replace("(\")|(\\[)|(])|([ \\t])".toRegex(), "")
+                                    .split(",")
+                                    .filter { s -> s.isNotEmpty() }
                                 putStringSet(key, value.toHashSet())
                             }
                         }
+                    }
+                    if (preservedVaultDefault) {
+                        putBoolean("observe_default_vault_target", true)
                     }
                 }
             }
@@ -205,11 +211,14 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
                 }
             }
 
+            fun sanitizeRestoredDownload(item: com.deniscerri.ytdl.database.models.DownloadItem) =
+                item.copy(vaultMode = false, vaultJobUuid = "")
+
             data.queued?.apply {
                 withContext(Dispatchers.IO){
                     if (resetData) downloadRepository.deleteQueued()
                     data.queued!!.forEach {
-                        downloadRepository.insert(it)
+                        downloadRepository.insert(sanitizeRestoredDownload(it))
                     }
                     downloadRepository.startDownloadWorker(listOf(), application)
                 }
@@ -219,7 +228,7 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
                 withContext(Dispatchers.IO){
                     if (resetData) downloadRepository.deleteCancelled()
                     data.cancelled!!.forEach {
-                        downloadRepository.insert(it)
+                        downloadRepository.insert(sanitizeRestoredDownload(it))
                     }
                 }
             }
@@ -228,7 +237,7 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
                 withContext(Dispatchers.IO){
                     if (resetData) downloadRepository.deleteErrored()
                     data.errored!!.forEach {
-                        downloadRepository.insert(it)
+                        downloadRepository.insert(sanitizeRestoredDownload(it))
                     }
                 }
             }
@@ -237,7 +246,7 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
                 withContext(Dispatchers.IO){
                     if (resetData) downloadRepository.deleteSaved()
                     data.saved!!.forEach {
-                        downloadRepository.insert(it)
+                        downloadRepository.insert(sanitizeRestoredDownload(it))
                     }
                 }
             }
@@ -282,9 +291,16 @@ class SettingsViewModel(private val application: Application) : AndroidViewModel
 
             data.observeSources?.apply {
                 withContext(Dispatchers.IO){
-                    if (resetData) observeSourcesRepository.deleteAll()
-                    data.observeSources!!.forEach {
-                        observeSourcesRepository.insert(it)
+                    if (resetData) {
+                        // VA-M10: Preserve Vault-targeted Observe sources during non-vault reset
+                        // since backupObserveSources() intentionally excludes them.
+                        observeSourcesRepository.getAll()
+                            .filterNot { it.downloadItemTemplate.vaultMode }
+                            .forEach { observeSourcesRepository.delete(it) }
+                    }
+                    data.observeSources!!.forEach { src ->
+                        src.downloadItemTemplate = src.downloadItemTemplate.copy(vaultMode = false, vaultJobUuid = "")
+                        observeSourcesRepository.insert(src)
                     }
                 }
             }

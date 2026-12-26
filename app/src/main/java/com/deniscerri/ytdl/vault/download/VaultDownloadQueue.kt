@@ -448,7 +448,9 @@ object VaultDownloadQueue {
     internal fun scrubJobCookieFiles(context: Context, jobUuid: String) {
         val jobId = processIdFor(jobUuid)
         runCatching {
-            val isolated = File(VaultStorage.tempDirForJob(context, jobUuid), "cookies.txt")
+            // VA-C02: Never call `VaultStorage.tempDirForJob` during cleanup (it mkdirs & writes
+            // `.nomedia`, resurrecting `vault_tmp/` after wipe). Inspect the path read-only.
+            val isolated = File(File(File(context.noBackupFilesDir, "vault_tmp"), jobUuid), "cookies.txt")
             if (isolated.exists()) VaultStorage.overwriteAndDelete(isolated)
             val f1 = EphemeralCookieExporter.getEphemeralCookieFile(context, jobId)
             if (f1.exists()) VaultStorage.overwriteAndDelete(f1)

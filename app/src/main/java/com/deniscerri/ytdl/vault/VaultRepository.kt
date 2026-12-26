@@ -1067,30 +1067,35 @@ object VaultRepository {
         snap.use { session ->
             if (session.isDecoy || !session.isActive()) return
             val primarySlot = session.slotIndex
+            val startWipeGen = VaultStorage.wipeGeneration.get()
             runCatching {
                 synchronized(envelopeLock) {
-                    if (!session.isActive()) return
+                    if (!session.isActive() || VaultStorage.hasPendingCleanup(context)) return
                     val env = loadEnvelopeOrNull(context) ?: return
                     session.withActiveLease { dek ->
                         saveEnvelope(context, VaultEnvelopeEngine.clearDecoyWithChaff(env, primarySlotIndex = primarySlot))
-                        val cur = loadSettingsSync(context, dek, decoy = false)
+                        val cur = loadSettingsSync(context, dek, decoy = false, slotIndex = primarySlot)
                         saveSettingsForSlot(context, cur.copy(decoyConfigured = false), dek, primarySlot)
                     }
                 }
             }.onFailure { return }
-            val decoySlotFile = VaultStorage.settingsSlotFile(context, 1 - primarySlot, createIfMissing = true)
             runCatching {
-                val chaff = VaultCryptoPrimitives.randomBytes(VaultSidecarCrypto.TARGET_SETTINGS_BYTES)
-                try {
-                    FileOutputStream(decoySlotFile).use { fos ->
-                        fos.write(chaff)
-                        fos.flush()
-                        fos.fd.sync()
+                VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                    val vDir = VaultStorage.vaultDir(context, createIfMissing = false)
+                    if (!vDir.exists()) return@withVaultWriteAdmission
+                    val decoySlotFile = VaultStorage.settingsSlotFile(context, 1 - primarySlot, createIfMissing = false)
+                    val chaff = VaultCryptoPrimitives.randomBytes(VaultSidecarCrypto.TARGET_SETTINGS_BYTES)
+                    try {
+                        FileOutputStream(decoySlotFile).use { fos ->
+                            fos.write(chaff)
+                            fos.flush()
+                            fos.fd.sync()
+                        }
+                    } finally {
+                        chaff.fill(0)
                     }
-                } finally {
-                    chaff.fill(0)
+                    VaultStorage.normalizeTimestamp(decoySlotFile)
                 }
-                VaultStorage.normalizeTimestamp(decoySlotFile)
             }
             runCatching {
                 val legacyDir = VaultStorage.legacyDecoyItemsDir(context)
@@ -1149,12 +1154,21 @@ object VaultRepository {
 
     /** Atomically updates Vault player/UI preferences inside encrypted `VaultSettings` (`cfg_*.bin`). */
     fun updateEncryptedPlaybackPrefs(context: Context, transform: (VaultSettings) -> VaultSettings) {
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
             runCatching {
-                session.withActiveLease { dek ->
-                    val current = loadSettingsSync(context, dek, decoy = session.isDecoy)
-                    saveSettingsForSlot(context, transform(current), dek, session.slotIndex)
+                synchronized(envelopeLock) {
+                    if (!session.isActive() || VaultStorage.hasPendingCleanup(context) ||
+                        VaultStorage.wipeGeneration.get() != startWipeGen
+                    ) return@synchronized
+                    session.withActiveLease { dek ->
+                        VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                            if (!session.isActive()) return@withVaultWriteAdmission
+                            val current = loadSettingsSync(context, dek, decoy = session.isDecoy, slotIndex = session.slotIndex)
+                            saveSettingsForSlot(context, transform(current), dek, session.slotIndex)
+                        }
+                    }
                 }
             }
         }
@@ -1194,7 +1208,12 @@ object VaultRepository {
         return matches.singleOrNull()?.also { bindPrimarySlot(context, dek, it) }
     }
 
-    private fun loadSettingsSync(context: Context, dek: ByteArray, decoy: Boolean = false): VaultSettings {
+    private fun loadSettingsSync(
+        context: Context,
+        dek: ByteArray,
+        decoy: Boolean = false,
+        slotIndex: Int = VaultSessionManager.activeSlotIndex,
+    ): VaultSettings {
         // 1. Try current opaque 4096-byte settings slots (cfg_0.bin, cfg_1.bin)
         for (slot in 0..1) {
             val file = VaultStorage.settingsSlotFile(context, slot)
@@ -1232,7 +1251,7 @@ object VaultRepository {
                 }
             }.getOrNull()
             if (parsed != null) {
-                val targetSlot = VaultSessionManager.activeSlotIndex.coerceIn(0, 1)
+                val targetSlot = slotIndex.coerceIn(0, 1)
                 val env = loadEnvelopeOrNull(context)
                 val migrated = if (!decoy && env != null && env.hasLegacyDecoy()) {
                     parsed.copy(decoyConfigured = true)
@@ -1261,12 +1280,19 @@ object VaultRepository {
                 if (!session.isActive()) throw SecurityException("Private Vault is locked")
                 if (session.isDecoy) {
                     // In decoy mode, save realistic decoy settings locally without touching the real envelope!
-                    session.withActiveLease { dek ->
-                        saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                    synchronized(envelopeLock) {
+                        if (!session.isActive() || VaultStorage.hasPendingCleanup(context) ||
+                            VaultStorage.wipeGeneration.get() != startWipeGen
+                        ) throw SecurityException("Vault wiped or locked")
+                        session.withActiveLease { dek ->
+                            VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                                saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                            }
+                        }
                     }
                     return
                 }
-                commitPrimarySettingsPair(
+                val committedEnv = commitPrimarySettingsPair(
                     session = session,
                     startWipeGen = startWipeGen,
                     hasPendingCleanup = { VaultStorage.hasPendingCleanup(context) },
@@ -1297,6 +1323,10 @@ object VaultRepository {
                     writeSettings = { aligned, dek, slot -> saveSettingsForSlot(context, aligned, dek, slot) },
                     newSettings = newSettings,
                 )
+                if (committedEnv?.stealthEnabled == true) {
+                    // VA-M07: Purge cached semantic settings vectors containing vault keys when Stealth activates.
+                    runCatching { com.deniscerri.ytdl.search.SemanticSearchEngine.invalidateSettingsCache(context) }
+                }
             }
         } finally {
             newStealthPinChars?.fill('\u0000')
@@ -1341,11 +1371,20 @@ object VaultRepository {
     }
 
     fun updateViewSettings(context: Context, newSettings: VaultSettings) {
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         val snap = VaultSessionManager.snapshotOrNull() ?: return
         snap.use { session ->
             runCatching {
-                session.withActiveLease { dek ->
-                    saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                synchronized(envelopeLock) {
+                    if (!session.isActive() || VaultStorage.hasPendingCleanup(context) ||
+                        VaultStorage.wipeGeneration.get() != startWipeGen
+                    ) return@synchronized
+                    session.withActiveLease { dek ->
+                        VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                            if (!session.isActive()) return@withVaultWriteAdmission
+                            saveSettingsForSlot(context, newSettings, dek, session.slotIndex)
+                        }
+                    }
                 }
             }
         }
@@ -1530,15 +1569,22 @@ object VaultRepository {
                         }.getOrNull() ?: openSource()?.use {
                             com.deniscerri.ytdl.vault.ingest.VaultMediaExtractor.readPipedPreview(it, session.generation)
                         } ?: return@runCatching null
-                        if (!VaultSessionManager.registerBitmap(frame, session.generation)) {
+                        // VA-M16: Encode thumbnail WebP BEFORE registering `frame` with
+                        // VaultSessionManager so an async lock cannot concurrently recycle `frame`
+                        // while Skia is reading its pixels on Dispatchers.IO.
+                        val encoded = encodeThumbnailWebp(frame)
+                        if (!session.isActive() || !VaultSessionManager.registerBitmap(frame, session.generation)) {
+                            encoded.fill(0)
+                            runCatching { if (!frame.isRecycled) frame.recycle() }
                             return@runCatching null
                         }
-                        val encoded = encodeThumbnailWebp(frame)
                         try {
-                            synchronized(envelopeLock) {
-                                if (session.isActive() && metaFile.exists()) VaultSidecarCrypto.writeEncryptedFile(
-                                    thumbFile, itemRoot, uuid, VaultSidecarCrypto.PURPOSE_THUMB, encoded
-                                )
+                            VaultStorage.withVaultWriteAdmission(context, VaultStorage.wipeGeneration.get()) {
+                                if (session.isActive() && metaFile.exists()) {
+                                    VaultSidecarCrypto.writeEncryptedFile(
+                                        thumbFile, itemRoot, uuid, VaultSidecarCrypto.PURPOSE_THUMB, encoded
+                                    )
+                                }
                             }
                         } finally { encoded.fill(0) }
                         frame
@@ -1560,9 +1606,11 @@ object VaultRepository {
         withContext(Dispatchers.IO) {
             val cleanTitle = newTitle.trim()
             if (cleanTitle.isEmpty() || !VaultStorage.isValidUuid(uuid)) return@withContext false
+            val startWipeGen = VaultStorage.wipeGeneration.get()
             val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
             snap.use { session ->
-                val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
+                val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
+                if (!itemsDir.exists()) return@withContext false
                 val itemRoot = runCatching {
                     session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
                 }.getOrNull()
@@ -1584,18 +1632,21 @@ object VaultRepository {
                     val newBytes = updatedMeta.toJsonString().toByteArray(StandardCharsets.UTF_8)
                     try {
                         session.withActiveLease { _ ->
-                            VaultSidecarCrypto.writeEncryptedFile(
-                                targetFile = metaFile,
-                                rootKey = itemRoot,
-                                itemId = uuid,
-                                purpose = VaultSidecarCrypto.PURPOSE_META,
-                                plaintext = newBytes
-                            )
+                            VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                                if (!session.isActive() || !metaFile.exists()) return@withVaultWriteAdmission false
+                                VaultSidecarCrypto.writeEncryptedFile(
+                                    targetFile = metaFile,
+                                    rootKey = itemRoot,
+                                    itemId = uuid,
+                                    purpose = VaultSidecarCrypto.PURPOSE_META,
+                                    plaintext = newBytes
+                                )
+                                true
+                            } ?: false
                         }
                     } finally {
                         newBytes.fill(0)
                     }
-                    true
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -1646,9 +1697,11 @@ object VaultRepository {
      */
     fun updateItemPositionSync(context: Context, uuid: String, positionMs: Long, durationMs: Long): Boolean {
         if (!VaultStorage.isValidUuid(uuid)) return false
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         val snap = VaultSessionManager.snapshotOrNull() ?: return false
         return snap.use { session ->
-            val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy)
+            val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
+            if (!itemsDir.exists()) return false
             val itemRoot = runCatching {
                 session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
             }.getOrNull()
@@ -1676,18 +1729,21 @@ object VaultRepository {
                 val newBytes = updatedMeta.toJsonString().toByteArray(StandardCharsets.UTF_8)
                 try {
                     session.withActiveLease { _ ->
-                        VaultSidecarCrypto.writeEncryptedFile(
-                            targetFile = metaFile,
-                            rootKey = itemRoot,
-                            itemId = uuid,
-                            purpose = VaultSidecarCrypto.PURPOSE_META,
-                            plaintext = newBytes
-                        )
+                        VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                            if (!session.isActive() || !metaFile.exists()) return@withVaultWriteAdmission false
+                            VaultSidecarCrypto.writeEncryptedFile(
+                                targetFile = metaFile,
+                                rootKey = itemRoot,
+                                itemId = uuid,
+                                purpose = VaultSidecarCrypto.PURPOSE_META,
+                                plaintext = newBytes
+                            )
+                            true
+                        } ?: false
                     }
                 } finally {
                     newBytes.fill(0)
                 }
-                true
             } catch (_: Throwable) {
                 false
             } finally {
@@ -1710,14 +1766,15 @@ object VaultRepository {
             for (uuid in uuids) {
                 if (!session.isActive()) return@withContext
                 if (!VaultStorage.isValidUuid(uuid)) continue
-                // Verify the item belongs to the active session before deleting so a decoy session
-                // can never delete Primary Vault entries by UUID.
+                // VA-M17: Always prove session ownership unconditionally before deleting so a decoy
+                // session can never delete an unverified or partially-corrupt Primary entry by UUID.
                 val metaFile = VaultStorage.metaFile(itemsDir, uuid)
-                if (metaFile.exists()) {
-                    val itemRoot = runCatching {
-                        session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
-                    }.getOrNull() ?: continue
-                    val owned = try {
+                val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+                val itemRoot = runCatching {
+                    session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                }.getOrNull() ?: continue
+                val owned = try {
+                    if (metaFile.exists()) {
                         val plain = VaultSidecarCrypto.readEncryptedFile(
                             sourceFile = metaFile,
                             rootKey = itemRoot,
@@ -1726,13 +1783,18 @@ object VaultRepository {
                         )
                         plain.fill(0)
                         true
-                    } catch (_: Throwable) {
+                    } else if (videoFile.exists()) {
+                        VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemRoot, uuid)
+                        true
+                    } else {
                         false
-                    } finally {
-                        itemRoot.fill(0)
                     }
-                    if (!owned || !session.isActive()) continue
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    itemRoot.fill(0)
                 }
+                if (!owned || !session.isActive()) continue
                 VaultStorage.overwriteAndDelete(VaultStorage.itemKeyFile(itemsDir, uuid))
                 VaultStorage.overwriteAndDelete(VaultStorage.wrappedKeyFile(itemsDir, uuid))
                 VaultStorage.overwriteAndDelete(metaFile)
@@ -1754,18 +1816,23 @@ object VaultRepository {
      */
     fun sealFailedDownloadNotice(context: Context, notice: VaultFailedDownload) {
         runCatching {
-            val itemsDir = VaultStorage.itemsDir(context)
-            writeSealedNoticeFile(context, VaultStorage.failedNoticeFile(itemsDir, notice.id), notice)
+            val startWipeGen = VaultStorage.wipeGeneration.get()
+            if (VaultStorage.hasPendingCleanup(context)) return
+            val itemsDir = VaultStorage.itemsDir(context, createIfMissing = false)
+            if (!itemsDir.exists()) return
+            writeSealedNoticeFile(context, VaultStorage.failedNoticeFile(itemsDir, notice.id), notice, startWipeGen)
         }
     }
 
     /** Writes a sealed in-flight recovery stub so OS process-kill never loses a queued vault download silently. */
-    fun sealInFlightDownloadStub(context: Context, stub: VaultFailedDownload) {
+    fun sealInFlightDownloadStub(context: Context, stub: VaultFailedDownload): Boolean =
         runCatching {
-            val itemsDir = VaultStorage.itemsDir(context)
-            writeSealedNoticeFile(context, VaultStorage.inFlightStubFile(itemsDir, stub.id), stub)
-        }
-    }
+            val startWipeGen = VaultStorage.wipeGeneration.get()
+            if (VaultStorage.hasPendingCleanup(context)) return@runCatching false
+            val itemsDir = VaultStorage.itemsDir(context, createIfMissing = false)
+            if (!itemsDir.exists()) return@runCatching false
+            writeSealedNoticeFile(context, VaultStorage.inFlightStubFile(itemsDir, stub.id), stub, startWipeGen)
+        }.getOrDefault(false)
 
     fun removeInFlightDownloadStub(context: Context, jobUuid: String) {
         runCatching {
@@ -1823,8 +1890,13 @@ object VaultRepository {
         }
     }
 
-    private fun writeSealedNoticeFile(context: Context, targetFile: File, notice: VaultFailedDownload) {
-        val env = loadEnvelopeOrNull(context) ?: return
+    private fun writeSealedNoticeFile(
+        context: Context,
+        targetFile: File,
+        notice: VaultFailedDownload,
+        startWipeGen: Long = VaultStorage.wipeGeneration.get(),
+    ): Boolean {
+        val env = loadEnvelopeOrNull(context) ?: return false
         val purpose = if (targetFile.name.endsWith(".inflight.enc")) "inflight" else "fail"
         val pubKeyDer = VaultCryptoPrimitives.decodeBase64(env.ingestPublicKeyB64)
         val symKey = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.AES_KEY_BYTES)
@@ -1858,22 +1930,31 @@ object VaultRepository {
                     put(iv)
                     put(ct)
                 }.array()
-                val tmp = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
-                try {
-                    FileOutputStream(tmp).use { fos ->
-                        fos.write(framed)
-                        fos.flush()
-                        fos.fd.sync()
-                    }
-                    if (!tmp.renameTo(targetFile)) {
+                return VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                    val parent = targetFile.parentFile ?: return@withVaultWriteAdmission false
+                    if (!parent.exists()) return@withVaultWriteAdmission false
+                    val tmp = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
+                    VaultStorage.markSidecarTempActive(tmp.name)
+                    try {
+                        FileOutputStream(tmp).use { fos ->
+                            fos.write(framed)
+                            fos.flush()
+                            fos.fd.sync()
+                        }
+                        if (!tmp.renameTo(targetFile)) {
+                            VaultStorage.overwriteAndDelete(tmp)
+                            return@withVaultWriteAdmission false
+                        }
+                        VaultStorage.normalizeTimestamp(targetFile)
+                        VaultStorage.normalizeTimestamp(parent)
+                        true
+                    } catch (_: Throwable) {
                         VaultStorage.overwriteAndDelete(tmp)
-                        return
+                        false
+                    } finally {
+                        VaultStorage.markSidecarTempInactive(tmp.name)
                     }
-                    VaultStorage.normalizeTimestamp(targetFile)
-                    targetFile.parentFile?.let { VaultStorage.normalizeTimestamp(it) }
-                } catch (_: Throwable) {
-                    VaultStorage.overwriteAndDelete(tmp)
-                }
+                } ?: false
             } finally {
                 paddedPlain.fill(0)
             }
@@ -2800,12 +2881,12 @@ object VaultRepository {
                             )
                         )
                     }
-                    // M-06: Always delete partial destFile FIRST and only delete tmpFile once
-                    // destFile is confirmed gone.
-                    val destClean = VaultStorage.overwriteAndDelete(d)
+                    // M-06 / VA-M17: Always delete partial destFile FIRST (bounded head+tail shred
+                    // for multi-GB media) and only delete tmpFile once destFile is confirmed gone.
+                    val destClean = VaultStorage.shredMediaHeadAndTailAndDelete(d)
                     afterDestDeletedInCatch()
                     val tmpClean = if (destClean) {
-                        VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
+                        VaultStorage.shredMediaHeadAndTailAndDelete(tmp, renameAfterZero = false)
                     } else {
                         false
                     }

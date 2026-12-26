@@ -586,13 +586,15 @@ class DownloadWorker(
 
                                 withContext(Dispatchers.Main) {
                                     notificationUtil.cancelDownloadNotification(downloadItem.id.toInt())
-                                    notificationUtil.createDownloadFinished(
-                                        downloadItem.id,
-                                        downloadItem.title,
-                                        downloadItem.type,
-                                        if (finalPaths.isEmpty()) null else finalPaths,
-                                        resources
-                                    )
+                                    if (!downloadItem.incognito && !downloadItem.vaultMode) {
+                                        notificationUtil.createDownloadFinished(
+                                            downloadItem.id,
+                                            downloadItem.title,
+                                            downloadItem.type,
+                                            if (finalPaths.isEmpty()) null else finalPaths,
+                                            resources
+                                        )
+                                    }
                                 }
 
                                 //                            if (wasQuickDownloaded && createResultItem){
@@ -689,12 +691,13 @@ class DownloadWorker(
 
             }
 
-            if (eligibleDownloads.isNotEmpty()){
-                eligibleDownloads.forEach {
+            val nonVaultEligible = eligibleDownloads.filterNot { it.vaultMode }
+            if (nonVaultEligible.isNotEmpty()){
+                nonVaultEligible.forEach {
                     it.status = DownloadRepository.Status.Active.toString()
                     priorityItemIDs.remove(it.id)
                 }
-                dao.updateMultiple(eligibleDownloads)
+                dao.updateMultiple(nonVaultEligible)
             }
         }
 

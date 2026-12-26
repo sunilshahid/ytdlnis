@@ -7,8 +7,11 @@ import java.io.InputStreamReader
 import java.io.Reader
 import java.nio.charset.StandardCharsets
 
-internal class StreamGobbler(private val buffer: StringBuffer, private val stream: InputStream) :
-    Thread() {
+internal class StreamGobbler(
+    private val buffer: StringBuffer,
+    private val stream: InputStream,
+    private val maxChars: Int = DEFAULT_MAX_CHARS,
+) : Thread() {
     init {
         start()
     }
@@ -18,6 +21,9 @@ internal class StreamGobbler(private val buffer: StringBuffer, private val strea
             val `in`: Reader = InputStreamReader(stream, StandardCharsets.UTF_8)
             var nextChar: Int
             while (`in`.read().also { nextChar = it } != -1) {
+                if (buffer.length >= maxChars) {
+                    buffer.delete(0, maxChars / 4)
+                }
                 buffer.append(nextChar.toChar())
             }
         } catch (e: IOException) {
@@ -27,5 +33,6 @@ internal class StreamGobbler(private val buffer: StringBuffer, private val strea
 
     companion object {
         private val TAG = StreamGobbler::class.java.simpleName
+        private const val DEFAULT_MAX_CHARS = 128 * 1024
     }
 }

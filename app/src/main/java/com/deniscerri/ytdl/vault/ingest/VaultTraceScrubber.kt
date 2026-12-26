@@ -83,10 +83,11 @@ object VaultTraceScrubber {
             // 2. Shred matching cached info.json files (matches YTDLPUtil CRC32 prefix convention)
             shredMatchingInfoJsons(appCtx, urlsToScrub)
 
-            // 3. Evict thumbnails from Picasso memory/HTTP cache + PlaybackArtworkLoader
+            // 3. Evict thumbnails from Picasso memory/HTTP cache + PlaybackArtworkLoader + RAM preview cache (VA-M05)
             for (thumbUrl in thumbsToEvict) {
                 runCatching { Picasso.get().invalidate(thumbUrl) }
                 runCatching { PlaybackArtworkLoader.evict(appCtx, thumbUrl) }
+                runCatching { com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.evict(thumbUrl) }
             }
             if (thumbsToEvict.isNotEmpty()) {
                 scrubPicassoDiskCache(appCtx, thumbsToEvict)
@@ -137,6 +138,7 @@ object VaultTraceScrubber {
         if (cleanThumb.isNotEmpty()) {
             runCatching { Picasso.get().invalidate(cleanThumb) }
             runCatching { PlaybackArtworkLoader.evict(appCtx, cleanThumb) }
+            runCatching { com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.evict(cleanThumb) }
             if (!scrubPicassoDiskCache(appCtx, setOf(cleanThumb))) {
                 allOk = false
             }

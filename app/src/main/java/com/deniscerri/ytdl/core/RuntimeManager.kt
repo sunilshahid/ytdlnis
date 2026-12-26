@@ -311,16 +311,25 @@ object RuntimeManager {
 
     /**
      * Kills the process together with everything it spawned (ffmpeg, aria2c, js runtimes used by yt-dlp etc.).
-     * Process.destroy() alone only kills python and leaves its children running
+     * Escalates SIGTERM -> SIGKILL (`destroyForcibly`) and re-scans `/proc` descendants so children
+     * spawned during shutdown cannot orphan (VA-M09).
      */
     private fun destroyProcessTree(process: Process) {
         val pid = process.pidOrNull()
+        val firstPass = if (pid != null) descendantPids(pid) else emptyList()
+        runCatching { process.destroy() }
+        firstPass.forEach { child ->
+            runCatching { android.os.Process.killProcess(child) }
+        }
+        val exited = runCatching { process.waitFor(200, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!exited) {
+            runCatching { process.destroyForcibly() }
+        }
         if (pid != null) {
             descendantPids(pid).forEach { child ->
                 runCatching { android.os.Process.killProcess(child) }
             }
         }
-        process.destroy()
     }
 
     private fun Process.pidOrNull() : Int? = runCatching {
@@ -702,7 +711,11 @@ object RuntimeManager {
         val command = buildYTDLCommand(request, usingCacheDir = false)
         val process = startProcess(
             listOf(command[0], "-B", "-c", script, command[1]), processId, directory,
-            mapOf("TMPDIR" to directory.absolutePath)
+            mapOf(
+                "TMPDIR" to directory.absolutePath,
+                "HOME" to directory.absolutePath,
+                "XDG_CACHE_HOME" to directory.absolutePath,
+            )
         )
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         val bestErrorPriority = java.util.concurrent.atomic.AtomicInteger(Int.MAX_VALUE)
@@ -767,7 +780,20 @@ object RuntimeManager {
                 .put("cookies", cookies)
             extraPayload.forEach { (k, v) -> if (v != null) payloadObj.put(k, v) }
             val input = payloadObj.toString().toByteArray()
-            try { process.outputStream.use { it.write(input) } } finally { input.fill(0) }
+            try {
+                try {
+                    process.outputStream.use { it.write(input) }
+                } catch (stdinErr: IOException) {
+                    runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+                    runCatching { drain.join(500) }
+                    throw IOException(
+                        if (cancelled()) "Cancelled download"
+                        else classifiedError.get() ?: stdinErr.message ?: "Vault stream pipe closed"
+                    )
+                }
+            } finally {
+                input.fill(0)
+            }
             val result = try {
                 process.inputStream.use(consume)
             } catch (startErr: VaultStreamStartException) {
