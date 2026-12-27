@@ -68,6 +68,7 @@ fun MoreContent(
     onCookiesClick: () -> Unit = {},
     onObserveSourcesClick: () -> Unit = {},
     onPrivateVaultClick: () -> Unit = {},
+    onConfidentialBrowserClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onTerminateClick: () -> Unit = {},
     onTerminateLongClick: () -> Unit = {},
@@ -99,7 +100,20 @@ fun MoreContent(
                         iconRes = R.drawable.ic_lock,
                         hue = 155f,
                         shape = MaterialShapes.Clover4Leaf,
-                        fullWidth = false,
+                        fullWidth = !state.showConfidentialBrowser,
+                        minHeight = 146,
+                    )
+                )
+            }
+            if (state.showConfidentialBrowser) {
+                add(
+                    BentoCardSpec(
+                        id = "confidential_browser",
+                        title = context.getString(R.string.confidential_browser),
+                        iconRes = R.drawable.ic_cb_browser,
+                        hue = 192f,
+                        shape = MaterialShapes.Gem,
+                        fullWidth = !state.showPrivateVault,
                         minHeight = 146,
                     )
                 )
@@ -111,7 +125,7 @@ fun MoreContent(
                     iconRes = R.drawable.baseline_cookie_24,
                     hue = 45f,
                     shape = MaterialShapes.Sunny,
-                    fullWidth = !state.showPrivateVault,
+                    fullWidth = !state.showTerminal,
                     minHeight = 146,
                     statusHealthy = state.youtubeCookieHealthy,
                 )
@@ -123,7 +137,7 @@ fun MoreContent(
                         title = context.getString(R.string.terminal),
                         iconRes = R.drawable.ic_terminal,
                         hue = 200f,
-                        shape = MaterialShapes.Gem,
+                        shape = MaterialShapes.SoftBurst,
                         fullWidth = false,
                         minHeight = 146,
                     )
@@ -136,8 +150,8 @@ fun MoreContent(
                     iconRes = R.drawable.ic_code,
                     hue = 295f,
                     shape = MaterialShapes.Cookie6Sided,
-                    fullWidth = !state.showTerminal,
-                    minHeight = 146,
+                    fullWidth = true,
+                    minHeight = 140,
                 )
             )
             if (state.showDownloads) {
@@ -208,6 +222,7 @@ fun MoreContent(
                 when (card.id) {
                     "settings" -> onSettingsClick()
                     "vault" -> onPrivateVaultClick()
+                    "confidential_browser" -> onConfidentialBrowserClick()
                     "cookies" -> onCookiesClick()
                     "terminal" -> onTerminalClick()
                     "command_templates" -> onCommandTemplatesClick()
@@ -221,6 +236,7 @@ fun MoreContent(
                 when (card.id) {
                     "settings" -> onSettingsClick()
                     "vault" -> onPrivateVaultClick()
+                    "confidential_browser" -> onConfidentialBrowserClick()
                     "cookies" -> onCookiesClick()
                     "terminal" -> onTerminalClick()
                     "command_templates" -> onCommandTemplatesClick()

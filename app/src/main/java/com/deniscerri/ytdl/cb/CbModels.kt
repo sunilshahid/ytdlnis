@@ -1,0 +1,290 @@
+package com.deniscerri.ytdl.cb
+
+import com.deniscerri.ytdl.vault.VaultTheftSensitivity
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+enum class CbAuthMode {
+    LINKED_TO_VAULT,
+    STANDALONE,
+}
+
+enum class CbStorageMode {
+    EPHEMERAL,
+    ENCRYPTED_SESSION,
+}
+
+enum class CbDockPosition {
+    BOTTOM,
+    TOP,
+}
+
+enum class CbFireBehavior {
+    DIRECT_BURN,
+    CONFIRM_BEFORE_BURN,
+}
+
+enum class CbDownloadAction {
+    ASK_CONFIG_SHEET,
+    DIRECT_PRESET,
+}
+
+enum class CbDownloadDestination {
+    PRIVATE_VAULT,
+    REGULAR_DOWNLOADS,
+}
+
+enum class CbTabViewStyle {
+    PRIVACY_CARDS,
+    VISUAL_THUMBNAILS,
+}
+
+enum class CbDohProvider(val displayName: String, val trrUri: String) {
+    OFF("Off (System / VPN DNS)", ""),
+    CLOUDFLARE("Cloudflare (1.1.1.1)", "https://mozilla.cloudflare-dns.com/dns-query"),
+    QUAD9("Quad9 (9.9.9.9)", "https://dns.quad9.net/dns-query"),
+    NEXTDNS("NextDNS", "https://firefox.dns.nextdns.io/"),
+}
+
+enum class CbSearchEngine(
+    val displayName: String,
+    val queryUrlTemplate: String,
+    val homeHint: String,
+) {
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "duckduckgo.com"),
+    STARTPAGE("Startpage", "https://www.startpage.com/sp/search?query=%s", "startpage.com"),
+    BRAVE("Brave Search", "https://search.brave.com/search?q=%s", "search.brave.com"),
+    QWANT("Qwant", "https://www.qwant.com/?q=%s", "qwant.com"),
+    CUSTOM("Custom (SearXNG / URL)", "", "https://search.example/?q=%s");
+
+    fun buildSearchUrl(query: String, customTemplate: String = ""): String {
+        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        val template = if (this == CUSTOM && customTemplate.contains("%s")) {
+            customTemplate.trim()
+        } else {
+            DUCKDUCKGO.queryUrlTemplate.takeIf { this == CUSTOM } ?: queryUrlTemplate
+        }
+        return template.replace("%s", encoded)
+    }
+
+    companion object {
+        private val SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*$")
+        private val HOST_LIKE_REGEX = Regex(
+            "^([a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}(:\\d+)?(/.*)?$"
+        )
+        private val IP_OR_LOCALHOST_REGEX = Regex(
+            "^(localhost|(\\d{1,3}\\.){3}\\d{1,3})(:\\d+)?(/.*)?$"
+        )
+
+        /**
+         * Resolves raw address-bar text into a safe navigation URL without sending any
+         * intermediate keystrokes over the network.
+         */
+        fun resolveNavigationInput(
+            rawInput: String,
+            engine: CbSearchEngine,
+            customTemplate: String = "",
+        ): String {
+            val trimmed = rawInput.trim()
+            if (trimmed.isEmpty()) return "about:blank"
+
+            // Block dangerous/privileged schemes typed directly in the address bar.
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (lower.startsWith("javascript:") ||
+                lower.startsWith("data:") ||
+                lower.startsWith("file:") ||
+                lower.startsWith("content:") ||
+                lower.startsWith("chrome:") ||
+                lower.startsWith("resource:")
+            ) {
+                return engine.buildSearchUrl(trimmed, customTemplate)
+            }
+
+            if (SCHEME_REGEX.matches(trimmed)) {
+                return if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                    trimmed
+                } else {
+                    engine.buildSearchUrl(trimmed, customTemplate)
+                }
+            }
+
+            if (!trimmed.contains(' ')) {
+                if (IP_OR_LOCALHOST_REGEX.matches(trimmed)) {
+                    return "http://$trimmed"
+                }
+                if (HOST_LIKE_REGEX.matches(trimmed)) {
+                    return "https://$trimmed"
+                }
+            }
+
+            return engine.buildSearchUrl(trimmed, customTemplate)
+        }
+    }
+}
+
+/**
+ * Opaque profile slot isolating Primary, Decoy, and Standalone encrypted browser state.
+ * Uses opaque on-disk slot IDs so presence of Primary vs Decoy cannot be inferred from filenames.
+ */
+enum class CbProfileSlot(val slotId: String, val aadLabel: String) {
+    PRIMARY("s0", "ytdlnis-cb-slot-primary-v1"),
+    DECOY("s1", "ytdlnis-cb-slot-decoy-v1"),
+    STANDALONE("s0", "ytdlnis-cb-slot-standalone-v1"),
+}
+
+/**
+ * Minimal unencrypted metadata required strictly before unlock (setup state, auth mode,
+ * dock layout, VPN gate preference, and snatch detector sensitivity).
+ * Never stores URLs, search engines, bookmarks, Fireproof domains, or cookies.
+ */
+data class CbPublicMeta(
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val initialized: Boolean = false,
+    val authMode: CbAuthMode = CbAuthMode.LINKED_TO_VAULT,
+    val dockPosition: CbDockPosition = CbDockPosition.BOTTOM,
+    val vpnReminderEnabled: Boolean = true,
+    val vpnKillSwitchEnabled: Boolean = false,
+    val theftSensitivity: VaultTheftSensitivity = VaultTheftSensitivity.BALANCED,
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+    }
+}
+
+/**
+ * Full browser preferences stored strictly AES-256-GCM encrypted under the session BDK.
+ */
+data class CbEncryptedSettings(
+    val schemaVersion: Int = 1,
+    val searchEngine: CbSearchEngine = CbSearchEngine.DUCKDUCKGO,
+    val customSearchUrl: String = "",
+    val liveSearchSuggestions: Boolean = false,
+    val storageMode: CbStorageMode = CbStorageMode.EPHEMERAL,
+    val persistCookies: Boolean = true,
+    val persistBookmarks: Boolean = true,
+    val persistTabs: Boolean = false,
+    val fireBehavior: CbFireBehavior = CbFireBehavior.DIRECT_BURN,
+    val keepBookmarksOnFire: Boolean = true,
+    val downloadAction: CbDownloadAction = CbDownloadAction.ASK_CONFIG_SHEET,
+    val downloadDestination: CbDownloadDestination = CbDownloadDestination.PRIVATE_VAULT,
+    val directPresetQuality: Int = 1080,
+    val directPresetAudioOnly: Boolean = false,
+    val tabViewStyle: CbTabViewStyle = CbTabViewStyle.PRIVACY_CARDS,
+    val dohProvider: CbDohProvider = CbDohProvider.OFF,
+    val strictAntiFingerprinting: Boolean = false,
+    val autoLockSeconds: Int = 60,
+    val allowExternalLinks: Boolean = false,
+    val clipboardAutoClear: Boolean = true,
+    val desktopModeDefault: Boolean = false,
+)
+
+data class CbCookieEntry(
+    val name: String = "",
+    val value: String = "",
+    val domain: String = "",
+    val path: String = "/",
+    val expiresAtEpochSec: Long? = null,
+    val secure: Boolean = true,
+    val httpOnly: Boolean = false,
+    val sameSite: String = "lax",
+    val firstPartyDomain: String = "",
+    val partitionTopLevelSite: String = "",
+)
+
+data class CbBookmarkEntry(
+    val id: String = "",
+    val title: String = "",
+    val url: String = "",
+    val addedAtMs: Long = 0L,
+)
+
+data class CbTabSnapshot(
+    val id: String = "",
+    val url: String = "",
+    val title: String = "",
+    val isActive: Boolean = false,
+)
+
+data class CbPersistedState(
+    val schemaVersion: Int = 1,
+    val cookies: List<CbCookieEntry> = emptyList(),
+    val bookmarks: List<CbBookmarkEntry> = emptyList(),
+    val fireproofDomains: Set<String> = emptySet(),
+    val tabs: List<CbTabSnapshot> = emptyList(),
+    val updatedAtMs: Long = 0L,
+)
+
+/**
+ * Standalone Confidential Browser cryptographic envelope (when not linked to Private Vault).
+ */
+data class CbStandaloneEnvelope(
+    val version: Int = 1,
+    val kdf: String = KDF_ARGON2ID,
+    val kdfIterations: Int = 3,
+    val kdfMemoryKiB: Int = 65_536,
+    val kdfParallelism: Int = 4,
+    val saltB64: String = "",
+    val wrappedBdkIvB64: String = "",
+    val wrappedBdkCtB64: String = "",
+    val recoverySaltB64: String = "",
+    val recoveryWrappedBdkIvB64: String = "",
+    val recoveryWrappedBdkCtB64: String = "",
+    val failedAttempts: Int = 0,
+    val lockoutUntilMs: Long = 0L,
+    val lockoutUntilElapsedMs: Long = 0L,
+    val lockoutBootCount: Int = -1,
+    val createdAtMs: Long = 0L,
+) {
+    fun remainingLockoutMs(nowWallMs: Long, nowElapsedMs: Long, currentBootCount: Int): Long {
+        val wallRem = (lockoutUntilMs - nowWallMs).coerceAtLeast(0L)
+        val monoRem = if (lockoutUntilElapsedMs > 0L && lockoutBootCount >= 0 && currentBootCount == lockoutBootCount) {
+            (lockoutUntilElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        return maxOf(wallRem, monoRem)
+    }
+
+    companion object {
+        const val KDF_ARGON2ID = "argon2id"
+        const val KDF_PBKDF2 = "pbkdf2"
+    }
+}
+
+/**
+ * Safe host extraction and Fireproof domain matching without suffix-spoofing bugs.
+ */
+object CbDomainMatcher {
+
+    fun normalizeDomain(raw: String): String {
+        val trimmed = raw.trim().lowercase(Locale.ROOT)
+        if (trimmed.isEmpty()) return ""
+        val host = if (trimmed.contains("://")) {
+            runCatching { URI(trimmed).host }.getOrNull().orEmpty()
+        } else {
+            trimmed.substringBefore('/').substringBefore(':')
+        }
+        return host.trimStart('.').trimEnd('.')
+    }
+
+    fun extractHostFromUrl(url: String): String = normalizeDomain(url)
+
+    /**
+     * Returns true iff [candidateHostOrDomain] equals a Fireproof domain or is a strict
+     * subdomain of it (`www.example.com` matches `example.com`; `notexample.com` does NOT).
+     */
+    fun isFireproof(candidateHostOrDomain: String, fireproofDomains: Set<String>): Boolean {
+        val candidate = normalizeDomain(candidateHostOrDomain)
+        if (candidate.isEmpty() || fireproofDomains.isEmpty()) return false
+        for (rawAllowed in fireproofDomains) {
+            val allowed = normalizeDomain(rawAllowed)
+            if (allowed.isEmpty()) continue
+            if (candidate == allowed || candidate.endsWith(".$allowed")) {
+                return true
+            }
+        }
+        return false
+    }
+}

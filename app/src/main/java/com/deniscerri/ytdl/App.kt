@@ -27,6 +27,27 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+
+        // Guard isolated child processes (:cb, :incognito_process, and GeckoView content/GPU/socket
+        // child processes) BEFORE initializing Room, WorkManager, RuntimeManager, or crash-log DB.
+        val processName = getProcessNameImpl()
+        if (processName != packageName) {
+            if (processName.endsWith(":incognito_process") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WebView.setDataDirectorySuffix("incognito_store")
+                ThemeUtil.init(this)
+                com.deniscerri.ytdl.ui.compose.theme.ThemeController.init(this)
+                return
+            }
+            if (processName.endsWith(":cb")) {
+                ThemeUtil.init(this)
+                com.deniscerri.ytdl.ui.compose.theme.ThemeController.init(this)
+                runCatching { com.deniscerri.ytdl.cb.CbStorage.scrubEphemeralGeckoDir(this) }
+                return
+            }
+            // GeckoView helper child processes (:tab*, :gpu, :socket, :media, etc.) need zero app init.
+            return
+        }
+
         CrashListener.install(this)
         CrashListener.importPendingCrashLogs(this)
 
@@ -35,18 +56,13 @@ class App : Application() {
         ThemeUtil.init(this)
         com.deniscerri.ytdl.ui.compose.theme.ThemeController.init(this)
 
-        val processName = getProcessNameImpl()
-        if (processName.endsWith(":incognito_process") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WebView.setDataDirectorySuffix("incognito_store")
-            return
-        }
-
         applicationScope = CoroutineScope(SupervisorJob() + CrashListener.coroutineExceptionHandler)
 
-        // 1. Vault & ephemeral cookie startup recovery (preserves M-07/R-05 barrier for vault ops).
+        // 1. Vault, Confidential Browser & ephemeral cookie startup recovery (preserves M-07/R-05 barrier for vault ops).
         applicationScope.launch(Dispatchers.IO) {
             try {
                 EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
+                com.deniscerri.ytdl.cb.CbStorage.scrubEphemeralGeckoDir(this@App)
                 com.deniscerri.ytdl.vault.VaultStorage.runStartupRecoveryOnce(this@App)
                 com.deniscerri.ytdl.vault.VaultRepository.checkpointWipes(this@App)
                 DBManager.getInstance(this@App).downloadDao.deleteAllVaultDownloads()
@@ -112,11 +128,14 @@ class App : Application() {
     }
 
     private fun getProcessNameImpl() : String {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            getProcessName()
-        } else {
-            packageName
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return getProcessName()
         }
+        return runCatching {
+            java.io.File("/proc/self/cmdline")
+                .readText(Charsets.UTF_8)
+                .trim('\u0000', ' ', '\n', '\r')
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: packageName
     }
 
     override fun onTrimMemory(level: Int) {

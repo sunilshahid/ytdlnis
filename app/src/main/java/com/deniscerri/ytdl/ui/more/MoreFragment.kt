@@ -91,6 +91,7 @@ class MoreFragment : ComposeFragment() {
 
         val appIconTintPrimary = mainSharedPreferences.getString("theme_accent", "blue") == "Default" && Build.VERSION.SDK_INT >= 32
         val showPrivateVault = !com.deniscerri.ytdl.vault.VaultRepository.isStealthEnabled(requireContext())
+        val showConfidentialBrowser = com.deniscerri.ytdl.cb.CbLauncher.shouldShowInMoreMenu(requireContext())
         val useCookies = mainSharedPreferences.getBoolean(
             com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_USE_COOKIES,
             false,
@@ -116,6 +117,7 @@ class MoreFragment : ComposeFragment() {
             showDownloads = !showingDownloads,
             showDownloadQueue = !showingDownloadQueue,
             showPrivateVault = showPrivateVault,
+            showConfidentialBrowser = showConfidentialBrowser,
             appIconTintPrimary = appIconTintPrimary,
             youtubeCookieHealthy = youtubeCookieHealthy,
         )
@@ -158,6 +160,9 @@ class MoreFragment : ComposeFragment() {
             },
             onPrivateVaultClick = {
                 startActivity(com.deniscerri.ytdl.vault.ui.VaultActivity.createIntent(requireContext()))
+            },
+            onConfidentialBrowserClick = {
+                com.deniscerri.ytdl.cb.CbLauncher.launch(requireContext())
             },
             onSettingsClick = {
                 val intent = Intent(context, SettingsActivity::class.java)

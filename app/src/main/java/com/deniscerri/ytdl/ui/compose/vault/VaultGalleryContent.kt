@@ -107,6 +107,7 @@ fun VaultGalleryContent(
     onToggleSearch: () -> Unit,
     onOpenOptionsSheet: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenConfidentialBrowser: () -> Unit = {},
     onLockVault: () -> Unit,
     onOpenPicker: () -> Unit,
     vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
@@ -231,6 +232,17 @@ fun VaultGalleryContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
+                            LiquidGlassIconButton(
+                                onClick = onOpenConfidentialBrowser,
+                                glowColor = MaterialTheme.colorScheme.primary,
+                                size = 38.dp,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_cb_browser),
+                                    contentDescription = stringResource(R.string.confidential_browser),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                             LiquidGlassIconButton(
                                 onClick = onToggleSearch,
                                 glowColor = MaterialTheme.colorScheme.primary,

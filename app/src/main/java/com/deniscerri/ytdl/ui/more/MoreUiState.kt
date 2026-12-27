@@ -8,6 +8,7 @@ data class MoreUiState(
     val showDownloads: Boolean = true,
     val showDownloadQueue: Boolean = true,
     val showPrivateVault: Boolean = true,
+    val showConfidentialBrowser: Boolean = true,
     val appIconTintPrimary: Boolean = false,
     val youtubeCookieHealthy: Boolean? = null,
 )

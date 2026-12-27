@@ -44,6 +44,16 @@
         <package android:name="com.deniscerri.ytdl.nodejs" />
         <package android:name="com.deniscerri.ytdl.deno" />
         <package android:name="com.deniscerri.ytdl.aria2c" />
+        <!-- Confidential Browser VPN app discovery (Android 11+ package visibility) -->
+        <package android:name="ch.protonvpn.android" />
+        <package android:name="com.windscribe.vpn" />
+        <package android:name="net.mullvad.mullvadvpn" />
+        <package android:name="com.wireguard.android" />
+        <package android:name="org.torproject.android" />
+        <package android:name="net.ivpn.client" />
+        <package android:name="com.surfshark.vpnclient.android" />
+        <package android:name="com.nordvpn.android" />
+        <package android:name="com.adguard.vpn" />
 
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -693,6 +703,21 @@
             android:turnScreenOn="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustNothing" />
+
+        <!-- Confidential Browser: isolated :cb process so Fire/Lock kills GeckoRuntime & frees 100% RAM -->
+        <activity
+            android:name=".cb.ui.ConfidentialBrowserActivity"
+            android:process=":cb"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name=".cb.CbKeyBridgeService"
+            android:exported="false" />
 
     </application>
 

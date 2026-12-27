@@ -1051,6 +1051,7 @@
 
     <!-- Private Vault -->
     <string name="private_vault">Private Vault</string>
+    <string name="confidential_browser">Confidential Browser</string>
     <string name="move_to_vault">Move to Vault</string>
     <string name="save_to_vault">Save Directly to Private Vault</string>
     <string name="vault_neutral_worker_text">Background task running</string>

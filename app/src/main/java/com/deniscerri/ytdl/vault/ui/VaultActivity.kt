@@ -111,6 +111,7 @@ class VaultActivity : AppCompatActivity() {
     private var vaultViewSettings = VaultSettings()
 
     private var setupOnlyMode = false
+    private var openCbAfterUnlock = false
     private var wasUnlockedInSession = false
     private var internalChildInFlight = false
     private var externalOverlayInFlight = false
@@ -368,6 +369,7 @@ class VaultActivity : AppCompatActivity() {
         overridePendingTransition(0, 0)
 
         setupOnlyMode = intent.getBooleanExtra(EXTRA_SETUP_ONLY, false)
+        openCbAfterUnlock = intent.getBooleanExtra(EXTRA_OPEN_CB_AFTER_UNLOCK, false)
 
         theftDetector = VaultTheftDetector(this) {
             onAutoLockTriggered(showToast = true)
@@ -434,6 +436,7 @@ class VaultActivity : AppCompatActivity() {
                         },
                         onOpenOptionsSheet = { openVaultViewOptions() },
                         onOpenSettings = { openVaultSettings() },
+                        onOpenConfidentialBrowser = { openConfidentialBrowserFromVault() },
                         onLockVault = { smoothLockAndFinish() },
                         onOpenPicker = { openInAppVideoPicker() },
                         onPauseResumeVaultQueue = { handlePauseResumeVaultQueue() },
@@ -834,6 +837,14 @@ class VaultActivity : AppCompatActivity() {
                     VaultSessionManager.lockAndZeroize()
                     smoothExitOnly()
                     return
+                }
+                if (openCbAfterUnlock) {
+                    openCbAfterUnlock = false
+                    internalChildInFlight = true
+                    if (com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this)) {
+                        return
+                    }
+                    internalChildInFlight = false
                 }
                 val isDecoyNow = VaultSessionManager.isDecoySession
                 uiState = uiState.copy(
@@ -1486,6 +1497,21 @@ class VaultActivity : AppCompatActivity() {
             )
             filterGallery(uiState.searchQuery)
             syncSelectionUi()
+        }
+    }
+
+    private fun openConfidentialBrowserFromVault() {
+        if (!VaultSessionManager.isUnlocked.value) return
+        internalChildInFlight = true
+        val meta = com.deniscerri.ytdl.cb.CbStorage.loadPublicMeta(this)
+        val launched = if (meta.initialized && meta.authMode == com.deniscerri.ytdl.cb.CbAuthMode.LINKED_TO_VAULT) {
+            com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this)
+        } else {
+            com.deniscerri.ytdl.cb.CbLauncher.launch(this)
+            true
+        }
+        if (!launched) {
+            internalChildInFlight = false
         }
     }
 
@@ -3317,6 +3343,7 @@ class VaultActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_SETUP_ONLY = "vault_setup_only"
+        const val EXTRA_OPEN_CB_AFTER_UNLOCK = "vault_open_cb_after_unlock"
         private const val EXTERNAL_OVERLAY_MAX_GRACE_MS = 90_000L
         private const val CLIPBOARD_AUTO_SCRUB_DELAY_MS = 60_000L
 

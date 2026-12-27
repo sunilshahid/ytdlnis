@@ -1,0 +1,223 @@
+package com.deniscerri.ytdl.cb
+
+import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
+import com.google.gson.JsonParser
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+
+class CbCryptoAndModelTest {
+
+    @Test
+    fun deriveLinkedBdk_separatesPrimaryDecoyAndRawVaultDek() {
+        val vaultDek = VaultCryptoPrimitives.randomBytes(32)
+        val primaryBdk = CbCryptoEngine.deriveLinkedBdk(vaultDek, isDecoy = false)
+        val primaryBdkAgain = CbCryptoEngine.deriveLinkedBdk(vaultDek, isDecoy = false)
+        val decoyBdk = CbCryptoEngine.deriveLinkedBdk(vaultDek, isDecoy = true)
+
+        assertEquals(32, primaryBdk.size)
+        assertArrayEquals(primaryBdk, primaryBdkAgain)
+        assertFalse(primaryBdk.contentEquals(vaultDek))
+        assertFalse(decoyBdk.contentEquals(vaultDek))
+        assertFalse(primaryBdk.contentEquals(decoyBdk))
+    }
+
+    @Test
+    fun standaloneEnvelope_unlockBackoffAndRecoveryPreserveBdk() {
+        val phraseWords = CbCryptoEngine.generateRecoveryPhraseWords()
+        assertEquals(12, phraseWords.size)
+        val phrase = phraseWords.joinToString(" ")
+
+        val created = CbCryptoEngine.createStandaloneEnvelope(
+            passwordChars = "CorrectHorse!99".toCharArray(),
+            recoveryPhraseChars = phrase.toCharArray(),
+            preferArgon2 = false,
+            pbkdf2FallbackIterations = 1_000,
+        )
+        val originalBdk = created.bdk.copyOf()
+
+        // 1. Successful unlock
+        val ok = CbCryptoEngine.unlockStandalone(
+            envelope = created.envelope,
+            passwordChars = "CorrectHorse!99".toCharArray(),
+            nowMs = 10_000L,
+            nowElapsedMs = 5_000L,
+            bootCount = 1,
+        )
+        assertTrue(ok is CbCryptoEngine.StandaloneUnlockOutcome.Success)
+        assertArrayEquals(originalBdk, (ok as CbCryptoEngine.StandaloneUnlockOutcome.Success).bdk)
+
+        // 2. Three wrong passwords trigger 5s exponential backoff lockout
+        var env = created.envelope
+        for (i in 1..3) {
+            val fail = CbCryptoEngine.unlockStandalone(
+                envelope = env,
+                passwordChars = "WrongPass!$i".toCharArray(),
+                nowMs = 20_000L,
+                nowElapsedMs = 10_000L,
+                bootCount = 1,
+            )
+            assertTrue(fail is CbCryptoEngine.StandaloneUnlockOutcome.WrongPassword)
+            env = (fail as CbCryptoEngine.StandaloneUnlockOutcome.WrongPassword).updatedEnvelope
+            if (i < 3) assertEquals(0L, fail.backoffMs) else assertEquals(5_000L, fail.backoffMs)
+        }
+
+        // 3. Monotonic lockout blocks even if wall clock jumps forward trying to bypass cooldown
+        val lockedForward = CbCryptoEngine.unlockStandalone(
+            envelope = env,
+            passwordChars = "CorrectHorse!99".toCharArray(),
+            nowMs = 999_999L,
+            nowElapsedMs = 12_000L,
+            bootCount = 1,
+        )
+        assertTrue(lockedForward is CbCryptoEngine.StandaloneUnlockOutcome.LockedOut)
+        assertEquals(3_000L, (lockedForward as CbCryptoEngine.StandaloneUnlockOutcome.LockedOut).remainingMs)
+
+        // Rolling wall clock backward also stays locked (enforces maxOf(wallRem, monoRem))
+        val lockedBackward = CbCryptoEngine.unlockStandalone(
+            envelope = env,
+            passwordChars = "CorrectHorse!99".toCharArray(),
+            nowMs = 1_000L,
+            nowElapsedMs = 12_000L,
+            bootCount = 1,
+        )
+        assertTrue(lockedBackward is CbCryptoEngine.StandaloneUnlockOutcome.LockedOut)
+        assertEquals(24_000L, (lockedBackward as CbCryptoEngine.StandaloneUnlockOutcome.LockedOut).remainingMs)
+
+        // 4. Recovery after lockout preserves the exact same BDK under new password
+        val recovered = CbCryptoEngine.recoverStandalone(
+            envelope = env,
+            recoveryPhraseChars = "  ${phrase.uppercase()}  ".toCharArray(),
+            newPasswordChars = "BrandNewPass!42".toCharArray(),
+            nowMs = 30_000L,
+            nowElapsedMs = 20_000L,
+            bootCount = 1,
+        )
+        assertTrue(recovered is CbCryptoEngine.StandaloneRecoveryOutcome.Success)
+        val recSuccess = recovered as CbCryptoEngine.StandaloneRecoveryOutcome.Success
+        assertArrayEquals(originalBdk, recSuccess.bdk)
+
+        // Old password no longer works; new password unlocks same BDK
+        val oldFail = CbCryptoEngine.unlockStandalone(recSuccess.updatedEnvelope, "CorrectHorse!99".toCharArray())
+        assertTrue(oldFail is CbCryptoEngine.StandaloneUnlockOutcome.WrongPassword)
+        val newOk = CbCryptoEngine.unlockStandalone(recSuccess.updatedEnvelope, "BrandNewPass!42".toCharArray())
+        assertTrue(newOk is CbCryptoEngine.StandaloneUnlockOutcome.Success)
+        assertArrayEquals(originalBdk, (newOk as CbCryptoEngine.StandaloneUnlockOutcome.Success).bdk)
+    }
+
+    @Test
+    fun encryptedBlob_rejectsTamperWrongKeyAndCrossSlotAad() {
+        val bdkA = VaultCryptoPrimitives.randomBytes(32)
+        val bdkB = VaultCryptoPrimitives.randomBytes(32)
+        val plain = """{"searchEngine":"DUCKDUCKGO"}""".toByteArray(StandardCharsets.UTF_8)
+
+        val blob = CbCryptoEngine.encryptBlob(bdkA, CbProfileSlot.PRIMARY.aadLabel, plain)
+        assertArrayEquals(plain, CbCryptoEngine.decryptBlob(bdkA, CbProfileSlot.PRIMARY.aadLabel, blob))
+
+        // Cross-slot AAD fails
+        var crossSlotFailed = false
+        try {
+            CbCryptoEngine.decryptBlob(bdkA, CbProfileSlot.DECOY.aadLabel, blob)
+        } catch (_: Exception) {
+            crossSlotFailed = true
+        }
+        assertTrue(crossSlotFailed)
+
+        // Wrong key fails
+        var wrongKeyFailed = false
+        try {
+            CbCryptoEngine.decryptBlob(bdkB, CbProfileSlot.PRIMARY.aadLabel, blob)
+        } catch (_: Exception) {
+            wrongKeyFailed = true
+        }
+        assertTrue(wrongKeyFailed)
+
+        // Bit flip tamper fails
+        val tampered = blob.copyOf()
+        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0x01).toByte()
+        var tamperFailed = false
+        try {
+            CbCryptoEngine.decryptBlob(bdkA, CbProfileSlot.PRIMARY.aadLabel, tampered)
+        } catch (_: Exception) {
+            tamperFailed = true
+        }
+        assertTrue(tamperFailed)
+    }
+
+    @Test
+    fun domainMatcher_handlesSubdomainsAndRejectsSuffixSpoofing() {
+        val allowed = setOf("Example.com", ".proton.me")
+        assertTrue(CbDomainMatcher.isFireproof("example.com", allowed))
+        assertTrue(CbDomainMatcher.isFireproof("www.example.com", allowed))
+        assertTrue(CbDomainMatcher.isFireproof(".sub.example.com", allowed))
+        assertTrue(CbDomainMatcher.isFireproof("https://mail.proton.me/u/0/inbox", allowed))
+
+        // Suffix spoofing MUST be rejected
+        assertFalse(CbDomainMatcher.isFireproof("notexample.com", allowed))
+        assertFalse(CbDomainMatcher.isFireproof("evil-proton.me", allowed))
+        assertFalse(CbDomainMatcher.isFireproof("", allowed))
+    }
+
+    @Test
+    fun fireBurn_preservesOnlyFireproofCookiesAndHonorsBookmarkPolicy() {
+        val state = CbPersistedState(
+            cookies = listOf(
+                CbCookieEntry(name = "sid", value = "1", domain = ".trusted.org"),
+                CbCookieEntry(name = "track", value = "2", domain = ".eviltrusted.org"),
+                CbCookieEntry(name = "part", value = "3", domain = "cdn.other.net", partitionTopLevelSite = "https://app.trusted.org"),
+                CbCookieEntry(name = "leak", value = "4", domain = "trusted.org", partitionTopLevelSite = "https://tracker.net"),
+            ),
+            bookmarks = listOf(
+                CbBookmarkEntry(id = "1", title = "Trusted", url = "https://trusted.org/home"),
+                CbBookmarkEntry(id = "2", title = "News", url = "https://news.site/article"),
+            ),
+            fireproofDomains = setOf("trusted.org"),
+            tabs = listOf(
+                CbTabSnapshot(id = "t1", url = "https://trusted.org/page", title = "T", isActive = true),
+                CbTabSnapshot(id = "t2", url = "https://news.site/x", title = "N", isActive = false),
+            ),
+        )
+
+        val burnedKeepBm = CbCryptoEngine.burnNonFireproofState(state, keepBookmarksOnFire = true)
+        assertTrue(burnedKeepBm.tabs.isEmpty())
+        assertEquals(listOf("sid", "part"), burnedKeepBm.cookies.map { it.name })
+        assertEquals(2, burnedKeepBm.bookmarks.size)
+
+        val burnedDropNonFireproofBm = CbCryptoEngine.burnNonFireproofState(state, keepBookmarksOnFire = false)
+        assertTrue(burnedDropNonFireproofBm.tabs.isEmpty())
+        assertEquals(listOf("sid", "part"), burnedDropNonFireproofBm.cookies.map { it.name })
+        assertEquals(listOf("1"), burnedDropNonFireproofBm.bookmarks.map { it.id })
+    }
+
+    @Test
+    fun searchResolver_blocksDangerousSchemesAndHandlesDomainsAndQueries() {
+        val ddg = CbSearchEngine.DUCKDUCKGO
+        assertEquals("https://example.com/watch?v=1", CbSearchEngine.resolveNavigationInput("example.com/watch?v=1", ddg))
+        assertEquals("http://localhost:8080/test", CbSearchEngine.resolveNavigationInput("localhost:8080/test", ddg))
+        assertTrue(CbSearchEngine.resolveNavigationInput("privacy browsers", ddg).startsWith("https://duckduckgo.com/?q="))
+
+        // Dangerous schemes are never navigated directly — treated as harmless search text
+        for (scheme in listOf("javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "chrome://settings")) {
+            val resolved = CbSearchEngine.resolveNavigationInput(scheme, ddg)
+            assertTrue("Expected search URL for $scheme, got $resolved", resolved.startsWith("https://duckduckgo.com/?q="))
+            assertNotEquals(scheme, resolved)
+        }
+    }
+
+    @Test
+    fun storageParsers_survivePartialLegacyJsonWithoutNullDefaults() {
+        val partialMeta = CbStorage.parsePublicMeta(JsonParser.parseString("""{"initialized":true}""").asJsonObject)
+        assertTrue(partialMeta.initialized)
+        assertEquals(CbAuthMode.LINKED_TO_VAULT, partialMeta.authMode)
+        assertEquals(CbDockPosition.BOTTOM, partialMeta.dockPosition)
+
+        val partialSettings = CbStorage.parseEncryptedSettings(JsonParser.parseString("""{"searchEngine":"BRAVE"}""").asJsonObject)
+        assertEquals(CbSearchEngine.BRAVE, partialSettings.searchEngine)
+        assertFalse(partialSettings.liveSearchSuggestions)
+        assertEquals(CbTabViewStyle.PRIVACY_CARDS, partialSettings.tabViewStyle)
+    }
+}
