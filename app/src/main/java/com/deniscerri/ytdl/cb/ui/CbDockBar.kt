@@ -43,9 +43,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,7 +89,7 @@ fun CbDockBar(
     modifier: Modifier = Modifier,
 ) {
     var isEditing by remember { mutableStateOf(false) }
-    var draftText by remember(activeTab.id, activeTab.url) { mutableStateOf(activeTab.url) }
+    var draftField by remember { mutableStateOf(TextFieldValue("")) }
     var menuExpanded by remember { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
@@ -95,13 +97,25 @@ fun CbDockBar(
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
-            draftText = if (activeTab.isBlank) "" else activeTab.url
+            val initialText = if (activeTab.isBlank || activeTab.url.startsWith("moz-extension://", ignoreCase = true)) {
+                ""
+            } else {
+                activeTab.url
+            }
+            draftField = TextFieldValue(
+                text = initialText,
+                selection = TextRange(initialText.length),
+            )
             runCatching { focusRequester.requestFocus() }
         }
     }
 
-    val hostLabel = remember(activeTab.url) {
-        CbDomainMatcher.extractHostFromUrl(activeTab.url).ifBlank { activeTab.url }
+    val hostLabel = remember(activeTab.url, activeTab.title) {
+        if (activeTab.url.startsWith("moz-extension://", ignoreCase = true)) {
+            activeTab.title.takeIf { it.isNotBlank() && it != "New Tab" } ?: "Extension Options"
+        } else {
+            CbDomainMatcher.extractHostFromUrl(activeTab.url).ifBlank { activeTab.url }
+        }
     }
     val hasDetectedMedia = activeTab.detectedMedia.isNotEmpty()
     val canDownload = !activeTab.isBlank && activeTab.url.startsWith("http")
@@ -193,8 +207,8 @@ fun CbDockBar(
                         ) {
                             if (isEditing) {
                                 BasicTextField(
-                                    value = draftText,
-                                    onValueChange = { draftText = it },
+                                    value = draftField,
+                                    onValueChange = { draftField = it },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -207,14 +221,14 @@ fun CbDockBar(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onGo = {
-                                            val q = draftText.trim()
+                                            val q = draftField.text.trim()
                                             isEditing = false
                                             focusManager.clearFocus()
                                             if (q.isNotEmpty()) onSubmitUrl(q)
                                         },
                                     ),
                                     decorationBox = { inner ->
-                                        if (draftText.isEmpty()) {
+                                        if (draftField.text.isEmpty()) {
                                             Text(
                                                 text = "Search or enter URL",
                                                 style = MaterialTheme.typography.bodyMedium,
@@ -248,9 +262,9 @@ fun CbDockBar(
                         // - While typing: Clear `✕`
                         // - On webpage: Download `⬇` (glowing accent pill + count badge when media detected)
                         if (isEditing) {
-                            if (draftText.isNotEmpty()) {
+                            if (draftField.text.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { draftText = "" },
+                                    onClick = { draftField = TextFieldValue("") },
                                     modifier = Modifier.size(34.dp),
                                 ) {
                                     Icon(

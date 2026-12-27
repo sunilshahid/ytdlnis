@@ -13,7 +13,7 @@ import com.deniscerri.ytdl.vault.VaultSessionManager
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import java.util.Base64
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Non-exported Main-Process Binder service providing zero-disk, RAM-only cross-process handoff
@@ -73,8 +73,9 @@ class CbKeyBridgeService : Service() {
                 TRANSACT_REGISTER_LOCK_CALLBACK -> {
                     data.enforceInterface(DESCRIPTOR)
                     val callbackBinder = data.readStrongBinder()
+                    val lockVaultOnDeath = data.readInt() == 1
                     if (callbackBinder != null) {
-                        registerRemoteLockCallback(callbackBinder)
+                        registerRemoteLockCallback(callbackBinder, lockVaultOnDeath)
                     }
                     reply?.writeNoException()
                     true
@@ -260,9 +261,13 @@ class CbKeyBridgeService : Service() {
 
         private const val HANDOFF_TTL_MS = 10_000L
 
+        private class RegisteredLockCallback(
+            @Volatile var lockVaultOnDeath: Boolean,
+        )
+
         private val handoffLock = Any()
         private val pendingHandoffs = LinkedHashMap<String, PendingHandoff>()
-        private val remoteLockCallbacks = CopyOnWriteArrayList<IBinder>()
+        private val remoteLockCallbacks = ConcurrentHashMap<IBinder, RegisteredLockCallback>()
         private var stagedSetupSettingsJson: String? = null
 
         @Volatile
@@ -365,10 +370,30 @@ class CbKeyBridgeService : Service() {
             }
         }
 
-        private fun registerRemoteLockCallback(callback: IBinder) {
-            remoteLockCallbacks.addIfAbsent(callback)
+        private fun registerRemoteLockCallback(callback: IBinder, lockVaultOnDeath: Boolean) {
+            val existing = remoteLockCallbacks[callback]
+            if (existing != null) {
+                existing.lockVaultOnDeath = existing.lockVaultOnDeath || lockVaultOnDeath
+                return
+            }
+            val record = RegisteredLockCallback(lockVaultOnDeath = lockVaultOnDeath)
+            if (remoteLockCallbacks.putIfAbsent(callback, record) != null) {
+                remoteLockCallbacks[callback]?.let { it.lockVaultOnDeath = it.lockVaultOnDeath || lockVaultOnDeath }
+                return
+            }
             runCatching {
-                callback.linkToDeath({ remoteLockCallbacks.remove(callback) }, 0)
+                callback.linkToDeath(
+                    {
+                        val removed = remoteLockCallbacks.remove(callback)
+                        // If `:cb` crashes or is killed by the OS while owning a linked unlock
+                        // session, immediately lock and zeroize the main-process Vault so it
+                        // can never remain silently unlocked.
+                        if (removed?.lockVaultOnDeath == true) {
+                            VaultSessionManager.lockAndZeroize()
+                        }
+                    },
+                    0,
+                )
             }
         }
 
@@ -377,7 +402,7 @@ class CbKeyBridgeService : Service() {
         }
 
         private fun notifyRemoteLockCallbacks() {
-            for (cb in remoteLockCallbacks) {
+            for (cb in remoteLockCallbacks.keys) {
                 val data = Parcel.obtain()
                 try {
                     data.writeInterfaceToken(CALLBACK_DESCRIPTOR)
@@ -440,12 +465,17 @@ class CbKeyBridgeService : Service() {
             }
         }
 
-        fun clientRegisterLockCallback(remote: IBinder, localCallback: IBinder) {
+        fun clientRegisterLockCallback(
+            remote: IBinder,
+            localCallback: IBinder,
+            lockVaultOnDeath: Boolean = false,
+        ) {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
             try {
                 data.writeInterfaceToken(DESCRIPTOR)
                 data.writeStrongBinder(localCallback)
+                data.writeInt(if (lockVaultOnDeath) 1 else 0)
                 remote.transact(TRANSACT_REGISTER_LOCK_CALLBACK, data, reply, 0)
                 reply.readException()
             } catch (_: Throwable) {

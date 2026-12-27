@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -142,62 +143,65 @@ fun CbNewTabHome(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Live VPN Status Banner inside Hero Card
+                // Live VPN Status Banner inside Hero Card (clean single-line hierarchy, zero truncation)
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = if (vpnActive) {
                         cs.primaryContainer.copy(alpha = 0.65f)
                     } else {
-                        cs.errorContainer.copy(alpha = 0.55f)
+                        cs.errorContainer.copy(alpha = 0.45f)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenVpnGate),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_cb_shield_vpn),
-                                contentDescription = null,
-                                tint = if (vpnActive) cs.primary else cs.error,
-                                modifier = Modifier.size(20.dp),
+                        Icon(
+                            painter = painterResource(R.drawable.ic_cb_shield_vpn),
+                            contentDescription = null,
+                            tint = if (vpnActive) cs.primary else cs.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (vpnActive) "VPN Active" else "VPN Off",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (vpnActive) cs.onPrimaryContainer else cs.onErrorContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = if (vpnActive) "VPN Protected" else "VPN Disconnected",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (vpnActive) cs.onPrimaryContainer else cs.onErrorContainer,
-                                )
-                                Text(
-                                    text = if (vpnActive) "Traffic encrypted • WebRTC leaks blocked"
-                                    else "Tap to connect Proton VPN or Windscribe",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (vpnActive) cs.onPrimaryContainer.copy(alpha = 0.8f)
-                                    else cs.onErrorContainer.copy(alpha = 0.82f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = if (vpnActive) "Encrypted tunnel active" else "Proton / Windscribe",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (vpnActive) cs.onPrimaryContainer.copy(alpha = 0.78f)
+                                else cs.onErrorContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (!vpnActive) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(10.dp))
                             FilledTonalButton(
                                 onClick = onOpenVpnGate,
                                 shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp),
                             ) {
-                                Text("Connect", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Connect",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }

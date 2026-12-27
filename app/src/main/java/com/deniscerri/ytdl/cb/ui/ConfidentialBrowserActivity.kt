@@ -214,7 +214,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             bridgeBinder = service
             if (service != null) {
-                CbKeyBridgeService.clientRegisterLockCallback(service, remoteVaultLockCallback)
+                CbKeyBridgeService.clientRegisterLockCallback(
+                    remote = service,
+                    localCallback = remoteVaultLockCallback,
+                    lockVaultOnDeath = lockVaultOnClose,
+                )
             }
             lifecycleScope.launch { resolveInitialStage(service) }
         }
@@ -526,6 +530,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
         if (intent.hasExtra(EXTRA_LOCK_VAULT_ON_CLOSE)) {
             lockVaultOnClose = intent.getBooleanExtra(EXTRA_LOCK_VAULT_ON_CLOSE, false)
+            bridgeBinder?.let { remote ->
+                CbKeyBridgeService.clientRegisterLockCallback(
+                    remote = remote,
+                    localCallback = remoteVaultLockCallback,
+                    lockVaultOnDeath = lockVaultOnClose,
+                )
+            }
         }
         if (!CbSessionManager.isUnlocked.value) {
             lifecycleScope.launch { resolveInitialStage(bridgeBinder) }

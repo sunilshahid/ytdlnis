@@ -101,7 +101,7 @@ private data class CbSettingsSearchEntry(
     val title: String,
     val summary: String,
     val section: CbSettingsSection,
-    @DrawableRes val iconRes: Int,
+    @param:DrawableRes val iconRes: Int,
     val keywords: String,
 )
 

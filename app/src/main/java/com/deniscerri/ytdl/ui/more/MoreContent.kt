@@ -109,8 +109,7 @@ fun MoreContent(
                 add(
                     BentoCardSpec(
                         id = "confidential_browser",
-                        title = "Confidential",
-                        subtitle = "Private Browser",
+                        title = "Private Browser",
                         iconRes = R.drawable.ic_cb_browser,
                         hue = 192f,
                         shape = MaterialShapes.Gem,

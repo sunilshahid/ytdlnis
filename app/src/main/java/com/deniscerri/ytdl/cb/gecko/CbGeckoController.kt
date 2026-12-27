@@ -224,6 +224,7 @@ class CbGeckoController(
         initialUrl: String?,
         initialTitle: String,
         activate: Boolean,
+        openSession: Boolean = true,
     ): ManagedTab {
         val rt = checkNotNull(runtime) { "GeckoRuntime not initialized" }
         val desktopDefault = CbSessionManager.settings.desktopModeDefault
@@ -254,19 +255,33 @@ class CbGeckoController(
             ),
         )
         wireSessionDelegates(managed)
-        session.open(rt)
+        if (openSession) {
+            session.open(rt)
+        }
         tabs.add(managed)
 
-        if (activate) {
-            selectTab(id)
+        if (openSession) {
+            if (activate) {
+                selectTab(id)
+            } else {
+                session.setActive(false)
+                session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                publishTabsState()
+            }
+            if (!initialUrl.isNullOrBlank()) {
+                loadResolvedUrl(id, initialUrl)
+            }
         } else {
-            session.setActive(false)
-            session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+            // Unopened session handed back to GeckoView (e.g. target="_blank" in onNewSession);
+            // GeckoView opens it immediately after return, so activate it on the next UI pass.
             publishTabsState()
-        }
-
-        if (!initialUrl.isNullOrBlank()) {
-            loadResolvedUrl(id, initialUrl)
+            if (activate) {
+                mainHandler.post {
+                    if (!isShutDown && tabs.any { it.id == id }) {
+                        selectTab(id)
+                    }
+                }
+            }
         }
         return managed
     }
@@ -860,7 +875,12 @@ class CbGeckoController(
                     loadResolvedUrl(tab.id, uri)
                     return GeckoResult.fromValue(null)
                 }
-                val created = createTabInternal(initialUrl = null, initialTitle = "New Tab", activate = true)
+                val created = createTabInternal(
+                    initialUrl = uri.takeIf { it.startsWith("http", ignoreCase = true) },
+                    initialTitle = "New Tab",
+                    activate = true,
+                    openSession = false,
+                )
                 return GeckoResult.fromValue(created.session)
             }
 

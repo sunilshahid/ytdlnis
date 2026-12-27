@@ -112,6 +112,7 @@ class VaultActivity : AppCompatActivity() {
 
     private var setupOnlyMode = false
     private var openCbAfterUnlock = false
+    private var finishOnStopForCbHandoff = false
     private var wasUnlockedInSession = false
     private var internalChildInFlight = false
     private var externalOverlayInFlight = false
@@ -128,13 +129,20 @@ class VaultActivity : AppCompatActivity() {
                 visibleItems = emptyList()
                 selectedIds.clear()
                 isSelectionMode = false
+                val showingUnlockedContent = uiState.isUnlocked &&
+                    uiState.stage !in setOf(
+                        VaultStage.UNLOCK,
+                        VaultStage.SETUP,
+                        VaultStage.SETUP_KEYFILE,
+                        VaultStage.SETUP_RECOVERY,
+                    )
                 uiState = uiState.copy(
                     isUnlocked = false,
                     allItems = emptyList(),
                     visibleItems = emptyList(),
                     selectedIds = emptySet(),
                     isSelectionMode = false,
-                    isBlackout = true,
+                    isBlackout = showingUnlockedContent,
                 )
             }
         }
@@ -820,6 +828,7 @@ class VaultActivity : AppCompatActivity() {
                     stage = VaultStage.SETUP,
                     isInitialized = false,
                     isUnlocked = false,
+                    isBlackout = false,
                     setupError = null
                 )
                 applyCurrentWindowSecurity()
@@ -844,11 +853,20 @@ class VaultActivity : AppCompatActivity() {
                 if (openCbAfterUnlock) {
                     openCbAfterUnlock = false
                     internalChildInFlight = true
+                    smoothExitInFlight = true
+                    finishOnStopForCbHandoff = true
+                    uiState = uiState.copy(
+                        isBusy = true,
+                        busyLabel = "Opening Private Browser…",
+                        isBlackout = false,
+                    )
                     if (com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this, lockVaultOnClose = true)) {
-                        smoothExitOnly()
                         return
                     }
                     internalChildInFlight = false
+                    smoothExitInFlight = false
+                    finishOnStopForCbHandoff = false
+                    uiState = uiState.copy(isBusy = false, busyLabel = "")
                 }
                 val isDecoyNow = VaultSessionManager.isDecoySession
                 uiState = uiState.copy(
@@ -1020,6 +1038,7 @@ class VaultActivity : AppCompatActivity() {
                     stage = VaultStage.UNLOCK,
                     isInitialized = true,
                     isUnlocked = false,
+                    isBlackout = false,
                     unlockForConfidentialBrowser = openCbAfterUnlock,
                     canBiometricUnlock = false,
                     unlockError = getString(R.string.vault_envelope_corrupted_error),
@@ -1061,6 +1080,7 @@ class VaultActivity : AppCompatActivity() {
             stage = VaultStage.UNLOCK,
             isInitialized = true,
             isUnlocked = false,
+            isBlackout = false,
             unlockForConfidentialBrowser = openCbAfterUnlock,
             unlockError = if (invalidatedNow && !env.keyfileEnabled) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
@@ -3286,6 +3306,17 @@ class VaultActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Finish VaultActivity cleanly AFTER Confidential Browser has painted on top,
+        // eliminating the dark gap during `:cb` cold start while leaving zero stale Vault behind.
+        if (finishOnStopForCbHandoff && !isFinishing) {
+            finishOnStopForCbHandoff = false
+            stopLockoutTicker()
+            finish()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode) {
@@ -3294,6 +3325,11 @@ class VaultActivity : AppCompatActivity() {
         }
         val returningFromChild = internalChildInFlight
         internalChildInFlight = false
+        if (finishOnStopForCbHandoff) {
+            finishOnStopForCbHandoff = false
+            smoothExitInFlight = false
+            uiState = uiState.copy(isBusy = false, busyLabel = "")
+        }
         if (activeBiometricCancellation == null && !dialogAuthOverlayInFlight) {
             setExternalOverlayInFlight(false)
         }
