@@ -154,6 +154,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var errorText by mutableStateOf<String?>(null)
     private var lockoutRemainingMs by mutableLongStateOf(0L)
     private var showConfirmFireDialog by mutableStateOf(false)
+    private var showFireBurnOverlay by mutableStateOf(false)
+    private var fireBurnWorkReady = false
+    private var fireBurnAnimDone = false
+    private var installingExtensionUrls by mutableStateOf<Set<String>>(emptySet())
     private var isFullscreen by mutableStateOf(false)
     private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
     private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
@@ -234,7 +238,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         theftDetector = VaultTheftDetector(
             context = applicationContext,
             onSnatchDetected = {
-                mainHandler.post { executeFireBurn(syncCookiesFirst = false) }
+                mainHandler.post { executeFireBurn(syncCookiesFirst = false, animate = false) }
             },
         )
 
@@ -270,6 +274,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     val controller = geckoController
                     val tabsState = controller?.tabsState?.collectAsState()?.value ?: emptyList()
                     val activeId = controller?.activeTabIdState?.collectAsState()?.value
+                    val installedExtensions = controller?.extensionsState?.collectAsState()?.value ?: emptyList()
                     val activeTab = tabsState.firstOrNull { it.id == activeId }
                         ?: tabsState.firstOrNull()
                         ?: CbTabUiModel(id = "empty")
@@ -294,6 +299,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         vpnStatus = vpnStatus,
                         tabs = tabsState,
                         activeTab = activeTab,
+                        installedExtensions = installedExtensions,
+                        installingExtensionUrls = installingExtensionUrls,
+                        showFireBurnOverlay = showFireBurnOverlay,
                         isFullscreen = isFullscreen,
                         isBusy = isBusy,
                         errorText = errorText,
@@ -308,7 +316,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onDismissConfirmFire = { showConfirmFireDialog = false },
                         onConfirmFire = {
                             showConfirmFireDialog = false
-                            executeFireBurn(syncCookiesFirst = true)
+                            executeFireBurn(syncCookiesFirst = true, animate = true)
+                        },
+                        onFireBurnAnimationDone = {
+                            fireBurnAnimDone = true
+                            finishFireBurnIfReady()
                         },
                         onDismissExternalUri = { pendingExternalUriPrompt = null },
                         onConfirmExternalUri = { uri ->
@@ -363,7 +375,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             if (encryptedSettings.fireBehavior == CbFireBehavior.CONFIRM_BEFORE_BURN) {
                                 showConfirmFireDialog = true
                             } else {
-                                executeFireBurn(syncCookiesFirst = true)
+                                executeFireBurn(syncCookiesFirst = true, animate = true)
                             }
                         },
                         onTabsTap = { overlay = BrowserOverlay.TABS },
@@ -382,6 +394,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onToggleDesktopSite = { controller?.toggleDesktopMode() },
                         onToggleFireproof = { handleToggleFireproof(activeTab.url) },
                         onToggleBookmark = { handleToggleBookmark(activeTab) },
+                        onAddPinnedSite = { title, url -> handleAddPinnedSite(title, url) },
+                        onRemoveBookmark = { id -> handleRemoveBookmark(id) },
                         onCopyUrl = {
                             if (!activeTab.isBlank) {
                                 copySensitiveToClipboard("Confidential URL", activeTab.url)
@@ -392,8 +406,36 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onOpenSettings = {
                             activeSettingsSection = null
                             overlay = BrowserOverlay.SETTINGS
+                            geckoController?.refreshExtensions()
                         },
-                        onSelectSettingsSection = { section -> activeSettingsSection = section },
+                        onOpenExtensions = {
+                            activeSettingsSection = CbSettingsSection.EXTENSIONS
+                            overlay = BrowserOverlay.SETTINGS
+                            geckoController?.refreshExtensions()
+                        },
+                        onSelectSettingsSection = { section ->
+                            activeSettingsSection = section
+                            if (section == CbSettingsSection.EXTENSIONS) {
+                                geckoController?.refreshExtensions()
+                            }
+                        },
+                        onInstallExtension = { xpiUrl -> handleInstallExtension(xpiUrl) },
+                        onToggleExtension = { extId, enabled ->
+                            geckoController?.setExtensionEnabled(extId, enabled)
+                        },
+                        onUninstallExtension = { extId ->
+                            geckoController?.uninstallExtension(extId) { ok ->
+                                if (ok) {
+                                    Toast.makeText(this@ConfidentialBrowserActivity, "Extension removed", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onOpenExtensionOptions = { extId ->
+                            if (geckoController?.openExtensionOptions(extId) == true) {
+                                activeSettingsSection = null
+                                overlay = BrowserOverlay.NONE
+                            }
+                        },
                         onSecureDialogVisibilityChange = { visible ->
                             secureDialogVisible = visible
                             refreshWindowSecurity()
@@ -789,6 +831,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun handleWipeAllBrowserData() {
         lifecycleScope.launch {
+            geckoController?.uninstallAllUserExtensions()
             geckoController?.shutdown()
             geckoController = null
             withContext(Dispatchers.IO) {
@@ -974,6 +1017,60 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 if (existing != null) "Bookmark removed" else "Saved encrypted bookmark",
                 Toast.LENGTH_SHORT,
             ).show()
+        }
+    }
+
+    private fun handleAddPinnedSite(title: String, url: String) {
+        lifecycleScope.launch {
+            val current = CbSessionManager.persistedState
+            if (current.bookmarks.any { it.url == url }) {
+                Toast.makeText(this@ConfidentialBrowserActivity, "Site already pinned", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val next = current.copy(
+                bookmarks = current.bookmarks + CbBookmarkEntry(
+                    id = UUID.randomUUID().toString(),
+                    title = title,
+                    url = url,
+                    addedAtMs = System.currentTimeMillis(),
+                ),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            withContext(Dispatchers.IO) {
+                CbSessionManager.updateAndPersistState(applicationContext, next)
+            }
+            persistedState = CbSessionManager.persistedState
+            Toast.makeText(this@ConfidentialBrowserActivity, "Pinned encrypted site", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleRemoveBookmark(bookmarkId: String) {
+        lifecycleScope.launch {
+            val current = CbSessionManager.persistedState
+            val next = current.copy(
+                bookmarks = current.bookmarks.filterNot { it.id == bookmarkId },
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            withContext(Dispatchers.IO) {
+                CbSessionManager.updateAndPersistState(applicationContext, next)
+            }
+            persistedState = CbSessionManager.persistedState
+        }
+    }
+
+    private fun handleInstallExtension(xpiUrl: String) {
+        val controller = geckoController ?: return
+        if (xpiUrl in installingExtensionUrls) return
+        installingExtensionUrls = installingExtensionUrls + xpiUrl
+        controller.installExtension(xpiUrl) { ok, err ->
+            mainHandler.post {
+                installingExtensionUrls = installingExtensionUrls - xpiUrl
+                Toast.makeText(
+                    this@ConfidentialBrowserActivity,
+                    if (ok) "Extension installed & enabled for Private mode" else (err ?: "Extension install failed"),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
     }
 
@@ -1176,7 +1273,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
-    private fun executeFireBurn(syncCookiesFirst: Boolean) {
+    private fun executeFireBurn(syncCookiesFirst: Boolean, animate: Boolean = true) {
         if (closingInFlight) return
         closingInFlight = true
         clearDownloadFetchState()
@@ -1193,16 +1290,45 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 CbSessionManager.persistedState.fireproofDomains.isNotEmpty()
         }
 
-        if (syncController != null) {
-            lifecycleScope.launch {
-                runCatching { persistCurrentSessionSnapshot(syncController) }
+        if (!animate) {
+            if (syncController != null) {
+                lifecycleScope.launch {
+                    runCatching { persistCurrentSessionSnapshot(syncController) }
+                    finishAndRemoveTask()
+                    CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
+                }
+            } else {
                 finishAndRemoveTask()
                 CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
             }
-        } else {
-            finishAndRemoveTask()
-            CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
+            return
         }
+
+        // Play GPU Flame Sweep overlay while scrubbing RAM & Fireproof cookies in parallel.
+        fireBurnWorkReady = false
+        fireBurnAnimDone = false
+        showFireBurnOverlay = true
+        lifecycleScope.launch {
+            if (syncController != null) {
+                runCatching { persistCurrentSessionSnapshot(syncController) }
+            }
+            withContext(Dispatchers.IO) {
+                CbSessionManager.burnAndKillProcess(
+                    context = applicationContext,
+                    terminateProcess = false,
+                    shutdownGecko = false,
+                )
+            }
+            fireBurnWorkReady = true
+            finishFireBurnIfReady()
+        }
+    }
+
+    private fun finishFireBurnIfReady() {
+        if (!fireBurnWorkReady || !fireBurnAnimDone) return
+        runCatching { geckoController?.shutdown() }
+        finishAndRemoveTask()
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun lockAndClose(fastKill: Boolean) {
@@ -1294,6 +1420,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         vpnStatus: com.deniscerri.ytdl.cb.CbVpnStatus,
         tabs: List<CbTabUiModel>,
         activeTab: CbTabUiModel,
+        installedExtensions: List<CbInstalledExtension>,
+        installingExtensionUrls: Set<String>,
+        showFireBurnOverlay: Boolean,
         isFullscreen: Boolean,
         isBusy: Boolean,
         errorText: String?,
@@ -1307,6 +1436,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         geckoController: CbGeckoController?,
         onDismissConfirmFire: () -> Unit,
         onConfirmFire: () -> Unit,
+        onFireBurnAnimationDone: () -> Unit,
         onDismissExternalUri: () -> Unit,
         onConfirmExternalUri: (String) -> Unit,
         onDismissDownloadSheet: () -> Unit,
@@ -1335,10 +1465,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onToggleDesktopSite: () -> Unit,
         onToggleFireproof: () -> Unit,
         onToggleBookmark: () -> Unit,
+        onAddPinnedSite: (String, String) -> Unit,
+        onRemoveBookmark: (String) -> Unit,
         onCopyUrl: () -> Unit,
         onOpenVpnGate: () -> Unit,
         onOpenSettings: () -> Unit,
+        onOpenExtensions: () -> Unit,
         onSelectSettingsSection: (CbSettingsSection?) -> Unit,
+        onInstallExtension: (String) -> Unit,
+        onToggleExtension: (String, Boolean) -> Unit,
+        onUninstallExtension: (String) -> Unit,
+        onOpenExtensionOptions: (String) -> Unit,
         onSecureDialogVisibilityChange: (Boolean) -> Unit,
         onCloseOverlay: () -> Unit,
         onUpdatePublicMeta: (CbPublicMeta) -> Unit,
@@ -1469,8 +1606,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                     searchEngine = settings.searchEngine,
                                     bookmarks = persistedState.bookmarks,
                                     fireproofDomains = persistedState.fireproofDomains,
+                                    enabledExtensionCount = installedExtensions.count { it.enabled },
                                     onNavigateUrl = onNavigateUrl,
                                     onOpenVpnGate = onOpenVpnGate,
+                                    onOpenSettings = onOpenSettings,
+                                    onOpenExtensions = onOpenExtensions,
+                                    onAddPinnedSite = onAddPinnedSite,
+                                    onRemoveBookmark = onRemoveBookmark,
                                 )
                             } else if (activeTab.loadError != null) {
                                 CbLoadErrorOverlay(
@@ -1528,18 +1670,34 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 publicMeta = publicMeta,
                                 settings = settings,
                                 fireproofDomains = persistedState.fireproofDomains,
+                                installedExtensions = installedExtensions,
+                                installingExtensionUrls = installingExtensionUrls,
                                 privateVaultInitialized = vaultInitialized,
                                 activeSection = activeSettingsSection,
                                 onSelectSection = onSelectSettingsSection,
                                 onUpdatePublicMeta = onUpdatePublicMeta,
                                 onUpdateSettings = onUpdateSettings,
                                 onRemoveFireproofDomain = onRemoveFireproofDomain,
+                                onInstallExtension = onInstallExtension,
+                                onToggleExtension = onToggleExtension,
+                                onUninstallExtension = onUninstallExtension,
+                                onOpenExtensionOptions = onOpenExtensionOptions,
                                 onWipeBrowser = onResetBrowserData,
                                 onSecureDialogVisibilityChange = onSecureDialogVisibilityChange,
                                 onBack = onCloseOverlay,
                             )
                         }
                         BrowserOverlay.NONE -> Unit
+                    }
+
+                    if (showFireBurnOverlay) {
+                        val fpCount = if (settings.storageMode == CbStorageMode.ENCRYPTED_SESSION) {
+                            persistedState.fireproofDomains.size
+                        } else 0
+                        CbFireBurnOverlay(
+                            fireproofCount = fpCount,
+                            onAnimationComplete = onFireBurnAnimationDone,
+                        )
                     }
                 }
             }

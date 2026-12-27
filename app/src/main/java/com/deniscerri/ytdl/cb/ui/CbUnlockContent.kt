@@ -157,7 +157,7 @@ fun CbUnlockContent(
             Text(
                 text = when {
                     recoveryMode -> "Enter 12-Word Recovery Phrase"
-                    else -> "Unlock"
+                    else -> "Unlock Confidential Browser"
                 },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,

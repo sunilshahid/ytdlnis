@@ -238,6 +238,7 @@ object CbSessionManager {
     fun burnAndKillProcess(
         context: Context,
         terminateProcess: Boolean = true,
+        shutdownGecko: Boolean = true,
     ) {
         var keyCopy: ByteArray? = null
         var slot = CbProfileSlot.PRIMARY
@@ -279,8 +280,10 @@ object CbSessionManager {
         }
 
         lockAndZeroize(context = null, persistCurrentState = false)
-        runCatching { geckoShutdownHook?.invoke() }
-        geckoShutdownHook = null
+        if (shutdownGecko) {
+            runCatching { geckoShutdownHook?.invoke() }
+            geckoShutdownHook = null
+        }
         runCatching { CbStorage.scrubEphemeralGeckoDir(context) }
 
         if (terminateProcess) {

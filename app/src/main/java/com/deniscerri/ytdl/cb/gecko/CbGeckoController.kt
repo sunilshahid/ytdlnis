@@ -13,6 +13,7 @@ import com.deniscerri.ytdl.cb.CbStorage
 import com.deniscerri.ytdl.cb.CbTabSnapshot
 import com.deniscerri.ytdl.cb.CbTabViewStyle
 import com.deniscerri.ytdl.cb.ui.CbDetectedMedia
+import com.deniscerri.ytdl.cb.ui.CbInstalledExtension
 import com.deniscerri.ytdl.cb.ui.CbLoadError
 import com.deniscerri.ytdl.cb.ui.CbTabUiModel
 import kotlinx.coroutines.CompletableDeferred
@@ -32,6 +33,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
@@ -39,6 +41,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class CbUrlCookieBundle(
@@ -92,6 +95,12 @@ class CbGeckoController(
 
     private val _isBridgeReady = MutableStateFlow(false)
     val isBridgeReady: StateFlow<Boolean> = _isBridgeReady.asStateFlow()
+
+    private val _extensionsState = MutableStateFlow<List<CbInstalledExtension>>(emptyList())
+    val extensionsState: StateFlow<List<CbInstalledExtension>> = _extensionsState.asStateFlow()
+
+    private val userExtensionsById = ConcurrentHashMap<String, WebExtension>()
+    private val pendingUserExtensionInstall = AtomicBoolean(false)
 
     @Volatile
     private var nativePort: WebExtension.Port? = null
@@ -151,7 +160,9 @@ class CbGeckoController(
             shutdown()
         }
 
+        configureExtensionPromptDelegate(rt)
         installBuiltInBridgeExtension(rt)
+        refreshExtensions()
     }
 
     fun applyRuntimeSettings(settings: CbEncryptedSettings) {
@@ -496,6 +507,181 @@ class CbGeckoController(
         )
     }
 
+    // --- User Privacy Extensions (GeckoView WebExtensionController) ---
+
+    private fun configureExtensionPromptDelegate(rt: GeckoRuntime) {
+        rt.webExtensionController.setPromptDelegate(object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>,
+            ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                // Only approve installs explicitly triggered from Confidential Browser's Extensions tab;
+                // always grant private browsing permission and always refuse telemetry/data collection.
+                val approve = pendingUserExtensionInstall.get()
+                return GeckoResult.fromValue(
+                    WebExtension.PermissionPromptResponse(
+                        approve,
+                        approve,
+                        false,
+                    )
+                )
+            }
+
+            override fun onUpdatePrompt(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>,
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+        })
+    }
+
+    fun refreshExtensions() {
+        val controller = runtime?.webExtensionController ?: return
+        controller.list().accept(
+            { list ->
+                val installed = mutableListOf<CbInstalledExtension>()
+                userExtensionsById.clear()
+                list?.forEach { ext ->
+                    if (ext == null || ext.isBuiltIn || ext.id == BRIDGE_EXTENSION_ID) return@forEach
+                    userExtensionsById[ext.id] = ext
+                    val meta = ext.metaData
+                    installed.add(
+                        CbInstalledExtension(
+                            id = ext.id,
+                            name = meta.name?.takeIf { it.isNotBlank() } ?: ext.id,
+                            version = meta.version.orEmpty(),
+                            description = meta.description.orEmpty(),
+                            enabled = meta.enabled,
+                            allowedInPrivateBrowsing = meta.allowedInPrivateBrowsing,
+                            optionsPageUrl = meta.optionsPageUrl.orEmpty(),
+                        )
+                    )
+                }
+                installed.sortBy { it.name.lowercase(Locale.ROOT) }
+                _extensionsState.value = installed
+            },
+            { /* non-fatal */ },
+        )
+    }
+
+    fun installExtension(
+        xpiUrl: String,
+        onComplete: (Boolean, String?) -> Unit,
+    ) {
+        val trimmed = xpiUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
+            onComplete(false, "Extension URL must use HTTPS.")
+            return
+        }
+        if (isVpnBlockedProvider()) {
+            mainHandler.post { onVpnBlockedNavigation() }
+            onComplete(false, "Connect VPN first (Kill-Switch active).")
+            return
+        }
+        val controller = runtime?.webExtensionController
+        if (controller == null) {
+            onComplete(false, "Browser engine is still starting.")
+            return
+        }
+        pendingUserExtensionInstall.set(true)
+        controller.install(trimmed, WebExtensionController.INSTALLATION_METHOD_MANAGER).accept(
+            { ext ->
+                pendingUserExtensionInstall.set(false)
+                if (ext == null) {
+                    refreshExtensions()
+                    onComplete(false, "Extension installation returned empty result.")
+                    return@accept
+                }
+                controller.setAllowedInPrivateBrowsing(ext, true).accept(
+                    {
+                        refreshExtensions()
+                        onComplete(true, null)
+                    },
+                    {
+                        refreshExtensions()
+                        onComplete(true, null)
+                    },
+                )
+            },
+            { err ->
+                pendingUserExtensionInstall.set(false)
+                refreshExtensions()
+                onComplete(false, err?.message ?: "Failed to install extension.")
+            },
+        )
+    }
+
+    fun setExtensionEnabled(
+        extensionId: String,
+        enabled: Boolean,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        val controller = runtime?.webExtensionController ?: run { onComplete(false); return }
+        val ext = userExtensionsById[extensionId] ?: run { onComplete(false); return }
+        val op = if (enabled) {
+            controller.enable(ext, WebExtensionController.EnableSource.USER)
+        } else {
+            controller.disable(ext, WebExtensionController.EnableSource.USER)
+        }
+        op.accept(
+            { updated ->
+                if (enabled && updated != null && !updated.metaData.allowedInPrivateBrowsing) {
+                    controller.setAllowedInPrivateBrowsing(updated, true).accept(
+                        { refreshExtensions(); onComplete(true) },
+                        { refreshExtensions(); onComplete(true) },
+                    )
+                } else {
+                    refreshExtensions()
+                    onComplete(true)
+                }
+            },
+            {
+                refreshExtensions()
+                onComplete(false)
+            },
+        )
+    }
+
+    fun uninstallExtension(
+        extensionId: String,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        val controller = runtime?.webExtensionController ?: run { onComplete(false); return }
+        val ext = userExtensionsById[extensionId] ?: run { onComplete(false); return }
+        controller.uninstall(ext).accept(
+            {
+                userExtensionsById.remove(extensionId)
+                refreshExtensions()
+                onComplete(true)
+            },
+            {
+                refreshExtensions()
+                onComplete(false)
+            },
+        )
+    }
+
+    fun openExtensionOptions(extensionId: String): Boolean {
+        val ext = userExtensionsById[extensionId] ?: return false
+        val url = ext.metaData.optionsPageUrl?.takeIf { it.isNotBlank() } ?: return false
+        createNewTab(initialUrl = url, activate = true)
+        return true
+    }
+
+    fun uninstallAllUserExtensions() {
+        val controller = runtime?.webExtensionController ?: return
+        userExtensionsById.values.toList().forEach { ext ->
+            runCatching { controller.uninstall(ext) }
+        }
+        userExtensionsById.clear()
+        _extensionsState.value = emptyList()
+    }
+
     fun shutdown() {
         if (isShutDown) return
         isShutDown = true
@@ -650,7 +836,7 @@ class CbGeckoController(
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri.trim()
                 val lower = uri.lowercase(Locale.ROOT)
-                if (lower == "about:blank") {
+                if (lower == "about:blank" || lower.startsWith("moz-extension://")) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
                 if (lower.startsWith("http://") || lower.startsWith("https://")) {

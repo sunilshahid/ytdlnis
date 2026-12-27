@@ -1098,12 +1098,12 @@ class VaultActivity : AppCompatActivity() {
         activeBiometricCancellation = VaultBiometrics.unlockWithBiometrics(
             context = this,
             title = if (openCbAfterUnlock) {
-                getString(R.string.vault_unlock_button)
+                "Unlock Confidential Browser"
             } else {
                 getString(R.string.vault_biometric_title)
             },
             subtitle = if (openCbAfterUnlock) {
-                getString(R.string.confidential_browser)
+                "Private RAM browsing"
             } else {
                 getString(R.string.vault_biometric_subtitle)
             },

@@ -191,7 +191,7 @@ fun VaultScreen(
                         onCooldownElapsed = onCooldownElapsed,
                         isBlackout = state.isBlackout,
                         titleOverride = if (state.unlockForConfidentialBrowser) {
-                            androidx.compose.ui.res.stringResource(com.deniscerri.ytdl.R.string.vault_unlock_button)
+                            "Unlock Confidential Browser"
                         } else null,
                         onBackClick = onBackClick
                     )

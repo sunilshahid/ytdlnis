@@ -42,6 +42,58 @@ data class CbFetchedMediaInfo(
     val thumbnail: Bitmap? = null,
 )
 
+data class CbInstalledExtension(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val enabled: Boolean,
+    val allowedInPrivateBrowsing: Boolean,
+    val optionsPageUrl: String = "",
+)
+
+data class CbCuratedExtension(
+    val id: String,
+    val name: String,
+    val summary: String,
+    val xpiUrl: String,
+)
+
+object CbExtensionCatalog {
+    val curated: List<CbCuratedExtension> = listOf(
+        CbCuratedExtension(
+            id = "uBlock0@raymondhill.net",
+            name = "uBlock Origin",
+            summary = "Fast, lightweight ad, tracker & malware blocker",
+            xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
+        ),
+        CbCuratedExtension(
+            id = "jid1-MnnxcxisBPnSXQ@jetpack",
+            name = "Privacy Badger",
+            summary = "Automatically learns to block invisible trackers (EFF)",
+            xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/privacy-badger17/latest.xpi",
+        ),
+        CbCuratedExtension(
+            id = "addon@darkreader.org",
+            name = "Dark Reader",
+            summary = "Dark theme on every website with custom contrast",
+            xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi",
+        ),
+        CbCuratedExtension(
+            id = "sponsorBlocker@ajay.app",
+            name = "SponsorBlock",
+            summary = "Automatically skip YouTube sponsors, intros & reminders",
+            xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/sponsorblock/latest.xpi",
+        ),
+        CbCuratedExtension(
+            id = "jid1-BoFifL9Vbdl2zQ@jetpack",
+            name = "Decentraleyes",
+            summary = "Emulates common CDN libraries locally to stop CDN tracking",
+            xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/decentraleyes/latest.xpi",
+        ),
+    )
+}
+
 data class CbTabUiModel(
     val id: String,
     val url: String = "",
