@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "YTDLnis Confidential Browser Bridge",
+  "version": "1.0.0",
+  "description": "Internal RAM-only cookie sync and passive read-only media stream observer for YTDLnis Confidential Browser.",
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ytdlnis-cb@deniscerri.ytdl"
+    }
+  },
+  "permissions": [
+    "cookies",
+    "webRequest",
+    "<all_urls>",
+    "nativeMessaging",
+    "geckoViewAddons"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}
