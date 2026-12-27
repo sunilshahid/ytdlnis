@@ -49,6 +49,10 @@ data class VaultDownloadJob(
     val forceUseCookies: Boolean = false,
     val observeSourceId: Long? = null,
     val observeDedupToken: String? = null,
+    /** RAM-only Netscape cookies from Confidential Browser (never persisted to disk or crash stubs). */
+    val ephemeralNetscapeCookies: String? = null,
+    val ephemeralUserAgent: String? = null,
+    val ephemeralReferer: String? = null,
 )
 
 /**
@@ -188,6 +192,9 @@ object VaultDownloadQueue {
         forceUseCookies: Boolean = false,
         observeSourceId: Long? = null,
         observeDedupTokens: Map<String, String> = emptyMap(),
+        ephemeralNetscapeCookies: String? = null,
+        ephemeralUserAgent: String? = null,
+        ephemeralReferer: String? = null,
     ): Int {
         val appCtx = context.applicationContext
         registerWipeHook()
@@ -254,6 +261,9 @@ object VaultDownloadQueue {
                     forceUseCookies = forceUseCookies,
                     observeSourceId = observeSourceId,
                     observeDedupToken = observeDedupTokens[raw.url],
+                    ephemeralNetscapeCookies = ephemeralNetscapeCookies,
+                    ephemeralUserAgent = ephemeralUserAgent,
+                    ephemeralReferer = ephemeralReferer,
                 )
             )
         }

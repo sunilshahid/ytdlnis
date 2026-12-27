@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
@@ -20,32 +21,25 @@ import android.os.Parcel
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,40 +47,55 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbAuthMode
+import com.deniscerri.ytdl.cb.CbBookmarkEntry
 import com.deniscerri.ytdl.cb.CbCryptoEngine
 import com.deniscerri.ytdl.cb.CbDockPosition
+import com.deniscerri.ytdl.cb.CbDomainMatcher
+import com.deniscerri.ytdl.cb.CbDownloadAction
+import com.deniscerri.ytdl.cb.CbDownloadDestination
+import com.deniscerri.ytdl.cb.CbEncryptedSettings
 import com.deniscerri.ytdl.cb.CbFireBehavior
 import com.deniscerri.ytdl.cb.CbKeyBridgeService
+import com.deniscerri.ytdl.cb.CbPersistedState
 import com.deniscerri.ytdl.cb.CbProfileSlot
 import com.deniscerri.ytdl.cb.CbPublicMeta
 import com.deniscerri.ytdl.cb.CbSessionManager
 import com.deniscerri.ytdl.cb.CbStorage
+import com.deniscerri.ytdl.cb.CbStorageMode
 import com.deniscerri.ytdl.cb.CbVpnGuard
+import com.deniscerri.ytdl.cb.gecko.CbGeckoController
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultNoPersonalizedLearningProvider
 import com.deniscerri.ytdl.vault.VaultRuntimeGuard
 import com.deniscerri.ytdl.vault.VaultTheftDetector
 import com.deniscerri.ytdl.vault.ui.VaultActivity
+import com.google.gson.Gson
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mozilla.geckoview.GeckoView
+import java.util.UUID
 
 /**
  * Isolated Confidential Browser host running strictly in `android:process=":cb"`.
  *
- * Lifecycle & security guarantees:
- * - Always sets `FLAG_SECURE`, Recents snapshot block, tapjacking filter, and Incognito IME.
+ * Security & lifecycle invariants:
+ * - Always enforces `FLAG_SECURE`, Recents snapshot block, tapjacking filter, and Incognito IME.
  * - Claims linked Browser Data Keys (BDK) exclusively over the UID-verified non-exported
  *   [CbKeyBridgeService] RAM Binder (never via Intent extras).
- * - Immediately burns RAM and kills `:cb` when 🔥 Fire is triggered, when snatch/theft motion
- *   is detected, or when the linked Private Vault locks in the main process.
+ * - Runs Mozilla GeckoView 162 strictly in private RAM mode (`usePrivateMode(true)`) with
+ *   built-in WebExtension cookie bridging & passive read-only media stream detection.
+ * - Immediately burns RAM and kills `:cb` on 🔥 Fire, snatch/theft motion, or linked Vault lock.
  */
 class ConfidentialBrowserActivity : AppCompatActivity() {
 
@@ -98,8 +107,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         BROWSER,
     }
 
+    private enum class BrowserOverlay {
+        NONE,
+        TABS,
+        SETTINGS,
+    }
+
     private var stage by mutableStateOf(Stage.LOADING)
+    private var overlay by mutableStateOf(BrowserOverlay.NONE)
     private var publicMeta by mutableStateOf(CbPublicMeta())
+    private var encryptedSettings by mutableStateOf(CbEncryptedSettings())
+    private var persistedState by mutableStateOf(CbPersistedState())
     private var vaultBridgeStatus by mutableStateOf(
         CbKeyBridgeService.VaultBridgeStatus(
             initialized = false,
@@ -112,15 +130,28 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var errorText by mutableStateOf<String?>(null)
     private var lockoutRemainingMs by mutableLongStateOf(0L)
     private var showConfirmFireDialog by mutableStateOf(false)
+    private var isFullscreen by mutableStateOf(false)
+    private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
+    private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
+
+    private data class DownloadSheetRequest(
+        val pageUrl: String,
+        val pageTitle: String,
+        val detectedMedia: List<CbDetectedMedia>,
+        val preselectedDirectUrl: String? = null,
+    )
 
     private lateinit var vpnGuard: CbVpnGuard
     private lateinit var theftDetector: VaultTheftDetector
+    private var geckoController: CbGeckoController? = null
 
     private var bridgeBinder: IBinder? = null
     private var bridgeBound = false
     private var pendingHandoffToken: String? = null
     private var lastCopiedBrowserText: String? = null
     private var backgroundLockAtElapsedMs: Long = 0L
+    private var checkpointJob: Job? = null
+    private var closingInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val remoteVaultLockCallback = object : Binder() {
@@ -129,10 +160,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 data.enforceInterface(CbKeyBridgeService.CALLBACK_DESCRIPTOR)
                 mainHandler.post {
                     if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT && CbSessionManager.isUnlocked.value) {
-                        clearBrowserClipboardIfNeeded()
-                        CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
-                        finishAndRemoveTask()
-                        android.os.Process.killProcess(android.os.Process.myPid())
+                        lockAndClose(fastKill = true)
                     }
                 }
                 return true
@@ -144,7 +172,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF && CbSessionManager.isUnlocked.value) {
-                lockAndClose()
+                lockAndClose(fastKill = true)
             }
         }
     }
@@ -176,7 +204,16 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         theftDetector = VaultTheftDetector(
             context = applicationContext,
             onSnatchDetected = {
-                mainHandler.post { executeFireBurn() }
+                mainHandler.post { executeFireBurn(syncCookiesFirst = false) }
+            },
+        )
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    handleSystemBack()
+                }
             },
         )
 
@@ -200,19 +237,49 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             YtdlnisTheme {
                 VaultNoPersonalizedLearningProvider {
                     val vpnStatus by vpnGuard.status.collectAsState()
-                    ConfidentialBrowserRoot(
+                    val controller = geckoController
+                    val tabsState = controller?.tabsState?.collectAsState()?.value ?: emptyList()
+                    val activeId = controller?.activeTabIdState?.collectAsState()?.value
+                    val activeTab = tabsState.firstOrNull { it.id == activeId }
+                        ?: tabsState.firstOrNull()
+                        ?: CbTabUiModel(id = "empty")
+
+                    BrowserScreenRouter(
                         stage = stage,
+                        overlay = overlay,
                         publicMeta = publicMeta,
+                        settings = encryptedSettings,
+                        persistedState = persistedState,
                         vaultInitialized = vaultBridgeStatus.initialized,
                         vpnStatus = vpnStatus,
+                        tabs = tabsState,
+                        activeTab = activeTab,
+                        isFullscreen = isFullscreen,
                         isBusy = isBusy,
                         errorText = errorText,
                         lockoutRemainingMs = lockoutRemainingMs,
                         showConfirmFireDialog = showConfirmFireDialog,
+                        pendingExternalUri = pendingExternalUriPrompt,
+                        downloadSheetRequest = downloadSheetRequest,
+                        geckoController = controller,
                         onDismissConfirmFire = { showConfirmFireDialog = false },
                         onConfirmFire = {
                             showConfirmFireDialog = false
-                            executeFireBurn()
+                            executeFireBurn(syncCookiesFirst = true)
+                        },
+                        onDismissExternalUri = { pendingExternalUriPrompt = null },
+                        onConfirmExternalUri = { uri ->
+                            pendingExternalUriPrompt = null
+                            runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                            }
+                        },
+                        onDismissDownloadSheet = { downloadSheetRequest = null },
+                        onSubmitDownload = { submission ->
+                            downloadSheetRequest = null
+                            handleDownloadSubmission(submission)
                         },
                         onCompleteSetup = { submission -> handleCompleteSetup(submission) },
                         onUnlockStandalone = { chars -> handleStandaloneUnlock(chars) },
@@ -233,17 +300,61 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             }
                             enterBrowserWorkspace()
                         },
+                        onSubmitUrl = { raw -> controller?.submitInput(raw) },
+                        onNavigateUrl = { url -> controller?.loadUrlInActiveTab(url) },
+                        onDownloadTap = { handleDockDownloadTap(activeTab) },
                         onFireTap = {
-                            if (CbSessionManager.settings.fireBehavior == CbFireBehavior.CONFIRM_BEFORE_BURN) {
+                            if (encryptedSettings.fireBehavior == CbFireBehavior.CONFIRM_BEFORE_BURN) {
                                 showConfirmFireDialog = true
                             } else {
-                                executeFireBurn()
+                                executeFireBurn(syncCookiesFirst = true)
                             }
                         },
-                        onLockAndExit = { lockAndClose() },
-                        onExitBeforeUnlock = {
-                            finishAndRemoveTask()
+                        onTabsTap = { overlay = BrowserOverlay.TABS },
+                        onSelectTab = { id ->
+                            controller?.selectTab(id)
+                            overlay = BrowserOverlay.NONE
                         },
+                        onCloseTab = { id -> controller?.closeTab(id) },
+                        onNewTab = {
+                            controller?.createNewTab(initialUrl = null, activate = true)
+                            overlay = BrowserOverlay.NONE
+                        },
+                        onBackPage = { controller?.goBack() },
+                        onForwardPage = { controller?.goForward() },
+                        onReloadOrStop = { controller?.reloadOrStop() },
+                        onToggleDesktopSite = { controller?.toggleDesktopMode() },
+                        onToggleFireproof = { handleToggleFireproof(activeTab.url) },
+                        onToggleBookmark = { handleToggleBookmark(activeTab) },
+                        onCopyUrl = {
+                            if (!activeTab.isBlank) {
+                                copySensitiveToClipboard("Confidential URL", activeTab.url)
+                                Toast.makeText(this@ConfidentialBrowserActivity, "URL copied (auto-clears on lock)", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenVpnGate = { stage = Stage.VPN_GATE },
+                        onOpenSettings = { overlay = BrowserOverlay.SETTINGS },
+                        onCloseOverlay = { overlay = BrowserOverlay.NONE },
+                        onUpdatePublicMeta = { nextMeta ->
+                            CbStorage.savePublicMeta(applicationContext, nextMeta)
+                            publicMeta = nextMeta
+                            theftDetector.start(nextMeta.theftSensitivity)
+                        },
+                        onUpdateSettings = { nextSettings ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                runCatching { CbSessionManager.updateSettings(applicationContext, nextSettings) }
+                                withContext(Dispatchers.Main) {
+                                    encryptedSettings = CbSessionManager.settings
+                                    persistedState = CbSessionManager.persistedState
+                                    geckoController?.applyRuntimeSettings(nextSettings)
+                                }
+                            }
+                        },
+                        onRemoveFireproofDomain = { domain ->
+                            handleToggleFireproof(domain)
+                        },
+                        onLockAndExit = { lockAndClose(fastKill = false) },
+                        onExitBeforeUnlock = { finishAndRemoveTask() },
                     )
                 }
             }
@@ -256,7 +367,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (CbSessionManager.isUnlocked.value && backgroundLockAtElapsedMs > 0L) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec > 0 && SystemClock.elapsedRealtime() - backgroundLockAtElapsedMs >= timeoutSec * 1000L) {
-                lockAndClose()
+                lockAndClose(fastKill = true)
                 return
             }
             backgroundLockAtElapsedMs = 0L
@@ -277,12 +388,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         theftDetector.stop()
+        geckoController?.pauseAllMedia()
         if (CbSessionManager.isUnlocked.value) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec == 0) {
-                lockAndClose()
+                lockAndClose(fastKill = true)
             } else {
                 backgroundLockAtElapsedMs = SystemClock.elapsedRealtime()
+                scheduleSessionCheckpoint()
             }
         }
     }
@@ -295,6 +408,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     override fun onDestroy() {
         vpnGuard.stop()
         theftDetector.stop()
+        checkpointJob?.cancel()
         runCatching { unregisterReceiver(screenOffReceiver) }
         if (bridgeBound) {
             bridgeBinder?.let { CbKeyBridgeService.clientUnregisterLockCallback(it, remoteVaultLockCallback) }
@@ -302,6 +416,28 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             bridgeBound = false
         }
         super.onDestroy()
+    }
+
+    private fun handleSystemBack() {
+        if (isFullscreen) {
+            geckoController?.exitFullscreen()
+            setFullscreenSystemBars(false)
+            return
+        }
+        if (downloadSheetRequest != null) {
+            downloadSheetRequest = null
+            return
+        }
+        if (overlay != BrowserOverlay.NONE) {
+            overlay = BrowserOverlay.NONE
+            return
+        }
+        if (stage == Stage.BROWSER) {
+            if (geckoController?.goBack() == true) return
+            lockAndClose(fastKill = false)
+            return
+        }
+        finishAndRemoveTask()
     }
 
     private suspend fun resolveInitialStage(remote: IBinder?) {
@@ -323,6 +459,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
 
         if (CbSessionManager.isUnlocked.value) {
+            syncLocalSessionState()
             proceedAfterUnlock()
             return
         }
@@ -343,7 +480,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         if (!stagedJson.isNullOrBlank()) {
                             runCatching {
                                 val parsed = CbStorage.parseEncryptedSettings(
-                                    com.google.gson.JsonParser.parseString(stagedJson).asJsonObject
+                                    JsonParser.parseString(stagedJson).asJsonObject
                                 )
                                 CbStorage.saveEncryptedSettings(applicationContext, claimed.bdk, slot, parsed)
                             }
@@ -356,6 +493,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             ingestPublicKeyB64 = claimed.ingestPublicKeyB64,
                         )
                     }
+                    syncLocalSessionState()
                     proceedAfterUnlock()
                     return
                 }
@@ -367,6 +505,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncLocalSessionState() {
+        encryptedSettings = CbSessionManager.settings
+        persistedState = CbSessionManager.persistedState
+    }
+
     private fun handleCompleteSetup(submission: CbSetupSubmission) {
         isBusy = true
         errorText = null
@@ -374,10 +517,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) {
                     if (submission.publicMeta.authMode == CbAuthMode.STANDALONE) {
-                        val pwd = submission.standalonePasswordChars
-                            ?: error("Missing browser password")
-                        val phrase = submission.standaloneRecoveryPhraseChars
-                            ?: error("Missing recovery phrase")
+                        val pwd = submission.standalonePasswordChars ?: error("Missing browser password")
+                        val phrase = submission.standaloneRecoveryPhraseChars ?: error("Missing recovery phrase")
                         try {
                             val created = CbCryptoEngine.createStandaloneEnvelope(
                                 passwordChars = pwd,
@@ -407,7 +548,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         bridgeBinder?.let { remote ->
                             CbKeyBridgeService.clientStageSetupSettings(
                                 remote,
-                                com.google.gson.Gson().toJson(submission.encryptedSettings),
+                                Gson().toJson(submission.encryptedSettings),
                             )
                         }
                     }
@@ -416,6 +557,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 if (submission.publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT) {
                     openVaultForLinkedUnlock()
                 } else {
+                    syncLocalSessionState()
                     proceedAfterUnlock()
                 }
             } catch (t: Throwable) {
@@ -463,6 +605,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 when (outcome) {
                     is CbCryptoEngine.StandaloneUnlockOutcome.Success -> {
                         lockoutRemainingMs = 0L
+                        syncLocalSessionState()
                         proceedAfterUnlock()
                     }
                     is CbCryptoEngine.StandaloneUnlockOutcome.LockedOut -> {
@@ -470,9 +613,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     }
                     is CbCryptoEngine.StandaloneUnlockOutcome.WrongPassword -> {
                         errorText = "Incorrect password."
-                        if (outcome.backoffMs > 0L) {
-                            startLockoutCountdown(outcome.backoffMs)
-                        }
+                        if (outcome.backoffMs > 0L) startLockoutCountdown(outcome.backoffMs)
                     }
                 }
             } catch (t: Throwable) {
@@ -522,11 +663,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 when (outcome) {
                     is CbCryptoEngine.StandaloneRecoveryOutcome.Success -> {
                         Toast.makeText(this@ConfidentialBrowserActivity, "Password reset successfully", Toast.LENGTH_SHORT).show()
+                        syncLocalSessionState()
                         proceedAfterUnlock()
                     }
-                    is CbCryptoEngine.StandaloneRecoveryOutcome.LockedOut -> {
-                        startLockoutCountdown(outcome.remainingMs)
-                    }
+                    is CbCryptoEngine.StandaloneRecoveryOutcome.LockedOut -> startLockoutCountdown(outcome.remainingMs)
                     is CbCryptoEngine.StandaloneRecoveryOutcome.InvalidPhrase -> {
                         errorText = "Recovery phrase did not match."
                         if (outcome.backoffMs > 0L) startLockoutCountdown(outcome.backoffMs)
@@ -544,11 +684,16 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun handleWipeAllBrowserData() {
         lifecycleScope.launch {
+            geckoController?.shutdown()
+            geckoController = null
             withContext(Dispatchers.IO) {
                 CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = false)
                 CbStorage.wipeAllBrowserData(applicationContext)
             }
             publicMeta = CbPublicMeta()
+            encryptedSettings = CbEncryptedSettings()
+            persistedState = CbPersistedState()
+            overlay = BrowserOverlay.NONE
             errorText = null
             stage = Stage.SETUP
         }
@@ -576,21 +721,272 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun enterBrowserWorkspace() {
         stage = Stage.BROWSER
         theftDetector.start(publicMeta.theftSensitivity)
+
+        if (geckoController != null) return
+
+        val controller = CbGeckoController(
+            context = applicationContext,
+            isVpnBlockedProvider = { publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive },
+            onVpnBlockedNavigation = {
+                Toast.makeText(this, "VPN Kill-Switch blocked load — reconnect VPN first", Toast.LENGTH_SHORT).show()
+                stage = Stage.VPN_GATE
+            },
+            onExternalSchemeBlocked = { uri ->
+                if (encryptedSettings.allowExternalLinks) {
+                    pendingExternalUriPrompt = uri
+                } else {
+                    Toast.makeText(this, "Blocked external app link for privacy", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onExternalDownloadIntercepted = { url, _ ->
+                val tab = geckoController?.activeTabModel()
+                downloadSheetRequest = DownloadSheetRequest(
+                    pageUrl = tab?.url?.ifBlank { url } ?: url,
+                    pageTitle = tab?.title.orEmpty(),
+                    detectedMedia = tab?.detectedMedia ?: emptyList(),
+                    preselectedDirectUrl = url,
+                )
+            },
+            onFullscreenChanged = { full ->
+                setFullscreenSystemBars(full)
+            },
+            onCheckpointSessionRequested = {
+                scheduleSessionCheckpoint()
+            },
+        )
+        controller.initialize(encryptedSettings)
+        geckoController = controller
+
+        // Import encrypted cookies into Gecko's private RAM store BEFORE loading restored tabs.
+        lifecycleScope.launch {
+            val curSettings = CbSessionManager.settings
+            val curState = CbSessionManager.persistedState
+            if (curSettings.storageMode == CbStorageMode.ENCRYPTED_SESSION &&
+                curSettings.persistCookies &&
+                curState.cookies.isNotEmpty()
+            ) {
+                controller.importCookies(curState.cookies)
+            }
+            val tabsToRestore = if (curSettings.storageMode == CbStorageMode.ENCRYPTED_SESSION && curSettings.persistTabs) {
+                curState.tabs
+            } else {
+                emptyList()
+            }
+            controller.ensureAtLeastOneTab(tabsToRestore)
+        }
     }
 
-    private fun executeFireBurn() {
-        clearBrowserClipboardIfNeeded()
-        theftDetector.stop()
-        finishAndRemoveTask()
-        CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
+    private fun setFullscreenSystemBars(full: Boolean) {
+        isFullscreen = full
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        if (full) {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
-    private fun lockAndClose() {
-        clearBrowserClipboardIfNeeded()
+    private fun scheduleSessionCheckpoint() {
+        val settings = CbSessionManager.settings
+        if (settings.storageMode != CbStorageMode.ENCRYPTED_SESSION) return
+        val controller = geckoController ?: return
+        checkpointJob?.cancel()
+        checkpointJob = lifecycleScope.launch {
+            delay(800L)
+            persistCurrentSessionSnapshot(controller)
+        }
+    }
+
+    private suspend fun persistCurrentSessionSnapshot(controller: CbGeckoController) {
+        val settings = CbSessionManager.settings
+        if (settings.storageMode != CbStorageMode.ENCRYPTED_SESSION || !CbSessionManager.isUnlocked.value) return
+        val exportedCookies = if (settings.persistCookies) {
+            controller.exportCookies()
+        } else {
+            emptyList()
+        }
+        val tabSnaps = if (settings.persistTabs) {
+            controller.snapshotTabs()
+        } else {
+            emptyList()
+        }
+        val current = CbSessionManager.persistedState
+        val next = current.copy(
+            cookies = exportedCookies,
+            bookmarks = if (settings.persistBookmarks) current.bookmarks else emptyList(),
+            tabs = tabSnaps,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        withContext(Dispatchers.IO) {
+            CbSessionManager.updateAndPersistState(applicationContext, next)
+        }
+        persistedState = CbSessionManager.persistedState
+    }
+
+    private fun handleToggleFireproof(urlOrDomain: String) {
+        val norm = CbDomainMatcher.normalizeDomain(urlOrDomain)
+        if (norm.isEmpty()) return
+        lifecycleScope.launch {
+            val isNow = withContext(Dispatchers.IO) {
+                CbSessionManager.toggleFireproofDomain(applicationContext, norm)
+            }
+            persistedState = CbSessionManager.persistedState
+            Toast.makeText(
+                this@ConfidentialBrowserActivity,
+                if (isNow) "$norm is now Fireproof" else "Removed $norm from Fireproof",
+                Toast.LENGTH_SHORT,
+            ).show()
+            if (isNow) scheduleSessionCheckpoint()
+        }
+    }
+
+    private fun handleToggleBookmark(tab: CbTabUiModel) {
+        if (tab.isBlank) return
+        lifecycleScope.launch {
+            val current = CbSessionManager.persistedState
+            val existing = current.bookmarks.firstOrNull { it.url == tab.url }
+            val nextBookmarks = if (existing != null) {
+                current.bookmarks.filterNot { it.url == tab.url }
+            } else {
+                current.bookmarks + CbBookmarkEntry(
+                    id = UUID.randomUUID().toString(),
+                    title = tab.title.ifBlank { CbDomainMatcher.extractHostFromUrl(tab.url) },
+                    url = tab.url,
+                    addedAtMs = System.currentTimeMillis(),
+                )
+            }
+            val next = current.copy(bookmarks = nextBookmarks, updatedAtMs = System.currentTimeMillis())
+            withContext(Dispatchers.IO) {
+                CbSessionManager.updateAndPersistState(applicationContext, next)
+            }
+            persistedState = CbSessionManager.persistedState
+            Toast.makeText(
+                this@ConfidentialBrowserActivity,
+                if (existing != null) "Bookmark removed" else "Saved encrypted bookmark",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun handleDockDownloadTap(tab: CbTabUiModel) {
+        if (tab.isBlank || !tab.url.startsWith("http")) return
+        val settings = encryptedSettings
+        if (settings.downloadAction == CbDownloadAction.DIRECT_PRESET) {
+            val dest = if (settings.downloadDestination == CbDownloadDestination.PRIVATE_VAULT && vaultBridgeStatus.initialized) {
+                CbDownloadDestination.PRIVATE_VAULT
+            } else {
+                CbDownloadDestination.REGULAR_DOWNLOADS
+            }
+            handleDownloadSubmission(
+                CbDownloadSubmission(
+                    targetUrl = tab.url,
+                    pageUrl = tab.url,
+                    title = tab.title.ifBlank { CbDomainMatcher.extractHostFromUrl(tab.url) },
+                    destination = dest,
+                    quality = settings.directPresetQuality,
+                    audioOnly = settings.directPresetAudioOnly && dest == CbDownloadDestination.REGULAR_DOWNLOADS,
+                    container = "Default",
+                    useTabCookies = true,
+                    isDirectStream = false,
+                )
+            )
+        } else {
+            downloadSheetRequest = DownloadSheetRequest(
+                pageUrl = tab.url,
+                pageTitle = tab.title,
+                detectedMedia = tab.detectedMedia,
+            )
+        }
+    }
+
+    private fun handleDownloadSubmission(submission: CbDownloadSubmission) {
+        val remote = bridgeBinder
+        if (remote == null) {
+            Toast.makeText(this, "Download bridge unavailable", Toast.LENGTH_SHORT).show()
+            return
+        }
+        geckoController?.pauseAllMedia()
+        lifecycleScope.launch {
+            val cookieBundle = if (submission.useTabCookies) {
+                geckoController?.getCookiesForUrl(submission.targetUrl)
+            } else null
+
+            val ok = withContext(Dispatchers.IO) {
+                CbKeyBridgeService.clientEnqueueDownload(
+                    remote = remote,
+                    url = submission.pageUrl,
+                    title = submission.title,
+                    toVault = submission.destination == CbDownloadDestination.PRIVATE_VAULT,
+                    quality = submission.quality,
+                    audioOnly = submission.audioOnly,
+                    cookieHeader = cookieBundle?.cookieHeader,
+                    netscapeCookies = cookieBundle?.netscapeCookies,
+                    userAgent = cookieBundle?.userAgent,
+                    referer = submission.pageUrl,
+                    directStreamUrl = if (submission.isDirectStream) submission.targetUrl else null,
+                    container = submission.container,
+                    openFullDownloader = submission.openFullDownloader,
+                )
+            }
+            val msg = when {
+                !ok -> "Could not queue download"
+                submission.destination == CbDownloadDestination.PRIVATE_VAULT ->
+                    "Streaming encrypted to Private Vault"
+                else -> "Sent to YTDLnis Downloader"
+            }
+            Toast.makeText(this@ConfidentialBrowserActivity, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun executeFireBurn(syncCookiesFirst: Boolean) {
+        if (closingInFlight) return
+        closingInFlight = true
         theftDetector.stop()
-        CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
-        finishAndRemoveTask()
-        android.os.Process.killProcess(android.os.Process.myPid())
+        geckoController?.pauseAllMedia()
+        clearBrowserClipboardIfNeeded()
+
+        val syncController = geckoController?.takeIf {
+            syncCookiesFirst &&
+                CbSessionManager.settings.storageMode == CbStorageMode.ENCRYPTED_SESSION &&
+                CbSessionManager.persistedState.fireproofDomains.isNotEmpty()
+        }
+
+        if (syncController != null) {
+            lifecycleScope.launch {
+                runCatching { persistCurrentSessionSnapshot(syncController) }
+                finishAndRemoveTask()
+                CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
+            }
+        } else {
+            finishAndRemoveTask()
+            CbSessionManager.burnAndKillProcess(applicationContext, terminateProcess = true)
+        }
+    }
+
+    private fun lockAndClose(fastKill: Boolean) {
+        if (closingInFlight) return
+        closingInFlight = true
+        theftDetector.stop()
+        geckoController?.pauseAllMedia()
+        clearBrowserClipboardIfNeeded()
+
+        val controller = geckoController
+        if (!fastKill && controller != null && CbSessionManager.settings.storageMode == CbStorageMode.ENCRYPTED_SESSION) {
+            lifecycleScope.launch {
+                runCatching { persistCurrentSessionSnapshot(controller) }
+                CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
+                runCatching { controller.shutdown() }
+                finishAndRemoveTask()
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        } else {
+            CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
+            runCatching { controller?.shutdown() }
+            finishAndRemoveTask()
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
     }
 
     fun copySensitiveToClipboard(label: String, text: String) {
@@ -642,6 +1038,306 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
 
+    @Composable
+    private fun BrowserScreenRouter(
+        stage: Stage,
+        overlay: BrowserOverlay,
+        publicMeta: CbPublicMeta,
+        settings: CbEncryptedSettings,
+        persistedState: CbPersistedState,
+        vaultInitialized: Boolean,
+        vpnStatus: com.deniscerri.ytdl.cb.CbVpnStatus,
+        tabs: List<CbTabUiModel>,
+        activeTab: CbTabUiModel,
+        isFullscreen: Boolean,
+        isBusy: Boolean,
+        errorText: String?,
+        lockoutRemainingMs: Long,
+        showConfirmFireDialog: Boolean,
+        pendingExternalUri: String?,
+        downloadSheetRequest: DownloadSheetRequest?,
+        geckoController: CbGeckoController?,
+        onDismissConfirmFire: () -> Unit,
+        onConfirmFire: () -> Unit,
+        onDismissExternalUri: () -> Unit,
+        onConfirmExternalUri: (String) -> Unit,
+        onDismissDownloadSheet: () -> Unit,
+        onSubmitDownload: (CbDownloadSubmission) -> Unit,
+        onCompleteSetup: (CbSetupSubmission) -> Unit,
+        onUnlockStandalone: (CharArray) -> Unit,
+        onRecoverStandalone: (CharArray, CharArray) -> Unit,
+        onUnlockWithVault: () -> Unit,
+        onResetBrowserData: () -> Unit,
+        onOpenVpnApp: (com.deniscerri.ytdl.cb.CbInstalledVpnApp) -> Unit,
+        onRefreshVpn: () -> Unit,
+        onVpnGateContinue: (Boolean) -> Unit,
+        onSubmitUrl: (String) -> Unit,
+        onNavigateUrl: (String) -> Unit,
+        onDownloadTap: () -> Unit,
+        onFireTap: () -> Unit,
+        onTabsTap: () -> Unit,
+        onSelectTab: (String) -> Unit,
+        onCloseTab: (String) -> Unit,
+        onNewTab: () -> Unit,
+        onBackPage: () -> Unit,
+        onForwardPage: () -> Unit,
+        onReloadOrStop: () -> Unit,
+        onToggleDesktopSite: () -> Unit,
+        onToggleFireproof: () -> Unit,
+        onToggleBookmark: () -> Unit,
+        onCopyUrl: () -> Unit,
+        onOpenVpnGate: () -> Unit,
+        onOpenSettings: () -> Unit,
+        onCloseOverlay: () -> Unit,
+        onUpdatePublicMeta: (CbPublicMeta) -> Unit,
+        onUpdateSettings: (CbEncryptedSettings) -> Unit,
+        onRemoveFireproofDomain: (String) -> Unit,
+        onLockAndExit: () -> Unit,
+        onExitBeforeUnlock: () -> Unit,
+    ) {
+        when (stage) {
+            Stage.LOADING -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            Stage.SETUP -> {
+                CbSetupContent(
+                    privateVaultInitialized = vaultInitialized,
+                    isBusy = isBusy,
+                    errorText = errorText,
+                    onCompleteSetup = onCompleteSetup,
+                    onBack = onExitBeforeUnlock,
+                )
+            }
+            Stage.UNLOCK -> {
+                CbUnlockContent(
+                    authMode = publicMeta.authMode,
+                    isBusy = isBusy,
+                    errorText = errorText,
+                    lockoutRemainingMs = lockoutRemainingMs,
+                    onUnlockStandalone = onUnlockStandalone,
+                    onRecoverStandalone = onRecoverStandalone,
+                    onUnlockWithPrivateVault = onUnlockWithVault,
+                    onResetBrowserData = onResetBrowserData,
+                    onBack = onExitBeforeUnlock,
+                )
+            }
+            Stage.VPN_GATE -> {
+                CbVpnGateContent(
+                    vpnStatus = vpnStatus,
+                    killSwitchEnabled = publicMeta.vpnKillSwitchEnabled,
+                    onOpenVpnApp = onOpenVpnApp,
+                    onRefreshVpn = onRefreshVpn,
+                    onContinue = onVpnGateContinue,
+                    onExit = onLockAndExit,
+                )
+            }
+            Stage.BROWSER -> {
+                val isCurrentFireproof = CbDomainMatcher.isFireproof(activeTab.url, persistedState.fireproofDomains)
+                val isCurrentBookmarked = !activeTab.isBlank && persistedState.bookmarks.any { it.url == activeTab.url }
+                val isTopDock = publicMeta.dockPosition == CbDockPosition.TOP
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .then(
+                                if (isFullscreen) Modifier
+                                else Modifier.statusBarsPadding().navigationBarsPadding()
+                            ),
+                    ) {
+                        if (!isFullscreen && isTopDock) {
+                            CbDockBar(
+                                activeTab = activeTab,
+                                tabCount = tabs.size.coerceAtLeast(1),
+                                vpnActive = vpnStatus.isVpnActive,
+                                isCurrentSiteFireproof = isCurrentFireproof,
+                                isCurrentSiteBookmarked = isCurrentBookmarked,
+                                isTopDock = true,
+                                onSubmitUrl = onSubmitUrl,
+                                onDownloadClick = onDownloadTap,
+                                onFireClick = onFireTap,
+                                onTabsClick = onTabsTap,
+                                onBackClick = onBackPage,
+                                onForwardClick = onForwardPage,
+                                onReloadOrStopClick = onReloadOrStop,
+                                onToggleDesktopSite = onToggleDesktopSite,
+                                onToggleFireproof = onToggleFireproof,
+                                onToggleBookmark = onToggleBookmark,
+                                onCopyUrl = onCopyUrl,
+                                onOpenVpnGate = onOpenVpnGate,
+                                onOpenSettings = onOpenSettings,
+                                onLockClick = onLockAndExit,
+                            )
+                        }
+
+                        // Live GeckoView viewport + Private New Tab overlay when blank
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            if (geckoController != null) {
+                                var mountedView: GeckoView? = null
+                                AndroidView(
+                                    factory = { ctx ->
+                                        GeckoView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            )
+                                            setAutofillEnabled(false)
+                                            mountedView = this
+                                            geckoController.attachGeckoView(this)
+                                        }
+                                    },
+                                    update = { gv ->
+                                        geckoController.attachGeckoView(gv)
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                DisposableEffect(geckoController) {
+                                    onDispose {
+                                        mountedView?.let { geckoController.detachGeckoView(it) }
+                                    }
+                                }
+                            }
+
+                            if (activeTab.isBlank) {
+                                CbNewTabHome(
+                                    vpnActive = vpnStatus.isVpnActive,
+                                    storageMode = settings.storageMode,
+                                    searchEngine = settings.searchEngine,
+                                    bookmarks = persistedState.bookmarks,
+                                    fireproofDomains = persistedState.fireproofDomains,
+                                    onNavigateUrl = onNavigateUrl,
+                                    onOpenVpnGate = onOpenVpnGate,
+                                )
+                            }
+                        }
+
+                        if (!isFullscreen && !isTopDock) {
+                            CbDockBar(
+                                activeTab = activeTab,
+                                tabCount = tabs.size.coerceAtLeast(1),
+                                vpnActive = vpnStatus.isVpnActive,
+                                isCurrentSiteFireproof = isCurrentFireproof,
+                                isCurrentSiteBookmarked = isCurrentBookmarked,
+                                isTopDock = false,
+                                onSubmitUrl = onSubmitUrl,
+                                onDownloadClick = onDownloadTap,
+                                onFireClick = onFireTap,
+                                onTabsClick = onTabsTap,
+                                onBackClick = onBackPage,
+                                onForwardClick = onForwardPage,
+                                onReloadOrStopClick = onReloadOrStop,
+                                onToggleDesktopSite = onToggleDesktopSite,
+                                onToggleFireproof = onToggleFireproof,
+                                onToggleBookmark = onToggleBookmark,
+                                onCopyUrl = onCopyUrl,
+                                onOpenVpnGate = onOpenVpnGate,
+                                onOpenSettings = onOpenSettings,
+                                onLockClick = onLockAndExit,
+                            )
+                        }
+                    }
+
+                    // Full-screen M3 Expressive overlays (keep GeckoView mounted underneath so state stays hot)
+                    when (overlay) {
+                        BrowserOverlay.TABS -> {
+                            CbTabSwitcherSheet(
+                                tabs = tabs,
+                                activeTabId = activeTab.id,
+                                tabViewStyle = settings.tabViewStyle,
+                                fireproofDomains = persistedState.fireproofDomains,
+                                onSelectTab = onSelectTab,
+                                onCloseTab = onCloseTab,
+                                onNewTab = onNewTab,
+                                onBurnAll = onFireTap,
+                                onDismiss = onCloseOverlay,
+                            )
+                        }
+                        BrowserOverlay.SETTINGS -> {
+                            CbSettingsSheet(
+                                publicMeta = publicMeta,
+                                settings = settings,
+                                fireproofDomains = persistedState.fireproofDomains,
+                                privateVaultInitialized = vaultInitialized,
+                                onUpdatePublicMeta = onUpdatePublicMeta,
+                                onUpdateSettings = onUpdateSettings,
+                                onRemoveFireproofDomain = onRemoveFireproofDomain,
+                                onWipeBrowser = onResetBrowserData,
+                                onBack = onCloseOverlay,
+                            )
+                        }
+                        BrowserOverlay.NONE -> Unit
+                    }
+                }
+            }
+        }
+
+        if (downloadSheetRequest != null) {
+            CbDownloadSheet(
+                pageUrl = downloadSheetRequest.pageUrl,
+                pageTitle = downloadSheetRequest.pageTitle,
+                detectedMedia = downloadSheetRequest.detectedMedia,
+                preselectedDirectUrl = downloadSheetRequest.preselectedDirectUrl,
+                settings = settings,
+                privateVaultInitialized = vaultInitialized,
+                onSubmit = onSubmitDownload,
+                onDismiss = onDismissDownloadSheet,
+            )
+        }
+
+        if (showConfirmFireDialog) {
+            AlertDialog(
+                onDismissRequest = onDismissConfirmFire,
+                title = { Text("Burn Session & Close?") },
+                text = {
+                    val fpCount = persistedState.fireproofDomains.size
+                    Text(
+                        if (fpCount > 0 && settings.storageMode == CbStorageMode.ENCRYPTED_SESSION) {
+                            "Immediately wipes all non-Fireproof tabs, cookies, and RAM memory (keeping your $fpCount Fireproof site(s)) and terminates the browser process."
+                        } else {
+                            "Immediately wipes all tabs, cookies, and RAM memory and terminates the browser process."
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = onConfirmFire) {
+                        Text("Burn Now", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissConfirmFire) { Text("Cancel") }
+                },
+            )
+        }
+
+        if (pendingExternalUri != null) {
+            AlertDialog(
+                onDismissRequest = onDismissExternalUri,
+                title = { Text("Open in External App?") },
+                text = { Text("This link leaves Confidential Browser's private sandbox:\n$pendingExternalUri") },
+                confirmButton = {
+                    TextButton(onClick = { onConfirmExternalUri(pendingExternalUri) }) {
+                        Text("Open Externally")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissExternalUri) { Text("Keep Blocked") }
+                },
+            )
+        }
+    }
+
     companion object {
         private const val EXTRA_HANDOFF_TOKEN = "cb_handoff_token"
 
@@ -651,206 +1347,6 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     putExtra(EXTRA_HANDOFF_TOKEN, handoffToken)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ConfidentialBrowserRoot(
-    stage: Enum<*>,
-    publicMeta: CbPublicMeta,
-    vaultInitialized: Boolean,
-    vpnStatus: com.deniscerri.ytdl.cb.CbVpnStatus,
-    isBusy: Boolean,
-    errorText: String?,
-    lockoutRemainingMs: Long,
-    showConfirmFireDialog: Boolean,
-    onDismissConfirmFire: () -> Unit,
-    onConfirmFire: () -> Unit,
-    onCompleteSetup: (CbSetupSubmission) -> Unit,
-    onUnlockStandalone: (CharArray) -> Unit,
-    onRecoverStandalone: (CharArray, CharArray) -> Unit,
-    onUnlockWithVault: () -> Unit,
-    onResetBrowserData: () -> Unit,
-    onOpenVpnApp: (com.deniscerri.ytdl.cb.CbInstalledVpnApp) -> Unit,
-    onRefreshVpn: () -> Unit,
-    onVpnGateContinue: (Boolean) -> Unit,
-    onFireTap: () -> Unit,
-    onLockAndExit: () -> Unit,
-    onExitBeforeUnlock: () -> Unit,
-) {
-    when (stage.name) {
-        "LOADING" -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-        }
-        "SETUP" -> {
-            CbSetupContent(
-                privateVaultInitialized = vaultInitialized,
-                isBusy = isBusy,
-                errorText = errorText,
-                onCompleteSetup = onCompleteSetup,
-                onBack = onExitBeforeUnlock,
-            )
-        }
-        "UNLOCK" -> {
-            CbUnlockContent(
-                authMode = publicMeta.authMode,
-                isBusy = isBusy,
-                errorText = errorText,
-                lockoutRemainingMs = lockoutRemainingMs,
-                onUnlockStandalone = onUnlockStandalone,
-                onRecoverStandalone = onRecoverStandalone,
-                onUnlockWithPrivateVault = onUnlockWithVault,
-                onResetBrowserData = onResetBrowserData,
-                onBack = onExitBeforeUnlock,
-            )
-        }
-        "VPN_GATE" -> {
-            CbVpnGateContent(
-                vpnStatus = vpnStatus,
-                killSwitchEnabled = publicMeta.vpnKillSwitchEnabled,
-                onOpenVpnApp = onOpenVpnApp,
-                onRefreshVpn = onRefreshVpn,
-                onContinue = onVpnGateContinue,
-                onExit = onLockAndExit,
-            )
-        }
-        else -> {
-            // Phase 1 verified workspace shell; Phase 2 attaches live GeckoView + tabs + downloads here.
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
-                if (publicMeta.dockPosition == CbDockPosition.TOP) {
-                    Phase1DockBar(vpnActive = vpnStatus.isVpnActive, onFireTap = onFireTap, onLockAndExit = onLockAndExit)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_cb_browser),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(56.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Confidential Browser Ready",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (vpnStatus.isVpnActive) "VPN Active • Isolated :cb Process • RAM Key Unlocked"
-                            else "Isolated :cb Process • RAM Key Unlocked",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (publicMeta.dockPosition == CbDockPosition.BOTTOM) {
-                    Phase1DockBar(vpnActive = vpnStatus.isVpnActive, onFireTap = onFireTap, onLockAndExit = onLockAndExit)
-                }
-            }
-        }
-    }
-
-    if (showConfirmFireDialog) {
-        AlertDialog(
-            onDismissRequest = onDismissConfirmFire,
-            title = { Text("Burn Session & Close?") },
-            text = {
-                Text("Immediately wipes all non-Fireproof tabs, cookies, and RAM memory and terminates the browser process.")
-            },
-            confirmButton = {
-                TextButton(onClick = onConfirmFire) {
-                    Text("Burn Now", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissConfirmFire) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun Phase1DockBar(
-    vpnActive: Boolean,
-    onFireTap: () -> Unit,
-    onLockAndExit: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .weight(1f)
-                .height(46.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        painter = painterResource(if (vpnActive) R.drawable.ic_cb_shield_vpn else R.drawable.ic_search_rounded),
-                        contentDescription = null,
-                        tint = if (vpnActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Search or enter URL",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    painter = painterResource(R.drawable.ic_download_rounded),
-                    contentDescription = "Download",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        IconButton(onClick = onFireTap) {
-            Icon(
-                painter = painterResource(R.drawable.ic_cb_fire),
-                contentDescription = "Burn session",
-                tint = MaterialTheme.colorScheme.error,
-            )
-        }
-        IconButton(onClick = onLockAndExit) {
-            Icon(
-                painter = painterResource(R.drawable.ic_lock),
-                contentDescription = "Lock browser",
-            )
         }
     }
 }

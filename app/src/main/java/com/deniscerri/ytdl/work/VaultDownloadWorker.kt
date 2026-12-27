@@ -178,8 +178,12 @@ class VaultDownloadWorker(
             val host = android.net.Uri.parse(url).host.orEmpty().lowercase()
             val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
             val useCookies = job.forceUseCookies || sharedPreferences.getBoolean("use_cookies", false)
-            if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
-            val cookies = if (useCookies) vaultCookies(youtube) else ""
+            val cookies = if (!job.ephemeralNetscapeCookies.isNullOrBlank()) {
+                job.ephemeralNetscapeCookies
+            } else {
+                if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
+                if (useCookies) vaultCookies(youtube) else ""
+            }
             val videoId = item.format.format_id
             val limit = videoId.substringBefore("_").removeSuffix("p").toIntOrNull()
             val video = when {
@@ -276,12 +280,17 @@ class VaultDownloadWorker(
             if (cancelled()) throw IOException("Cancelled download")
             val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }
             val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
+            val cbHttpHeaders = buildMap<String, String> {
+                job.ephemeralUserAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                job.ephemeralReferer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+            }
             val extraPayload = mapOf<String, Any?>(
                 "want_mp4" to wantMp4,
                 "remove_audio" to prefs.removeAudio,
                 "no_check_certs" to noCheckCertificates,
                 "ca_file" to RuntimeManager.sslCertFilePath().orEmpty(),
                 "ffmpeg_threads" to recommendedFfmpegThreads(),
+                "cb_http_headers" to cbHttpHeaders.takeIf { it.isNotEmpty() },
             )
             var lastUpdate = 0L
             VaultImporter.ingestStream(
@@ -494,6 +503,10 @@ class VaultDownloadWorker(
                 raise SystemExit(2)
             if payload.get('cookies'):
                 opts['cookiefile'] = io.StringIO(payload['cookies'])
+            if payload.get('cb_http_headers'):
+                hdrs = dict(opts.get('http_headers') or {})
+                hdrs.update(payload['cb_http_headers'])
+                opts['http_headers'] = hdrs
             # check_formats=None delegates __needs_testing formats to VaultResolver._check_formats
             # (purely in RAM, zero .tmp files on disk).
             opts.update(

@@ -120,9 +120,12 @@ class CbKeyBridgeService : Service() {
                     val quality = data.readInt()
                     val audioOnly = data.readInt() == 1
                     val cookieHeader = data.readString()
+                    val netscapeCookies = data.readString()
                     val userAgent = data.readString()
+                    val referer = data.readString()
                     val directStreamUrl = data.readString()
                     val container = data.readString()
+                    val openFullDownloader = data.readInt() == 1
                     val accepted = downloadDispatchHandler?.invoke(
                         CbDownloadDispatchRequest(
                             context = applicationContext,
@@ -132,9 +135,12 @@ class CbKeyBridgeService : Service() {
                             quality = quality,
                             audioOnly = audioOnly,
                             cookieHeader = cookieHeader,
+                            netscapeCookies = netscapeCookies,
                             userAgent = userAgent,
+                            referer = referer,
                             directStreamUrl = directStreamUrl,
                             container = container,
+                            openFullDownloader = openFullDownloader,
                         )
                     ) ?: false
                     reply?.writeNoException()
@@ -157,9 +163,12 @@ class CbKeyBridgeService : Service() {
         val quality: Int,
         val audioOnly: Boolean,
         val cookieHeader: String?,
+        val netscapeCookies: String?,
         val userAgent: String?,
+        val referer: String?,
         val directStreamUrl: String?,
         val container: String?,
+        val openFullDownloader: Boolean = false,
     )
 
     data class ClaimedLinkedSession(
@@ -444,9 +453,12 @@ class CbKeyBridgeService : Service() {
             quality: Int,
             audioOnly: Boolean,
             cookieHeader: String?,
+            netscapeCookies: String?,
             userAgent: String?,
+            referer: String?,
             directStreamUrl: String?,
             container: String?,
+            openFullDownloader: Boolean = false,
         ): Boolean {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
@@ -458,9 +470,12 @@ class CbKeyBridgeService : Service() {
                 data.writeInt(quality)
                 data.writeInt(if (audioOnly) 1 else 0)
                 data.writeString(cookieHeader)
+                data.writeString(netscapeCookies)
                 data.writeString(userAgent)
+                data.writeString(referer)
                 data.writeString(directStreamUrl)
                 data.writeString(container)
+                data.writeInt(if (openFullDownloader) 1 else 0)
                 remote.transact(TRANSACT_ENQUEUE_DOWNLOAD, data, reply, 0)
                 reply.readException()
                 reply.readInt() == 1

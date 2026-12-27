@@ -59,6 +59,7 @@ class App : Application() {
         applicationScope = CoroutineScope(SupervisorJob() + CrashListener.coroutineExceptionHandler)
 
         // 1. Vault, Confidential Browser & ephemeral cookie startup recovery (preserves M-07/R-05 barrier for vault ops).
+        com.deniscerri.ytdl.cb.CbDownloadDispatcher.register()
         applicationScope.launch(Dispatchers.IO) {
             try {
                 EphemeralCookieExporter.cleanOrphanedEphemeralFiles(this@App)
