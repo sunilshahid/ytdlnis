@@ -12,6 +12,14 @@ data class CbDetectedMedia(
     val detectedAtMs: Long = System.currentTimeMillis(),
 )
 
+data class CbLoadError(
+    val url: String,
+    val code: Int,
+    val category: Int,
+    val title: String,
+    val description: String,
+)
+
 data class CbTabUiModel(
     val id: String,
     val url: String = "",
@@ -24,6 +32,7 @@ data class CbTabUiModel(
     val desktopMode: Boolean = false,
     val detectedMedia: List<CbDetectedMedia> = emptyList(),
     val thumbnail: Bitmap? = null,
+    val loadError: CbLoadError? = null,
 ) {
     val isBlank: Boolean
         get() = url.isBlank() || url == "about:blank"

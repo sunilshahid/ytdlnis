@@ -445,7 +445,7 @@ fun CbDockBar(
                                     onClick = { menuExpanded = false; onOpenVpnGate() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Browser Settings") },
+                                    text = { Text("Settings") },
                                     leadingIcon = { Icon(painterResource(R.drawable.ic_settings), null, Modifier.size(18.dp)) },
                                     onClick = { menuExpanded = false; onOpenSettings() },
                                 )

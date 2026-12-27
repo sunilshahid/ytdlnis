@@ -97,11 +97,12 @@ fun MoreContent(
                     BentoCardSpec(
                         id = "vault",
                         title = context.getString(R.string.private_vault),
+                        subtitle = "Encrypted media & downloads",
                         iconRes = R.drawable.ic_lock,
                         hue = 155f,
                         shape = MaterialShapes.Clover4Leaf,
-                        fullWidth = !state.showConfidentialBrowser,
-                        minHeight = 146,
+                        fullWidth = true,
+                        minHeight = 132,
                     )
                 )
             }
@@ -110,11 +111,12 @@ fun MoreContent(
                     BentoCardSpec(
                         id = "confidential_browser",
                         title = context.getString(R.string.confidential_browser),
+                        subtitle = "Private RAM browser • Fire burn",
                         iconRes = R.drawable.ic_cb_browser,
                         hue = 192f,
                         shape = MaterialShapes.Gem,
-                        fullWidth = !state.showPrivateVault,
-                        minHeight = 146,
+                        fullWidth = true,
+                        minHeight = 132,
                     )
                 )
             }

@@ -219,5 +219,11 @@ class CbCryptoAndModelTest {
         assertEquals(CbSearchEngine.BRAVE, partialSettings.searchEngine)
         assertFalse(partialSettings.liveSearchSuggestions)
         assertEquals(CbTabViewStyle.PRIVACY_CARDS, partialSettings.tabViewStyle)
+        assertTrue(partialSettings.screenshotProtectionEnabled)
+
+        val explicitScreenshotOff = CbStorage.parseEncryptedSettings(
+            JsonParser.parseString("""{"screenshotProtectionEnabled":false}""").asJsonObject
+        )
+        assertFalse(explicitScreenshotOff.screenshotProtectionEnabled)
     }
 }

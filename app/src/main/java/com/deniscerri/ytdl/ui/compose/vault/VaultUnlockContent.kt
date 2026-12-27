@@ -95,6 +95,7 @@ fun VaultUnlockContent(
     allowPasswordManagerAutofill: Boolean = false,
     onCooldownElapsed: () -> Unit = {},
     isBlackout: Boolean = false,
+    titleOverride: String? = null,
     onBackClick: (() -> Unit)? = null,
 ) {
     // Non-saveable TextFieldState avoids persisting passwords into SavedStateHandle / InstanceState.
@@ -244,7 +245,7 @@ fun VaultUnlockContent(
             Spacer(Modifier.height(18.dp))
 
             Text(
-                text = stringResource(R.string.vault_unlock_title),
+                text = titleOverride ?: stringResource(R.string.vault_unlock_title),
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = cs.onSurface,
                 textAlign = TextAlign.Center

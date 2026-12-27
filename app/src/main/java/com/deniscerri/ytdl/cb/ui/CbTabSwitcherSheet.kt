@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -27,10 +26,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbDomainMatcher
 import com.deniscerri.ytdl.cb.CbTabViewStyle
+import com.deniscerri.ytdl.ui.compose.components.SettingsStyleTopBar
 
 /**
  * Material 3 Expressive Private Tab Switcher supporting:
@@ -70,52 +70,35 @@ fun CbTabSwitcherSheet(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDismiss) {
-                    Icon(painter = painterResource(R.drawable.ic_back), contentDescription = "Close tabs")
-                }
-                Spacer(Modifier.width(4.dp))
-                Column {
-                    Text(
-                        text = "Private Tabs (${tabs.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (tabViewStyle == CbTabViewStyle.PRIVACY_CARDS) {
-                            "Privacy cards • Zero thumbnails"
-                        } else {
-                            "RAM-only previews • Erased on lock"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // Header with Settings-style top bar and compact icon-only Fire button
+        SettingsStyleTopBar(
+            title = "Tabs (${tabs.size})",
+            subtitle = if (tabViewStyle == CbTabViewStyle.PRIVACY_CARDS) {
+                "Privacy cards • Zero thumbnails"
+            } else {
+                "RAM-only previews • Erased on lock"
+            },
+            onBack = onDismiss,
+            actions = {
+                Spacer(Modifier.width(8.dp))
+                FilledTonalIconButton(
+                    onClick = onBurnAll,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_cb_fire),
+                        contentDescription = "Burn all tabs",
+                        modifier = Modifier.size(21.dp),
                     )
                 }
-            }
-            FilledTonalButton(
-                onClick = onBurnAll,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ),
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_cb_fire), null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Burn All", fontWeight = FontWeight.SemiBold)
-            }
-        }
+            },
+        )
 
         if (tabViewStyle == CbTabViewStyle.PRIVACY_CARDS) {
             LazyColumn(

@@ -162,5 +162,11 @@
 -dontwarn com.google.re2j.Matcher
 -dontwarn com.google.re2j.Pattern
 
+# Strip verbose/debug logcat calls in release builds (including GeckoView GeckoSession URL logs)
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -dontobfuscate

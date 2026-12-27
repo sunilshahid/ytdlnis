@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -44,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbInstalledVpnApp
 import com.deniscerri.ytdl.cb.CbVpnStatus
+import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 
 /**
  * Pre-launch VPN protection gate shown BEFORE GeckoView loads any URL whenever VPN is inactive.
@@ -73,10 +73,15 @@ fun CbVpnGateContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onExit) {
+            GlassIconButton(
+                onClick = onExit,
+                glowColor = MaterialTheme.colorScheme.primary,
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_back),
                     contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             FilledTonalButton(onClick = onRefreshVpn) {
@@ -255,7 +260,7 @@ fun CbVpnGateContent(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "Don't show this VPN reminder again (re-enable anytime in Browser Settings)",
+                    text = "Don't show this VPN reminder again (re-enable anytime in Settings)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.cb.ui
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,16 +28,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,10 +47,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbAuthMode
 import com.deniscerri.ytdl.cb.CbCryptoEngine
@@ -65,8 +66,14 @@ import com.deniscerri.ytdl.cb.CbFireBehavior
 import com.deniscerri.ytdl.cb.CbPublicMeta
 import com.deniscerri.ytdl.cb.CbSearchEngine
 import com.deniscerri.ytdl.cb.CbStorageMode
+import com.deniscerri.ytdl.ui.compose.components.PreferenceCard
+import com.deniscerri.ytdl.ui.compose.components.SingleChoiceDialog
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
+import com.deniscerri.ytdl.ui.compose.settings.SettingsGroup
 import com.deniscerri.ytdl.ui.compose.vault.passwordDisplay
 import com.deniscerri.ytdl.ui.compose.vault.wipeAndClear
+import com.deniscerri.ytdl.util.HapticUtil
 
 data class CbSetupSubmission(
     val publicMeta: CbPublicMeta,
@@ -147,38 +154,43 @@ fun CbSetupContent(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .navigationBarsPadding(),
     ) {
+        // Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(
+            GlassIconButton(
                 onClick = {
                     validationError = null
                     if (step > 0) step-- else onBack()
-                }
+                },
+                glowColor = MaterialTheme.colorScheme.primary,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_back),
                     contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Text(
-                text = "Confidential Browser (${step + 1}/$totalSteps)",
+                text = "Setup (${step + 1}/$totalSteps)",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.size(48.dp))
+            Spacer(Modifier.size(44.dp))
         }
 
         LinearProgressIndicator(
             progress = { (step + 1f) / totalSteps.toFloat() },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 4.dp)
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp)),
         )
@@ -192,130 +204,135 @@ fun CbSetupContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (currentStep) {
                     0 -> {
-                        Text(
-                            text = "Choose how to protect your browser",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Confidential Browser runs in an isolated process with private RAM browsing, zero disk history, and instant Fire burn.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Choose how to protect your browser",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Runs in an isolated process with private RAM browsing, zero disk history, and instant Fire burn.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
 
-                        SetupOptionCard(
-                            selected = authMode == CbAuthMode.LINKED_TO_VAULT,
-                            enabled = privateVaultInitialized,
-                            title = "Link with Private Vault",
-                            badge = if (privateVaultInitialized) "Recommended" else "Set up Vault first",
-                            subtitle = "Shares your Private Vault password, biometrics, snatch protection, and Stealth mode. Unlocking with your Decoy password opens an isolated decoy browser.",
-                            iconRes = R.drawable.ic_lock,
-                            onClick = {
-                                if (privateVaultInitialized) {
-                                    authMode = CbAuthMode.LINKED_TO_VAULT
-                                    validationError = null
-                                }
-                            },
-                        )
-
-                        SetupOptionCard(
-                            selected = authMode == CbAuthMode.STANDALONE,
-                            enabled = true,
-                            title = "Separate Browser Password",
-                            badge = "Standalone",
-                            subtitle = "Independent Argon2id password and 12-word recovery phrase. Works with or without Private Vault.",
-                            iconRes = R.drawable.ic_key,
-                            onClick = {
-                                authMode = CbAuthMode.STANDALONE
-                                validationError = null
-                            },
-                        )
-
-                        if (authMode == CbAuthMode.STANDALONE) {
-                            Spacer(Modifier.height(4.dp))
-                            val pwdMode = passwordDisplay(pwdState, showPwd)
-                            OutlinedSecureTextField(
-                                state = pwdState,
-                                textObfuscationMode = pwdMode,
-                                label = { Text("Browser Password (min 8 chars)") },
-                                trailingIcon = {
-                                    TextButton(onClick = { showPwd = !showPwd }) {
-                                        Text(if (showPwd) "Hide" else "Show")
+                            SetupOptionCard(
+                                selected = authMode == CbAuthMode.LINKED_TO_VAULT,
+                                enabled = privateVaultInitialized,
+                                title = "Link with Private Vault",
+                                badge = if (privateVaultInitialized) "Recommended" else "Set up Vault first",
+                                subtitle = "Shares your Private Vault password, biometrics, snatch protection, and Stealth mode. Decoy password opens an isolated decoy browser.",
+                                iconRes = R.drawable.ic_lock,
+                                onClick = {
+                                    if (privateVaultInitialized) {
+                                        authMode = CbAuthMode.LINKED_TO_VAULT
+                                        validationError = null
                                     }
                                 },
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            val confirmMode = passwordDisplay(confirmPwdState, showPwd)
-                            OutlinedSecureTextField(
-                                state = confirmPwdState,
-                                textObfuscationMode = confirmMode,
-                                label = { Text("Confirm Browser Password") },
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.fillMaxWidth(),
                             )
 
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = "12-Word Recovery Phrase",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "Write these words down safely. They are the only way to recover encrypted cookies/bookmarks if you forget this password.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        recoveryWords.forEachIndexed { idx, word ->
-                                            Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = MaterialTheme.colorScheme.surface,
-                                            ) {
-                                                Text(
-                                                    text = "${idx + 1}. $word",
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    ),
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
+                            SetupOptionCard(
+                                selected = authMode == CbAuthMode.STANDALONE,
+                                enabled = true,
+                                title = "Separate Browser Password",
+                                badge = "Standalone",
+                                subtitle = "Independent Argon2id password and 12-word recovery phrase. Works with or without Private Vault.",
+                                iconRes = R.drawable.ic_key,
+                                onClick = {
+                                    authMode = CbAuthMode.STANDALONE
+                                    validationError = null
+                                },
+                            )
+
+                            if (authMode == CbAuthMode.STANDALONE) {
+                                Spacer(Modifier.height(2.dp))
+                                val pwdMode = passwordDisplay(pwdState, showPwd)
+                                OutlinedSecureTextField(
+                                    state = pwdState,
+                                    textObfuscationMode = pwdMode,
+                                    label = { Text("Browser Password (min 8 chars)") },
+                                    trailingIcon = {
+                                        TextButton(onClick = { showPwd = !showPwd }) {
+                                            Text(if (showPwd) "Hide" else "Show")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val confirmMode = passwordDisplay(confirmPwdState, showPwd)
+                                OutlinedSecureTextField(
+                                    state = confirmPwdState,
+                                    textObfuscationMode = confirmMode,
+                                    label = { Text("Confirm Browser Password") },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp)) {
+                                        Text(
+                                            text = "12-Word Recovery Phrase",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Write these words down safely. They are the only way to recover encrypted cookies and bookmarks if you forget this password.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            recoveryWords.forEachIndexed { idx, word ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surface,
+                                                ) {
+                                                    Text(
+                                                        text = "${idx + 1}. $word",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { recoverySavedConfirmed = !recoverySavedConfirmed },
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Checkbox(
-                                            checked = recoverySavedConfirmed,
-                                            onCheckedChange = { recoverySavedConfirmed = it },
-                                        )
-                                        Text(
-                                            text = "I have saved my 12-word recovery phrase",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
-                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { recoverySavedConfirmed = !recoverySavedConfirmed },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Checkbox(
+                                                checked = recoverySavedConfirmed,
+                                                onCheckedChange = { recoverySavedConfirmed = it },
+                                            )
+                                            Text(
+                                                text = "I have saved my 12-word recovery phrase",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -323,115 +340,127 @@ fun CbSetupContent(
                     }
 
                     1 -> {
-                        Text(
-                            text = "Cookies & session storage",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "GeckoView always runs in private RAM mode so unencrypted cookies, cache, and history are never written to flash. You can change this anytime in Browser Settings.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Cookies & session storage",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "GeckoView always runs in private RAM mode so unencrypted cookies, cache, and history are never written to flash. You can change this anytime in Settings.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
 
-                        SetupOptionCard(
-                            selected = storageMode == CbStorageMode.EPHEMERAL,
-                            enabled = true,
-                            title = "Pure Ephemeral (RAM-Only)",
-                            badge = "Zero Disk",
-                            subtitle = "Nothing is ever saved to disk — not even encrypted. Locking or closing wipes everything.",
-                            iconRes = R.drawable.ic_cb_fire,
-                            onClick = { storageMode = CbStorageMode.EPHEMERAL },
-                        )
+                            SetupOptionCard(
+                                selected = storageMode == CbStorageMode.EPHEMERAL,
+                                enabled = true,
+                                title = "Pure Ephemeral (RAM-Only)",
+                                badge = "Zero Disk",
+                                subtitle = "Nothing is ever saved to disk — not even encrypted. Locking or closing wipes everything.",
+                                iconRes = R.drawable.ic_cb_fire,
+                                onClick = { storageMode = CbStorageMode.EPHEMERAL },
+                            )
 
-                        SetupOptionCard(
-                            selected = storageMode == CbStorageMode.ENCRYPTED_SESSION,
-                            enabled = true,
-                            title = "Encrypted Session Vault",
-                            badge = "AES-256-GCM",
-                            subtitle = "Saves selected logins/bookmarks strictly encrypted on Lock and loads them into RAM on unlock. Tapping Fire burns everything except Fireproof sites.",
-                            iconRes = R.drawable.baseline_cookie_24,
-                            onClick = { storageMode = CbStorageMode.ENCRYPTED_SESSION },
-                        )
+                            SetupOptionCard(
+                                selected = storageMode == CbStorageMode.ENCRYPTED_SESSION,
+                                enabled = true,
+                                title = "Encrypted Session Vault",
+                                badge = "AES-256-GCM",
+                                subtitle = "Saves selected logins and bookmarks encrypted on Lock and loads them into RAM on unlock. Tapping Fire burns everything except Fireproof sites.",
+                                iconRes = R.drawable.baseline_cookie_24,
+                                onClick = { storageMode = CbStorageMode.ENCRYPTED_SESSION },
+                            )
+                        }
 
                         if (storageMode == CbStorageMode.ENCRYPTED_SESSION) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "What to keep encrypted across unlocks",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    SetupToggleRow("Cookies & site logins", "Re-injected into RAM only while unlocked", persistCookies) {
-                                        persistCookies = it
-                                    }
-                                    SetupToggleRow("Bookmarks & Fireproof sites", "Encrypted favorites & trusted domains", persistBookmarks) {
-                                        persistBookmarks = it
-                                    }
-                                    SetupToggleRow("Open tabs", "Restore open tab URLs after Lock (always cleared on Fire)", persistTabs) {
-                                        persistTabs = it
-                                    }
-                                }
+                            SettingsGroup(title = "Keep encrypted across unlocks") {
+                                SetupSwitchPreference(
+                                    title = "Cookies & site logins",
+                                    summary = "Re-injected into RAM only while unlocked",
+                                    iconRes = R.drawable.baseline_cookie_24,
+                                    checked = persistCookies,
+                                    onCheckedChange = { persistCookies = it },
+                                )
+                                SetupSwitchPreference(
+                                    title = "Bookmarks & Fireproof sites",
+                                    summary = "Encrypted favorites & trusted domains",
+                                    iconRes = R.drawable.ic_cb_bookmark,
+                                    checked = persistBookmarks,
+                                    onCheckedChange = { persistBookmarks = it },
+                                )
+                                SetupSwitchPreference(
+                                    title = "Open tabs",
+                                    summary = "Restore open tab URLs after Lock (always cleared on Fire)",
+                                    iconRes = R.drawable.ic_cb_browser,
+                                    checked = persistTabs,
+                                    onCheckedChange = { persistTabs = it },
+                                )
                             }
                         }
                     }
 
                     2 -> {
-                        Text(
-                            text = "Toolbar, Search & Fire",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-
-                        Text(
-                            text = "Dock position",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            DockPreviewCard(
-                                title = "Bottom Dock",
-                                subtitle = "1-hand reach",
-                                isBottom = true,
-                                selected = dockPosition == CbDockPosition.BOTTOM,
-                                onClick = { dockPosition = CbDockPosition.BOTTOM },
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = "Toolbar, Search & Fire",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                             )
-                            DockPreviewCard(
-                                title = "Top Dock",
-                                subtitle = "Classic layout",
-                                isBottom = false,
-                                selected = dockPosition == CbDockPosition.TOP,
-                                onClick = { dockPosition = CbDockPosition.TOP },
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = "Dock position",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
                             )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Default search engine",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            CbSearchEngine.entries.forEach { engine ->
-                                FilterChip(
-                                    selected = searchEngine == engine,
-                                    onClick = { searchEngine = engine },
-                                    label = { Text(engine.displayName) },
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                DockPreviewCard(
+                                    title = "Bottom Dock",
+                                    subtitle = "1-hand reach",
+                                    isBottom = true,
+                                    selected = dockPosition == CbDockPosition.BOTTOM,
+                                    onClick = { dockPosition = CbDockPosition.BOTTOM },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DockPreviewCard(
+                                    title = "Top Dock",
+                                    subtitle = "Classic layout",
+                                    isBottom = false,
+                                    selected = dockPosition == CbDockPosition.TOP,
+                                    onClick = { dockPosition = CbDockPosition.TOP },
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
+
+                        SettingsGroup(title = "Search & Fire") {
+                            SetupListPreference(
+                                title = "Default search engine",
+                                iconRes = R.drawable.ic_search_rounded,
+                                entries = CbSearchEngine.entries.map { it.displayName },
+                                selectedIndex = CbSearchEngine.entries.indexOf(searchEngine).coerceAtLeast(0),
+                                onSelect = { idx -> searchEngine = CbSearchEngine.entries[idx] },
+                            )
+                            SetupListPreference(
+                                title = "Fire button behavior",
+                                iconRes = R.drawable.ic_cb_fire,
+                                entries = listOf("Direct Burn (1-tap)", "Confirm Before Burn"),
+                                selectedIndex = if (fireBehavior == CbFireBehavior.DIRECT_BURN) 0 else 1,
+                                onSelect = { idx ->
+                                    fireBehavior = if (idx == 0) CbFireBehavior.DIRECT_BURN
+                                    else CbFireBehavior.CONFIRM_BEFORE_BURN
+                                },
+                            )
+                        }
+
                         if (searchEngine == CbSearchEngine.CUSTOM) {
                             OutlinedTextField(
                                 value = customSearchUrl,
@@ -439,153 +468,129 @@ fun CbSetupContent(
                                 label = { Text("Custom search URL (use %s for query)") },
                                 placeholder = { Text("https://searx.example/search?q=%s") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
                             )
                         }
+
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
                         ) {
                             Text(
                                 text = "Live search suggestions are OFF by default so keystrokes are never sent while typing (controllable in Settings).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Fire button behavior",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = fireBehavior == CbFireBehavior.DIRECT_BURN,
-                                onClick = { fireBehavior = CbFireBehavior.DIRECT_BURN },
-                                label = { Text("Direct Burn (1-tap)") },
-                                modifier = Modifier.weight(1f),
-                            )
-                            FilterChip(
-                                selected = fireBehavior == CbFireBehavior.CONFIRM_BEFORE_BURN,
-                                onClick = { fireBehavior = CbFireBehavior.CONFIRM_BEFORE_BURN },
-                                label = { Text("Confirm First") },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(14.dp),
                             )
                         }
                     }
 
                     else -> {
-                        Text(
-                            text = "Downloads & VPN Gate",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-
-                        Text(
-                            text = "When tapping Download inside the URL bar",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FilterChip(
-                                selected = downloadAction == CbDownloadAction.ASK_CONFIG_SHEET,
-                                onClick = { downloadAction = CbDownloadAction.ASK_CONFIG_SHEET },
-                                label = { Text("Show Config Sheet") },
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = "Downloads & VPN Gate",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                             )
-                            FilterChip(
-                                selected = downloadAction == CbDownloadAction.DIRECT_PRESET,
-                                onClick = { downloadAction = CbDownloadAction.DIRECT_PRESET },
-                                label = { Text("Direct 1-Tap Preset") },
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = "Choose how in-browser video downloads and VPN checks behave.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
 
-                        if (downloadAction == CbDownloadAction.DIRECT_PRESET) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf(2160 to "4K", 1080 to "1080p", 720 to "720p", 480 to "480p").forEach { (q, label) ->
-                                    FilterChip(
-                                        selected = !directPresetAudioOnly && directPresetQuality == q,
-                                        onClick = {
-                                            directPresetAudioOnly = false
-                                            directPresetQuality = q
-                                        },
-                                        label = { Text(label) },
-                                    )
+                        SettingsGroup(title = "Downloads") {
+                            SetupListPreference(
+                                title = "When tapping Download",
+                                iconRes = R.drawable.ic_download_rounded,
+                                entries = listOf("Show Config Sheet", "Direct 1-Tap Preset"),
+                                selectedIndex = if (downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) 0 else 1,
+                                onSelect = { idx ->
+                                    downloadAction = if (idx == 0) CbDownloadAction.ASK_CONFIG_SHEET
+                                    else CbDownloadAction.DIRECT_PRESET
+                                },
+                            )
+                            if (downloadAction == CbDownloadAction.DIRECT_PRESET) {
+                                val presetOptions = listOf(
+                                    "4K (2160p)",
+                                    "1080p Full HD",
+                                    "720p HD",
+                                    "480p",
+                                    "Audio Only",
+                                )
+                                val presetIndex = when {
+                                    directPresetAudioOnly -> 4
+                                    directPresetQuality >= 2160 -> 0
+                                    directPresetQuality >= 1080 -> 1
+                                    directPresetQuality >= 720 -> 2
+                                    else -> 3
                                 }
-                                FilterChip(
-                                    selected = directPresetAudioOnly,
-                                    onClick = { directPresetAudioOnly = true },
-                                    label = { Text("Audio Only") },
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "Default download destination",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = downloadDestination == CbDownloadDestination.PRIVATE_VAULT,
-                                enabled = privateVaultInitialized,
-                                onClick = { downloadDestination = CbDownloadDestination.PRIVATE_VAULT },
-                                label = { Text("Private Vault") },
-                                modifier = Modifier.weight(1f),
-                            )
-                            FilterChip(
-                                selected = downloadDestination == CbDownloadDestination.REGULAR_DOWNLOADS,
-                                onClick = { downloadDestination = CbDownloadDestination.REGULAR_DOWNLOADS },
-                                label = { Text("Regular Downloads") },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "VPN Protection",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                SetupToggleRow(
-                                    title = "Remind to connect VPN on launch",
-                                    subtitle = "Prompts for Proton VPN / Windscribe before loading pages when VPN is off",
-                                    checked = vpnReminderEnabled,
-                                    onCheckedChange = { vpnReminderEnabled = it },
-                                )
-                                SetupToggleRow(
-                                    title = "Strict VPN Kill-Switch",
-                                    subtitle = "Block all browsing whenever VPN is disconnected",
-                                    checked = vpnKillSwitchEnabled,
-                                    onCheckedChange = {
-                                        vpnKillSwitchEnabled = it
-                                        if (it) vpnReminderEnabled = true
+                                SetupListPreference(
+                                    title = "Direct preset format",
+                                    iconRes = R.drawable.ic_settings,
+                                    entries = presetOptions,
+                                    selectedIndex = presetIndex,
+                                    onSelect = { idx ->
+                                        when (idx) {
+                                            0 -> { directPresetAudioOnly = false; directPresetQuality = 2160 }
+                                            1 -> { directPresetAudioOnly = false; directPresetQuality = 1080 }
+                                            2 -> { directPresetAudioOnly = false; directPresetQuality = 720 }
+                                            3 -> { directPresetAudioOnly = false; directPresetQuality = 480 }
+                                            else -> { directPresetAudioOnly = true }
+                                        }
                                     },
                                 )
                             }
+                            val destEntries = if (privateVaultInitialized) {
+                                listOf("Private Vault (Zero-Disk)", "Regular Downloads")
+                            } else {
+                                listOf("Regular Downloads")
+                            }
+                            val destIdx = if (privateVaultInitialized) {
+                                if (downloadDestination == CbDownloadDestination.PRIVATE_VAULT) 0 else 1
+                            } else 0
+                            SetupListPreference(
+                                title = "Default destination",
+                                iconRes = R.drawable.ic_lock,
+                                entries = destEntries,
+                                selectedIndex = destIdx,
+                                onSelect = { idx ->
+                                    downloadDestination = if (privateVaultInitialized && idx == 0) {
+                                        CbDownloadDestination.PRIVATE_VAULT
+                                    } else {
+                                        CbDownloadDestination.REGULAR_DOWNLOADS
+                                    }
+                                },
+                            )
+                        }
+
+                        SettingsGroup(title = "VPN Protection") {
+                            SetupSwitchPreference(
+                                title = "Remind to connect VPN on launch",
+                                summary = "Prompts for Proton VPN / Windscribe before loading pages when VPN is off",
+                                iconRes = R.drawable.ic_cb_shield_vpn,
+                                checked = vpnReminderEnabled,
+                                onCheckedChange = { vpnReminderEnabled = it },
+                            )
+                            SetupSwitchPreference(
+                                title = "Strict VPN Kill-Switch",
+                                summary = "Block all browsing whenever VPN is disconnected",
+                                iconRes = R.drawable.baseline_security_24,
+                                checked = vpnKillSwitchEnabled,
+                                onCheckedChange = {
+                                    vpnKillSwitchEnabled = it
+                                    if (it) vpnReminderEnabled = true
+                                },
+                            )
                         }
                     }
                 }
@@ -598,14 +603,14 @@ fun CbSetupContent(
                 text = activeError,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (step > 0) {
@@ -719,7 +724,7 @@ private fun SetupOptionCard(
     title: String,
     badge: String,
     subtitle: String,
-    iconRes: Int,
+    @DrawableRes iconRes: Int,
     onClick: () -> Unit,
 ) {
     val container = if (selected) {
@@ -733,70 +738,76 @@ private fun SetupOptionCard(
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         color = container,
         border = border,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .clickable(enabled = enabled, onClick = onClick),
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.Top,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceContainerHighest
-                    ),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (enabled) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -842,31 +853,84 @@ private fun DockPreviewCard(
                 ) {}
             }
             Spacer(Modifier.height(8.dp))
-            Text(text = title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun SetupToggleRow(
+private fun SetupSwitchPreference(
     title: String,
-    subtitle: String,
+    summary: String,
+    @DrawableRes iconRes: Int,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    val context = LocalContext.current
+    val view = LocalView.current
+    PreferenceCard(
+        title = title,
+        summary = summary,
+        iconRes = iconRes,
+        onClick = {
+            HapticUtil.performToggle(context, view)
+            onCheckedChange(!checked)
+        },
+        trailing = {
+            YtdlSwitch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+            )
+        },
+    )
+}
+
+@Composable
+private fun SetupListPreference(
+    title: String,
+    @DrawableRes iconRes: Int,
+    entries: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    var showDialog by remember { mutableStateOf(false) }
+
+    PreferenceCard(
+        title = title,
+        summary = entries.getOrElse(selectedIndex) { "" },
+        iconRes = iconRes,
+        showChevron = true,
+        onClick = {
+            HapticUtil.performTabSelect(context, view)
+            showDialog = true
+        },
+    )
+
+    if (showDialog) {
+        SingleChoiceDialog(
+            title = title,
+            options = entries,
+            selectedIndex = selectedIndex,
+            onSelect = { idx ->
+                onSelect(idx)
+                showDialog = false
+            },
+            onDismiss = { showDialog = false },
+        )
     }
 }

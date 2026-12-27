@@ -61,6 +61,7 @@ data class VaultUiState(
     val isUnlocked: Boolean = false,
     val isDecoy: Boolean = false,
     val setupOnlyMode: Boolean = false,
+    val unlockForConfidentialBrowser: Boolean = false,
     // Gallery state
     val allItems: List<VaultUiItem> = emptyList(),
     val visibleItems: List<VaultUiItem> = emptyList(),

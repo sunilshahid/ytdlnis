@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbAuthMode
+import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 import com.deniscerri.ytdl.ui.compose.vault.passwordDisplay
 import com.deniscerri.ytdl.ui.compose.vault.wipeAndClear
 
@@ -105,7 +105,7 @@ fun CbUnlockContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(
+            GlassIconButton(
                 onClick = {
                     if (recoveryMode) {
                         recoveryMode = false
@@ -113,11 +113,14 @@ fun CbUnlockContent(
                     } else {
                         onBack()
                     }
-                }
+                },
+                glowColor = MaterialTheme.colorScheme.primary,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_back),
                     contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Text(
@@ -125,7 +128,7 @@ fun CbUnlockContent(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.size(48.dp))
+            Spacer(Modifier.size(44.dp))
         }
 
         Column(
@@ -153,9 +156,8 @@ fun CbUnlockContent(
             Spacer(Modifier.height(16.dp))
             Text(
                 text = when {
-                    authMode == CbAuthMode.LINKED_TO_VAULT -> "Linked to Private Vault"
                     recoveryMode -> "Enter 12-Word Recovery Phrase"
-                    else -> "Unlock Confidential Browser"
+                    else -> "Unlock"
                 },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
@@ -165,7 +167,7 @@ fun CbUnlockContent(
             Text(
                 text = when {
                     authMode == CbAuthMode.LINKED_TO_VAULT ->
-                        "Authenticate with your Private Vault to derive an isolated RAM browser key."
+                        "Authenticate to open your isolated RAM browsing session."
                     recoveryMode ->
                         "Enter the 12 words saved during setup and choose a new password to preserve encrypted sessions."
                     else ->
@@ -193,7 +195,7 @@ fun CbUnlockContent(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.size(8.dp))
-                    Text("Unlock via Private Vault", fontWeight = FontWeight.SemiBold)
+                    Text("Unlock", fontWeight = FontWeight.SemiBold)
                 }
             } else if (!recoveryMode) {
                 val obfuscation = passwordDisplay(passwordState, showPassword)

@@ -13,6 +13,7 @@ import com.deniscerri.ytdl.cb.CbStorage
 import com.deniscerri.ytdl.cb.CbTabSnapshot
 import com.deniscerri.ytdl.cb.CbTabViewStyle
 import com.deniscerri.ytdl.cb.ui.CbDetectedMedia
+import com.deniscerri.ytdl.cb.ui.CbLoadError
 import com.deniscerri.ytdl.cb.ui.CbTabUiModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -131,13 +133,18 @@ class CbGeckoController(
 
         if (settings.dohProvider != CbDohProvider.OFF && settings.dohProvider.trrUri.isNotBlank()) {
             runtimeBuilder
-                .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
                 .trustedRecursiveResolverUri(settings.dohProvider.trrUri)
         } else {
             runtimeBuilder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
         }
 
         val rt = GeckoRuntime.create(appContext, runtimeBuilder.build())
+        // Avoid spawning excessive isolated content processes on 4 GB devices while still isolating
+        // high-value sites (login / COOP).
+        runCatching {
+            rt.settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
+        }
         runtime = rt
 
         CbSessionManager.registerGeckoShutdownHook {
@@ -155,7 +162,7 @@ class CbGeckoController(
             s.setFingerprintingProtection(settings.strictAntiFingerprinting)
             s.setFingerprintingProtectionPrivateBrowsing(settings.strictAntiFingerprinting)
             if (settings.dohProvider != CbDohProvider.OFF && settings.dohProvider.trrUri.isNotBlank()) {
-                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
                 s.setTrustedRecursiveResolverUri(settings.dohProvider.trrUri)
             } else {
                 s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
@@ -319,7 +326,7 @@ class CbGeckoController(
             return
         }
         val tab = tabs.firstOrNull { it.id == tabId } ?: return
-        tab.model = tab.model.copy(url = url, detectedMedia = emptyList())
+        tab.model = tab.model.copy(url = url, detectedMedia = emptyList(), loadError = null)
         publishTabsState()
         tab.session.loadUri(url)
     }
@@ -348,7 +355,13 @@ class CbGeckoController(
                 onVpnBlockedNavigation()
                 return
             }
-            active.session.reload()
+            if (active.model.loadError != null && active.model.url.startsWith("http", ignoreCase = true)) {
+                loadResolvedUrl(active.id, active.model.url)
+            } else {
+                active.model = active.model.copy(loadError = null)
+                publishTabsState()
+                active.session.reload()
+            }
         }
     }
 
@@ -664,6 +677,29 @@ class CbGeckoController(
                 val created = createTabInternal(initialUrl = null, initialTitle = "New Tab", activate = true)
                 return GeckoResult.fromValue(created.session)
             }
+
+            override fun onLoadError(
+                s: GeckoSession,
+                uri: String?,
+                error: WebRequestError,
+            ): GeckoResult<String>? {
+                val failedUrl = uri?.takeIf { it.isNotBlank() } ?: tab.model.url
+                val (errTitle, errDesc) = describeLoadError(error)
+                tab.model = tab.model.copy(
+                    url = failedUrl,
+                    isLoading = false,
+                    progress = 0,
+                    loadError = CbLoadError(
+                        url = failedUrl,
+                        code = error.code,
+                        category = error.category,
+                        title = errTitle,
+                        description = errDesc,
+                    ),
+                )
+                publishTabsState()
+                return GeckoResult.fromValue(null)
+            }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -673,6 +709,7 @@ class CbGeckoController(
                     isLoading = true,
                     progress = 8,
                     detectedMedia = emptyList(),
+                    loadError = null,
                 )
                 publishTabsState()
             }
@@ -827,6 +864,34 @@ class CbGeckoController(
         runCatching { if (!bmp.isRecycled) bmp.recycle() }
     }
 
+    private fun describeLoadError(error: WebRequestError): Pair<String, String> = when (error.code) {
+        WebRequestError.ERROR_OFFLINE ->
+            "No internet connection" to "Your device appears to be offline. Check Wi-Fi, mobile data, or your VPN tunnel."
+        WebRequestError.ERROR_UNKNOWN_HOST ->
+            "Address not found" to "Couldn't resolve this domain. Check the spelling, or verify your VPN / DNS-over-HTTPS settings."
+        WebRequestError.ERROR_NET_TIMEOUT ->
+            "Connection timed out" to "The server took too long to respond. Try again or switch VPN servers."
+        WebRequestError.ERROR_CONNECTION_REFUSED ->
+            "Connection refused" to "The remote server actively refused the connection."
+        WebRequestError.ERROR_NET_RESET, WebRequestError.ERROR_NET_INTERRUPT ->
+            "Connection interrupted" to "The network connection dropped while loading this page."
+        WebRequestError.ERROR_REDIRECT_LOOP ->
+            "Too many redirects" to "This page redirected in a loop and could not finish loading."
+        WebRequestError.ERROR_HTTPS_ONLY ->
+            "HTTPS-Only blocked insecure site" to "This website does not support encrypted HTTPS connections."
+        WebRequestError.ERROR_SECURITY_SSL,
+        WebRequestError.ERROR_SECURITY_BAD_CERT,
+        WebRequestError.ERROR_BAD_HSTS_CERT ->
+            "Secure connection failed" to "The site's TLS certificate could not be verified safely."
+        WebRequestError.ERROR_CONTENT_CRASHED ->
+            "Tab ran out of memory" to "The page renderer was reclaimed by Android. Tap Try Again to reload cleanly."
+        WebRequestError.ERROR_PROXY_CONNECTION_REFUSED,
+        WebRequestError.ERROR_UNKNOWN_PROXY_HOST ->
+            "Proxy or VPN unreachable" to "Traffic could not route through the active proxy or VPN tunnel."
+        else ->
+            "Page couldn't load" to "A network or content error interrupted loading (code ${error.code})."
+    }
+
     private fun writePrivacyConfigYaml(settings: CbEncryptedSettings): File {
         val dir = CbStorage.geckoTempDir(appContext)
         val yaml = File(dir, "geckoview-config.yaml")
@@ -838,12 +903,17 @@ class CbGeckoController(
               browser.cache.disk.enable: false
               browser.cache.disk.capacity: 0
               browser.cache.memory.enable: true
+              browser.cache.memory.capacity: 32768
               browser.sessionstore.interval: 999999999
               browser.search.suggest.enabled: false
               cookiebanners.service.mode.privateBrowsing: 1
               dom.battery.enabled: false
               beacon.enabled: false
               geo.enabled: false
+              fission.webContentIsolationStrategy: 2
+              dom.ipc.processCount: 2
+              dom.ipc.processCount.webIsolated: 1
+              dom.ipc.processCount.webLargeAllocation: 1
               privacy.resistFingerprinting: ${settings.strictAntiFingerprinting}
         """.trimIndent()
         yaml.writeText(content, StandardCharsets.UTF_8)

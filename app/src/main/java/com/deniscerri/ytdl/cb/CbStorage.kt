@@ -285,6 +285,7 @@ object CbStorage {
         allowExternalLinks = obj.bool("allowExternalLinks", false),
         clipboardAutoClear = obj.bool("clipboardAutoClear", true),
         desktopModeDefault = obj.bool("desktopModeDefault", false),
+        screenshotProtectionEnabled = obj.bool("screenshotProtectionEnabled", true),
     )
 
     internal fun parsePersistedState(obj: JsonObject): CbPersistedState {

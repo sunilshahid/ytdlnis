@@ -370,6 +370,9 @@ class VaultActivity : AppCompatActivity() {
 
         setupOnlyMode = intent.getBooleanExtra(EXTRA_SETUP_ONLY, false)
         openCbAfterUnlock = intent.getBooleanExtra(EXTRA_OPEN_CB_AFTER_UNLOCK, false)
+        if (openCbAfterUnlock) {
+            uiState = uiState.copy(unlockForConfidentialBrowser = true)
+        }
 
         theftDetector = VaultTheftDetector(this) {
             onAutoLockTriggered(showToast = true)
@@ -1016,6 +1019,7 @@ class VaultActivity : AppCompatActivity() {
                     stage = VaultStage.UNLOCK,
                     isInitialized = true,
                     isUnlocked = false,
+                    unlockForConfidentialBrowser = openCbAfterUnlock,
                     canBiometricUnlock = false,
                     unlockError = getString(R.string.vault_envelope_corrupted_error),
                 )
@@ -1056,6 +1060,7 @@ class VaultActivity : AppCompatActivity() {
             stage = VaultStage.UNLOCK,
             isInitialized = true,
             isUnlocked = false,
+            unlockForConfidentialBrowser = openCbAfterUnlock,
             unlockError = if (invalidatedNow && !env.keyfileEnabled) getString(R.string.vault_biometric_invalidated) else null,
             canBiometricUnlock = canBio,
             hasPendingReset = env.pendingResetAtMs > 0L,
@@ -1091,8 +1096,16 @@ class VaultActivity : AppCompatActivity() {
         setExternalOverlayInFlight(true)
         activeBiometricCancellation = VaultBiometrics.unlockWithBiometrics(
             context = this,
-            title = getString(R.string.vault_biometric_title),
-            subtitle = getString(R.string.vault_biometric_subtitle),
+            title = if (openCbAfterUnlock) {
+                getString(R.string.vault_unlock_button)
+            } else {
+                getString(R.string.vault_biometric_title)
+            },
+            subtitle = if (openCbAfterUnlock) {
+                getString(R.string.confidential_browser)
+            } else {
+                getString(R.string.vault_biometric_subtitle)
+            },
             cancelText = getString(R.string.cancel),
             ivB64 = iv,
             ctB64 = ct,

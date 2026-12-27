@@ -26,20 +26,34 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -47,8 +61,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.deniscerri.ytdl.R
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -115,6 +135,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private var stage by mutableStateOf(Stage.LOADING)
     private var overlay by mutableStateOf(BrowserOverlay.NONE)
+    private var activeSettingsSection by mutableStateOf<CbSettingsSection?>(null)
+    private var secureDialogVisible by mutableStateOf(false)
     private var publicMeta by mutableStateOf(CbPublicMeta())
     private var encryptedSettings by mutableStateOf(CbEncryptedSettings())
     private var persistedState by mutableStateOf(CbPersistedState())
@@ -244,9 +266,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         ?: tabsState.firstOrNull()
                         ?: CbTabUiModel(id = "empty")
 
+                    LaunchedEffect(
+                        stage,
+                        encryptedSettings.screenshotProtectionEnabled,
+                        secureDialogVisible,
+                        showConfirmFireDialog,
+                    ) {
+                        refreshWindowSecurity()
+                    }
+
                     BrowserScreenRouter(
                         stage = stage,
                         overlay = overlay,
+                        activeSettingsSection = activeSettingsSection,
                         publicMeta = publicMeta,
                         settings = encryptedSettings,
                         persistedState = persistedState,
@@ -333,8 +365,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             }
                         },
                         onOpenVpnGate = { stage = Stage.VPN_GATE },
-                        onOpenSettings = { overlay = BrowserOverlay.SETTINGS },
-                        onCloseOverlay = { overlay = BrowserOverlay.NONE },
+                        onOpenSettings = {
+                            activeSettingsSection = null
+                            overlay = BrowserOverlay.SETTINGS
+                        },
+                        onSelectSettingsSection = { section -> activeSettingsSection = section },
+                        onSecureDialogVisibilityChange = { visible ->
+                            secureDialogVisible = visible
+                            refreshWindowSecurity()
+                        },
+                        onCloseOverlay = {
+                            activeSettingsSection = null
+                            overlay = BrowserOverlay.NONE
+                        },
                         onUpdatePublicMeta = { nextMeta ->
                             CbStorage.savePublicMeta(applicationContext, nextMeta)
                             publicMeta = nextMeta
@@ -346,6 +389,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 withContext(Dispatchers.Main) {
                                     encryptedSettings = CbSessionManager.settings
                                     persistedState = CbSessionManager.persistedState
+                                    refreshWindowSecurity()
                                     geckoController?.applyRuntimeSettings(nextSettings)
                                 }
                             }
@@ -376,6 +420,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshWindowSecurity()
         vpnGuard.refresh()
         if (stage == Stage.VPN_GATE && vpnGuard.status.value.isVpnActive) {
             enterBrowserWorkspace()
@@ -428,7 +473,12 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             downloadSheetRequest = null
             return
         }
+        if (overlay == BrowserOverlay.SETTINGS && activeSettingsSection != null) {
+            activeSettingsSection = null
+            return
+        }
         if (overlay != BrowserOverlay.NONE) {
+            activeSettingsSection = null
             overlay = BrowserOverlay.NONE
             return
         }
@@ -505,9 +555,22 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
+    private fun shouldForceSecureWindow(): Boolean =
+        stage == Stage.LOADING ||
+            stage == Stage.SETUP ||
+            stage == Stage.UNLOCK ||
+            secureDialogVisible ||
+            showConfirmFireDialog
+
+    private fun refreshWindowSecurity() {
+        val protect = shouldForceSecureWindow() || encryptedSettings.screenshotProtectionEnabled
+        VaultRuntimeGuard.applyWindowSecurity(this, protectScreenshots = protect)
+    }
+
     private fun syncLocalSessionState() {
         encryptedSettings = CbSessionManager.settings
         persistedState = CbSessionManager.persistedState
+        refreshWindowSecurity()
     }
 
     private fun handleCompleteSetup(submission: CbSetupSubmission) {
@@ -694,6 +757,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             encryptedSettings = CbEncryptedSettings()
             persistedState = CbPersistedState()
             overlay = BrowserOverlay.NONE
+            activeSettingsSection = null
+            secureDialogVisible = false
             errorText = null
             stage = Stage.SETUP
         }
@@ -1042,6 +1107,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun BrowserScreenRouter(
         stage: Stage,
         overlay: BrowserOverlay,
+        activeSettingsSection: CbSettingsSection?,
         publicMeta: CbPublicMeta,
         settings: CbEncryptedSettings,
         persistedState: CbPersistedState,
@@ -1088,6 +1154,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onCopyUrl: () -> Unit,
         onOpenVpnGate: () -> Unit,
         onOpenSettings: () -> Unit,
+        onSelectSettingsSection: (CbSettingsSection?) -> Unit,
+        onSecureDialogVisibilityChange: (Boolean) -> Unit,
         onCloseOverlay: () -> Unit,
         onUpdatePublicMeta: (CbPublicMeta) -> Unit,
         onUpdateSettings: (CbEncryptedSettings) -> Unit,
@@ -1220,6 +1288,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                     onNavigateUrl = onNavigateUrl,
                                     onOpenVpnGate = onOpenVpnGate,
                                 )
+                            } else if (activeTab.loadError != null) {
+                                CbLoadErrorOverlay(
+                                    error = activeTab.loadError,
+                                    canGoBack = activeTab.canGoBack,
+                                    onRetry = onReloadOrStop,
+                                    onBack = onBackPage,
+                                )
                             }
                         }
 
@@ -1270,10 +1345,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 settings = settings,
                                 fireproofDomains = persistedState.fireproofDomains,
                                 privateVaultInitialized = vaultInitialized,
+                                activeSection = activeSettingsSection,
+                                onSelectSection = onSelectSettingsSection,
                                 onUpdatePublicMeta = onUpdatePublicMeta,
                                 onUpdateSettings = onUpdateSettings,
                                 onRemoveFireproofDomain = onRemoveFireproofDomain,
                                 onWipeBrowser = onResetBrowserData,
+                                onSecureDialogVisibilityChange = onSecureDialogVisibilityChange,
                                 onBack = onCloseOverlay,
                             )
                         }
@@ -1345,6 +1423,109 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             return Intent(context, ConfidentialBrowserActivity::class.java).apply {
                 if (!handoffToken.isNullOrBlank()) {
                     putExtra(EXTRA_HANDOFF_TOKEN, handoffToken)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CbLoadErrorOverlay(
+    error: CbLoadError,
+    canGoBack: Boolean,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val host = CbDomainMatcher.extractHostFromUrl(error.url).ifBlank { error.url }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(cs.surface)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = cs.surfaceContainerLow,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(cs.errorContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.baseline_error_24),
+                        contentDescription = null,
+                        tint = cs.onErrorContainer,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = error.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+                if (host.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = cs.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = host,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = error.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (canGoBack) {
+                        OutlinedButton(
+                            onClick = onBack,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Text("Go Back", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Text("Try Again", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
