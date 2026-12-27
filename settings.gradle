@@ -12,6 +12,11 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven { url = 'https://jitpack.io' }
+        def localGeckoRepo = new File(settingsDir, 'third_party/geckoview-maven')
+        if (localGeckoRepo.exists()) {
+            maven { url = localGeckoRepo.toURI() }
+        }
+        maven { url = 'https://maven.mozilla.org/maven2/' }
     }
 }
 rootProject.name = "YTDLnis"
