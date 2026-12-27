@@ -10,10 +10,9 @@ import com.deniscerri.ytdl.vault.crypto.VaultArgon2
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
 import com.google.gson.JsonArray
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** Encrypted sidecar payload (`{uuid}.meta.enc`). Never written in plaintext outside RAM. */
 data class VaultItemMeta(
@@ -469,29 +468,29 @@ data class VaultKeySlot(
     /** True only for legacy v1/v2 Decoy slots migrated into v3 (wrapped with DECOY_WRAP_AAD, VA-H15). */
     val legacyHkdfDecoy: Boolean = false,
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("s", saltB64)
-        put("i", wrappedDekIvB64)
-        put("c", wrappedDekCtB64)
-        if (!kdfAlgorithm.isNullOrBlank()) put("ka", kdfAlgorithm)
-        if (kdfIterations != null) put("ki", kdfIterations)
-        if (argon2MemoryKiB != null) put("am", argon2MemoryKiB)
-        if (argon2Iterations != null) put("ai", argon2Iterations)
-        if (argon2Parallelism != null) put("ap", argon2Parallelism)
-        if (legacyHkdfDecoy) put("lh", true)
+    fun toJson(): JsonObject = JsonObject().apply {
+        addProperty("s", saltB64)
+        addProperty("i", wrappedDekIvB64)
+        addProperty("c", wrappedDekCtB64)
+        if (!kdfAlgorithm.isNullOrBlank()) addProperty("ka", kdfAlgorithm)
+        if (kdfIterations != null) addProperty("ki", kdfIterations)
+        if (argon2MemoryKiB != null) addProperty("am", argon2MemoryKiB)
+        if (argon2Iterations != null) addProperty("ai", argon2Iterations)
+        if (argon2Parallelism != null) addProperty("ap", argon2Parallelism)
+        if (legacyHkdfDecoy) addProperty("lh", true)
     }
 
     companion object {
-        fun fromJson(o: JSONObject): VaultKeySlot = VaultKeySlot(
-            saltB64 = o.getString("s"),
-            wrappedDekIvB64 = o.getString("i"),
-            wrappedDekCtB64 = o.getString("c"),
-            kdfAlgorithm = if (o.has("ka") && !o.isNull("ka")) o.optString("ka").takeIf { it.isNotBlank() } else null,
-            kdfIterations = if (o.has("ki") && !o.isNull("ki")) o.optInt("ki") else null,
-            argon2MemoryKiB = if (o.has("am") && !o.isNull("am")) o.optInt("am") else null,
-            argon2Iterations = if (o.has("ai") && !o.isNull("ai")) o.optInt("ai") else null,
-            argon2Parallelism = if (o.has("ap") && !o.isNull("ap")) o.optInt("ap") else null,
-            legacyHkdfDecoy = o.optBoolean("lh", false),
+        fun fromJson(o: JsonObject): VaultKeySlot = VaultKeySlot(
+            saltB64 = o.get("s").asString,
+            wrappedDekIvB64 = o.get("i").asString,
+            wrappedDekCtB64 = o.get("c").asString,
+            kdfAlgorithm = o.get("ka")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
+            kdfIterations = o.get("ki")?.takeIf { !it.isJsonNull }?.asInt,
+            argon2MemoryKiB = o.get("am")?.takeIf { !it.isJsonNull }?.asInt,
+            argon2Iterations = o.get("ai")?.takeIf { !it.isJsonNull }?.asInt,
+            argon2Parallelism = o.get("ap")?.takeIf { !it.isJsonNull }?.asInt,
+            legacyHkdfDecoy = o.get("lh")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
         )
 
         fun randomChaff(
@@ -733,68 +732,71 @@ data class VaultEnvelope(
         pendingAutoWipeAccumulatedUptimeMs = 0L,
     )
 
-    fun toJsonString(): String = JSONObject().apply {
-        put("version", version)
-        put("kdfAlgorithm", kdfAlgorithm)
-        put("kdfIterations", kdfIterations)
-        put("argon2MemoryKiB", argon2MemoryKiB)
-        put("argon2Iterations", argon2Iterations)
-        put("argon2Parallelism", argon2Parallelism)
-        if (version >= CURRENT_VERSION && slots.isNotEmpty()) {
-            val arr = JSONArray()
-            slots.forEach { arr.put(it.toJson()) }
-            put("slots", arr)
-        } else {
-            put("vaultSaltB64", vaultSaltB64)
-            put("masterPasswordHashB64", masterPasswordHashB64)
-            put("wrappedDekIvB64", wrappedDekIvB64)
-            put("wrappedDekCtB64", wrappedDekCtB64)
-            put("decoyConfigured", decoyConfigured)
-            put("decoySaltB64", decoySaltB64 ?: JSONObject.NULL)
-            put("decoyPasswordHashB64", decoyPasswordHashB64 ?: JSONObject.NULL)
-            put("decoyWrappedDekIvB64", decoyWrappedDekIvB64 ?: JSONObject.NULL)
-            put("decoyWrappedDekCtB64", decoyWrappedDekCtB64 ?: JSONObject.NULL)
+    fun toJsonString(): String = JsonObject().apply {
+        fun addNullable(key: String, value: String?) {
+            if (value == null) add(key, JsonNull.INSTANCE) else addProperty(key, value)
         }
-        put("recoverySlot", (recoverySlot ?: VaultKeySlot.randomChaff()).toJson())
-        put("ingestPublicKeyB64", ingestPublicKeyB64)
-        put("ingestPrivateKeySaltB64", ingestPrivateKeySaltB64)
-        put("ingestPrivateKeyIvB64", ingestPrivateKeyIvB64)
-        put("ingestPrivateKeyCtB64", ingestPrivateKeyCtB64)
-        put("biometricEnabled", biometricEnabled)
-        put("biometricInvalidated", biometricInvalidated)
-        put("biometricWrappedDekIvB64", biometricWrappedDekIvB64 ?: JSONObject.NULL)
-        put("biometricWrappedDekCtB64", biometricWrappedDekCtB64 ?: JSONObject.NULL)
-        put("stealthEnabled", stealthEnabled)
-        put("stealthFailures", stealthFailures)
-        put("stealthDelayStart", stealthDelayStart)
-        put("stealthDelayElapsed", stealthDelayElapsed)
-        put("stealthDelayBoot", stealthDelayBoot)
-        put("stealthPinVersion", stealthPinVersion)
-        put("stealthPinSaltB64", stealthPinSaltB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)))
-        put("stealthPinHmacB64", stealthPinHmacB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)))
-        put("passwordManagerEnabled", passwordManagerEnabled)
-        put("failedAttempts", failedAttempts)
-        put("lockoutUntilMs", lockoutUntilMs)
-        put("lockoutScheduledAtMs", lockoutScheduledAtMs)
-        put("lockoutUntilElapsedMs", lockoutUntilElapsedMs)
-        put("lockoutBootCount", lockoutBootCount)
-        put("autoWipeThreshold", autoWipeThreshold)
-        put("resetCooldownEnabled", resetCooldownEnabled)
-        put("pendingResetAtMs", pendingResetAtMs)
-        put("pendingResetScheduledAtMs", pendingResetScheduledAtMs)
-        put("pendingResetUntilElapsedMs", pendingResetUntilElapsedMs)
-        put("pendingResetBootCount", pendingResetBootCount)
-        put("pendingResetAccumulatedUptimeMs", pendingResetAccumulatedUptimeMs)
-        put("pendingAutoWipeAtMs", pendingAutoWipeAtMs)
-        put("pendingAutoWipeScheduledAtMs", pendingAutoWipeScheduledAtMs)
-        put("pendingAutoWipeUntilElapsedMs", pendingAutoWipeUntilElapsedMs)
-        put("pendingAutoWipeBootCount", pendingAutoWipeBootCount)
-        put("pendingAutoWipeAccumulatedUptimeMs", pendingAutoWipeAccumulatedUptimeMs)
-        put("deviceBoundEnabled", deviceBoundEnabled)
-        put("keyfileEnabled", keyfileEnabled)
-        put("screenshotProtectionEnabled", screenshotProtectionEnabled)
-        put("vaultConcurrentDownloads", vaultConcurrentDownloads.coerceIn(1, VaultSettings.MAX_CONCURRENT_DOWNLOADS))
-        put("vaultConcurrentFragments", vaultConcurrentFragments.coerceIn(1, VaultSettings.MAX_CONCURRENT_FRAGMENTS))
+        addProperty("version", version)
+        addProperty("kdfAlgorithm", kdfAlgorithm)
+        addProperty("kdfIterations", kdfIterations)
+        addProperty("argon2MemoryKiB", argon2MemoryKiB)
+        addProperty("argon2Iterations", argon2Iterations)
+        addProperty("argon2Parallelism", argon2Parallelism)
+        if (version >= CURRENT_VERSION && slots.isNotEmpty()) {
+            val arr = JsonArray()
+            slots.forEach { arr.add(it.toJson()) }
+            add("slots", arr)
+        } else {
+            addProperty("vaultSaltB64", vaultSaltB64)
+            addProperty("masterPasswordHashB64", masterPasswordHashB64)
+            addProperty("wrappedDekIvB64", wrappedDekIvB64)
+            addProperty("wrappedDekCtB64", wrappedDekCtB64)
+            addProperty("decoyConfigured", decoyConfigured)
+            addNullable("decoySaltB64", decoySaltB64)
+            addNullable("decoyPasswordHashB64", decoyPasswordHashB64)
+            addNullable("decoyWrappedDekIvB64", decoyWrappedDekIvB64)
+            addNullable("decoyWrappedDekCtB64", decoyWrappedDekCtB64)
+        }
+        add("recoverySlot", (recoverySlot ?: VaultKeySlot.randomChaff()).toJson())
+        addProperty("ingestPublicKeyB64", ingestPublicKeyB64)
+        addProperty("ingestPrivateKeySaltB64", ingestPrivateKeySaltB64)
+        addProperty("ingestPrivateKeyIvB64", ingestPrivateKeyIvB64)
+        addProperty("ingestPrivateKeyCtB64", ingestPrivateKeyCtB64)
+        addProperty("biometricEnabled", biometricEnabled)
+        addProperty("biometricInvalidated", biometricInvalidated)
+        addNullable("biometricWrappedDekIvB64", biometricWrappedDekIvB64)
+        addNullable("biometricWrappedDekCtB64", biometricWrappedDekCtB64)
+        addProperty("stealthEnabled", stealthEnabled)
+        addProperty("stealthFailures", stealthFailures)
+        addProperty("stealthDelayStart", stealthDelayStart)
+        addProperty("stealthDelayElapsed", stealthDelayElapsed)
+        addProperty("stealthDelayBoot", stealthDelayBoot)
+        addProperty("stealthPinVersion", stealthPinVersion)
+        addProperty("stealthPinSaltB64", stealthPinSaltB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)))
+        addProperty("stealthPinHmacB64", stealthPinHmacB64 ?: VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(32)))
+        addProperty("passwordManagerEnabled", passwordManagerEnabled)
+        addProperty("failedAttempts", failedAttempts)
+        addProperty("lockoutUntilMs", lockoutUntilMs)
+        addProperty("lockoutScheduledAtMs", lockoutScheduledAtMs)
+        addProperty("lockoutUntilElapsedMs", lockoutUntilElapsedMs)
+        addProperty("lockoutBootCount", lockoutBootCount)
+        addProperty("autoWipeThreshold", autoWipeThreshold)
+        addProperty("resetCooldownEnabled", resetCooldownEnabled)
+        addProperty("pendingResetAtMs", pendingResetAtMs)
+        addProperty("pendingResetScheduledAtMs", pendingResetScheduledAtMs)
+        addProperty("pendingResetUntilElapsedMs", pendingResetUntilElapsedMs)
+        addProperty("pendingResetBootCount", pendingResetBootCount)
+        addProperty("pendingResetAccumulatedUptimeMs", pendingResetAccumulatedUptimeMs)
+        addProperty("pendingAutoWipeAtMs", pendingAutoWipeAtMs)
+        addProperty("pendingAutoWipeScheduledAtMs", pendingAutoWipeScheduledAtMs)
+        addProperty("pendingAutoWipeUntilElapsedMs", pendingAutoWipeUntilElapsedMs)
+        addProperty("pendingAutoWipeBootCount", pendingAutoWipeBootCount)
+        addProperty("pendingAutoWipeAccumulatedUptimeMs", pendingAutoWipeAccumulatedUptimeMs)
+        addProperty("deviceBoundEnabled", deviceBoundEnabled)
+        addProperty("keyfileEnabled", keyfileEnabled)
+        addProperty("screenshotProtectionEnabled", screenshotProtectionEnabled)
+        addProperty("vaultConcurrentDownloads", vaultConcurrentDownloads.coerceIn(1, VaultSettings.MAX_CONCURRENT_DOWNLOADS))
+        addProperty("vaultConcurrentFragments", vaultConcurrentFragments.coerceIn(1, VaultSettings.MAX_CONCURRENT_FRAGMENTS))
     }.toString()
 
     companion object {
@@ -844,20 +846,32 @@ data class VaultEnvelope(
             return maxOf(wallRemaining, postBootMonotonicRemaining)
         }
 
-        private fun JSONObject.optStringOrNull(key: String): String? =
-            if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() && it != "null" }
+        private fun JsonObject.optStringOrNull(key: String): String? =
+            get(key)?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() && it != "null" }
+
+        private fun JsonObject.optStr(key: String, default: String = ""): String =
+            get(key)?.takeIf { !it.isJsonNull }?.asString ?: default
+
+        private fun JsonObject.optIntVal(key: String, default: Int = 0): Int =
+            get(key)?.takeIf { !it.isJsonNull }?.asInt ?: default
+
+        private fun JsonObject.optLongVal(key: String, default: Long = 0L): Long =
+            get(key)?.takeIf { !it.isJsonNull }?.asLong ?: default
+
+        private fun JsonObject.optBoolVal(key: String, default: Boolean = false): Boolean =
+            get(key)?.takeIf { !it.isJsonNull }?.asBoolean ?: default
 
         fun fromJsonString(raw: String): VaultEnvelope {
-            val o = JSONObject(raw)
-            val ver = o.optInt("version", 1)
+            val o = JsonParser.parseString(raw).asJsonObject
+            val ver = o.optIntVal("version", 1)
             val parsedSlots = mutableListOf<VaultKeySlot>()
-            val slotsArr = o.optJSONArray("slots")
+            val slotsArr = o.get("slots")?.takeIf { it.isJsonArray }?.asJsonArray
             if (slotsArr != null) {
-                for (i in 0 until slotsArr.length()) {
-                    parsedSlots.add(VaultKeySlot.fromJson(slotsArr.getJSONObject(i)))
+                for (i in 0 until slotsArr.size()) {
+                    parsedSlots.add(VaultKeySlot.fromJson(slotsArr.get(i).asJsonObject))
                 }
             }
-            val parsedRecoverySlot = o.optJSONObject("recoverySlot")?.let {
+            val parsedRecoverySlot = o.get("recoverySlot")?.takeIf { it.isJsonObject }?.asJsonObject?.let {
                 runCatching { VaultKeySlot.fromJson(it) }.getOrNull()
             }
             val dSalt = o.optStringOrNull("decoySaltB64")
@@ -868,64 +882,64 @@ data class VaultEnvelope(
                 !dSalt.isNullOrBlank() && !dHash.isNullOrBlank() && !dIv.isNullOrBlank() && !dCt.isNullOrBlank()
             return VaultEnvelope(
                 version = ver,
-                kdfAlgorithm = o.optString("kdfAlgorithm", KDF_PBKDF2),
-                kdfIterations = o.optInt("kdfIterations", VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS),
-                argon2MemoryKiB = o.optInt("argon2MemoryKiB", VaultArgon2.DEFAULT_MEMORY_KIB),
-                argon2Iterations = o.optInt("argon2Iterations", VaultArgon2.DEFAULT_ITERATIONS),
-                argon2Parallelism = o.optInt("argon2Parallelism", VaultArgon2.DEFAULT_PARALLELISM),
+                kdfAlgorithm = o.optStr("kdfAlgorithm", KDF_PBKDF2),
+                kdfIterations = o.optIntVal("kdfIterations", VaultCryptoPrimitives.PBKDF2_DEFAULT_ITERATIONS),
+                argon2MemoryKiB = o.optIntVal("argon2MemoryKiB", VaultArgon2.DEFAULT_MEMORY_KIB),
+                argon2Iterations = o.optIntVal("argon2Iterations", VaultArgon2.DEFAULT_ITERATIONS),
+                argon2Parallelism = o.optIntVal("argon2Parallelism", VaultArgon2.DEFAULT_PARALLELISM),
                 slots = parsedSlots,
                 recoverySlot = parsedRecoverySlot,
-                vaultSaltB64 = o.optString("vaultSaltB64", ""),
-                masterPasswordHashB64 = o.optString("masterPasswordHashB64", ""),
-                wrappedDekIvB64 = o.optString("wrappedDekIvB64", ""),
-                wrappedDekCtB64 = o.optString("wrappedDekCtB64", ""),
-                ingestPublicKeyB64 = o.getString("ingestPublicKeyB64"),
-                ingestPrivateKeySaltB64 = o.getString("ingestPrivateKeySaltB64"),
-                ingestPrivateKeyIvB64 = o.getString("ingestPrivateKeyIvB64"),
-                ingestPrivateKeyCtB64 = o.getString("ingestPrivateKeyCtB64"),
-                biometricEnabled = o.optBoolean("biometricEnabled", false),
-                biometricInvalidated = o.optBoolean("biometricInvalidated", false),
+                vaultSaltB64 = o.optStr("vaultSaltB64", ""),
+                masterPasswordHashB64 = o.optStr("masterPasswordHashB64", ""),
+                wrappedDekIvB64 = o.optStr("wrappedDekIvB64", ""),
+                wrappedDekCtB64 = o.optStr("wrappedDekCtB64", ""),
+                ingestPublicKeyB64 = o.get("ingestPublicKeyB64").asString,
+                ingestPrivateKeySaltB64 = o.get("ingestPrivateKeySaltB64").asString,
+                ingestPrivateKeyIvB64 = o.get("ingestPrivateKeyIvB64").asString,
+                ingestPrivateKeyCtB64 = o.get("ingestPrivateKeyCtB64").asString,
+                biometricEnabled = o.optBoolVal("biometricEnabled", false),
+                biometricInvalidated = o.optBoolVal("biometricInvalidated", false),
                 biometricWrappedDekIvB64 = o.optStringOrNull("biometricWrappedDekIvB64"),
                 biometricWrappedDekCtB64 = o.optStringOrNull("biometricWrappedDekCtB64"),
-                stealthEnabled = o.optBoolean("stealthEnabled", false),
-                stealthFailures = o.optInt("stealthFailures", 0),
-                stealthDelayStart = o.optLong("stealthDelayStart", 0),
-                stealthDelayElapsed = o.optLong("stealthDelayElapsed", 0),
-                stealthDelayBoot = o.optInt("stealthDelayBoot", -1),
-                stealthPinVersion = o.optInt("stealthPinVersion", STEALTH_PIN_V1_HMAC),
+                stealthEnabled = o.optBoolVal("stealthEnabled", false),
+                stealthFailures = o.optIntVal("stealthFailures", 0),
+                stealthDelayStart = o.optLongVal("stealthDelayStart", 0),
+                stealthDelayElapsed = o.optLongVal("stealthDelayElapsed", 0),
+                stealthDelayBoot = o.optIntVal("stealthDelayBoot", -1),
+                stealthPinVersion = o.optIntVal("stealthPinVersion", STEALTH_PIN_V1_HMAC),
                 stealthPinSaltB64 = o.optStringOrNull("stealthPinSaltB64"),
                 stealthPinHmacB64 = o.optStringOrNull("stealthPinHmacB64"),
-                passwordManagerEnabled = o.optBoolean("passwordManagerEnabled", false),
+                passwordManagerEnabled = o.optBoolVal("passwordManagerEnabled", false),
                 decoyConfigured = if (ver < CURRENT_VERSION) {
-                    if (o.has("decoyConfigured")) o.optBoolean("decoyConfigured", false) else legacyHasDecoy
+                    if (o.has("decoyConfigured")) o.optBoolVal("decoyConfigured", false) else legacyHasDecoy
                 } else false,
                 decoySaltB64 = dSalt,
                 decoyPasswordHashB64 = dHash,
                 decoyWrappedDekIvB64 = dIv,
                 decoyWrappedDekCtB64 = dCt,
-                failedAttempts = o.optInt("failedAttempts", 0),
-                lockoutUntilMs = o.optLong("lockoutUntilMs", 0L),
-                lockoutScheduledAtMs = o.optLong("lockoutScheduledAtMs", 0L),
-                lockoutUntilElapsedMs = o.optLong("lockoutUntilElapsedMs", 0L),
-                lockoutBootCount = o.optInt("lockoutBootCount", -1),
-                autoWipeThreshold = o.optInt("autoWipeThreshold", VaultSettings.LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD),
-                resetCooldownEnabled = o.optBoolean("resetCooldownEnabled", true),
-                pendingResetAtMs = o.optLong("pendingResetAtMs", 0L),
-                pendingResetScheduledAtMs = o.optLong("pendingResetScheduledAtMs", 0L),
-                pendingResetUntilElapsedMs = o.optLong("pendingResetUntilElapsedMs", 0L),
-                pendingResetBootCount = o.optInt("pendingResetBootCount", -1),
-                pendingResetAccumulatedUptimeMs = o.optLong("pendingResetAccumulatedUptimeMs", 0L),
-                pendingAutoWipeAtMs = o.optLong("pendingAutoWipeAtMs", 0L),
-                pendingAutoWipeScheduledAtMs = o.optLong("pendingAutoWipeScheduledAtMs", 0L),
-                pendingAutoWipeUntilElapsedMs = o.optLong("pendingAutoWipeUntilElapsedMs", 0L),
-                pendingAutoWipeBootCount = o.optInt("pendingAutoWipeBootCount", -1),
-                pendingAutoWipeAccumulatedUptimeMs = o.optLong("pendingAutoWipeAccumulatedUptimeMs", 0L),
-                deviceBoundEnabled = o.optBoolean("deviceBoundEnabled", false),
-                keyfileEnabled = o.optBoolean("keyfileEnabled", false),
-                screenshotProtectionEnabled = o.optBoolean("screenshotProtectionEnabled", true),
-                vaultConcurrentDownloads = o.optInt("vaultConcurrentDownloads", VaultSettings.DEFAULT_CONCURRENT_DOWNLOADS)
+                failedAttempts = o.optIntVal("failedAttempts", 0),
+                lockoutUntilMs = o.optLongVal("lockoutUntilMs", 0L),
+                lockoutScheduledAtMs = o.optLongVal("lockoutScheduledAtMs", 0L),
+                lockoutUntilElapsedMs = o.optLongVal("lockoutUntilElapsedMs", 0L),
+                lockoutBootCount = o.optIntVal("lockoutBootCount", -1),
+                autoWipeThreshold = o.optIntVal("autoWipeThreshold", VaultSettings.LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD),
+                resetCooldownEnabled = o.optBoolVal("resetCooldownEnabled", true),
+                pendingResetAtMs = o.optLongVal("pendingResetAtMs", 0L),
+                pendingResetScheduledAtMs = o.optLongVal("pendingResetScheduledAtMs", 0L),
+                pendingResetUntilElapsedMs = o.optLongVal("pendingResetUntilElapsedMs", 0L),
+                pendingResetBootCount = o.optIntVal("pendingResetBootCount", -1),
+                pendingResetAccumulatedUptimeMs = o.optLongVal("pendingResetAccumulatedUptimeMs", 0L),
+                pendingAutoWipeAtMs = o.optLongVal("pendingAutoWipeAtMs", 0L),
+                pendingAutoWipeScheduledAtMs = o.optLongVal("pendingAutoWipeScheduledAtMs", 0L),
+                pendingAutoWipeUntilElapsedMs = o.optLongVal("pendingAutoWipeUntilElapsedMs", 0L),
+                pendingAutoWipeBootCount = o.optIntVal("pendingAutoWipeBootCount", -1),
+                pendingAutoWipeAccumulatedUptimeMs = o.optLongVal("pendingAutoWipeAccumulatedUptimeMs", 0L),
+                deviceBoundEnabled = o.optBoolVal("deviceBoundEnabled", false),
+                keyfileEnabled = o.optBoolVal("keyfileEnabled", false),
+                screenshotProtectionEnabled = o.optBoolVal("screenshotProtectionEnabled", true),
+                vaultConcurrentDownloads = o.optIntVal("vaultConcurrentDownloads", VaultSettings.DEFAULT_CONCURRENT_DOWNLOADS)
                     .coerceIn(1, VaultSettings.MAX_CONCURRENT_DOWNLOADS),
-                vaultConcurrentFragments = o.optInt("vaultConcurrentFragments", VaultSettings.DEFAULT_CONCURRENT_FRAGMENTS)
+                vaultConcurrentFragments = o.optIntVal("vaultConcurrentFragments", VaultSettings.DEFAULT_CONCURRENT_FRAGMENTS)
                     .coerceIn(1, VaultSettings.MAX_CONCURRENT_FRAGMENTS),
             )
         }

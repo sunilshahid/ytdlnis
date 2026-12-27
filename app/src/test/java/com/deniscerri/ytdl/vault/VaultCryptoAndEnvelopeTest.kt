@@ -2628,6 +2628,518 @@ class VaultCryptoAndEnvelopeTest {
         }
     }
 
+    @Test
+    fun vaultDownloadQueue_sanitizeForVaultStreaming_stripsUnsupportedAndSplitsMergedFormatId() {
+        val raw = DownloadItem(
+            id = 42L,
+            url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            title = "Test",
+            author = "Author",
+            thumb = "",
+            duration = "03:30",
+            type = DownloadType.audio,
+            playlistTitle = "",
+            format = Format(format_id = "299+251"),
+            container = "mp4",
+            allFormats = arrayListOf(),
+            downloadPath = "/sdcard/Download",
+            website = "youtube",
+            downloadSize = "",
+            playlistURL = "",
+            audioPreferences = AudioPreferences(),
+            videoPreferences = VideoPreferences(
+                embedSubs = true,
+                writeSubs = true,
+                writeAutoSubs = true,
+                sponsorBlockFilters = arrayListOf("sponsor", "intro"),
+                recodeVideo = true,
+                alsoDownloadAsAudio = true,
+                splitByChapters = true,
+                liveFromStart = true,
+                cropValues = "10:10:100:100",
+                audioFormatIDs = arrayListOf(),
+            ),
+            extraCommands = "--exec evil",
+            customFileNameTemplate = "",
+            SaveThumb = true,
+            status = "",
+            downloadStartTime = 1_900_000_000_000L,
+            logID = null,
+            downloadSections = "*00:00-00:10",
+            incognito = false,
+            vaultMode = false,
+        )
+
+        val clean = com.deniscerri.ytdl.vault.download.VaultDownloadQueue.sanitizeForVaultStreaming(
+            raw,
+            jobUuid = "11111111-2222-4333-8444-555555555555",
+        )
+        assertEquals(DownloadType.video, clean.type)
+        assertTrue(clean.vaultMode)
+        assertTrue(clean.incognito)
+        assertFalse(clean.SaveThumb)
+        assertEquals(0L, clean.downloadStartTime)
+        assertEquals("", clean.extraCommands)
+        assertEquals("", clean.downloadSections)
+        assertEquals("299", clean.format.format_id)
+        assertEquals(listOf("251"), clean.videoPreferences.audioFormatIDs)
+        assertTrue(clean.videoPreferences.sponsorBlockFilters.isEmpty())
+        assertFalse(clean.videoPreferences.recodeVideo)
+        assertFalse(clean.videoPreferences.embedSubs)
+        assertFalse(clean.videoPreferences.writeSubs)
+        assertFalse(clean.videoPreferences.writeAutoSubs)
+        assertFalse(clean.videoPreferences.splitByChapters)
+        assertFalse(clean.videoPreferences.liveFromStart)
+        assertFalse(clean.videoPreferences.alsoDownloadAsAudio)
+        assertEquals("", clean.videoPreferences.cropValues)
+    }
+
+    @Test
+    fun vaultStorage_sanitizeExportFileName_stripsSafPrefixesTraversalAndCapsUtf8() {
+        assertEquals(
+            "clip.mp4",
+            VaultStorage.sanitizeExportFileName("primary:Movies/Sub/clip.mp4", fallbackTitle = "ignored"),
+        )
+        assertEquals(
+            "evil.mp4",
+            VaultStorage.sanitizeExportFileName("../../evil.mp4", fallbackTitle = "ignored"),
+        )
+        val dotDot = VaultStorage.sanitizeExportFileName("..", fallbackTitle = "My Title", mimeType = "video/x-matroska")
+        assertTrue("Expected sanitized fallback with .mkv, got $dotDot", dotDot.endsWith(".mkv"))
+        assertFalse(dotDot.contains(".."))
+        assertFalse(dotDot.contains("/"))
+
+        val longUtf8 = "अ".repeat(120) + ".webm"
+        val capped = VaultStorage.sanitizeExportFileName(longUtf8, mimeType = "video/webm")
+        assertTrue("UTF-8 length must be <= 180 bytes, got ${capped.toByteArray(Charsets.UTF_8).size}",
+            capped.toByteArray(Charsets.UTF_8).size <= 180)
+        assertTrue(capped.endsWith(".webm"))
+    }
+
+    @Test
+    fun vaultEnvelope_deviceBoundDecoyNeverStrandedAndLegacyPepperedDecoyRescued() {
+        val primaryPw = "Primary_Vault_Pass_2026!"
+        val decoyPw = "Decoy_Vault_Pass_2026!#9"
+        val pepperKey = VaultCryptoPrimitives.randomBytes(32)
+        fun fakePepper(salt: ByteArray): ByteArray =
+            VaultCryptoPrimitives.hkdfSha256(pepperKey, salt, "test-device-pepper")
+
+        val primarySalt = VaultCryptoPrimitives.randomBytes(16)
+        val created = VaultEnvelopeEngine.createNew(
+            passwordChars = primaryPw.toCharArray(),
+            iterations = 5_000,
+            useArgon2id = false,
+            primarySaltOverride = primarySalt,
+            devicePepper = fakePepper(primarySalt),
+        )
+        val primaryUnlock = VaultEnvelopeEngine.unlockWithPassword(
+            envelope = created.envelope,
+            passwordChars = primaryPw.toCharArray(),
+            nowMs = 1_000L,
+            nowElapsedMs = 1_000L,
+            bootCount = 1,
+            devicePepperForSalt = ::fakePepper,
+        ) as VaultEnvelopeEngine.UnlockOutcome.Success
+        val primarySlot = primaryUnlock.matchedSlotIndex
+
+        // Create Decoy while Device-Bound is ON (Decoy must NOT be peppered, VA-H13)
+        val withDecoy = VaultEnvelopeEngine.setDecoyPassword(
+            envelope = created.envelope,
+            decoyPasswordChars = decoyPw.toCharArray(),
+            primarySlotIndex = primarySlot,
+            devicePepper = fakePepper(VaultCryptoPrimitives.randomBytes(16)),
+        )
+
+        // Toggle Device-Bound OFF on Primary
+        val disabledDeviceBound = VaultEnvelopeEngine.rewrapPrimaryPassword(
+            envelope = withDecoy,
+            currentDek = primaryUnlock.dek,
+            newPasswordChars = primaryPw.toCharArray(),
+            primarySlotIndex = primarySlot,
+            devicePepper = null,
+            upgradeToArgon2 = false,
+        )
+        primaryUnlock.dek.fill(0)
+        assertFalse(disabledDeviceBound.deviceBoundEnabled)
+
+        // Decoy MUST still unlock cleanly without device pepper!
+        val decoyOutcome = VaultEnvelopeEngine.unlockWithPassword(
+            envelope = disabledDeviceBound,
+            passwordChars = decoyPw.toCharArray(),
+            nowMs = 2_000L,
+            nowElapsedMs = 2_000L,
+            bootCount = 1,
+            devicePepperForSalt = null,
+        )
+        assertTrue("Decoy must remain unlockable after disabling Device-Bound", decoyOutcome is VaultEnvelopeEngine.UnlockOutcome.Success)
+        assertTrue((decoyOutcome as VaultEnvelopeEngine.UnlockOutcome.Success).isDecoy)
+        decoyOutcome.dek.fill(0)
+
+        // Also test rescue path for an older already-peppered Decoy slot when deviceBoundEnabled == false
+        val decoySlotIdx = 1 - primarySlot
+        val legacyPepperedSalt = VaultCryptoPrimitives.randomBytes(16)
+        val legacyDecoyDek = VaultCryptoPrimitives.randomBytes(32)
+        val decoyPepper = fakePepper(legacyPepperedSalt)
+        val combinedSecret = byteArrayOf(1, 0) + decoyPepper
+        val rawPbkdf = VaultCryptoPrimitives.pbkdf2HmacSha256(
+            decoyPw.toCharArray(),
+            legacyPepperedSalt,
+            disabledDeviceBound.kdfIterations,
+        )
+        val mixedMaster = VaultCryptoPrimitives.hkdfSha256(
+            ikm = rawPbkdf + combinedSecret,
+            salt = legacyPepperedSalt,
+            info = "ytdlnis-vault-extra-secret-v1",
+        )
+        val legacyPepperedKek = VaultCryptoPrimitives.hkdfSha256(
+            ikm = mixedMaster,
+            salt = legacyPepperedSalt,
+            info = "ytdlnis-vault-kek-v1",
+        )
+        val legacyIv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+        val legacyCt = VaultCryptoPrimitives.encryptGcm(
+            legacyPepperedKek,
+            legacyIv,
+            legacyDecoyDek,
+            "ytdlnis-vault-slot-v3".toByteArray(Charsets.UTF_8),
+        )
+        legacyPepperedKek.fill(0)
+        val slotsWithOldPepperedDecoy = disabledDeviceBound.slots.toMutableList()
+        slotsWithOldPepperedDecoy[decoySlotIdx] = VaultKeySlot(
+            saltB64 = VaultCryptoPrimitives.encodeBase64(legacyPepperedSalt),
+            wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(legacyIv),
+            wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(legacyCt),
+            kdfAlgorithm = disabledDeviceBound.kdfAlgorithm,
+            kdfIterations = disabledDeviceBound.kdfIterations,
+        )
+        val rescuedEnv = disabledDeviceBound.copy(slots = slotsWithOldPepperedDecoy)
+        val rescued = VaultEnvelopeEngine.unlockWithPassword(
+            envelope = rescuedEnv,
+            passwordChars = decoyPw.toCharArray(),
+            nowMs = 3_000L,
+            nowElapsedMs = 3_000L,
+            bootCount = 1,
+            legacyRescuePepperForSalt = ::fakePepper,
+        )
+        assertTrue("Legacy peppered Decoy must be rescued when Keystore key exists", rescued is VaultEnvelopeEngine.UnlockOutcome.Success)
+        assertArrayEquals(legacyDecoyDek, (rescued as VaultEnvelopeEngine.UnlockOutcome.Success).dek)
+        rescued.dek.fill(0)
+    }
+
+    @Test
+    fun vaultEnvelope_devicePepperTransientErrorThrowsWithoutBurningFailedAttempts() {
+        val primaryPw = "Primary_Vault_Pass_2026!"
+        val pepper = VaultCryptoPrimitives.randomBytes(32)
+        val salt = VaultCryptoPrimitives.randomBytes(16)
+        val created = VaultEnvelopeEngine.createNew(
+            passwordChars = primaryPw.toCharArray(),
+            iterations = 5_000,
+            useArgon2id = false,
+            primarySaltOverride = salt,
+            devicePepper = pepper,
+            autoWipeThreshold = 1,
+        )
+        assertThrows(VaultEnvelopeEngine.DevicePepperUnavailableException::class.java) {
+            VaultEnvelopeEngine.unlockWithPassword(
+                envelope = created.envelope,
+                passwordChars = primaryPw.toCharArray(),
+                nowMs = 5_000L,
+                nowElapsedMs = 5_000L,
+                bootCount = 1,
+                devicePepperResultForSalt = {
+                    com.deniscerri.ytdl.vault.crypto.VaultDevicePepper.PepperResult.TransientError(
+                        IllegalStateException("Keystore locked")
+                    )
+                },
+            )
+        }
+        assertEquals(0, created.envelope.failedAttempts)
+    }
+
+    @Test
+    fun vaultEnvelope_legacyV2HkdfDecoySurvivesPrimaryUpgradeToV3AndCanRotate() {
+        val primaryPw = "Primary_Legacy_Pass_2026!"
+        val decoyPw = "Decoy_Legacy_Pass_2026!#"
+        val newPrimaryPw = "Primary_Upgraded_2026!@#"
+        val rotatedDecoyPw = "Decoy_Rotated_Pass_2026!"
+
+        // Build a genuine legacy v2 envelope with both Primary & Decoy HKDF-wrapped DEKs
+        val primaryDek = VaultCryptoPrimitives.randomBytes(32)
+        val decoyDek = VaultCryptoPrimitives.randomBytes(32)
+        val pSalt = VaultCryptoPrimitives.randomBytes(16)
+        val dSalt = VaultCryptoPrimitives.randomBytes(16)
+        fun legacyAuthAndKek(pw: String, s: ByteArray): Pair<ByteArray, ByteArray> {
+            val raw = VaultCryptoPrimitives.pbkdf2HmacSha256(pw.toCharArray(), s, 5_000)
+            val auth = VaultCryptoPrimitives.hkdfSha256(raw, s, "ytdlnis-vault-auth-v1")
+            val kek = VaultCryptoPrimitives.hkdfSha256(raw, s, "ytdlnis-vault-kek-v1")
+            raw.fill(0)
+            return auth to kek
+        }
+        val (pAuth, pKek) = legacyAuthAndKek(primaryPw, pSalt)
+        val (dAuth, dKek) = legacyAuthAndKek(decoyPw, dSalt)
+        val pIv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+        val dIv = VaultCryptoPrimitives.randomBytes(VaultCryptoPrimitives.GCM_IV_BYTES)
+        val pCt = VaultCryptoPrimitives.encryptGcm(pKek, pIv, primaryDek, "ytdlnis-vault-dek-v1".toByteArray(Charsets.UTF_8))
+        val dCt = VaultCryptoPrimitives.encryptGcm(dKek, dIv, decoyDek, "ytdlnis-vault-decoy-dek-v1".toByteArray(Charsets.UTF_8))
+        val kp = VaultIngestSeal.generateKeyPair()
+
+        val legacyEnv = VaultEnvelope(
+            version = 2,
+            kdfAlgorithm = VaultEnvelope.KDF_PBKDF2,
+            kdfIterations = 5_000,
+            slots = emptyList(),
+            vaultSaltB64 = VaultCryptoPrimitives.encodeBase64(pSalt),
+            masterPasswordHashB64 = VaultCryptoPrimitives.encodeBase64(pAuth),
+            wrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(pIv),
+            wrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(pCt),
+            decoyConfigured = true,
+            decoySaltB64 = VaultCryptoPrimitives.encodeBase64(dSalt),
+            decoyPasswordHashB64 = VaultCryptoPrimitives.encodeBase64(dAuth),
+            decoyWrappedDekIvB64 = VaultCryptoPrimitives.encodeBase64(dIv),
+            decoyWrappedDekCtB64 = VaultCryptoPrimitives.encodeBase64(dCt),
+            ingestPublicKeyB64 = VaultCryptoPrimitives.encodeBase64(kp.publicKeyDer),
+            ingestPrivateKeySaltB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(16)),
+            ingestPrivateKeyIvB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(12)),
+            ingestPrivateKeyCtB64 = VaultCryptoPrimitives.encodeBase64(VaultCryptoPrimitives.randomBytes(48)),
+        )
+
+        // Upgrade Primary to v3 (rewrapPrimaryPassword must carry legacyHkdfDecoy = true on decoy slot!)
+        val upgraded = VaultEnvelopeEngine.rewrapPrimaryPassword(
+            envelope = legacyEnv,
+            currentDek = primaryDek,
+            newPasswordChars = newPrimaryPw.toCharArray(),
+            primarySlotIndex = 0,
+            upgradeToArgon2 = false,
+        )
+        assertEquals(VaultEnvelope.CURRENT_VERSION, upgraded.version)
+        assertTrue(upgraded.slots[1].legacyHkdfDecoy)
+
+        // Round-trip JSON serialization must preserve legacyHkdfDecoy ("lh")
+        val reloaded = VaultEnvelope.fromJsonString(upgraded.toJsonString())
+        assertTrue(reloaded.slots[1].legacyHkdfDecoy)
+
+        // Legacy Decoy MUST still unlock the exact same decoyDek!
+        val decoyRes = VaultEnvelopeEngine.unlockWithPassword(
+            envelope = reloaded,
+            passwordChars = decoyPw.toCharArray(),
+            nowMs = 1_000L,
+            nowElapsedMs = 1_000L,
+            bootCount = 1,
+        ) as VaultEnvelopeEngine.UnlockOutcome.Success
+        assertTrue(decoyRes.isDecoy)
+        assertArrayEquals(decoyDek, decoyRes.dek)
+
+        // Collision check (VA-H19) detects Decoy password without mutating failedAttempts
+        assertTrue(
+            VaultEnvelopeEngine.matchesOppositeSlotReadOnly(
+                envelope = reloaded,
+                candidatePasswordChars = decoyPw.toCharArray(),
+                expectedOtherIsDecoy = true,
+            )
+        )
+        assertFalse(
+            VaultEnvelopeEngine.matchesOppositeSlotReadOnly(
+                envelope = reloaded,
+                candidatePasswordChars = "Unrelated_Pass_2026!@#45".toCharArray(),
+                expectedOtherIsDecoy = true,
+            )
+        )
+
+        // Rotating Decoy upgrades the slot to standard v3 (legacyHkdfDecoy = false) and preserves decoyDek
+        val rotated = VaultEnvelopeEngine.rewrapDecoyPassword(
+            envelope = reloaded,
+            currentDecoyDek = decoyRes.dek,
+            newPasswordChars = rotatedDecoyPw.toCharArray(),
+            decoySlotIndex = decoyRes.matchedSlotIndex,
+        )
+        decoyRes.dek.fill(0)
+        assertFalse(rotated.slots[1].legacyHkdfDecoy)
+        val afterRotate = VaultEnvelopeEngine.unlockWithPassword(
+            envelope = rotated,
+            passwordChars = rotatedDecoyPw.toCharArray(),
+            nowMs = 2_000L,
+            nowElapsedMs = 2_000L,
+            bootCount = 1,
+        ) as VaultEnvelopeEngine.UnlockOutcome.Success
+        assertArrayEquals(decoyDek, afterRotate.dek)
+        afterRotate.dek.fill(0)
+    }
+
+    @Test
+    fun vaultEnvelope_rebootSafeCooldownPreservesTargetImmutableAndBlocksClockJump() {
+        val h24 = 24L * 60L * 60L * 1000L
+        val h23 = 23L * 60L * 60L * 1000L
+        val t0Wall = 1_700_000_000_000L
+        val t0Elapsed = 10_000L
+        val created = VaultEnvelopeEngine.createNew(
+            passwordChars = "Primary_Vault_Pass_2026!".toCharArray(),
+            iterations = 5_000,
+            useArgon2id = false,
+        )
+        val scheduled = created.envelope.copy(
+            pendingResetAtMs = t0Wall + h24,
+            pendingResetScheduledAtMs = t0Wall,
+            pendingResetUntilElapsedMs = t0Elapsed + h24,
+            pendingResetBootCount = 1,
+            pendingResetAccumulatedUptimeMs = 0L,
+        )
+
+        // Checkpoint after 23 hours on boot 1
+        val after23h = scheduled.checkpointWipes(
+            wall = t0Wall + h23,
+            elapsed = t0Elapsed + h23,
+            boot = 1,
+        )
+        // Target & scheduled timestamps remain IMMUTABLE across checkpoints (VA-H16)
+        assertEquals(scheduled.pendingResetAtMs, after23h.pendingResetAtMs)
+        assertEquals(scheduled.pendingResetScheduledAtMs, after23h.pendingResetScheduledAtMs)
+        assertEquals(h23, after23h.pendingResetAccumulatedUptimeMs)
+
+        // Reboot to boot 2 with normal clock (+5 min) -> ~55 min left (NOT reset back to 24h!)
+        val m5 = 5L * 60L * 1000L
+        val remAfterReboot = VaultEnvelope.computeMonotonicRemainingMs(
+            targetWallMs = after23h.pendingResetAtMs,
+            scheduledWallMs = after23h.pendingResetScheduledAtMs,
+            targetElapsedMs = after23h.pendingResetUntilElapsedMs,
+            savedBootCount = after23h.pendingResetBootCount,
+            nowWallMs = t0Wall + h23 + m5,
+            nowElapsedMs = m5,
+            currentBootCount = 2,
+            accumulatedUptimeMs = after23h.pendingResetAccumulatedUptimeMs,
+        )
+        assertEquals(h24 - h23 - m5, remAfterReboot)
+
+        // Attacker reboots immediately at t=0 with +25h manual clock jump -> MUST STILL BE BLOCKED for ~24h!
+        val remClockJump = VaultEnvelope.computeMonotonicRemainingMs(
+            targetWallMs = scheduled.pendingResetAtMs,
+            scheduledWallMs = scheduled.pendingResetScheduledAtMs,
+            targetElapsedMs = scheduled.pendingResetUntilElapsedMs,
+            savedBootCount = scheduled.pendingResetBootCount,
+            nowWallMs = t0Wall + h24 + 3_600_000L,
+            nowElapsedMs = 30_000L,
+            currentBootCount = 2,
+            accumulatedUptimeMs = 0L,
+        )
+        assertEquals(h24 - 30_000L, remClockJump)
+    }
+
+    @Test
+    fun vaultStreamIndex_zeroByteEbmlTimestampHlsBaseNormalizationAndLargeTableDecimation() {
+        fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        // 1) 0-byte EBML uint E7 80 represents timestamp 0 (VA-H12)
+        val init = hex("1a45dfa3801853806701ffffffffffffff")
+        val c0 = hex("1f43b67582e780") // Cluster with 0-byte Timecode (0ms)
+        val c1 = hex("1f43b67584e7821388") // Cluster at 5000ms
+        val mkvIdx = streamIndex(init + c0 + c1)
+        assertTrue("0-byte EBML timestamp 0 must parse cleanly", mkvIdx != null)
+        assertArrayEquals(longArrayOf(0L, 5_000_000L), mkvIdx!!.timesUs)
+
+        // 2) Non-zero initial HLS PTS normalized by subtracting baseTimeUs (VA-H12)
+        val hlsStart = hex("1f43b67585e7830186a0") // 100_000ms
+        val hlsNext = hex("1f43b67585e783019a28") // 105_000ms
+        val hlsIdx = streamIndex(init + hlsStart + hlsNext)!!
+        assertArrayEquals(longArrayOf(0L, 5_000_000L), hlsIdx.timesUs)
+
+        // 3) >20,000 clusters decimates cleanly instead of returning null (VA-H12)
+        val out = ByteArrayOutputStream()
+        out.write(init)
+        for (i in 0 until 21_000) {
+            val tMs = i * 1000
+            out.write(
+                byteArrayOf(
+                    0x1F, 0x43, 0xB6.toByte(), 0x75, // Cluster ID
+                    0x86.toByte(), // size = 6 bytes
+                    0xE7.toByte(), 0x84.toByte(), // Timecode 4-byte uint
+                    ((tMs ushr 24) and 0xFF).toByte(),
+                    ((tMs ushr 16) and 0xFF).toByte(),
+                    ((tMs ushr 8) and 0xFF).toByte(),
+                    (tMs and 0xFF).toByte(),
+                )
+            )
+        }
+        val bigIdx = streamIndex(out.toByteArray())
+        assertTrue("Large >20k cluster stream must decimate instead of returning null", bigIdx != null)
+        assertTrue("Decimated table must stay bounded <= 20,000", bigIdx!!.timesUs.size in 10_000..20_000)
+        assertEquals(0L, bigIdx.timesUs.first())
+    }
+
+    @Test
+    fun vaultTheftDetector_vectorVelocityRejectsOscillationButCatchesDirectionalYank() {
+        var triggers = 0
+        val detector = VaultTheftDetector(
+            sensorManager = null,
+            mainHandler = null,
+            onSnatchDetected = { triggers++ },
+            lockSessionOnSnatch = false,
+        )
+        detector.startForTest(VaultTheftSensitivity.BALANCED, nowMs = 1_000L)
+
+        // Oscillatory +/-24 m/s^2 vehicle bump / jogging cancels vector velocity -> MUST NOT lock (VA-M15)
+        detector.onLinearAccelSample(ax = 24f, ay = 0f, az = 0f, now = 2_000L)
+        detector.onLinearAccelSample(ax = -24f, ay = 0f, az = 0f, now = 2_020L)
+        detector.onLinearAccelSample(ax = 24f, ay = 0f, az = 0f, now = 2_040L)
+        detector.onLinearAccelSample(ax = -24f, ay = 0f, az = 0f, now = 2_060L)
+        detector.onGyroSample(gx = 4.5f, gy = 1.5f, gz = 0.2f, now = 2_100L)
+        assertEquals("Oscillatory vibration must cancel net vector delta-v", 0, triggers)
+
+        // Sustained unidirectional yank + 3D twist -> MUST trigger!
+        detector.onLinearAccelSample(ax = 22f, ay = 4f, az = 0f, now = 4_000L)
+        detector.onLinearAccelSample(ax = 24f, ay = 5f, az = 0f, now = 4_020L)
+        detector.onLinearAccelSample(ax = 25f, ay = 4f, az = 0f, now = 4_040L)
+        detector.onLinearAccelSample(ax = 23f, ay = 4f, az = 0f, now = 4_060L)
+        detector.onGyroSample(gx = 4.5f, gy = 1.5f, gz = 0.2f, now = 4_120L)
+        assertEquals("Directional snatch yank must trigger theft lock", 1, triggers)
+    }
+
+    @Test
+    fun vaultHardening_zeroByteCipherRejection_strictIngestLabel_stealthPinHeuristic_andSingleUseLease() {
+        // 1) VA-L01: 0-byte non-streaming payload rejected cleanly
+        val rootKey = VaultCryptoPrimitives.randomBytes(32)
+        val outFile = File(tempFolder.root, "empty.video.enc")
+        assertThrows(IllegalArgumentException::class.java) {
+            VaultFileCipher.encryptStream(
+                input = ByteArrayInputStream(ByteArray(0)),
+                plaintextLength = 0L,
+                outputFile = outFile,
+                rootKey = rootKey,
+                uuid = "11111111-2222-4333-8444-555555555555",
+            )
+        }
+
+        // 2) VA-H18: VaultIngestSeal.unsealSecret rejects wrong UUID label by default
+        val kp = VaultIngestSeal.generateKeyPair()
+        val secret = VaultCryptoPrimitives.randomBytes(32)
+        val labelA = VaultIngestSeal.contextLabel("item", "11111111-2222-4333-8444-555555555555")
+        val labelB = VaultIngestSeal.contextLabel("item", "22222222-2222-4333-8444-555555555555")
+        val sealed = VaultIngestSeal.sealSecret(kp.publicKeyDer, secret, labelA)
+        assertThrows(Throwable::class.java) {
+            VaultIngestSeal.unsealSecret(kp.privateKeyDer, sealed, labelB)
+        }
+        val unsealed = VaultIngestSeal.unsealSecret(kp.privateKeyDer, sealed, labelA)
+        assertArrayEquals(secret, unsealed)
+
+        // 3) VA-H05: Stealth PIN syntax heuristic distinguishes PINs from ordinary words
+        assertTrue(VaultRepository.looksLikeStealthPin("1234"))
+        assertTrue(VaultRepository.looksLikeStealthPin("*#9988#"))
+        assertFalse(VaultRepository.looksLikeStealthPin("lofi"))
+        assertFalse(VaultRepository.looksLikeStealthPin("music2026"))
+
+        // 4) VA-M13: LeaseToken double-close is strictly idempotent
+        VaultSessionManager.lockAndZeroize()
+        val gen = VaultSessionManager.generation()
+        VaultSessionManager.unlockWithKey(VaultCryptoPrimitives.randomBytes(32), expectedGeneration = gen)
+        val snap = VaultSessionManager.snapshotOrNull()!!
+        val t1 = snap.acquireLeaseToken()!!
+        val t2 = snap.acquireLeaseToken()!!
+        t1.close()
+        t1.close() // duplicate close must NOT decrement t2's lease!
+        assertEquals(1, snap.inUseCount)
+        t2.close()
+        assertEquals(0, snap.inUseCount)
+        snap.close()
+        VaultSessionManager.lockAndZeroize()
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

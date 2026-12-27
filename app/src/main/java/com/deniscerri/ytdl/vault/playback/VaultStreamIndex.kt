@@ -34,7 +34,7 @@ internal class VaultStreamIndex(
         }
         if (times.isEmpty()) null else Table(positions.toLongArray(), times.toLongArray())
     } catch (_: IOException) {
-        if (times.size >= 2) Table(positions.toLongArray(), times.toLongArray()) else null
+        null
     } finally {
         scratch.fill(0)
     }
