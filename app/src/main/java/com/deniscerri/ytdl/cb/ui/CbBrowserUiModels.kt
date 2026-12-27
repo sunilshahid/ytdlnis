@@ -1,0 +1,30 @@
+package com.deniscerri.ytdl.cb.ui
+
+import android.graphics.Bitmap
+
+data class CbDetectedMedia(
+    val url: String,
+    val kind: String,
+    val isManifest: Boolean,
+    val contentType: String = "",
+    val contentLength: Long = 0L,
+    val documentUrl: String = "",
+    val detectedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class CbTabUiModel(
+    val id: String,
+    val url: String = "",
+    val title: String = "New Tab",
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isSecure: Boolean = false,
+    val desktopMode: Boolean = false,
+    val detectedMedia: List<CbDetectedMedia> = emptyList(),
+    val thumbnail: Bitmap? = null,
+) {
+    val isBlank: Boolean
+        get() = url.isBlank() || url == "about:blank"
+}
