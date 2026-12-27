@@ -412,6 +412,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             overlay = BrowserOverlay.SETTINGS
                             geckoController?.refreshExtensions()
                         },
+                        onOpenStorageSettings = {
+                            activeSettingsSection = CbSettingsSection.COOKIES_FIRE
+                            overlay = BrowserOverlay.SETTINGS
+                        },
                         onOpenExtensions = {
                             activeSettingsSection = CbSettingsSection.EXTENSIONS
                             overlay = BrowserOverlay.SETTINGS
@@ -1481,6 +1485,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onCopyUrl: () -> Unit,
         onOpenVpnGate: () -> Unit,
         onOpenSettings: () -> Unit,
+        onOpenStorageSettings: () -> Unit,
         onOpenExtensions: () -> Unit,
         onSelectSettingsSection: (CbSettingsSection?) -> Unit,
         onInstallExtension: (String) -> Unit,
@@ -1620,7 +1625,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                     enabledExtensionCount = installedExtensions.count { it.enabled },
                                     onNavigateUrl = onNavigateUrl,
                                     onOpenVpnGate = onOpenVpnGate,
-                                    onOpenSettings = onOpenSettings,
+                                    onOpenStorageSettings = onOpenStorageSettings,
                                     onOpenExtensions = onOpenExtensions,
                                     onAddPinnedSite = onAddPinnedSite,
                                     onRemoveBookmark = onRemoveBookmark,

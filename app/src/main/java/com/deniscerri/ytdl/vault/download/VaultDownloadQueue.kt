@@ -53,6 +53,8 @@ data class VaultDownloadJob(
     val ephemeralNetscapeCookies: String? = null,
     val ephemeralUserAgent: String? = null,
     val ephemeralReferer: String? = null,
+    /** When true (Confidential Browser jobs), never fall back to main-app YouTube cookies/session. */
+    val isolateFromMainAppSession: Boolean = false,
 )
 
 /**
@@ -195,6 +197,7 @@ object VaultDownloadQueue {
         ephemeralNetscapeCookies: String? = null,
         ephemeralUserAgent: String? = null,
         ephemeralReferer: String? = null,
+        isolateFromMainAppSession: Boolean = false,
     ): Int {
         val appCtx = context.applicationContext
         registerWipeHook()
@@ -264,6 +267,7 @@ object VaultDownloadQueue {
                     ephemeralNetscapeCookies = ephemeralNetscapeCookies,
                     ephemeralUserAgent = ephemeralUserAgent,
                     ephemeralReferer = ephemeralReferer,
+                    isolateFromMainAppSession = isolateFromMainAppSession,
                 )
             )
         }

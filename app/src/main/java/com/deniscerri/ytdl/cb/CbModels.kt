@@ -290,3 +290,115 @@ object CbDomainMatcher {
         return false
     }
 }
+
+/**
+ * Safe extraction URL normalizer & YouTube signed-in cookie detector for Confidential Browser.
+ *
+ * - Leaves ALL non-YouTube URLs 100% byte-for-byte untouched so auth tokens, video IDs, and
+ *   query parameters across yt-dlp's 1,000+ supported sites are never broken.
+ * - Surgically canonicalizes single-video YouTube watch/short-link URLs (e.g. mobile Radio/Mix
+ *   URLs like `m.youtube.com/watch?v=...&list=RD...&start_radio=1&pp=...`) to
+ *   `https://www.youtube.com/watch?v=<11-char-id>`, while leaving `/playlist?list=...`,
+ *   `/shorts/...`, `/live/...`, and channel URLs untouched.
+ * - Detects genuine signed-in YouTube session cookies so anonymous GeckoView guest cookies
+ *   (`VISITOR_INFO1_LIVE`, `SOCS`, etc.) are never mixed with an anonymous PoToken.
+ */
+object CbUrlNormalizer {
+
+    private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+    private val SIGNED_IN_YT_COOKIE_NAMES = setOf(
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "LOGIN_INFO",
+    )
+
+    fun isYoutubeHost(hostOrUrl: String): Boolean {
+        val host = CbDomainMatcher.normalizeDomain(hostOrUrl)
+        return host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
+    }
+
+    fun normalizeForExtraction(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return trimmed
+
+        // Never touch non-YouTube URLs — query strings often hold video IDs or signed tokens.
+        if (!isYoutubeHost(host)) return trimmed
+
+        val path = uri.rawPath.orEmpty()
+        if (host == "youtu.be") {
+            val candidateId = path.trim('/').substringBefore('/')
+            return if (YOUTUBE_VIDEO_ID_REGEX.matches(candidateId)) {
+                "https://www.youtube.com/watch?v=$candidateId"
+            } else {
+                trimmed
+            }
+        }
+
+        // Only canonicalize single-video `/watch` URLs (leave `/playlist`, `/shorts`, `/live`, etc. intact).
+        if (path.equals("/watch", ignoreCase = true) || path.equals("/watch/", ignoreCase = true)) {
+            val rawQuery = uri.rawQuery.orEmpty()
+            val videoId = rawQuery
+                .split('&')
+                .asSequence()
+                .mapNotNull { pair ->
+                    val eq = pair.indexOf('=')
+                    if (eq <= 0) null
+                    else pair.substring(0, eq) to pair.substring(eq + 1)
+                }
+                .firstOrNull { (k, _) -> k == "v" }
+                ?.second
+                ?.substringBefore('#')
+            if (videoId != null && YOUTUBE_VIDEO_ID_REGEX.matches(videoId)) {
+                return "https://www.youtube.com/watch?v=$videoId"
+            }
+        }
+
+        return trimmed
+    }
+
+    /**
+     * Returns true iff [netscapeCookies] contains at least one non-empty, non-deleted YouTube/Google
+     * authentication cookie (including `#HttpOnly_` entries). Guest-only cookies (`VISITOR_INFO1_LIVE`,
+     * `SOCS`, `YSC`, `PREF`, `CONSENT`) return false so they are never mixed with PoTokens.
+     */
+    fun hasSignedInYoutubeCookies(netscapeCookies: String?): Boolean {
+        if (netscapeCookies.isNullOrBlank()) return false
+        for (rawLine in netscapeCookies.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            val normalizedLine = when {
+                trimmed.startsWith("#HttpOnly_", ignoreCase = true) -> trimmed.substring("#HttpOnly_".length)
+                trimmed.startsWith("#") -> continue
+                else -> trimmed
+            }
+            val cols = normalizedLine.split('\t')
+            if (cols.size < 7) continue
+            val domain = cols[0].trim().lowercase(Locale.ROOT).trimStart('.')
+            val isYtOrGoogle = domain == "youtube.com" || domain.endsWith(".youtube.com") ||
+                domain == "google.com" || domain.endsWith(".google.com")
+            if (!isYtOrGoogle) continue
+            val name = cols[5].trim()
+            val value = cols[6].trim()
+            if (name in SIGNED_IN_YT_COOKIE_NAMES &&
+                value.isNotEmpty() &&
+                !value.equals("deleted", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+}

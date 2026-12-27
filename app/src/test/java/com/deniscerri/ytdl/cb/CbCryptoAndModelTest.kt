@@ -228,4 +228,64 @@ class CbCryptoAndModelTest {
         assertFalse(explicitFlags.screenshotProtectionEnabled)
         assertTrue(explicitFlags.dontFetchData)
     }
+
+    @Test
+    fun urlNormalizer_canonicalizesYoutubeSingleVideoAndPreservesNonYoutubeAndPlaylists() {
+        // Real failing mobile Radio/Mix URL reported by user
+        val mobileRadioUrl =
+            "https://m.youtube.com/watch?v=ElZfdU54Cp8&list=RDElZfdU54Cp8&start_radio=1&pp=ygUMYXBuYSBiYW5hIGxloAcB"
+        assertEquals(
+            "https://www.youtube.com/watch?v=ElZfdU54Cp8",
+            CbUrlNormalizer.normalizeForExtraction(mobileRadioUrl),
+        )
+
+        // Short youtu.be URL with tracking params
+        assertEquals(
+            "https://www.youtube.com/watch?v=ElZfdU54Cp8",
+            CbUrlNormalizer.normalizeForExtraction("https://youtu.be/ElZfdU54Cp8?si=abc123&list=RDElZfdU54Cp8"),
+        )
+
+        // Explicit YouTube playlist and Shorts URLs stay untouched
+        val playlistUrl = "https://www.youtube.com/playlist?list=PL1234567890"
+        assertEquals(playlistUrl, CbUrlNormalizer.normalizeForExtraction(playlistUrl))
+
+        val shortsUrl = "https://m.youtube.com/shorts/ElZfdU54Cp8?feature=share"
+        assertEquals(shortsUrl, CbUrlNormalizer.normalizeForExtraction(shortsUrl))
+
+        // ALL non-YouTube URLs MUST remain 100% byte-for-byte untouched (preserving tokens/IDs)
+        val nonYoutubeUrls = listOf(
+            "https://vimeo.com/123456789?h=abcdef1234",
+            "https://www.dailymotion.com/video/x8abcde?playlist=x6test",
+            "https://cdn.example.net/stream/master.m3u8?token=xyz987&expires=1999999999&v=ElZfdU54Cp8",
+            "https://example.org/watch?v=ElZfdU54Cp8&list=RD123&sig=keepme",
+        )
+        for (url in nonYoutubeUrls) {
+            assertEquals(url, CbUrlNormalizer.normalizeForExtraction(url))
+        }
+    }
+
+    @Test
+    fun urlNormalizer_distinguishesSignedInYoutubeCookiesFromGuestCookies() {
+        val guestOnly = """
+            # Netscape HTTP Cookie File
+            .youtube.com	TRUE	/	TRUE	1893456000	VISITOR_INFO1_LIVE	abc123guest
+            .youtube.com	TRUE	/	TRUE	1893456000	SOCS	CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg
+            .youtube.com	TRUE	/	FALSE	1893456000	YSC	session_guest
+            .example.com	TRUE	/	TRUE	1893456000	SID	non_youtube_sid
+            .youtube.com	TRUE	/	TRUE	1893456000	SID	deleted
+        """.trimIndent()
+        assertFalse(CbUrlNormalizer.hasSignedInYoutubeCookies(null))
+        assertFalse(CbUrlNormalizer.hasSignedInYoutubeCookies(""))
+        assertFalse(CbUrlNormalizer.hasSignedInYoutubeCookies(guestOnly))
+
+        val signedInHttpOnly = """
+            # Netscape HTTP Cookie File
+            .youtube.com	TRUE	/	TRUE	1893456000	VISITOR_INFO1_LIVE	abc123
+            #HttpOnly_.youtube.com	TRUE	/	TRUE	1893456000	__Secure-3PSID	g.a000signedinTokenValue
+        """.trimIndent()
+        assertTrue(CbUrlNormalizer.hasSignedInYoutubeCookies(signedInHttpOnly))
+
+        val signedInSapisid = ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\treal_sapisid_value"
+        assertTrue(CbUrlNormalizer.hasSignedInYoutubeCookies(signedInSapisid))
+    }
 }

@@ -173,16 +173,28 @@ class VaultDownloadWorker(
                     return
                 }
             }
-            val url = item.url.trim()
+            val rawUrl = item.url.trim()
+            val url = com.deniscerri.ytdl.cb.CbUrlNormalizer.normalizeForExtraction(rawUrl)
             require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
             val host = android.net.Uri.parse(url).host.orEmpty().lowercase()
             val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
-            val useCookies = job.forceUseCookies || sharedPreferences.getBoolean("use_cookies", false)
-            val cookies = if (!job.ephemeralNetscapeCookies.isNullOrBlank()) {
-                job.ephemeralNetscapeCookies
-            } else {
-                if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
-                if (useCookies) vaultCookies(youtube) else ""
+            val hasSignedInCbYtCookies = youtube &&
+                com.deniscerri.ytdl.cb.CbUrlNormalizer.hasSignedInYoutubeCookies(job.ephemeralNetscapeCookies)
+            val useCookies = !job.isolateFromMainAppSession &&
+                (job.forceUseCookies || sharedPreferences.getBoolean("use_cookies", false))
+            val cookies = when {
+                job.isolateFromMainAppSession -> {
+                    if (youtube) {
+                        if (hasSignedInCbYtCookies) job.ephemeralNetscapeCookies.orEmpty() else ""
+                    } else {
+                        job.ephemeralNetscapeCookies.orEmpty()
+                    }
+                }
+                !job.ephemeralNetscapeCookies.isNullOrBlank() -> job.ephemeralNetscapeCookies
+                else -> {
+                    if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
+                    if (useCookies) vaultCookies(youtube) else ""
+                }
             }
             val videoId = item.format.format_id
             val limit = videoId.substringBefore("_").removeSuffix("p").toIntOrNull()
@@ -275,7 +287,14 @@ class VaultDownloadWorker(
             if (retries.isNotBlank() && (retries.equals("infinite", ignoreCase = true) || retries.toIntOrNull()?.let { it >= 0 } == true)) {
                 request.addOption("--retries", retries)
             }
-            if (youtube) ytdlpUtil.prepareVaultExtractor(request, url)
+            if (youtube && !hasSignedInCbYtCookies) {
+                ytdlpUtil.prepareVaultExtractor(
+                    request = request,
+                    url = url,
+                    allowSessionCookies = !job.isolateFromMainAppSession && cookies.isNotBlank(),
+                    skipCache = true,
+                )
+            }
             request.addCommands(listOf("--", url))
             if (cancelled()) throw IOException("Cancelled download")
             val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }

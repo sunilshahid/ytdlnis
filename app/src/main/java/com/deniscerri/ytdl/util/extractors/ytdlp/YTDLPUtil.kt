@@ -1352,10 +1352,20 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
 
-    internal suspend fun prepareVaultExtractor(request: YTDLRequest, url: String) {
+    internal suspend fun prepareVaultExtractor(
+        request: YTDLRequest,
+        url: String,
+        allowSessionCookies: Boolean = true,
+        skipCache: Boolean = true,
+    ) {
         request.setYoutubeExtractorArgs(
             url,
-            PoTokenCoordinator.getOrMintForYtDlp(context, url, skipCache = true),
+            PoTokenCoordinator.getOrMintForYtDlp(
+                context = context,
+                url = url,
+                allowSessionCookies = allowSessionCookies,
+                skipCache = skipCache,
+            ),
         )
     }
 

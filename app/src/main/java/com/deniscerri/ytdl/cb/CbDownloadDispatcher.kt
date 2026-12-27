@@ -48,12 +48,19 @@ object CbDownloadDispatcher {
     }
 
     private fun dispatch(req: CbKeyBridgeService.CbDownloadDispatchRequest): Boolean {
-        val targetUrl = req.directStreamUrl?.takeIf { it.startsWith("http") } ?: req.pageUrl.trim()
+        val directStream = req.directStreamUrl?.trim()?.takeIf { it.startsWith("http") }
+        val targetUrl = directStream ?: CbUrlNormalizer.normalizeForExtraction(req.pageUrl)
         if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
             return false
         }
 
         if (req.destinationVault) {
+            val isYoutube = CbUrlNormalizer.isYoutubeHost(targetUrl)
+            val safeCookies = if (isYoutube && !CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)) {
+                null
+            } else {
+                req.netscapeCookies?.takeIf { it.isNotBlank() }
+            }
             val chosenFormatId = req.selectedFormatId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (req.quality > 0) "${req.quality}p" else "best"
             val fmt = Format(
@@ -98,9 +105,10 @@ object CbDownloadDispatcher {
                     context = req.context,
                     rawItems = listOf(item),
                     forceUseCookies = false,
-                    ephemeralNetscapeCookies = req.netscapeCookies?.takeIf { it.isNotBlank() },
+                    ephemeralNetscapeCookies = safeCookies,
                     ephemeralUserAgent = req.userAgent?.takeIf { it.isNotBlank() },
                     ephemeralReferer = req.referer?.takeIf { it.isNotBlank() },
+                    isolateFromMainAppSession = true,
                 )
             }
             return true
@@ -124,7 +132,7 @@ object CbDownloadDispatcher {
      * Never touches Room DB, Picasso cache, or persistent yt-dlp cache.
      */
     private fun fetchMediaInfo(req: CbKeyBridgeService.CbMediaFetchRequest): CbKeyBridgeService.CbMediaFetchResult {
-        val url = req.url.trim()
+        val url = CbUrlNormalizer.normalizeForExtraction(req.url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Unsupported URL")
         }
@@ -137,17 +145,31 @@ object CbDownloadDispatcher {
             val dbManager = DBManager.getInstance(ctx)
             val ytdlpUtil = YTDLPUtil(ctx, dbManager.commandTemplateDao)
 
-            val host = CbDomainMatcher.extractHostFromUrl(url)
-            val isYoutube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
+            val isYoutube = CbUrlNormalizer.isYoutubeHost(url)
+            val hasSignedInYtCookies = isYoutube &&
+                CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)
+            val effectiveCookies = if (isYoutube && !hasSignedInYtCookies) {
+                // Never forward anonymous GeckoView guest cookies (`VISITOR_INFO1_LIVE`/`SOCS`)
+                // alongside an anonymous PoToken — mismatched visitor_data triggers YouTube rejections.
+                ""
+            } else {
+                req.netscapeCookies.orEmpty()
+            }
 
             val request = YTDLRequest(emptyList())
                 .addOption("--ignore-config")
                 .addOption("--no-playlist")
                 .addOption("--quiet")
                 .addOption("--no-warnings")
-            if (sharedPreferences.getBoolean("no_check_certificates", false)) {
-                request.addOption("--no-check-certificates")
+                .addOption("-R", "1")
+                .addOption("--no-check-certificates")
+
+            val compatOptions = mutableListOf("manifest-filesize-approx")
+            if (isYoutube) {
+                compatOptions.add("no-youtube-unavailable-videos")
             }
+            request.addOption("--compat-options", compatOptions.joinToString(","))
+
             if (sharedPreferences.getBoolean("force_ipv4", false)) {
                 request.addOption("-4")
             }
@@ -155,13 +177,22 @@ object CbDownloadDispatcher {
             if (proxy.isNotBlank()) {
                 request.addOption("--proxy", proxy)
             }
-            val socketTimeout = sharedPreferences.getString("socket_timeout", "").orEmpty().trim()
-            if (socketTimeout.isNotBlank() && socketTimeout.toDoubleOrNull()?.let { it > 0.0 } == true) {
-                request.addOption("--socket-timeout", socketTimeout)
-            }
-            if (isYoutube) {
+            val socketTimeout = sharedPreferences.getString("socket_timeout", "10").orEmpty().trim()
+            val effectiveTimeout = socketTimeout.takeIf { it.toDoubleOrNull()?.let { v -> v > 0.0 } == true } ?: "10"
+            request.addOption("--socket-timeout", effectiveTimeout)
+
+            // Prepare anonymous BotGuard PoToken BEFORE starting the yt-dlp extraction timer so
+            // cold WebView initialization never starves extraction timeout. Never uses main-app
+            // YouTube session cookies (allowSessionCookies = false) and never caches private video
+            // IDs in main-process RAM (skipCache = true).
+            if (isYoutube && !hasSignedInYtCookies) {
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                    ytdlpUtil.prepareVaultExtractor(request, url)
+                    ytdlpUtil.prepareVaultExtractor(
+                        request = request,
+                        url = url,
+                        allowSessionCookies = false,
+                        skipCache = true,
+                    )
                 }
             }
             request.addCommands(listOf("--", url))
@@ -188,7 +219,7 @@ object CbDownloadDispatcher {
                 processId = jobId,
                 directory = tempDir,
                 script = CB_INFO_PIPE,
-                cookies = req.netscapeCookies.orEmpty(),
+                cookies = effectiveCookies,
                 cancelled = cancelled,
                 extraPayload = extraPayload,
             ) { input ->
@@ -198,13 +229,31 @@ object CbDownloadDispatcher {
                 } catch (_: java.io.EOFException) {
                     return@streamVault CbKeyBridgeService.CbMediaFetchResult(
                         ok = false,
-                        errorMessage = "Could not extract formats for this page",
+                        errorMessage = if (cancelled()) {
+                            "Format fetch timed out — tap Retry or use quick quality"
+                        } else {
+                            "Could not extract formats for this page"
+                        },
+                    )
+                }
+                if (magic == 0x43424D45) { // "CBME"
+                    val errLen = runCatching { dis.readInt() }.getOrDefault(0)
+                    val errMsg = if (errLen in 1..MAX_ERROR_BYTES) {
+                        val errBytes = ByteArray(errLen)
+                        runCatching {
+                            dis.readFully(errBytes)
+                            String(errBytes, StandardCharsets.UTF_8)
+                        }.getOrNull()
+                    } else null
+                    return@streamVault CbKeyBridgeService.CbMediaFetchResult(
+                        ok = false,
+                        errorMessage = friendlyFetchError(errMsg),
                     )
                 }
                 if (magic != 0x43424D31) { // "CBM1"
                     return@streamVault CbKeyBridgeService.CbMediaFetchResult(
                         ok = false,
-                        errorMessage = "No downloadable video formats found",
+                        errorMessage = "No downloadable formats found on this page",
                     )
                 }
                 val jsonLen = dis.readInt()
@@ -233,21 +282,50 @@ object CbDownloadDispatcher {
         } catch (t: Throwable) {
             return CbKeyBridgeService.CbMediaFetchResult(
                 ok = false,
-                errorMessage = t.message ?: "Could not fetch video data",
+                errorMessage = friendlyFetchError(t.message),
             )
         } finally {
             VaultStorage.releaseTempDirForJob(ctx, jobId)
         }
     }
 
-    private const val FETCH_TIMEOUT_MS = 28_000L
+    private fun friendlyFetchError(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return "No downloadable formats found on this page"
+        val lower = clean.lowercase(java.util.Locale.ROOT)
+        return when {
+            "read interrupted" in lower || "cancelled download" in lower || "timed out" in lower ->
+                "Format fetch timed out — tap Retry or pick a quick preset"
+            "unsupported url" in lower ->
+                "No downloadable media detected on this page"
+            "sign in to confirm" in lower || "confirm you’re not a bot" in lower || "confirm you're not a bot" in lower ->
+                "Site asked for verification — retry or toggle Tab RAM Cookies"
+            "private video" in lower || "members-only" in lower ->
+                "Login required — sign in on this tab and keep Tab RAM Cookies on"
+            "video unavailable" in lower ->
+                "This video is unavailable or geo-restricted"
+            else -> clean.take(140)
+        }
+    }
+
+    private const val FETCH_TIMEOUT_MS = 45_000L
     private const val MAX_META_JSON_BYTES = 256 * 1024
     private const val MAX_THUMB_BYTES = 262_144
+    private const val MAX_ERROR_BYTES = 1024
 
     private val CB_INFO_PIPE = """
-        import io, json, struct, sys
+        import io, json, re, struct, sys
         sys.path.insert(0, sys.argv[1])
         import yt_dlp
+
+        def emit_error(msg):
+            clean = re.sub(r'\x1b\[[0-9;]*m', '', str(msg or ''))
+            clean = ' '.join(clean.split()).replace('ERROR:', '').strip()
+            err_bytes = clean.encode('utf-8', errors='replace')[:240]
+            sys.stdout.buffer.write(struct.pack('>4sI', b'CBME', len(err_bytes)))
+            if err_bytes:
+                sys.stdout.buffer.write(err_bytes)
+            sys.stdout.buffer.flush()
 
         def codec_family(raw, is_audio=False):
             c = (raw or '').strip().lower()
@@ -293,8 +371,7 @@ object CbDownloadDispatcher {
         payload = json.load(sys.stdin)
         _, _, urls, opts = yt_dlp.parse_options(payload['args'])
         if len(urls) != 1:
-            sys.stdout.buffer.write(b'CBME')
-            sys.stdout.buffer.flush()
+            emit_error('Unsupported URL')
             raise SystemExit(0)
         if payload.get('cookies'):
             opts['cookiefile'] = io.StringIO(payload['cookies'])
@@ -313,14 +390,12 @@ object CbDownloadDispatcher {
         with yt_dlp.YoutubeDL(opts) as ydl:
             try:
                 info = ydl.extract_info(urls[0], download=False)
-            except Exception:
-                sys.stdout.buffer.write(b'CBME')
-                sys.stdout.buffer.flush()
+            except Exception as exc:
+                emit_error(str(exc))
                 raise SystemExit(0)
 
             if not info:
-                sys.stdout.buffer.write(b'CBME')
-                sys.stdout.buffer.flush()
+                emit_error('No downloadable media found on this page')
                 raise SystemExit(0)
 
             if info.get('_type') == 'playlist' and info.get('entries'):
@@ -333,6 +408,7 @@ object CbDownloadDispatcher {
 
             best_video = {}
             best_audio = {}
+            video_exts = ('mp4', 'mkv', 'webm', 'mov', 'm4v', 'flv', 'ts', 'm3u8', '3gp')
             for f in raw_formats:
                 if not is_usable_format(f):
                     continue
@@ -348,15 +424,20 @@ object CbDownloadDispatcher {
                 if fsize <= 0 and duration > 0 and tbr > 0:
                     fsize = int((tbr * 1000.0 / 8.0) * duration)
                 ext = str(f.get('ext') or '')
+                ext_lower = ext.lower()
 
-                if vcodec != 'none' and height >= 144:
+                is_unknown_video = (vcodec == 'none' and acodec == 'none' and (height >= 144 or ext_lower in video_exts))
+                if (vcodec != 'none' and height >= 144) or is_unknown_video:
                     cfam = codec_family(vcodec, is_audio=False) or ext.upper()
-                    has_audio = acodec != 'none'
-                    key = (height, cfam)
+                    has_audio = acodec != 'none' or is_unknown_video
+                    key = (height, cfam, fid if height < 144 else '')
                     score = (1 if fps >= 50 else 0, tbr, 1 if has_audio else 0)
                     prev = best_video.get(key)
                     if prev is None or score > prev[0]:
-                        label = f"{height}p{fps}" if fps >= 50 else f"{height}p"
+                        if height >= 144:
+                            label = f"{height}p{fps}" if fps >= 50 else f"{height}p"
+                        else:
+                            label = str(f.get('format_note') or ext.upper() or 'Video').strip()[:20]
                         best_video[key] = (score, {
                             'formatId': fid,
                             'label': label,
@@ -393,6 +474,10 @@ object CbDownloadDispatcher {
             video_list.sort(key=lambda x: (x['height'], x['fps'], codec_rank.get(x['codecLabel'], 0), x['tbrKbps']), reverse=True)
             audio_list = [a[1] for a in best_audio.values()]
             audio_list.sort(key=lambda x: x['tbrKbps'], reverse=True)
+
+            if not video_list and not audio_list:
+                emit_error('No downloadable formats found on this page')
+                raise SystemExit(0)
 
             out_obj = {
                 'title': str(info.get('title') or ''),
