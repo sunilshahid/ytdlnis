@@ -127,6 +127,7 @@ fun CbSetupContent(
 
     // Step 4: Downloads & VPN
     var downloadAction by remember { mutableStateOf(CbDownloadAction.ASK_CONFIG_SHEET) }
+    var dontFetchData by remember { mutableStateOf(false) }
     var downloadDestination by remember(privateVaultInitialized) {
         mutableStateOf(
             if (privateVaultInitialized) CbDownloadDestination.PRIVATE_VAULT
@@ -519,6 +520,15 @@ fun CbSetupContent(
                                     else CbDownloadAction.DIRECT_PRESET
                                 },
                             )
+                            if (downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) {
+                                SetupSwitchPreference(
+                                    title = "Don't fetch data",
+                                    summary = "Continue with the download process immediately, without fetching data beforehand",
+                                    iconRes = R.drawable.ic_downloads,
+                                    checked = dontFetchData,
+                                    onCheckedChange = { dontFetchData = it },
+                                )
+                            }
                             if (downloadAction == CbDownloadAction.DIRECT_PRESET) {
                                 val presetOptions = listOf(
                                     "4K (2160p)",
@@ -684,6 +694,7 @@ fun CbSetupContent(
                                     persistTabs = persistTabs,
                                     fireBehavior = fireBehavior,
                                     downloadAction = downloadAction,
+                                    dontFetchData = dontFetchData,
                                     downloadDestination = downloadDestination,
                                     directPresetQuality = directPresetQuality,
                                     directPresetAudioOnly = directPresetAudioOnly,

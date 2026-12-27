@@ -280,9 +280,15 @@ class VaultDownloadWorker(
             if (cancelled()) throw IOException("Cancelled download")
             val cleanTitle = item.title.ifEmpty { item.playlistTitle }.ifBlank { "Private video" }
             val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
-            val cbHttpHeaders = buildMap<String, String> {
-                job.ephemeralUserAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
-                job.ephemeralReferer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+            // Only forward browser User-Agent/Referer for non-YouTube sites; YouTube extractor sets
+            // client-specific headers (Android/Web/PoToken) that must not be overwritten.
+            val cbHttpHeaders = if (!youtube) {
+                buildMap<String, String> {
+                    job.ephemeralUserAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                    job.ephemeralReferer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                }
+            } else {
+                emptyMap()
             }
             val extraPayload = mapOf<String, Any?>(
                 "want_mp4" to wantMp4,
@@ -314,7 +320,14 @@ class VaultDownloadWorker(
                     ) { input ->
                         val stream = java.io.BufferedInputStream(input, 8192)
                         val framed = java.io.DataInputStream(stream)
-                        when (framed.readInt()) {
+                        val headerMagic = try {
+                            framed.readInt()
+                        } catch (_: java.io.EOFException) {
+                            throw RuntimeManager.VaultStreamStartException(
+                                "Vault extractor closed before sending media header"
+                            )
+                        }
+                        when (headerMagic) {
                             0x56535432 -> { // VST2: durationMs (8B) + containerFlag (1B: 1=mp4, 0=mkv)
                                 duration = framed.readLong().coerceAtLeast(0L)
                                 actualMp4 = framed.readUnsignedByte() == 1
@@ -503,9 +516,10 @@ class VaultDownloadWorker(
                 raise SystemExit(2)
             if payload.get('cookies'):
                 opts['cookiefile'] = io.StringIO(payload['cookies'])
-            if payload.get('cb_http_headers'):
+            cb_hdrs = payload.get('cb_http_headers')
+            if isinstance(cb_hdrs, dict) and cb_hdrs:
                 hdrs = dict(opts.get('http_headers') or {})
-                hdrs.update(payload['cb_http_headers'])
+                hdrs.update(cb_hdrs)
                 opts['http_headers'] = hdrs
             # check_formats=None delegates __needs_testing formats to VaultResolver._check_formats
             # (purely in RAM, zero .tmp files on disk).

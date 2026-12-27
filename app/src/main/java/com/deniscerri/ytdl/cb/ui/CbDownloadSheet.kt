@@ -2,8 +2,11 @@ package com.deniscerri.ytdl.cb.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -28,11 +32,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +55,8 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbDomainMatcher
 import com.deniscerri.ytdl.cb.CbDownloadDestination
 import com.deniscerri.ytdl.cb.CbEncryptedSettings
+import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
+import java.util.Locale
 
 data class CbDownloadSubmission(
     val targetUrl: String,
@@ -61,13 +69,16 @@ data class CbDownloadSubmission(
     val useTabCookies: Boolean,
     val isDirectStream: Boolean,
     val openFullDownloader: Boolean = false,
+    val selectedFormatId: String? = null,
+    val selectedAudioFormatId: String? = null,
 )
 
 /**
  * Material 3 Expressive Confidential Download Sheet:
  * - Zero Room DB / zero Picasso disk cache leaks when saving to Private Vault.
- * - Starts compact (Destination, Quality, Source picker for detected HLS/DASH/MP4 streams, RAM cookies)
- *   with an expandable "Advanced options" drawer (Container, Custom Title).
+ * - Supports zero-disk RAM-only yt-dlp metadata/format fetching (when "Don't fetch data" is OFF)
+ *   showing real title, uploader, duration, RAM thumbnail, and actual available formats with codecs
+ *   and file sizes — plus an instant "Skip" or "Fetch formats" toggle anytime.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +89,11 @@ fun CbDownloadSheet(
     preselectedDirectUrl: String?,
     settings: CbEncryptedSettings,
     privateVaultInitialized: Boolean,
+    isFetchingMetadata: Boolean,
+    fetchedInfo: CbFetchedMediaInfo?,
+    fetchError: String?,
+    onRequestFetch: () -> Unit,
+    onSkipFetch: () -> Unit,
     onSubmit: (CbDownloadSubmission) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -101,13 +117,31 @@ fun CbDownloadSheet(
         )
     }
     var quality by remember { mutableIntStateOf(settings.directPresetQuality) }
+    var selectedFetchedFormatId by remember(fetchedInfo?.url) { mutableStateOf<String?>(null) }
     var useTabCookies by remember { mutableStateOf(true) }
     var selectedStreamUrl by remember(preselectedDirectUrl) { mutableStateOf(preselectedDirectUrl) }
     var showAdvanced by remember { mutableStateOf(false) }
     var customTitle by remember(pageTitle) { mutableStateOf(pageTitle) }
     var container by remember { mutableStateOf("Default") }
 
+    // Update custom title automatically when fetched metadata arrives (unless user already edited it).
+    LaunchedEffect(fetchedInfo?.title) {
+        val fetchedTitle = fetchedInfo?.title?.trim().orEmpty()
+        if (fetchedTitle.isNotEmpty() && (customTitle.isBlank() || customTitle == pageTitle)) {
+            customTitle = fetchedTitle
+        }
+    }
+
     val host = remember(pageUrl) { CbDomainMatcher.extractHostFromUrl(pageUrl).ifBlank { "Web Media" } }
+    val fetchedVideoFormats = remember(fetchedInfo) {
+        fetchedInfo?.formats?.filter { !it.isAudioOnly }.orEmpty()
+    }
+    val fetchedAudioFormats = remember(fetchedInfo) {
+        fetchedInfo?.formats?.filter { it.isAudioOnly }.orEmpty()
+    }
+    val usingFetchedFormats = selectedStreamUrl == null &&
+        fetchedInfo != null &&
+        (fetchedVideoFormats.isNotEmpty() || (destination == CbDownloadDestination.REGULAR_DOWNLOADS && fetchedAudioFormats.isNotEmpty()))
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -122,29 +156,139 @@ fun CbDownloadSheet(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_download_rounded),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
-                )
+            // Header with optional RAM-only thumbnail preview
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val thumbBmp = fetchedInfo?.thumbnail?.takeIf { !it.isRecycled }
+                if (thumbBmp != null) {
+                    Image(
+                        bitmap = thumbBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_download_rounded),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
+                    val displayTitle = fetchedInfo?.title?.takeIf { it.isNotBlank() }
+                        ?: pageTitle.ifBlank { host }
                     Text(
-                        text = pageTitle.ifBlank { host },
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val metaLine = remember(fetchedInfo, host) {
+                        if (fetchedInfo != null) {
+                            buildList {
+                                fetchedInfo.uploader.takeIf { it.isNotBlank() }?.let { add(it) }
+                                if (fetchedInfo.durationSec > 0L) add(formatDuration(fetchedInfo.durationSec))
+                                if (isEmpty()) add(host)
+                            }.joinToString(" • ")
+                        } else {
+                            host
+                        }
+                    }
                     Text(
-                        text = host,
+                        text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            // Live fetching banner (with Skip option) OR quick-mode Fetch trigger
+            if (isFetchingMetadata) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Fetching video info & formats…",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onSkipFetch) {
+                            Text("Skip", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else if (!fetchError.isNullOrBlank() && fetchedInfo == null && selectedStreamUrl == null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = fetchError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRequestFetch) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            } else if (fetchedInfo == null && selectedStreamUrl == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Quick mode (Don't fetch data)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onRequestFetch) {
+                        Text("Fetch formats")
+                    }
                 }
             }
 
@@ -156,7 +300,12 @@ fun CbDownloadSheet(
                     enabled = privateVaultInitialized,
                     onClick = {
                         destination = CbDownloadDestination.PRIVATE_VAULT
-                        audioOnly = false // Private Vault streams video-only encrypted containers
+                        audioOnly = false
+                        if (selectedFetchedFormatId != null &&
+                            fetchedAudioFormats.any { it.formatId == selectedFetchedFormatId }
+                        ) {
+                            selectedFetchedFormatId = null
+                        }
                     },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(16.dp)) },
                     label = { Text("Private Vault") },
@@ -171,29 +320,88 @@ fun CbDownloadSheet(
                 )
             }
 
-            // Format / Resolution chips
-            Text("Quality", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(0 to "Best", 2160 to "4K", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
-                    .forEach { (q, label) ->
-                        FilterChip(
-                            selected = !audioOnly && quality == q,
+            // Real fetched formats OR quick-quality chips
+            if (usingFetchedFormats) {
+                Text(
+                    text = "Available formats",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FormatOptionPill(
+                        selected = !audioOnly && selectedFetchedFormatId == null,
+                        primaryLabel = "Best",
+                        secondaryLabel = "Auto",
+                        onClick = {
+                            audioOnly = false
+                            selectedFetchedFormatId = null
+                            quality = 0
+                        },
+                    )
+                    fetchedVideoFormats.forEach { fmt ->
+                        val sizeTxt = formatCompactSize(fmt.filesizeBytes)
+                        val detail = listOfNotNull(
+                            fmt.codecLabel.takeIf { it.isNotBlank() },
+                            sizeTxt.takeIf { it.isNotBlank() },
+                        ).joinToString(" • ")
+                        FormatOptionPill(
+                            selected = !audioOnly && selectedFetchedFormatId == fmt.formatId,
+                            primaryLabel = fmt.label,
+                            secondaryLabel = detail,
                             onClick = {
                                 audioOnly = false
-                                quality = q
+                                selectedFetchedFormatId = fmt.formatId
+                                quality = fmt.height
                             },
-                            label = { Text(label) },
                         )
                     }
-                if (destination == CbDownloadDestination.REGULAR_DOWNLOADS) {
-                    FilterChip(
-                        selected = audioOnly,
-                        onClick = { audioOnly = true },
-                        label = { Text("Audio Only") },
-                    )
+                    if (destination == CbDownloadDestination.REGULAR_DOWNLOADS) {
+                        fetchedAudioFormats.forEach { fmt ->
+                            val sizeTxt = formatCompactSize(fmt.filesizeBytes)
+                            FormatOptionPill(
+                                selected = audioOnly && selectedFetchedFormatId == fmt.formatId,
+                                primaryLabel = fmt.label,
+                                secondaryLabel = sizeTxt.ifBlank { "Audio" },
+                                onClick = {
+                                    audioOnly = true
+                                    selectedFetchedFormatId = fmt.formatId
+                                    quality = 0
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text("Quality", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0 to "Best", 2160 to "4K", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+                        .forEach { (q, label) ->
+                            FilterChip(
+                                selected = !audioOnly && quality == q,
+                                onClick = {
+                                    audioOnly = false
+                                    selectedFetchedFormatId = null
+                                    quality = q
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    if (destination == CbDownloadDestination.REGULAR_DOWNLOADS) {
+                        FilterChip(
+                            selected = audioOnly,
+                            onClick = {
+                                audioOnly = true
+                                selectedFetchedFormatId = null
+                            },
+                            label = { Text("Audio Only") },
+                        )
+                    }
                 }
             }
 
@@ -234,14 +442,17 @@ fun CbDownloadSheet(
                                 selected = selectedStreamUrl == stream.url,
                                 title = "Direct ${stream.kind} stream$sizeLabel",
                                 subtitle = stream.url.substringAfter("://").take(54),
-                                onClick = { selectedStreamUrl = stream.url },
+                                onClick = {
+                                    selectedStreamUrl = stream.url
+                                    selectedFetchedFormatId = null
+                                },
                             )
                         }
                     }
                 }
             }
 
-            // Zero-disk RAM cookie handoff toggle
+            // Zero-disk RAM cookie handoff toggle (M3 Expressive YtdlSwitch)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -251,7 +462,7 @@ fun CbDownloadSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
                         text = "Use tab RAM cookies (zero-disk)",
                         style = MaterialTheme.typography.bodyMedium,
@@ -263,7 +474,7 @@ fun CbDownloadSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = useTabCookies, onCheckedChange = { useTabCookies = it })
+                YtdlSwitch(checked = useTabCookies, onCheckedChange = { useTabCookies = it })
             }
 
             // Expandable Advanced Options
@@ -302,11 +513,12 @@ fun CbDownloadSheet(
             Button(
                 onClick = {
                     val chosenUrl = selectedStreamUrl ?: pageUrl
+                    val chosenFmt = if (selectedStreamUrl == null) selectedFetchedFormatId else null
                     onSubmit(
                         CbDownloadSubmission(
                             targetUrl = chosenUrl,
                             pageUrl = pageUrl,
-                            title = customTitle.trim().ifBlank { host },
+                            title = customTitle.trim().ifBlank { fetchedInfo?.title?.ifBlank { host } ?: host },
                             destination = destination,
                             quality = quality,
                             audioOnly = audioOnly,
@@ -314,6 +526,7 @@ fun CbDownloadSheet(
                             useTabCookies = useTabCookies,
                             isDirectStream = selectedStreamUrl != null,
                             openFullDownloader = false,
+                            selectedFormatId = chosenFmt,
                         )
                     )
                 },
@@ -349,8 +562,8 @@ fun CbDownloadSheet(
                             CbDownloadSubmission(
                                 targetUrl = chosenUrl,
                                 pageUrl = pageUrl,
-                                title = customTitle.trim().ifBlank { host },
-                                destination = CbDownloadDestination.REGULAR_DOWNLOADS,
+                                title = customTitle.trim().ifBlank { fetchedInfo?.title?.ifBlank { host } ?: host },
+                                destination = destination,
                                 quality = quality,
                                 audioOnly = audioOnly,
                                 container = container,
@@ -370,6 +583,50 @@ fun CbDownloadSheet(
             }
 
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun FormatOptionPill(
+    selected: Boolean,
+    primaryLabel: String,
+    secondaryLabel: String,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+        border = BorderStroke(
+            width = if (selected) 1.8.dp else 1.dp,
+            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Text(
+                text = primaryLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (secondaryLabel.isNotBlank()) {
+                Text(
+                    text = secondaryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -407,5 +664,28 @@ private fun SourceChoiceRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private fun formatDuration(totalSec: Long): String {
+    if (totalSec <= 0L) return ""
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%d:%02d", m, s)
+    }
+}
+
+private fun formatCompactSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val mb = bytes / (1024.0 * 1024.0)
+    return when {
+        mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        mb >= 10.0 -> String.format(Locale.US, "%.0f MB", mb)
+        mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
+        else -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
     }
 }

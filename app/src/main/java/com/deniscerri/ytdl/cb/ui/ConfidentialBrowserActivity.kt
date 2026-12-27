@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -155,6 +157,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var isFullscreen by mutableStateOf(false)
     private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
     private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
+    private var isFetchingMedia by mutableStateOf(false)
+    private var fetchedMediaInfo by mutableStateOf<CbFetchedMediaInfo?>(null)
+    private var mediaFetchError by mutableStateOf<String?>(null)
 
     private data class DownloadSheetRequest(
         val pageUrl: String,
@@ -170,9 +175,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var bridgeBinder: IBinder? = null
     private var bridgeBound = false
     private var pendingHandoffToken: String? = null
+    private var lockVaultOnClose: Boolean = false
     private var lastCopiedBrowserText: String? = null
     private var backgroundLockAtElapsedMs: Long = 0L
     private var checkpointJob: Job? = null
+    private var downloadFetchJob: Job? = null
     private var closingInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -220,6 +227,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
         pendingHandoffToken = intent?.getStringExtra(EXTRA_HANDOFF_TOKEN)
         intent?.removeExtra(EXTRA_HANDOFF_TOKEN)
+        lockVaultOnClose = intent?.getBooleanExtra(EXTRA_LOCK_VAULT_ON_CLOSE, false) == true
 
         publicMeta = CbStorage.loadPublicMeta(applicationContext)
         vpnGuard = CbVpnGuard(applicationContext)
@@ -293,6 +301,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         showConfirmFireDialog = showConfirmFireDialog,
                         pendingExternalUri = pendingExternalUriPrompt,
                         downloadSheetRequest = downloadSheetRequest,
+                        isFetchingMedia = isFetchingMedia,
+                        fetchedMediaInfo = fetchedMediaInfo,
+                        mediaFetchError = mediaFetchError,
                         geckoController = controller,
                         onDismissConfirmFire = { showConfirmFireDialog = false },
                         onConfirmFire = {
@@ -308,9 +319,22 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 })
                             }
                         },
-                        onDismissDownloadSheet = { downloadSheetRequest = null },
+                        onDismissDownloadSheet = {
+                            downloadSheetRequest = null
+                            clearDownloadFetchState()
+                        },
+                        onRequestMediaFetch = {
+                            downloadSheetRequest?.pageUrl?.let { startDownloadMetadataFetch(it) }
+                        },
+                        onSkipMediaFetch = {
+                            downloadFetchJob?.cancel()
+                            downloadFetchJob = null
+                            isFetchingMedia = false
+                            mediaFetchError = null
+                        },
                         onSubmitDownload = { submission ->
                             downloadSheetRequest = null
+                            clearDownloadFetchState()
                             handleDownloadSubmission(submission)
                         },
                         onCompleteSetup = { submission -> handleCompleteSetup(submission) },
@@ -450,7 +474,24 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         theftDetector.notifyOrientationChanged()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val freshToken = intent.getStringExtra(EXTRA_HANDOFF_TOKEN)
+        intent.removeExtra(EXTRA_HANDOFF_TOKEN)
+        if (!freshToken.isNullOrBlank()) {
+            pendingHandoffToken = freshToken
+        }
+        if (intent.hasExtra(EXTRA_LOCK_VAULT_ON_CLOSE)) {
+            lockVaultOnClose = intent.getBooleanExtra(EXTRA_LOCK_VAULT_ON_CLOSE, false)
+        }
+        if (!CbSessionManager.isUnlocked.value) {
+            lifecycleScope.launch { resolveInitialStage(bridgeBinder) }
+        }
+    }
+
     override fun onDestroy() {
+        clearDownloadFetchState()
         vpnGuard.stop()
         theftDetector.stop()
         checkpointJob?.cancel()
@@ -471,6 +512,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
         if (downloadSheetRequest != null) {
             downloadSheetRequest = null
+            clearDownloadFetchState()
             return
         }
         if (overlay == BrowserOverlay.SETTINGS && activeSettingsSection != null) {
@@ -958,11 +1000,138 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 )
             )
         } else {
+            clearDownloadFetchState()
             downloadSheetRequest = DownloadSheetRequest(
                 pageUrl = tab.url,
                 pageTitle = tab.title,
                 detectedMedia = tab.detectedMedia,
             )
+            if (!settings.dontFetchData) {
+                startDownloadMetadataFetch(tab.url)
+            }
+        }
+    }
+
+    private fun clearDownloadFetchState() {
+        downloadFetchJob?.cancel()
+        downloadFetchJob = null
+        isFetchingMedia = false
+        mediaFetchError = null
+        val oldBmp = fetchedMediaInfo?.thumbnail
+        fetchedMediaInfo = null
+        if (oldBmp != null) {
+            runCatching { if (!oldBmp.isRecycled && oldBmp.isMutable) oldBmp.eraseColor(0) }
+            runCatching { if (!oldBmp.isRecycled) oldBmp.recycle() }
+        }
+    }
+
+    private fun startDownloadMetadataFetch(url: String) {
+        val remote = bridgeBinder ?: return
+        clearDownloadFetchState()
+        isFetchingMedia = true
+        val gen = CbSessionManager.generation()
+        downloadFetchJob = lifecycleScope.launch {
+            val cookieBundle = geckoController?.getCookiesForUrl(url)
+            val result = withContext(Dispatchers.IO) {
+                CbKeyBridgeService.clientFetchMediaInfo(
+                    remote = remote,
+                    url = url,
+                    netscapeCookies = cookieBundle?.netscapeCookies,
+                    userAgent = cookieBundle?.userAgent,
+                    referer = url,
+                )
+            }
+            if (downloadSheetRequest?.pageUrl != url) return@launch
+            if (!result.ok || result.jsonMeta.isNullOrBlank()) {
+                isFetchingMedia = false
+                mediaFetchError = result.errorMessage ?: "Couldn't fetch formats (using quick mode)"
+                return@launch
+            }
+            val parsed = withContext(Dispatchers.Default) {
+                parseFetchedMediaInfo(url, result.jsonMeta, result.thumbnailBytes, gen)
+            }
+            if (downloadSheetRequest?.pageUrl != url) {
+                parsed?.thumbnail?.let { bmp ->
+                    runCatching { if (!bmp.isRecycled && bmp.isMutable) bmp.eraseColor(0) }
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                }
+                return@launch
+            }
+            isFetchingMedia = false
+            if (parsed != null) {
+                fetchedMediaInfo = parsed
+                mediaFetchError = null
+            } else {
+                mediaFetchError = "Couldn't read fetched formats (using quick mode)"
+            }
+        }
+    }
+
+    private fun parseFetchedMediaInfo(
+        url: String,
+        jsonMeta: String,
+        thumbBytes: ByteArray?,
+        sessionGen: Long,
+    ): CbFetchedMediaInfo? = runCatching {
+        val obj = JsonParser.parseString(jsonMeta).asJsonObject
+        val title = obj.get("title")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val uploader = obj.get("uploader")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val durationSec = obj.get("durationSec")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+        val formats = buildList {
+            obj.getAsJsonArray("formats")?.forEach { el ->
+                val f = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val fid = f.get("formatId")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                if (fid.isBlank()) return@forEach
+                add(
+                    CbFetchedFormat(
+                        formatId = fid,
+                        label = f.get("label")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                        height = f.get("height")?.takeIf { !it.isJsonNull }?.asInt ?: 0,
+                        fps = f.get("fps")?.takeIf { !it.isJsonNull }?.asInt ?: 0,
+                        codecLabel = f.get("codecLabel")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                        ext = f.get("ext")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                        filesizeBytes = f.get("filesizeBytes")?.takeIf { !it.isJsonNull }?.asLong ?: 0L,
+                        isAudioOnly = f.get("isAudioOnly")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                        hasAudio = f.get("hasAudio")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                        tbrKbps = f.get("tbrKbps")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0,
+                    )
+                )
+            }
+        }
+        val registeredThumb = decodeRegisteredRamThumbnail(thumbBytes, sessionGen)
+        CbFetchedMediaInfo(
+            url = url,
+            title = title,
+            uploader = uploader,
+            durationSec = durationSec,
+            formats = formats,
+            thumbnail = registeredThumb,
+        )
+    }.getOrNull()
+
+    private fun decodeRegisteredRamThumbnail(bytes: ByteArray?, sessionGen: Long): Bitmap? {
+        if (bytes == null || bytes.isEmpty()) return null
+        val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return null
+        val mutableScaled = runCatching {
+            val targetW = 320
+            val scale = (targetW.toFloat() / decoded.width.coerceAtLeast(1).toFloat()).coerceAtMost(1f)
+            val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
+            if (scaled !== decoded && !decoded.isRecycled) decoded.recycle()
+            if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.RGB_565, true).also {
+                if (!scaled.isRecycled) scaled.recycle()
+            }
+        }.getOrNull() ?: run {
+            runCatching { if (!decoded.isRecycled) decoded.recycle() }
+            return null
+        }
+        return if (CbSessionManager.registerBitmap(mutableScaled, sessionGen)) {
+            mutableScaled
+        } else {
+            runCatching { if (!mutableScaled.isRecycled && mutableScaled.isMutable) mutableScaled.eraseColor(0) }
+            runCatching { if (!mutableScaled.isRecycled) mutableScaled.recycle() }
+            null
         }
     }
 
@@ -993,6 +1162,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     directStreamUrl = if (submission.isDirectStream) submission.targetUrl else null,
                     container = submission.container,
                     openFullDownloader = submission.openFullDownloader,
+                    selectedFormatId = submission.selectedFormatId,
+                    selectedAudioFormatId = submission.selectedAudioFormatId,
                 )
             }
             val msg = when {
@@ -1008,9 +1179,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun executeFireBurn(syncCookiesFirst: Boolean) {
         if (closingInFlight) return
         closingInFlight = true
+        clearDownloadFetchState()
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         clearBrowserClipboardIfNeeded()
+        if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT) {
+            bridgeBinder?.let { CbKeyBridgeService.clientLockLinkedVault(it) }
+        }
 
         val syncController = geckoController?.takeIf {
             syncCookiesFirst &&
@@ -1033,9 +1208,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun lockAndClose(fastKill: Boolean) {
         if (closingInFlight) return
         closingInFlight = true
+        clearDownloadFetchState()
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         clearBrowserClipboardIfNeeded()
+        if (lockVaultOnClose && publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT) {
+            bridgeBinder?.let { CbKeyBridgeService.clientLockLinkedVault(it) }
+        }
 
         val controller = geckoController
         if (!fastKill && controller != null && CbSessionManager.settings.storageMode == CbStorageMode.ENCRYPTED_SESSION) {
@@ -1122,12 +1301,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         showConfirmFireDialog: Boolean,
         pendingExternalUri: String?,
         downloadSheetRequest: DownloadSheetRequest?,
+        isFetchingMedia: Boolean,
+        fetchedMediaInfo: CbFetchedMediaInfo?,
+        mediaFetchError: String?,
         geckoController: CbGeckoController?,
         onDismissConfirmFire: () -> Unit,
         onConfirmFire: () -> Unit,
         onDismissExternalUri: () -> Unit,
         onConfirmExternalUri: (String) -> Unit,
         onDismissDownloadSheet: () -> Unit,
+        onRequestMediaFetch: () -> Unit,
+        onSkipMediaFetch: () -> Unit,
         onSubmitDownload: (CbDownloadSubmission) -> Unit,
         onCompleteSetup: (CbSetupSubmission) -> Unit,
         onUnlockStandalone: (CharArray) -> Unit,
@@ -1369,6 +1553,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 preselectedDirectUrl = downloadSheetRequest.preselectedDirectUrl,
                 settings = settings,
                 privateVaultInitialized = vaultInitialized,
+                isFetchingMetadata = isFetchingMedia,
+                fetchedInfo = fetchedMediaInfo,
+                fetchError = mediaFetchError,
+                onRequestFetch = onRequestMediaFetch,
+                onSkipFetch = onSkipMediaFetch,
                 onSubmit = onSubmitDownload,
                 onDismiss = onDismissDownloadSheet,
             )
@@ -1418,11 +1607,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_HANDOFF_TOKEN = "cb_handoff_token"
+        private const val EXTRA_LOCK_VAULT_ON_CLOSE = "cb_lock_vault_on_close"
 
-        fun createIntent(context: Context, handoffToken: String?): Intent {
+        fun createIntent(
+            context: Context,
+            handoffToken: String?,
+            lockVaultOnClose: Boolean = false,
+        ): Intent {
             return Intent(context, ConfidentialBrowserActivity::class.java).apply {
                 if (!handoffToken.isNullOrBlank()) {
                     putExtra(EXTRA_HANDOFF_TOKEN, handoffToken)
+                }
+                if (lockVaultOnClose) {
+                    putExtra(EXTRA_LOCK_VAULT_ON_CLOSE, true)
                 }
             }
         }

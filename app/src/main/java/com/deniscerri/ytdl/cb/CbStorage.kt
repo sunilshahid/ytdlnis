@@ -275,6 +275,7 @@ object CbStorage {
         fireBehavior = obj.enumVal("fireBehavior", CbFireBehavior.DIRECT_BURN),
         keepBookmarksOnFire = obj.bool("keepBookmarksOnFire", true),
         downloadAction = obj.enumVal("downloadAction", CbDownloadAction.ASK_CONFIG_SHEET),
+        dontFetchData = obj.bool("dontFetchData", false),
         downloadDestination = obj.enumVal("downloadDestination", CbDownloadDestination.PRIVATE_VAULT),
         directPresetQuality = obj.int("directPresetQuality", 1080),
         directPresetAudioOnly = obj.bool("directPresetAudioOnly", false),

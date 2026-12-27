@@ -844,7 +844,8 @@ class VaultActivity : AppCompatActivity() {
                 if (openCbAfterUnlock) {
                     openCbAfterUnlock = false
                     internalChildInFlight = true
-                    if (com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this)) {
+                    if (com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this, lockVaultOnClose = true)) {
+                        smoothExitOnly()
                         return
                     }
                     internalChildInFlight = false
@@ -3271,7 +3272,7 @@ class VaultActivity : AppCompatActivity() {
         if (!externalOverlayInFlight) {
             cancelActiveBiometrics()
         }
-        if (!smoothExitInFlight && !allowPmPause) {
+        if (!smoothExitInFlight && !allowPmPause && !externalOverlayInFlight && !internalChildInFlight) {
             uiState = uiState.copy(isBlackout = true)
         }
         super.onPause()
@@ -3312,8 +3313,24 @@ class VaultActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        setupOnlyMode = intent.getBooleanExtra(EXTRA_SETUP_ONLY, false)
+        openCbAfterUnlock = intent.getBooleanExtra(EXTRA_OPEN_CB_AFTER_UNLOCK, false)
+        uiState = uiState.copy(
+            unlockForConfidentialBrowser = openCbAfterUnlock,
+            isBlackout = false,
+        )
+        renderCurrentState(autoTriggerBiometrics = !VaultSessionManager.isUnlocked.value)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && uiState.isBlackout && !panicExited) {
+            uiState = uiState.copy(isBlackout = false)
+            return
+        }
         if (!panicExited &&
             !smoothExitInFlight &&
             !internalChildInFlight &&

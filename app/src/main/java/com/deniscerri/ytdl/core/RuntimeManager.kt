@@ -778,7 +778,14 @@ object RuntimeManager {
             val payloadObj = org.json.JSONObject()
                 .put("args", org.json.JSONArray(command.drop(2)))
                 .put("cookies", cookies)
-            extraPayload.forEach { (k, v) -> if (v != null) payloadObj.put(k, v) }
+            extraPayload.forEach { (k, v) ->
+                when (v) {
+                    null -> Unit
+                    is Map<*, *> -> payloadObj.put(k, org.json.JSONObject(v))
+                    is Collection<*> -> payloadObj.put(k, org.json.JSONArray(v))
+                    else -> payloadObj.put(k, v)
+                }
+            }
             val input = payloadObj.toString().toByteArray()
             try {
                 try {

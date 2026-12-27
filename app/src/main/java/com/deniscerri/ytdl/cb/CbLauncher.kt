@@ -62,9 +62,13 @@ object CbLauncher {
      * Called directly by [VaultActivity] immediately after a successful Primary or Decoy unlock
      * when launched with [VaultActivity.EXTRA_OPEN_CB_AFTER_UNLOCK].
      */
-    fun launchFromUnlockedVault(context: Context): Boolean {
+    fun launchFromUnlockedVault(context: Context, lockVaultOnClose: Boolean = false): Boolean {
         val token = CbKeyBridgeService.issueLinkedHandoffToken(context) ?: return false
-        val intent = ConfidentialBrowserActivity.createIntent(context, handoffToken = token).apply {
+        val intent = ConfidentialBrowserActivity.createIntent(
+            context = context,
+            handoffToken = token,
+            lockVaultOnClose = lockVaultOnClose,
+        ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

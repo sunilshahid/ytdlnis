@@ -168,6 +168,7 @@ data class CbEncryptedSettings(
     val fireBehavior: CbFireBehavior = CbFireBehavior.DIRECT_BURN,
     val keepBookmarksOnFire: Boolean = true,
     val downloadAction: CbDownloadAction = CbDownloadAction.ASK_CONFIG_SHEET,
+    val dontFetchData: Boolean = false,
     val downloadDestination: CbDownloadDestination = CbDownloadDestination.PRIVATE_VAULT,
     val directPresetQuality: Int = 1080,
     val directPresetAudioOnly: Boolean = false,

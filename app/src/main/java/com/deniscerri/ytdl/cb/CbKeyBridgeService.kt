@@ -126,6 +126,8 @@ class CbKeyBridgeService : Service() {
                     val directStreamUrl = data.readString()
                     val container = data.readString()
                     val openFullDownloader = data.readInt() == 1
+                    val selectedFormatId = data.readString()
+                    val selectedAudioFormatId = data.readString()
                     val accepted = downloadDispatchHandler?.invoke(
                         CbDownloadDispatchRequest(
                             context = applicationContext,
@@ -141,10 +143,42 @@ class CbKeyBridgeService : Service() {
                             directStreamUrl = directStreamUrl,
                             container = container,
                             openFullDownloader = openFullDownloader,
+                            selectedFormatId = selectedFormatId,
+                            selectedAudioFormatId = selectedAudioFormatId,
                         )
                     ) ?: false
                     reply?.writeNoException()
                     reply?.writeInt(if (accepted) 1 else 0)
+                    true
+                }
+
+                TRANSACT_LOCK_LINKED_VAULT -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    VaultSessionManager.lockAndZeroize()
+                    reply?.writeNoException()
+                    true
+                }
+
+                TRANSACT_FETCH_MEDIA_INFO -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val url = data.readString().orEmpty()
+                    val netscapeCookies = data.readString()
+                    val userAgent = data.readString()
+                    val referer = data.readString()
+                    val result = mediaFetchHandler?.invoke(
+                        CbMediaFetchRequest(
+                            context = applicationContext,
+                            url = url,
+                            netscapeCookies = netscapeCookies,
+                            userAgent = userAgent,
+                            referer = referer,
+                        )
+                    ) ?: CbMediaFetchResult(ok = false, errorMessage = "Media fetch handler unavailable")
+                    reply?.writeNoException()
+                    reply?.writeInt(if (result.ok) 1 else 0)
+                    reply?.writeString(result.jsonMeta)
+                    reply?.writeByteArray(result.thumbnailBytes)
+                    reply?.writeString(result.errorMessage)
                     true
                 }
 
@@ -169,6 +203,23 @@ class CbKeyBridgeService : Service() {
         val directStreamUrl: String?,
         val container: String?,
         val openFullDownloader: Boolean = false,
+        val selectedFormatId: String? = null,
+        val selectedAudioFormatId: String? = null,
+    )
+
+    data class CbMediaFetchRequest(
+        val context: Context,
+        val url: String,
+        val netscapeCookies: String?,
+        val userAgent: String?,
+        val referer: String?,
+    )
+
+    data class CbMediaFetchResult(
+        val ok: Boolean,
+        val jsonMeta: String? = null,
+        val thumbnailBytes: ByteArray? = null,
+        val errorMessage: String? = null,
     )
 
     data class ClaimedLinkedSession(
@@ -203,6 +254,8 @@ class CbKeyBridgeService : Service() {
         const val TRANSACT_ENQUEUE_DOWNLOAD = IBinder.FIRST_CALL_TRANSACTION + 5
         const val TRANSACT_STAGE_SETUP_SETTINGS = IBinder.FIRST_CALL_TRANSACTION + 6
         const val TRANSACT_CLAIM_SETUP_SETTINGS = IBinder.FIRST_CALL_TRANSACTION + 7
+        const val TRANSACT_LOCK_LINKED_VAULT = IBinder.FIRST_CALL_TRANSACTION + 8
+        const val TRANSACT_FETCH_MEDIA_INFO = IBinder.FIRST_CALL_TRANSACTION + 9
         const val CALLBACK_ON_VAULT_LOCKED = IBinder.FIRST_CALL_TRANSACTION + 1
 
         private const val HANDOFF_TTL_MS = 10_000L
@@ -217,6 +270,9 @@ class CbKeyBridgeService : Service() {
 
         @Volatile
         var downloadDispatchHandler: ((CbDownloadDispatchRequest) -> Boolean)? = null
+
+        @Volatile
+        var mediaFetchHandler: ((CbMediaFetchRequest) -> CbMediaFetchResult)? = null
 
         private fun ensureVaultLockHookRegistered() {
             if (vaultLockHookRegistered) return
@@ -459,6 +515,8 @@ class CbKeyBridgeService : Service() {
             directStreamUrl: String?,
             container: String?,
             openFullDownloader: Boolean = false,
+            selectedFormatId: String? = null,
+            selectedAudioFormatId: String? = null,
         ): Boolean {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
@@ -476,11 +534,62 @@ class CbKeyBridgeService : Service() {
                 data.writeString(directStreamUrl)
                 data.writeString(container)
                 data.writeInt(if (openFullDownloader) 1 else 0)
+                data.writeString(selectedFormatId)
+                data.writeString(selectedAudioFormatId)
                 remote.transact(TRANSACT_ENQUEUE_DOWNLOAD, data, reply, 0)
                 reply.readException()
                 reply.readInt() == 1
             } catch (_: Throwable) {
                 false
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        fun clientLockLinkedVault(remote: IBinder) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                remote.transact(TRANSACT_LOCK_LINKED_VAULT, data, reply, 0)
+                reply.readException()
+            } catch (_: Throwable) {
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        fun clientFetchMediaInfo(
+            remote: IBinder,
+            url: String,
+            netscapeCookies: String?,
+            userAgent: String?,
+            referer: String?,
+        ): CbMediaFetchResult {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            return try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                data.writeString(url)
+                data.writeString(netscapeCookies)
+                data.writeString(userAgent)
+                data.writeString(referer)
+                remote.transact(TRANSACT_FETCH_MEDIA_INFO, data, reply, 0)
+                reply.readException()
+                val ok = reply.readInt() == 1
+                val jsonMeta = reply.readString()
+                val thumbBytes = reply.createByteArray()
+                val errMsg = reply.readString()
+                CbMediaFetchResult(
+                    ok = ok,
+                    jsonMeta = jsonMeta,
+                    thumbnailBytes = thumbBytes,
+                    errorMessage = errMsg,
+                )
+            } catch (t: Throwable) {
+                CbMediaFetchResult(ok = false, errorMessage = t.message ?: "Metadata fetch failed")
             } finally {
                 data.recycle()
                 reply.recycle()

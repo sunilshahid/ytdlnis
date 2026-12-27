@@ -418,6 +418,16 @@ fun CbSettingsSheet(
                                         )
                                     },
                                 )
+                                // Only relevant when user chooses format per video (not when resolution is already pre-selected).
+                                if (settings.downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) {
+                                    CbSwitchPreference(
+                                        title = stringResource(R.string.quick_download_title),
+                                        summary = stringResource(R.string.quick_download_summary),
+                                        iconRes = R.drawable.ic_downloads,
+                                        checked = settings.dontFetchData,
+                                        onCheckedChange = { onUpdateSettings(settings.copy(dontFetchData = it)) },
+                                    )
+                                }
                                 val destEntries = if (privateVaultInitialized) {
                                     listOf("Private Vault (Zero-Disk)", "Regular Downloads")
                                 } else {

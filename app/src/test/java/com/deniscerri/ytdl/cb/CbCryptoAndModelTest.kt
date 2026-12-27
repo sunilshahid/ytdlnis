@@ -220,10 +220,12 @@ class CbCryptoAndModelTest {
         assertFalse(partialSettings.liveSearchSuggestions)
         assertEquals(CbTabViewStyle.PRIVACY_CARDS, partialSettings.tabViewStyle)
         assertTrue(partialSettings.screenshotProtectionEnabled)
+        assertFalse(partialSettings.dontFetchData)
 
-        val explicitScreenshotOff = CbStorage.parseEncryptedSettings(
-            JsonParser.parseString("""{"screenshotProtectionEnabled":false}""").asJsonObject
+        val explicitFlags = CbStorage.parseEncryptedSettings(
+            JsonParser.parseString("""{"screenshotProtectionEnabled":false,"dontFetchData":true}""").asJsonObject
         )
-        assertFalse(explicitScreenshotOff.screenshotProtectionEnabled)
+        assertFalse(explicitFlags.screenshotProtectionEnabled)
+        assertTrue(explicitFlags.dontFetchData)
     }
 }

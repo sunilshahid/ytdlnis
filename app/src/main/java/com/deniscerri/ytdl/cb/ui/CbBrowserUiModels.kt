@@ -20,6 +20,28 @@ data class CbLoadError(
     val description: String,
 )
 
+data class CbFetchedFormat(
+    val formatId: String,
+    val label: String,
+    val height: Int,
+    val fps: Int,
+    val codecLabel: String,
+    val ext: String,
+    val filesizeBytes: Long,
+    val isAudioOnly: Boolean,
+    val hasAudio: Boolean,
+    val tbrKbps: Double,
+)
+
+data class CbFetchedMediaInfo(
+    val url: String,
+    val title: String,
+    val uploader: String,
+    val durationSec: Long,
+    val formats: List<CbFetchedFormat>,
+    val thumbnail: Bitmap? = null,
+)
+
 data class CbTabUiModel(
     val id: String,
     val url: String = "",
