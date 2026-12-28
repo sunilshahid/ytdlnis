@@ -29,13 +29,24 @@ object VaultFileCipher {
         uuid: String,
         cipherVersion: Int = VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        prepareParent: ((parentDir: File) -> Boolean)? = null,
+        commitFile: ((tempFile: File, outputFile: File) -> Boolean)? = null,
     ): VaultHeader {
         require(VaultHeader.isAuthenticatedGcmVersion(cipherVersion))
         val streaming = plaintextLength == UNKNOWN_LENGTH
         require(streaming || plaintextLength in 1L..VaultHeader.MAX_PAYLOAD_BYTES)
         require(!streaming || cipherVersion == VaultHeader.VERSION_GCM_CHUNKS_OPAQUE_V5)
-        outputFile.parentFile?.mkdirs()
+        val parent = outputFile.parentFile
+        if (parent != null) {
+            if (prepareParent != null) {
+                if (!prepareParent(parent)) {
+                    throw IOException("Vault write admission denied")
+                }
+            } else {
+                parent.mkdirs()
+            }
+        }
 
         val tempFile = File(outputFile.parentFile, "${outputFile.name}.${System.nanoTime()}.writing")
         tempFile.delete()
@@ -124,7 +135,14 @@ object VaultFileCipher {
             }
             val header = VaultHeader.readAndVerify(tempFile, rootKey)
             // Atomic POSIX rename replaces any existing destination without a delete-before-rename window.
-            if (!tempFile.renameTo(outputFile)) {
+            // Callers can supply [commitFile] to coordinate finalization under `vaultFilesLock.read`
+            // so a stale ingest can never resurrect `.video.enc` after `wipeEntireVault` (HIGH-02).
+            val committedOk = if (commitFile != null) {
+                commitFile(tempFile, outputFile)
+            } else {
+                tempFile.renameTo(outputFile)
+            }
+            if (!committedOk) {
                 throw IOException("Failed to finalize vault file: ${outputFile.name}")
             }
             // Normalize filesystem mtime to epoch 0 to defeat forensic timeline correlation

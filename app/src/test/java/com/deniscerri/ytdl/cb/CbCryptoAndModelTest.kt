@@ -7,10 +7,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.charset.StandardCharsets
 
 class CbCryptoAndModelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun deriveLinkedBdk_separatesPrimaryDecoyAndRawVaultDek() {
@@ -287,5 +292,84 @@ class CbCryptoAndModelTest {
 
         val signedInSapisid = ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\treal_sapisid_value"
         assertTrue(CbUrlNormalizer.hasSignedInYoutubeCookies(signedInSapisid))
+    }
+
+    @Test
+    fun cbSessionManager_staleSettingsAndStateWritesRejectedAcrossBurnAndSessionSwitch() {
+        val dir = tempFolder.newFolder("cb_session_interleave")
+        val bdk1 = VaultCryptoPrimitives.randomBytes(32)
+        val bdk2 = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            // 1. Unlock session 1 (PRIMARY, ENCRYPTED_SESSION)
+            CbStorage.saveEncryptedSettingsInDir(
+                dir,
+                bdk1,
+                CbProfileSlot.PRIMARY,
+                CbEncryptedSettings(
+                    searchEngine = CbSearchEngine.DUCKDUCKGO,
+                    storageMode = CbStorageMode.ENCRYPTED_SESSION,
+                ),
+            )
+            CbSessionManager.unlockWithBdkInDir(dir, bdk1.copyOf(), CbProfileSlot.PRIMARY, decoy = false)
+
+            // Deterministic interleaving (ASTRA-1): delayed updateSettings from session 1 fires
+            // AFTER session 1 locks and session 2 (DECOY) unlocks -> MUST NOT write disk or
+            // overwrite session 2's in-memory settings!
+            val committedStaleSettings = CbSessionManager.updateSettingsInDir(
+                rootDir = dir,
+                updated = CbEncryptedSettings(
+                    searchEngine = CbSearchEngine.BRAVE,
+                    storageMode = CbStorageMode.ENCRYPTED_SESSION,
+                ),
+                beforeDiskWriteForTest = {
+                    CbSessionManager.lockAndZeroize()
+                    CbSessionManager.unlockWithBdkInDir(dir, bdk2.copyOf(), CbProfileSlot.DECOY, decoy = true)
+                },
+            )
+            assertFalse("Stale settings write from superseded session must be rejected", committedStaleSettings)
+            assertEquals(CbProfileSlot.DECOY, CbSessionManager.profileSlot)
+            assertEquals(CbSearchEngine.DUCKDUCKGO, CbSessionManager.settings.searchEngine)
+            // Disk for PRIMARY must remain DUCKDUCKGO (not overwritten with BRAVE!)
+            assertEquals(
+                CbSearchEngine.DUCKDUCKGO,
+                CbStorage.loadEncryptedSettingsInDir(dir, bdk1, CbProfileSlot.PRIMARY).searchEngine,
+            )
+
+            // 2. Deterministic interleaving (HIGH-12): delayed updateAndPersistState from session
+            // fires AFTER Fire Burn -> MUST NOT resurrect burned cookies/tabs on disk!
+            CbSessionManager.lockAndZeroize()
+            CbSessionManager.unlockWithBdkInDir(dir, bdk1.copyOf(), CbProfileSlot.PRIMARY, decoy = false)
+            val preBurnState = CbPersistedState(
+                cookies = listOf(CbCookieEntry(name = "track", value = "secret", domain = ".evil.test")),
+                tabs = listOf(CbTabSnapshot(id = "t1", url = "https://evil.test", title = "Evil", isActive = true)),
+            )
+            val committedAfterBurn = CbSessionManager.updateAndPersistStateInDir(
+                rootDir = dir,
+                updated = preBurnState,
+                beforeDiskWriteForTest = {
+                    CbSessionManager.burnSessionInDir(dir, shutdownGecko = false)
+                },
+            )
+            assertFalse("Stale state checkpoint after Fire Burn must be rejected", committedAfterBurn)
+            assertFalse(CbSessionManager.isUnlocked.value)
+            val reloadedAfterBurn = CbStorage.loadPersistedStateInDir(dir, bdk1, CbProfileSlot.PRIMARY)
+            assertTrue("Burned cookies must not be resurrected", reloadedAfterBurn.cookies.isEmpty())
+            assertTrue("Burned tabs must not be resurrected", reloadedAfterBurn.tabs.isEmpty())
+
+            // 3. Failed unlockWithBdk (wrong BDK -> AEADBadTagException) MUST still wipe caller's BDK bytes!
+            val wrongBdk = VaultCryptoPrimitives.randomBytes(32)
+            var failedAead = false
+            try {
+                CbSessionManager.unlockWithBdkInDir(dir, wrongBdk, CbProfileSlot.PRIMARY, decoy = false)
+            } catch (_: java.security.GeneralSecurityException) {
+                failedAead = true
+            }
+            assertTrue("Wrong BDK must throw AEAD failure", failedAead)
+            assertTrue("Caller BDK buffer must be wiped in finally even on AEAD failure", wrongBdk.all { it == 0.toByte() })
+        } finally {
+            CbSessionManager.lockAndZeroize()
+            bdk1.fill(0)
+            bdk2.fill(0)
+        }
     }
 }

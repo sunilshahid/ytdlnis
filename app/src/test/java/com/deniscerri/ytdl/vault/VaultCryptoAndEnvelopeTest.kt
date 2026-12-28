@@ -3140,6 +3140,148 @@ class VaultCryptoAndEnvelopeTest {
         VaultSessionManager.lockAndZeroize()
     }
 
+    @Test
+    fun wave1_wipeMarkerOrdering_restartableInterruptedFinalization_andReplacementVaultProtection() {
+        val dir = tempFolder.newFolder("wipe_marker_order")
+        val marker = File(dir, "vault_cleanup_pending.marker")
+        val genFile = File(dir, "vault_generation")
+        val envFile = File(dir, "vault_envelope.bin")
+        val legacyEnvFile = File(dir, "vault_envelope.json")
+
+        // 1. Fresh wipe (no marker) is authorized
+        genFile.writeText("gen-old-uuid")
+        assertTrue(VaultStorage.isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile))
+
+        // 2. Normal retry (marker matches genFile) is authorized
+        marker.writeText("gen-old-uuid")
+        assertTrue(VaultStorage.isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile))
+
+        // 3. Replacement vault safety: old marker + NEW genFile MUST be rejected!
+        genFile.writeText("gen-replacement-uuid")
+        assertFalse(
+            "Old marker must NEVER target a replacement vault with a new generation",
+            VaultStorage.isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile),
+        )
+
+        // 4. Interrupted finalization (CRIT-03): marker present, genFile already deleted, NO envelope -> restartable!
+        genFile.delete()
+        assertTrue(
+            "Interrupted wipe with deleted genFile and no replacement envelope must be restartable",
+            VaultStorage.isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile),
+        )
+
+        // 5. Interrupted marker with an existing replacement envelope -> MUST be rejected!
+        envFile.writeBytes(byteArrayOf(1, 2, 3))
+        assertFalse(
+            "Orphan marker must NEVER authorize wiping when a replacement envelope exists",
+            VaultStorage.isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile),
+        )
+        envFile.delete()
+
+        // 6. finalizeWipeMarkers deletes marker FIRST and genFile SECOND
+        genFile.writeText("gen-final-uuid")
+        marker.writeText("gen-final-uuid")
+        assertTrue(VaultStorage.finalizeWipeMarkers(marker, genFile))
+        assertFalse(marker.exists())
+        assertFalse(genFile.exists())
+    }
+
+    @Test
+    fun wave1_trimMemoryLockDeferral_boundedOverlayLeaseExpiry_andLinkedCbPredicate() {
+        val origClock = VaultSessionManager.elapsedRealtimeProvider
+        var nowMs = 10_000L
+        var linkedCbActive = false
+        try {
+            VaultSessionManager.lockAndZeroize()
+            VaultSessionManager.elapsedRealtimeProvider = { nowMs }
+            VaultSessionManager.setLinkedCbSessionPredicate { linkedCbActive }
+
+            // Locked -> never defers
+            assertFalse(VaultSessionManager.shouldDeferTrimMemoryLock())
+
+            val gen = VaultSessionManager.generation()
+            VaultSessionManager.unlockWithKey(VaultCryptoPrimitives.randomBytes(32), expectedGeneration = gen)
+
+            // Ordinary unlocked state -> MUST lock on TRIM_MEMORY_UI_HIDDEN (defer == false)
+            assertFalse(VaultSessionManager.shouldDeferTrimMemoryLock())
+
+            // Active bounded external overlay lease defers strictly until expiry
+            val token = VaultSessionManager.acquireExternalOverlayLease(durationMs = 5_000L)
+            assertTrue(VaultSessionManager.shouldDeferTrimMemoryLock())
+            nowMs += 4_999L
+            assertTrue(VaultSessionManager.shouldDeferTrimMemoryLock())
+            nowMs += 1L
+            assertFalse("Expired overlay lease must NOT defer lock", VaultSessionManager.shouldDeferTrimMemoryLock())
+            VaultSessionManager.releaseExternalOverlayLease(token)
+
+            // Early release immediately stops deferring
+            val token2 = VaultSessionManager.acquireExternalOverlayLease(durationMs = 30_000L)
+            assertTrue(VaultSessionManager.shouldDeferTrimMemoryLock())
+            VaultSessionManager.releaseExternalOverlayLease(token2)
+            assertFalse(VaultSessionManager.shouldDeferTrimMemoryLock())
+
+            // Linked CB predicate defers only while unlocked and predicate is true
+            linkedCbActive = true
+            assertTrue(VaultSessionManager.shouldDeferTrimMemoryLock())
+            VaultSessionManager.lockAndZeroize()
+            assertFalse("Lock must clear deferral even if predicate stays true", VaultSessionManager.shouldDeferTrimMemoryLock())
+        } finally {
+            VaultSessionManager.lockAndZeroize()
+            VaultSessionManager.setLinkedCbSessionPredicate(null)
+            VaultSessionManager.elapsedRealtimeProvider = origClock
+        }
+    }
+
+    @Test
+    fun wave1_failedDownloadPreservesCbIsolation_andEncryptStreamAdmissionBlocksPostWipeResurrection() {
+        // 1. MED-10 -> HIGH: VaultFailedDownload preserves isolateFromMainAppSession across JSON round-trip
+        val cbFailed = VaultFailedDownload(
+            id = "cb-fail-1",
+            url = "https://example.test/private-video",
+            title = "Private",
+            isolateFromMainAppSession = true,
+        )
+        val parsedCb = VaultFailedDownload.fromJsonString(cbFailed.toJsonString())
+        assertTrue(parsedCb.isolateFromMainAppSession)
+
+        val legacyJson = """{"id":"old-1","url":"https://example.test/v","title":"Old"}"""
+        assertFalse(VaultFailedDownload.fromJsonString(legacyJson).isolateFromMainAppSession)
+
+        // 2. HIGH-02: VaultFileCipher commit admission rejection deletes staging file & leaves ZERO .video.enc
+        val itemsDir = tempFolder.newFolder("post_wipe_guard")
+        val outFile = File(itemsDir, "deadbeef.video.enc")
+        val rootKey = VaultCryptoPrimitives.randomBytes(32)
+        assertThrows(java.io.IOException::class.java) {
+            VaultFileCipher.encryptStream(
+                input = ByteArrayInputStream("video-payload-bytes".toByteArray()),
+                plaintextLength = VaultFileCipher.UNKNOWN_LENGTH,
+                outputFile = outFile,
+                rootKey = rootKey,
+                uuid = "deadbeef",
+                commitFile = { _, _ -> false },
+            )
+        }
+        assertFalse("Rejected commit must NEVER leave .video.enc on disk", outFile.exists())
+        assertTrue(
+            "Rejected commit must clean up .writing staging files",
+            itemsDir.listFiles().orEmpty().none { it.name.endsWith(".writing") },
+        )
+
+        // 3. prepareParent rejection stops before creating any directory
+        val blockedDir = File(tempFolder.root, "must_not_be_created")
+        assertThrows(java.io.IOException::class.java) {
+            VaultFileCipher.encryptStream(
+                input = ByteArrayInputStream("abc".toByteArray()),
+                plaintextLength = VaultFileCipher.UNKNOWN_LENGTH,
+                outputFile = File(blockedDir, "x.video.enc"),
+                rootKey = rootKey,
+                uuid = "x",
+                prepareParent = { false },
+            )
+        }
+        assertFalse("Rejected prepareParent must not create vault items dir", blockedDir.exists())
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

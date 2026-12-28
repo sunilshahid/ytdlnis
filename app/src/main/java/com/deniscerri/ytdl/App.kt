@@ -142,7 +142,9 @@ class App : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            com.deniscerri.ytdl.vault.VaultSessionManager.lockAndZeroize()
+            if (!com.deniscerri.ytdl.vault.VaultSessionManager.shouldDeferTrimMemoryLock()) {
+                com.deniscerri.ytdl.vault.VaultSessionManager.lockAndZeroize()
+            }
             com.deniscerri.ytdl.ui.compose.components.DownloadPreviewMemoryCache.clear()
         }
     }

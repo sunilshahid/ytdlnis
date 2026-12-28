@@ -236,6 +236,7 @@ object VaultDownloadQueue {
                 failedAtMs = System.currentTimeMillis(),
                 container = sanitized.container,
                 removeAudio = sanitized.videoPreferences.removeAudio,
+                isolateFromMainAppSession = isolateFromMainAppSession,
             )
             if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub)) {
                 continue
@@ -331,7 +332,11 @@ object VaultDownloadQueue {
             vaultMode = true,
             vaultJobUuid = "",
         )
-        val count = enqueue(appCtx, listOf(item))
+        val count = enqueue(
+            context = appCtx,
+            rawItems = listOf(item),
+            isolateFromMainAppSession = failed.isolateFromMainAppSession,
+        )
         if (count > 0) {
             VaultRepository.dismissSealedFailedDownload(appCtx, failed.id)
             _completedVersion.value = _completedVersion.value + 1L
@@ -370,12 +375,15 @@ object VaultDownloadQueue {
         toKill.forEach { uuid ->
             runCatching { RuntimeManager.getInstance().destroyProcessById(processIdFor(uuid)) }
             scrubJobCookieFiles(appCtx, uuid)
-            // Shred temporary config/URL .txt files while preserving .part fragments for resume
+            // Shred temporary config/URL .txt files while preserving .part fragments for resume.
+            // Never call `tempDirForJob` here (it mkdirs & registers activeJobTempUuids, VA-C02/HIGH-02).
             runCatching {
-                val jobDir = VaultStorage.tempDirForJob(appCtx, uuid)
-                jobDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name.endsWith(".txt", ignoreCase = true)) {
-                        VaultStorage.overwriteAndDelete(f)
+                val jobDir = VaultStorage.existingTempDirForJob(appCtx, uuid)
+                if (jobDir.exists() && jobDir.isDirectory) {
+                    jobDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.endsWith(".txt", ignoreCase = true)) {
+                            VaultStorage.overwriteAndDelete(f)
+                        }
                     }
                 }
             }
@@ -577,6 +585,7 @@ object VaultDownloadQueue {
             failedAtMs = System.currentTimeMillis(),
             container = job.item.container,
             removeAudio = job.item.videoPreferences.removeAudio,
+            isolateFromMainAppSession = job.isolateFromMainAppSession,
         )
         VaultRepository.sealFailedDownloadNotice(appCtx, failedNotice)
         VaultRepository.removeInFlightDownloadStub(appCtx, uuid)

@@ -63,7 +63,10 @@ object CbLauncher {
      * when launched with [VaultActivity.EXTRA_OPEN_CB_AFTER_UNLOCK].
      */
     fun launchFromUnlockedVault(context: Context, lockVaultOnClose: Boolean = false): Boolean {
-        val token = CbKeyBridgeService.issueLinkedHandoffToken(context) ?: return false
+        val token = CbKeyBridgeService.issueLinkedHandoffToken(
+            context = context,
+            lockVaultOnExpire = lockVaultOnClose,
+        ) ?: return false
         val intent = ConfidentialBrowserActivity.createIntent(
             context = context,
             handoffToken = token,

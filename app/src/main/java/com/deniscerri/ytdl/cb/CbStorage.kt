@@ -99,8 +99,14 @@ object CbStorage {
         context: Context,
         bdk: ByteArray,
         slot: CbProfileSlot,
+    ): CbEncryptedSettings = loadEncryptedSettingsInDir(rootDir(context), bdk, slot)
+
+    internal fun loadEncryptedSettingsInDir(
+        dir: File,
+        bdk: ByteArray,
+        slot: CbProfileSlot,
     ): CbEncryptedSettings = synchronized(ioLock) {
-        val file = settingsFile(context, slot)
+        val file = File(dir, "c_${slot.slotId}.bin")
         if (!file.exists()) return CbEncryptedSettings()
         val blob = file.readBytes()
         val plain = CbCryptoEngine.decryptBlob(bdk, "${slot.aadLabel}:settings", blob)
@@ -118,11 +124,18 @@ object CbStorage {
         bdk: ByteArray,
         slot: CbProfileSlot,
         settings: CbEncryptedSettings,
+    ) = saveEncryptedSettingsInDir(rootDir(context), bdk, slot, settings)
+
+    internal fun saveEncryptedSettingsInDir(
+        dir: File,
+        bdk: ByteArray,
+        slot: CbProfileSlot,
+        settings: CbEncryptedSettings,
     ) = synchronized(ioLock) {
         val plain = gson.toJson(settings).toByteArray(StandardCharsets.UTF_8)
         try {
             val blob = CbCryptoEngine.encryptBlob(bdk, "${slot.aadLabel}:settings", plain)
-            atomicWrite(settingsFile(context, slot), blob)
+            atomicWrite(File(dir, "c_${slot.slotId}.bin"), blob)
         } finally {
             plain.fill(0)
         }
@@ -132,8 +145,14 @@ object CbStorage {
         context: Context,
         bdk: ByteArray,
         slot: CbProfileSlot,
+    ): CbPersistedState = loadPersistedStateInDir(rootDir(context), bdk, slot)
+
+    internal fun loadPersistedStateInDir(
+        dir: File,
+        bdk: ByteArray,
+        slot: CbProfileSlot,
     ): CbPersistedState = synchronized(ioLock) {
-        val file = stateFile(context, slot)
+        val file = File(dir, "s_${slot.slotId}.bin")
         if (!file.exists()) return CbPersistedState()
         val blob = file.readBytes()
         val plain = CbCryptoEngine.decryptBlob(bdk, "${slot.aadLabel}:state", blob)
@@ -151,18 +170,28 @@ object CbStorage {
         bdk: ByteArray,
         slot: CbProfileSlot,
         state: CbPersistedState,
+    ) = savePersistedStateInDir(rootDir(context), bdk, slot, state)
+
+    internal fun savePersistedStateInDir(
+        dir: File,
+        bdk: ByteArray,
+        slot: CbProfileSlot,
+        state: CbPersistedState,
     ) = synchronized(ioLock) {
         val plain = gson.toJson(state).toByteArray(StandardCharsets.UTF_8)
         try {
             val blob = CbCryptoEngine.encryptBlob(bdk, "${slot.aadLabel}:state", plain)
-            atomicWrite(stateFile(context, slot), blob)
+            atomicWrite(File(dir, "s_${slot.slotId}.bin"), blob)
         } finally {
             plain.fill(0)
         }
     }
 
-    fun shredSessionState(context: Context, slot: CbProfileSlot) = synchronized(ioLock) {
-        val file = stateFile(context, slot)
+    fun shredSessionState(context: Context, slot: CbProfileSlot) =
+        shredSessionStateInDir(rootDir(context), slot)
+
+    internal fun shredSessionStateInDir(dir: File, slot: CbProfileSlot) = synchronized(ioLock) {
+        val file = File(dir, "s_${slot.slotId}.bin")
         if (file.exists()) {
             VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
         }

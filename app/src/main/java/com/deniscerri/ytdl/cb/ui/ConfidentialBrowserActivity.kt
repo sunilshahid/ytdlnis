@@ -186,13 +186,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var downloadFetchJob: Job? = null
     private var closingInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var fireBurnForceKillRunnable: Runnable? = null
 
     private val remoteVaultLockCallback = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (getCallingUid() != android.os.Process.myUid()) {
+                throw SecurityException("Cross-UID callback to ConfidentialBrowserActivity denied")
+            }
             if (code == CbKeyBridgeService.CALLBACK_ON_VAULT_LOCKED) {
                 data.enforceInterface(CbKeyBridgeService.CALLBACK_DESCRIPTOR)
                 mainHandler.post {
-                    if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT && CbSessionManager.isUnlocked.value) {
+                    if (showFireBurnOverlay) {
+                        forceFinishFireBurnNow()
+                    } else if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT && CbSessionManager.isUnlocked.value) {
                         lockAndClose(fastKill = true)
                     }
                 }
@@ -204,8 +210,12 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF && CbSessionManager.isUnlocked.value) {
-                lockAndClose(fastKill = true)
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                if (showFireBurnOverlay || closingInFlight) {
+                    forceFinishFireBurnNow()
+                } else if (CbSessionManager.isUnlocked.value) {
+                    lockAndClose(fastKill = true)
+                }
             }
         }
     }
@@ -225,6 +235,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             bridgeBinder = null
+            // HIGH-12a: Revoke linked session immediately on main-process bridge loss rather than
+            // leaving `:cb` unlocked while Private Vault may have died, locked, or restarted.
+            if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT && CbSessionManager.isUnlocked.value) {
+                mainHandler.post { lockAndClose(fastKill = true) }
+            }
         }
     }
 
@@ -508,6 +523,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         super.onPause()
         theftDetector.stop()
         geckoController?.pauseAllMedia()
+        if (showFireBurnOverlay) {
+            forceFinishFireBurnNow()
+            return
+        }
         if (CbSessionManager.isUnlocked.value) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec == 0) {
@@ -548,6 +567,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        fireBurnForceKillRunnable?.let { mainHandler.removeCallbacks(it) }
+        fireBurnForceKillRunnable = null
         clearDownloadFetchState()
         vpnGuard.stop()
         theftDetector.stop()
@@ -608,6 +629,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
 
         if (CbSessionManager.isUnlocked.value) {
+            // HIGH-12a: Never bypass renewed Vault lock-status validation when linked to Vault.
+            if (publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT && !status.unlocked) {
+                lockAndClose(fastKill = true)
+                return
+            }
             syncLocalSessionState()
             proceedAfterUnlock()
             return
@@ -621,7 +647,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     CbKeyBridgeService.clientClaimLinkedSession(remote, token)
                 }
                 if (claimed != null) {
-                    withContext(Dispatchers.IO) {
+                    val unlockedOk = withContext(Dispatchers.IO) {
                         val slot = if (claimed.isDecoy) CbProfileSlot.DECOY else CbProfileSlot.PRIMARY
                         val stagedJson = if (!claimed.isDecoy) {
                             CbKeyBridgeService.clientClaimSetupSettings(remote)
@@ -634,13 +660,34 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 CbStorage.saveEncryptedSettings(applicationContext, claimed.bdk, slot, parsed)
                             }
                         }
-                        CbSessionManager.unlockWithBdk(
-                            context = applicationContext,
-                            bdk = claimed.bdk,
-                            slot = slot,
-                            decoy = claimed.isDecoy,
-                            ingestPublicKeyB64 = claimed.ingestPublicKeyB64,
-                        )
+                        try {
+                            CbSessionManager.unlockWithBdk(
+                                context = applicationContext,
+                                bdk = claimed.bdk,
+                                slot = slot,
+                                decoy = claimed.isDecoy,
+                                ingestPublicKeyB64 = claimed.ingestPublicKeyB64,
+                            )
+                            true
+                        } catch (_: java.security.GeneralSecurityException) {
+                            // CRIT-04: Stale linked browser blobs from a previously wiped Vault
+                            // cannot decrypt under the new Vault's BDK — reset linked CB cleanly
+                            // instead of entering an uncaught AEADBadTagException crash loop.
+                            CbStorage.wipeAllBrowserData(applicationContext)
+                            false
+                        }
+                    }
+                    if (!unlockedOk) {
+                        publicMeta = CbPublicMeta()
+                        encryptedSettings = CbEncryptedSettings()
+                        persistedState = CbPersistedState()
+                        Toast.makeText(
+                            this,
+                            "Previous linked browser data was cleared after Vault reset. Set up Confidential Browser again.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        stage = Stage.SETUP
+                        return
                     }
                     syncLocalSessionState()
                     proceedAfterUnlock()
@@ -1132,8 +1179,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         val oldBmp = fetchedMediaInfo?.thumbnail
         fetchedMediaInfo = null
         if (oldBmp != null) {
-            runCatching { if (!oldBmp.isRecycled && oldBmp.isMutable) oldBmp.eraseColor(0) }
-            runCatching { if (!oldBmp.isRecycled) oldBmp.recycle() }
+            CbSessionManager.zeroAndDeferRecycleBitmap(oldBmp)
         }
     }
 
@@ -1164,8 +1210,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             }
             if (downloadSheetRequest?.pageUrl != url) {
                 parsed?.thumbnail?.let { bmp ->
-                    runCatching { if (!bmp.isRecycled && bmp.isMutable) bmp.eraseColor(0) }
-                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    CbSessionManager.zeroAndDeferRecycleBitmap(bmp)
                 }
                 return@launch
             }
@@ -1223,27 +1268,59 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun decodeRegisteredRamThumbnail(bytes: ByteArray?, sessionGen: Long): Bitmap? {
         if (bytes == null || bytes.isEmpty()) return null
-        val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return null
-        val mutableScaled = runCatching {
-            val targetW = 320
-            val scale = (targetW.toFloat() / decoded.width.coerceAtLeast(1).toFloat()).coerceAtMost(1f)
-            val w = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val h = (decoded.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
-            if (scaled !== decoded && !decoded.isRecycled) decoded.recycle()
-            if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.RGB_565, true).also {
-                if (!scaled.isRecycled) scaled.recycle()
+        return try {
+            // ASTRA-2: Check encoded dimensions BEFORE allocating pixels so a small compressed
+            // image with huge declared dimensions cannot OOM `:cb`.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0 || srcW > MAX_THUMB_DIMENSION || srcH > MAX_THUMB_DIMENSION) {
+                return null
             }
-        }.getOrNull() ?: run {
-            runCatching { if (!decoded.isRecycled) decoded.recycle() }
-            return null
-        }
-        return if (CbSessionManager.registerBitmap(mutableScaled, sessionGen)) {
-            mutableScaled
-        } else {
-            runCatching { if (!mutableScaled.isRecycled && mutableScaled.isMutable) mutableScaled.eraseColor(0) }
-            runCatching { if (!mutableScaled.isRecycled) mutableScaled.recycle() }
-            null
+            if (srcW.toLong() * srcH.toLong() > MAX_THUMB_PIXELS) {
+                return null
+            }
+            val targetW = 320
+            var sampleSize = 1
+            while (srcW / (sampleSize * 2) >= targetW && srcH / (sampleSize * 2) >= targetW) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+                inMutable = true
+            }
+            val decoded = runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            }.getOrNull() ?: return null
+            val mutableScaled = runCatching {
+                val scale = (targetW.toFloat() / decoded.width.coerceAtLeast(1).toFloat()).coerceAtMost(1f)
+                val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 0.98f) Bitmap.createScaledBitmap(decoded, w, h, true) else decoded
+                if (scaled !== decoded && !decoded.isRecycled) {
+                    if (decoded.isMutable) decoded.eraseColor(0)
+                    decoded.recycle()
+                }
+                if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.RGB_565, true).also {
+                    if (!scaled.isRecycled) scaled.recycle()
+                }
+            }.getOrNull() ?: run {
+                runCatching {
+                    if (!decoded.isRecycled && decoded.isMutable) decoded.eraseColor(0)
+                    if (!decoded.isRecycled) decoded.recycle()
+                }
+                return null
+            }
+            if (CbSessionManager.registerBitmap(mutableScaled, sessionGen)) {
+                mutableScaled
+            } else {
+                CbSessionManager.zeroAndDeferRecycleBitmap(mutableScaled)
+                null
+            }
+        } finally {
+            bytes.fill(0)
         }
     }
 
@@ -1320,9 +1397,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
 
         // Play GPU Flame Sweep overlay while scrubbing RAM & Fireproof cookies in parallel.
+        // HIGH-12b: Security teardown NEVER waits indefinitely on Compose animation — a hard
+        // watchdog and screen-off / onPause hooks force Gecko shutdown and process termination.
         fireBurnWorkReady = false
         fireBurnAnimDone = false
         showFireBurnOverlay = true
+        val forceKill = Runnable { forceFinishFireBurnNow() }
+        fireBurnForceKillRunnable = forceKill
+        mainHandler.postDelayed(forceKill, FIRE_BURN_FORCE_KILL_TIMEOUT_MS)
         lifecycleScope.launch {
             if (syncController != null) {
                 runCatching { persistCurrentSessionSnapshot(syncController) }
@@ -1341,6 +1423,21 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun finishFireBurnIfReady() {
         if (!fireBurnWorkReady || !fireBurnAnimDone) return
+        forceFinishFireBurnNow()
+    }
+
+    private fun forceFinishFireBurnNow() {
+        fireBurnForceKillRunnable?.let { mainHandler.removeCallbacks(it) }
+        fireBurnForceKillRunnable = null
+        // Idempotent: guarantees RAM keys, session state, and GeckoRuntime are torn down even if
+        // screen-off or backgrounding interrupted the Fire animation mid-sweep.
+        runCatching {
+            CbSessionManager.burnAndKillProcess(
+                context = applicationContext,
+                terminateProcess = false,
+                shutdownGecko = true,
+            )
+        }
         runCatching { geckoController?.shutdown() }
         finishAndRemoveTask()
         android.os.Process.killProcess(android.os.Process.myPid())
@@ -1782,6 +1879,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_HANDOFF_TOKEN = "cb_handoff_token"
         private const val EXTRA_LOCK_VAULT_ON_CLOSE = "cb_lock_vault_on_close"
+        private const val FIRE_BURN_FORCE_KILL_TIMEOUT_MS = 1_200L
+        private const val MAX_THUMB_DIMENSION = 8_192
+        private const val MAX_THUMB_PIXELS = 36_000_000L
 
         fun createIntent(
             context: Context,

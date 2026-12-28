@@ -353,14 +353,25 @@ class VaultImportActivity : AppCompatActivity() {
         }
     }
 
+    private var externalPromptLeaseToken: Long = 0L
+
     private fun setExternalPromptInFlight(inFlight: Boolean) {
         externalPromptInFlight = inFlight
         overlayTimeoutRunnable?.let { handler.removeCallbacks(it) }
         overlayTimeoutRunnable = null
+        if (externalPromptLeaseToken != 0L) {
+            VaultSessionManager.releaseExternalOverlayLease(externalPromptLeaseToken)
+            externalPromptLeaseToken = 0L
+        }
         if (inFlight) {
+            externalPromptLeaseToken = VaultSessionManager.acquireExternalOverlayLease(EXTERNAL_OVERLAY_MAX_GRACE_MS)
             val r = Runnable {
                 overlayTimeoutRunnable = null
                 externalPromptInFlight = false
+                if (externalPromptLeaseToken != 0L) {
+                    VaultSessionManager.releaseExternalOverlayLease(externalPromptLeaseToken)
+                    externalPromptLeaseToken = 0L
+                }
                 if (!hasWindowFocus() && !completedOrAborted) {
                     panicLockAndFinish()
                 }

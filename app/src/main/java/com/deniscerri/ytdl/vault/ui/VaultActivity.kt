@@ -651,14 +651,25 @@ class VaultActivity : AppCompatActivity() {
         }
     }
 
+    private var externalOverlayLeaseToken: Long = 0L
+
     private fun setExternalOverlayInFlight(inFlight: Boolean) {
         externalOverlayInFlight = inFlight
         overlayTimeoutRunnable?.let { handler.removeCallbacks(it) }
         overlayTimeoutRunnable = null
+        if (externalOverlayLeaseToken != 0L) {
+            VaultSessionManager.releaseExternalOverlayLease(externalOverlayLeaseToken)
+            externalOverlayLeaseToken = 0L
+        }
         if (inFlight) {
+            externalOverlayLeaseToken = VaultSessionManager.acquireExternalOverlayLease(EXTERNAL_OVERLAY_MAX_GRACE_MS)
             val r = Runnable {
                 overlayTimeoutRunnable = null
                 externalOverlayInFlight = false
+                if (externalOverlayLeaseToken != 0L) {
+                    VaultSessionManager.releaseExternalOverlayLease(externalOverlayLeaseToken)
+                    externalOverlayLeaseToken = 0L
+                }
                 if (!hasWindowFocus() && !panicExited && !smoothExitInFlight && !internalChildInFlight) {
                     panicLockAndFinish()
                 }
@@ -1536,16 +1547,23 @@ class VaultActivity : AppCompatActivity() {
 
     private fun openConfidentialBrowserFromVault() {
         if (!VaultSessionManager.isUnlocked.value) return
-        internalChildInFlight = true
         val meta = com.deniscerri.ytdl.cb.CbStorage.loadPublicMeta(this)
-        val launched = if (meta.initialized && meta.authMode == com.deniscerri.ytdl.cb.CbAuthMode.LINKED_TO_VAULT) {
-            com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(this)
+        if (meta.initialized && meta.authMode == com.deniscerri.ytdl.cb.CbAuthMode.LINKED_TO_VAULT) {
+            internalChildInFlight = true
+            val launched = com.deniscerri.ytdl.cb.CbLauncher.launchFromUnlockedVault(
+                context = this,
+                lockVaultOnClose = false,
+            )
+            if (!launched) {
+                internalChildInFlight = false
+            }
         } else {
+            // Standalone or uninitialized Confidential Browser does not share a death-linked Vault
+            // session — lock Private Vault immediately before handing off so Vault keys are never
+            // left unlocked in RAM behind a Standalone browser.
+            VaultSessionManager.lockAndZeroize()
             com.deniscerri.ytdl.cb.CbLauncher.launch(this)
-            true
-        }
-        if (!launched) {
-            internalChildInFlight = false
+            finish()
         }
     }
 

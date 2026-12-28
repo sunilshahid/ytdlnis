@@ -4,7 +4,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.Process
 import android.os.SystemClock
@@ -260,15 +262,19 @@ class CbKeyBridgeService : Service() {
         const val CALLBACK_ON_VAULT_LOCKED = IBinder.FIRST_CALL_TRANSACTION + 1
 
         private const val HANDOFF_TTL_MS = 10_000L
+        private const val HANDOFF_WATCHDOG_MS = 12_000L
 
         private class RegisteredLockCallback(
             @Volatile var lockVaultOnDeath: Boolean,
+            val deathRecipient: IBinder.DeathRecipient,
         )
 
         private val handoffLock = Any()
         private val pendingHandoffs = LinkedHashMap<String, PendingHandoff>()
         private val remoteLockCallbacks = ConcurrentHashMap<IBinder, RegisteredLockCallback>()
         private var stagedSetupSettingsJson: String? = null
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+        private var handoffWatchdogRunnable: Runnable? = null
 
         @Volatile
         private var vaultLockHookRegistered = false
@@ -284,6 +290,9 @@ class CbKeyBridgeService : Service() {
             synchronized(handoffLock) {
                 if (vaultLockHookRegistered) return
                 vaultLockHookRegistered = true
+                VaultSessionManager.setLinkedCbSessionPredicate {
+                    hasActiveLinkedSessionOrPendingHandoff()
+                }
                 VaultSessionManager.registerOnLockListener {
                     purgeAllPendingHandoffs()
                     notifyRemoteLockCallbacks()
@@ -292,11 +301,31 @@ class CbKeyBridgeService : Service() {
         }
 
         /**
+         * Returns true iff a fresh unexpired linked handoff token is waiting for `:cb` to bind OR
+         * at least one live death-linked `:cb` session callback is currently registered.
+         */
+        fun hasActiveLinkedSessionOrPendingHandoff(): Boolean {
+            if (remoteLockCallbacks.isNotEmpty()) return true
+            val nowElapsed = SystemClock.elapsedRealtime()
+            synchronized(handoffLock) {
+                pruneExpiredLocked(nowElapsed)
+                return pendingHandoffs.isNotEmpty()
+            }
+        }
+
+        /**
          * Derives a scoped Browser Data Key (BDK) from the active Vault session in the main
          * process and registers a single-use 10-second RAM token for `:cb` to claim over Binder.
          * Returns `null` if Private Vault is currently locked.
+         *
+         * When [lockVaultOnExpire] is true (e.g. Vault unlocked strictly to launch Private Browser),
+         * arms a bounded watchdog so if `:cb` fails to bind and register its death-linked callback
+         * before expiry, the main-process Vault locks automatically instead of remaining unlocked.
          */
-        fun issueLinkedHandoffToken(context: Context): String? {
+        fun issueLinkedHandoffToken(
+            context: Context,
+            lockVaultOnExpire: Boolean = false,
+        ): String? {
             ensureVaultLockHookRegistered()
             val snapshot = VaultSessionManager.snapshotOrNull() ?: return null
             val bdk = try {
@@ -329,6 +358,20 @@ class CbKeyBridgeService : Service() {
                     theftSensitivity = CbStorage.loadPublicMeta(context).theftSensitivity,
                     expiresAtElapsedMs = nowElapsed + HANDOFF_TTL_MS,
                 )
+                if (lockVaultOnExpire) {
+                    handoffWatchdogRunnable?.let { runCatching { mainHandler.removeCallbacks(it) } }
+                    val watchdog = Runnable {
+                        val shouldLock = synchronized(handoffLock) {
+                            pruneExpiredLocked(SystemClock.elapsedRealtime())
+                            pendingHandoffs.isEmpty() && remoteLockCallbacks.isEmpty()
+                        }
+                        if (shouldLock && VaultSessionManager.isUnlocked.value) {
+                            VaultSessionManager.lockAndZeroize()
+                        }
+                    }
+                    handoffWatchdogRunnable = watchdog
+                    runCatching { mainHandler.postDelayed(watchdog, HANDOFF_WATCHDOG_MS) }
+                }
             }
             return token
         }
@@ -365,40 +408,58 @@ class CbKeyBridgeService : Service() {
 
         fun purgeAllPendingHandoffs() {
             synchronized(handoffLock) {
+                handoffWatchdogRunnable?.let { runCatching { mainHandler.removeCallbacks(it) } }
+                handoffWatchdogRunnable = null
                 pendingHandoffs.values.forEach { it.bdk.fill(0) }
                 pendingHandoffs.clear()
+                stagedSetupSettingsJson = null
             }
         }
 
         private fun registerRemoteLockCallback(callback: IBinder, lockVaultOnDeath: Boolean) {
+            ensureVaultLockHookRegistered()
+            synchronized(handoffLock) {
+                handoffWatchdogRunnable?.let { runCatching { mainHandler.removeCallbacks(it) } }
+                handoffWatchdogRunnable = null
+            }
             val existing = remoteLockCallbacks[callback]
             if (existing != null) {
-                existing.lockVaultOnDeath = existing.lockVaultOnDeath || lockVaultOnDeath
+                existing.lockVaultOnDeath = lockVaultOnDeath
                 return
             }
-            val record = RegisteredLockCallback(lockVaultOnDeath = lockVaultOnDeath)
+            val recipient = IBinder.DeathRecipient {
+                val removed = remoteLockCallbacks.remove(callback)
+                // If `:cb` crashes or is killed by the OS while owning a linked unlock
+                // session, immediately lock and zeroize the main-process Vault so it
+                // can never remain silently unlocked.
+                if (removed?.lockVaultOnDeath == true) {
+                    VaultSessionManager.lockAndZeroize()
+                }
+            }
+            val record = RegisteredLockCallback(
+                lockVaultOnDeath = lockVaultOnDeath,
+                deathRecipient = recipient,
+            )
             if (remoteLockCallbacks.putIfAbsent(callback, record) != null) {
-                remoteLockCallbacks[callback]?.let { it.lockVaultOnDeath = it.lockVaultOnDeath || lockVaultOnDeath }
+                remoteLockCallbacks[callback]?.let { it.lockVaultOnDeath = lockVaultOnDeath }
                 return
             }
-            runCatching {
-                callback.linkToDeath(
-                    {
-                        val removed = remoteLockCallbacks.remove(callback)
-                        // If `:cb` crashes or is killed by the OS while owning a linked unlock
-                        // session, immediately lock and zeroize the main-process Vault so it
-                        // can never remain silently unlocked.
-                        if (removed?.lockVaultOnDeath == true) {
-                            VaultSessionManager.lockAndZeroize()
-                        }
-                    },
-                    0,
-                )
+            try {
+                callback.linkToDeath(recipient, 0)
+            } catch (_: Throwable) {
+                // `:cb` died before death-link completed — clean up and lock Vault immediately.
+                val removed = remoteLockCallbacks.remove(callback)
+                if (removed?.lockVaultOnDeath == true || lockVaultOnDeath) {
+                    VaultSessionManager.lockAndZeroize()
+                }
             }
         }
 
         private fun unregisterRemoteLockCallback(callback: IBinder) {
-            remoteLockCallbacks.remove(callback)
+            val removed = remoteLockCallbacks.remove(callback)
+            if (removed != null) {
+                runCatching { callback.unlinkToDeath(removed.deathRecipient, 0) }
+            }
         }
 
         private fun notifyRemoteLockCallbacks() {
@@ -579,15 +640,12 @@ class CbKeyBridgeService : Service() {
 
         fun clientLockLinkedVault(remote: IBinder) {
             val data = Parcel.obtain()
-            val reply = Parcel.obtain()
             try {
                 data.writeInterfaceToken(DESCRIPTOR)
-                remote.transact(TRANSACT_LOCK_LINKED_VAULT, data, reply, 0)
-                reply.readException()
+                remote.transact(TRANSACT_LOCK_LINKED_VAULT, data, null, IBinder.FLAG_ONEWAY)
             } catch (_: Throwable) {
             } finally {
                 data.recycle()
-                reply.recycle()
             }
         }
 

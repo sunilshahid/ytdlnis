@@ -221,6 +221,77 @@ object VaultSessionManager {
     private val importHandoffs = LinkedHashMap<String, List<ImportHandoffEntry>>()
     private val onLockListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
+    // Bounded external-overlay lease (e.g. SAF document picker, 2FA keyfile Save, Android 10+ OS
+    // delete prompt) so `App.onTrimMemory(TRIM_MEMORY_UI_HIDDEN)` does not prematurely wipe the
+    // session while a user-initiated system picker briefly covers the main process (CRIT-01).
+    private var externalOverlayLeaseSeq = 0L
+    private val externalOverlayLeases = LinkedHashMap<Long, Long>() // token -> expiresAtElapsedMs
+
+    @Volatile
+    private var linkedCbSessionPredicate: (() -> Boolean)? = null
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var elapsedRealtimeProvider: () -> Long = {
+        runCatching { android.os.SystemClock.elapsedRealtime() }
+            .getOrElse { System.nanoTime() / 1_000_000L }
+    }
+
+    /**
+     * Registers a main-process predicate indicating whether a linked `:cb` handoff or live
+     * death-linked `:cb` session is currently active (CRIT-01).
+     */
+    fun setLinkedCbSessionPredicate(predicate: (() -> Boolean)?) {
+        linkedCbSessionPredicate = predicate
+    }
+
+    /**
+     * Acquires a strictly time-bounded lease deferring `TRIM_MEMORY_UI_HIDDEN` auto-lock while an
+     * approved system picker / OS confirmation overlay covers Vault UI. Never defers explicit lock,
+     * screen-off, snatch lock, or inactivity timeout.
+     */
+    fun acquireExternalOverlayLease(durationMs: Long = 90_000L): Long {
+        val clamped = durationMs.coerceIn(1_000L, 120_000L)
+        val now = elapsedRealtimeProvider()
+        return synchronized(lock) {
+            pruneExpiredOverlayLeasesLocked(now)
+            val token = ++externalOverlayLeaseSeq
+            externalOverlayLeases[token] = now + clamped
+            token
+        }
+    }
+
+    fun releaseExternalOverlayLease(token: Long) {
+        if (token <= 0L) return
+        synchronized(lock) {
+            externalOverlayLeases.remove(token)
+        }
+    }
+
+    /**
+     * Returns true ONLY when the Vault is unlocked AND either a valid unexpired external-overlay
+     * lease is held OR a live linked Confidential Browser handoff/session is active.
+     */
+    fun shouldDeferTrimMemoryLock(): Boolean {
+        val now = elapsedRealtimeProvider()
+        val hasOverlayLease = synchronized(lock) {
+            if (!_isUnlocked.value) return false
+            pruneExpiredOverlayLeasesLocked(now)
+            externalOverlayLeases.isNotEmpty()
+        }
+        if (hasOverlayLease) return true
+        return runCatching { linkedCbSessionPredicate?.invoke() == true }.getOrDefault(false)
+    }
+
+    private fun pruneExpiredOverlayLeasesLocked(nowElapsedMs: Long) {
+        val it = externalOverlayLeases.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value <= nowElapsedMs) {
+                it.remove()
+            }
+        }
+    }
+
     /**
      * Registers a lightweight cleanup callback invoked synchronously on every [lockAndZeroize]
      * (e.g., wiping bounded RAM-only download preview bitmaps without coupling UI classes here).
@@ -426,6 +497,7 @@ object VaultSessionManager {
             decryptedGraphics.clear()
             playbackHandoffs.clear()
             importHandoffs.clear()
+            externalOverlayLeases.clear()
         }
 
         // Synchronously close & wipe all active DataSources / MediaDataSources / ScrubFrameLoaders

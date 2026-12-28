@@ -243,6 +243,13 @@ object VaultStorage {
     /** True when [uuid] is currently registered as an in-process vault job staging dir. */
     fun isJobActive(uuid: String): Boolean = activeJobTempUuids.contains(uuid)
 
+    /**
+     * Read-only lookup for an existing job staging dir. Never calls `mkdirs()`, writes `.nomedia`,
+     * or registers [jobUuid] in [activeJobTempUuids] (VA-C02 / HIGH-02).
+     */
+    fun existingTempDirForJob(context: Context, jobUuid: String): File =
+        File(File(context.applicationContext.noBackupFilesDir, TMP_DIR_NAME), jobUuid)
+
     fun tempDirForJob(context: Context, jobUuid: String): File {
         synchronized(tempDirLock) {
             activeJobTempUuids.add(jobUuid)
@@ -846,6 +853,45 @@ object VaultStorage {
         !marker.exists() || runCatching { marker.readText() == generation }.getOrDefault(false)
 
     /**
+     * Validates whether a wipe may proceed given [marker], [genFile], and envelope files (CRIT-03):
+     * - No marker: fresh wipe allowed.
+     * - Marker + genFile present: allowed ONLY when marker UUID matches `genFile` (prevents an old
+     *   stale marker from targeting a replacement vault).
+     * - Marker present + genFile absent: allowed ONLY when no replacement vault envelope exists
+     *   (recovers cleanly from a crash during finalization after `genFile` was removed).
+     */
+    internal fun isWipeMarkerAuthorized(
+        marker: File,
+        genFile: File,
+        envFile: File,
+        legacyEnvFile: File,
+    ): Boolean {
+        if (!marker.exists()) return true
+        if (genFile.exists()) {
+            val gen = runCatching { genFile.readText() }.getOrNull()
+            return !gen.isNullOrBlank() && markerMatches(marker, gen)
+        }
+        return !envFile.exists() && !legacyEnvFile.exists()
+    }
+
+    /**
+     * Finalizes a verified-clean wipe in crash-safe order (CRIT-03):
+     * 1. Delete and verify `!marker.exists()` FIRST.
+     * 2. Delete [genFile] ONLY AFTER [marker] is gone.
+     * That way a crash between steps leaves either a retryable matching `(marker, genFile)` pair
+     * or zero marker — never an unmatchable orphan marker.
+     */
+    internal fun finalizeWipeMarkers(marker: File, genFile: File): Boolean {
+        val markerGone = runCatching { (!marker.exists() || marker.delete()) && !marker.exists() }
+            .getOrDefault(false)
+        if (!markerGone) return false
+        if (genFile.exists()) {
+            runCatching { overwriteAndDelete(genFile, renameAfterZero = false) }
+        }
+        return true
+    }
+
+    /**
      * Pure directory wipe + verification helper (used by [wipeEntireVault] and isolated JVM tests).
      * Never silently swallows deletion failures; reports every surviving path and error.
      */
@@ -890,10 +936,16 @@ object VaultStorage {
         val errors = mutableListOf<String>()
 
         VaultSessionManager.lockAndZeroize()
+        val genFile = generationFile(appCtx)
+        val envFile = envelopeFile(appCtx, createIfMissing = false)
+        val legacyEnvFile = legacyEnvelopeFile(appCtx, createIfMissing = false)
+        if (!isWipeMarkerAuthorized(marker, genFile, envFile, legacyEnvFile)) {
+            return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"), externalCleanupVerified = false)
+        }
         val generation = runCatching {
-            generationFile(appCtx).let { if (it.exists()) it.readText() else "pending" }
+            if (genFile.exists()) genFile.readText() else "pending"
         }.getOrNull()
-        if (generation.isNullOrBlank() || !markerMatches(marker, generation)) {
+        if (generation.isNullOrBlank()) {
             return VaultWipeResult(false, emptyList(), listOf("generation_mismatch"), externalCleanupVerified = false)
         }
         if (!marker.exists()) runCatching {
@@ -1019,6 +1071,16 @@ object VaultStorage {
 
                 runCatching { WorkManager.getInstance(appCtx).pruneWork() }
 
+                // CRIT-04: Wipe linked Confidential Browser encrypted blobs & metadata alongside
+                // Private Vault so Stealth mode does not leak and recreating Vault never triggers
+                // an AEADBadTagException crash loop in `:cb`.
+                runCatching {
+                    val cbMeta = com.deniscerri.ytdl.cb.CbStorage.loadPublicMeta(appCtx)
+                    if (cbMeta.initialized && cbMeta.authMode == com.deniscerri.ytdl.cb.CbAuthMode.LINKED_TO_VAULT) {
+                        com.deniscerri.ytdl.cb.CbStorage.wipeAllBrowserData(appCtx)
+                    }
+                }.onFailure { errors.add("cb_wipe:${it.javaClass.simpleName}") }
+
                 // Cryptographically shred key sidecars, envelopes, settings, and video headers before deletion.
                 synchronized(tempDirLock) {
                     val res = wipeDirectoriesAndVerify(
@@ -1034,8 +1096,7 @@ object VaultStorage {
         val allErrors = errors.apply { addAll(dirResult.errors) }
         var verifiedClean = dirResult.remainingPaths.isEmpty() && allErrors.isEmpty()
         if (verifiedClean) {
-            runCatching { overwriteAndDelete(generationFile(appCtx), renameAfterZero = false) }
-            verifiedClean = runCatching { marker.delete() && !marker.exists() }.getOrDefault(false)
+            verifiedClean = finalizeWipeMarkers(marker, genFile)
             if (!verifiedClean) errors.add("marker_delete")
         }
         return VaultWipeResult(

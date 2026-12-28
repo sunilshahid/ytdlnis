@@ -162,7 +162,9 @@ object CbDownloadDispatcher {
                 .addOption("--quiet")
                 .addOption("--no-warnings")
                 .addOption("-R", "1")
-                .addOption("--no-check-certificates")
+            if (sharedPreferences.getBoolean("no_check_certificates", false)) {
+                request.addOption("--no-check-certificates")
+            }
 
             val compatOptions = mutableListOf("manifest-filesize-approx")
             if (isYoutube) {

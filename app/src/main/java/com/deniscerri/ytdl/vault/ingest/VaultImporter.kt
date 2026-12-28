@@ -213,7 +213,7 @@ object VaultImporter {
         val envelope = VaultRepository.loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
         val uuid = UUID.randomUUID().toString()
-        val itemsDir = VaultStorage.itemsDir(context, decoy = false)
+        val itemsDir = VaultStorage.itemsDir(context, decoy = false, createIfMissing = false)
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
 
         val videoFile = VaultStorage.videoFile(itemsDir, uuid)
@@ -223,15 +223,32 @@ object VaultImporter {
         var committed = false
 
         try {
-            VaultStorage.beginIngestTransaction(itemsDir, uuid)
+            val txStarted = VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                if (cancelled()) return@withVaultWriteAdmission false
+                VaultStorage.itemsDir(context, decoy = false, createIfMissing = true)
+                VaultStorage.beginIngestTransaction(itemsDir, uuid)
+                true
+            } ?: false
+            if (!txStarted) throw IOException("Vault wiped during ingest")
+
             val length = produce { input ->
                 VaultFileCipher.encryptStream(
                     input, VaultFileCipher.UNKNOWN_LENGTH, videoFile, itemSeed, uuid,
                     onProgress = { bytes, _ -> progress(bytes) },
-                    isCancelled = { cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen }
+                    isCancelled = { cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen },
+                    prepareParent = { parent ->
+                        VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                            !cancelled() && (parent.exists() || parent.mkdirs())
+                        } == true
+                    },
+                    commitFile = { tempFile, outputFile ->
+                        VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                            !cancelled() && itemsDir.exists() && tempFile.renameTo(outputFile)
+                        } == true
+                    },
                 ).payloadLength
             }
-            if (cancelled()) throw IOException("Cancelled download")
+            if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) throw IOException("Cancelled download")
             VaultFileCipher.verifyFirstChunkAndHeader(videoFile, itemSeed, uuid)
 
             val effectiveFileName = originalFileNameFallback?.invoke()?.takeIf { it.isNotBlank() }
@@ -265,19 +282,23 @@ object VaultImporter {
             )
             val metaBytes = meta.toJsonString().toByteArray(StandardCharsets.UTF_8)
             try {
-                VaultSidecarCrypto.writeEncryptedFile(
-                    targetFile = metaFile,
-                    rootKey = itemSeed,
-                    itemId = uuid,
-                    purpose = VaultSidecarCrypto.PURPOSE_META,
-                    plaintext = metaBytes
-                )
+                val sidecarsOk = VaultStorage.withVaultWriteAdmission(context, startWipeGen) {
+                    if (cancelled() || !itemsDir.exists()) return@withVaultWriteAdmission false
+                    VaultSidecarCrypto.writeEncryptedFile(
+                        targetFile = metaFile,
+                        rootKey = itemSeed,
+                        itemId = uuid,
+                        purpose = VaultSidecarCrypto.PURPOSE_META,
+                        plaintext = metaBytes
+                    )
+                    // Only the authenticated gallery will decode a frame.
+                    VaultStorage.writeChaffThumb(itemsDir, uuid)
+                    true
+                } ?: false
+                if (!sidecarsOk) throw IOException("Vault wiped during ingest")
             } finally {
                 metaBytes.fill(0)
             }
-
-            // Only the authenticated gallery will decode a frame.
-            VaultStorage.writeChaffThumb(itemsDir, uuid)
 
             if (cancelled() || VaultStorage.wipeGeneration.get() != startWipeGen) {
                 throw IOException("Vault wiped during ingest")
@@ -351,7 +372,7 @@ object VaultImporter {
         // full wipe racing with this import can never be adopted as a post-wipe generation (R-06).
         val admittedWipeGen = VaultStorage.wipeGeneration.get()
         val decoy = session.isDecoy
-        val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
+        val itemsDir = VaultStorage.itemsDir(context, decoy = decoy, createIfMissing = false)
         val uuid = UUID.randomUUID().toString()
         val itemSeed = VaultCryptoPrimitives.randomBytes(32)
 
@@ -365,7 +386,13 @@ object VaultImporter {
 
         try {
             session.cancelOnLock()
-            VaultStorage.beginIngestTransaction(itemsDir, uuid)
+            val txStarted = VaultStorage.withVaultWriteAdmission(context, admittedWipeGen) {
+                if (!session.isActive()) return@withVaultWriteAdmission false
+                VaultStorage.itemsDir(context, decoy = decoy, createIfMissing = true)
+                VaultStorage.beginIngestTransaction(itemsDir, uuid)
+                true
+            } ?: false
+            if (!txStarted) throw IOException("Vault wiped during import")
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
                 ?: request.contentUri?.let { resolveLocalFilePath(context, it) }
             val localFile = resolvedFilePath?.let(::File)?.takeIf { it.exists() && it.isFile && it.canRead() }
@@ -404,7 +431,17 @@ object VaultImporter {
                     onProgress = onProgress?.let { cb ->
                         { written, total -> cb(written, if (total > 0L) total else progressTotal) }
                     },
-                    isCancelled = { !session.isActive() },
+                    isCancelled = { !session.isActive() || VaultStorage.wipeGeneration.get() != admittedWipeGen },
+                    prepareParent = { parent ->
+                        VaultStorage.withVaultWriteAdmission(context, admittedWipeGen) {
+                            session.isActive() && (parent.exists() || parent.mkdirs())
+                        } == true
+                    },
+                    commitFile = { tempFile, outputFile ->
+                        VaultStorage.withVaultWriteAdmission(context, admittedWipeGen) {
+                            session.isActive() && itemsDir.exists() && tempFile.renameTo(outputFile)
+                        } == true
+                    },
                 ).payloadLength
             }
             if (declaredSize != null && declaredSize > 0 && plaintextLength < declaredSize) {
@@ -455,42 +492,45 @@ object VaultImporter {
             )
 
             if (!session.isActive()) throw IOException("Expired import session")
-            // Wrap per-item random seed under active session DEK via coordinated lease so every Flow B item
-            // (real or decoy) has identical sidecars to Flow A & chaff bundles and can be shredded on delete.
-            session.withActiveLease { leasedDek ->
-                VaultSidecarCrypto.writeEncryptedFile(
-                    targetFile = itemKeyFile,
-                    rootKey = leasedDek,
-                    itemId = uuid,
-                    purpose = VaultSidecarCrypto.PURPOSE_ITEM_KEY,
-                    plaintext = itemSeed
-                )
-            }
-
+            // Wrap per-item random seed + sidecars under `withVaultWriteAdmission` so a stale import
+            // finishing after `wipeEntireVault` can never recreate files in `items/` (HIGH-02).
             val metaBytes = meta.toJsonString().toByteArray(StandardCharsets.UTF_8)
             try {
-                VaultSidecarCrypto.writeEncryptedFile(
-                    targetFile = metaFile,
-                    rootKey = itemSeed,
-                    itemId = uuid,
-                    purpose = VaultSidecarCrypto.PURPOSE_META,
-                    plaintext = metaBytes
-                )
+                val bundleWritten = VaultStorage.withVaultWriteAdmission(context, admittedWipeGen) {
+                    if (!session.isActive() || !itemsDir.exists()) return@withVaultWriteAdmission false
+                    session.withActiveLease { leasedDek ->
+                        VaultSidecarCrypto.writeEncryptedFile(
+                            targetFile = itemKeyFile,
+                            rootKey = leasedDek,
+                            itemId = uuid,
+                            purpose = VaultSidecarCrypto.PURPOSE_ITEM_KEY,
+                            plaintext = itemSeed
+                        )
+                    }
+                    VaultSidecarCrypto.writeEncryptedFile(
+                        targetFile = metaFile,
+                        rootKey = itemSeed,
+                        itemId = uuid,
+                        purpose = VaultSidecarCrypto.PURPOSE_META,
+                        plaintext = metaBytes
+                    )
+                    val thumbWebp = metaExtracted.thumbnailWebp
+                    if (thumbWebp != null) {
+                        VaultSidecarCrypto.writeEncryptedFile(
+                            targetFile = thumbFile,
+                            rootKey = itemSeed,
+                            itemId = uuid,
+                            purpose = VaultSidecarCrypto.PURPOSE_THUMB,
+                            plaintext = thumbWebp
+                        )
+                    } else {
+                        VaultStorage.writeChaffThumb(itemsDir, uuid)
+                    }
+                    true
+                } ?: false
+                if (!bundleWritten) throw IOException("Vault wiped during import")
             } finally {
                 metaBytes.fill(0)
-            }
-
-            val thumbWebp = metaExtracted.thumbnailWebp
-            if (thumbWebp != null) {
-                VaultSidecarCrypto.writeEncryptedFile(
-                    targetFile = thumbFile,
-                    rootKey = itemSeed,
-                    itemId = uuid,
-                    purpose = VaultSidecarCrypto.PURPOSE_THUMB,
-                    plaintext = thumbWebp
-                )
-            } else {
-                VaultStorage.writeChaffThumb(itemsDir, uuid)
             }
 
             val cleanupToken = PendingTraceCleanup(
