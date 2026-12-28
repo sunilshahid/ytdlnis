@@ -53,6 +53,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +80,8 @@ import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
+import com.deniscerri.ytdl.vault.VaultRepository
+import com.deniscerri.ytdl.vault.VaultThumbnailCache
 import com.deniscerri.ytdl.vault.VaultUiItem
 import com.deniscerri.ytdl.vault.download.VaultDownloadJob
 import com.deniscerri.ytdl.vault.download.VaultDownloadStatus
@@ -113,11 +117,16 @@ fun VaultGalleryContent(
     vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
     isVaultQueuePaused: Boolean = false,
     failedVaultDownloads: List<VaultFailedDownload> = emptyList(),
+    unresolvedExportCleanups: List<VaultRepository.UnresolvedExportCleanupItem> = emptyList(),
+    unreadableVaultItems: List<VaultRepository.UnreadableVaultItem> = emptyList(),
     onPauseResumeVaultQueue: () -> Unit = {},
     onCancelVaultJob: (String) -> Unit = {},
     onCancelAllVaultJobs: () -> Unit = {},
     onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
     onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onRetryUnresolvedExportCleanups: () -> Unit = {},
+    onDismissUnresolvedExportCleanup: (VaultRepository.UnresolvedExportCleanupItem) -> Unit = {},
+    onInspectUnreadableItems: () -> Unit = {},
     onMenuVisibilityChange: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -398,6 +407,23 @@ fun VaultGalleryContent(
                 )
             }
 
+            // Unresolved Interrupted Plaintext Export Cleanup Warning (primary session only)
+            if (!isDecoy && unresolvedExportCleanups.isNotEmpty()) {
+                VaultUnresolvedExportsBannerCard(
+                    items = unresolvedExportCleanups,
+                    onRetryAll = onRetryUnresolvedExportCleanups,
+                    onDismiss = onDismissUnresolvedExportCleanup,
+                )
+            }
+
+            // Unreadable / Damaged Vault Items Diagnostic Banner (primary session only)
+            if (!isDecoy && unreadableVaultItems.isNotEmpty()) {
+                VaultUnreadableItemsBannerCard(
+                    count = unreadableVaultItems.size,
+                    onReview = onInspectUnreadableItems,
+                )
+            }
+
             if (items.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -562,9 +588,23 @@ fun VaultItemGridCard(
                     .aspectRatio(16f / 9f)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
-                if (item.thumbnail != null && !item.thumbnail.isRecycled) {
+                val context = LocalContext.current
+                var displayBitmap by remember(item.meta.id, item.thumbnail) {
+                    mutableStateOf(item.thumbnail?.takeIf { !it.isRecycled })
+                }
+                LaunchedEffect(item.meta.id) {
+                    val cur = displayBitmap
+                    if (cur == null || cur.isRecycled) {
+                        val loaded = VaultThumbnailCache.loadThumbnail(context, item.meta.id)
+                        if (loaded != null && !loaded.isRecycled) {
+                            displayBitmap = loaded
+                        }
+                    }
+                }
+                val bmp = displayBitmap?.takeIf { !it.isRecycled }
+                if (bmp != null) {
                     Image(
-                        bitmap = item.thumbnail.asImageBitmap(),
+                        bitmap = bmp.asImageBitmap(),
                         contentDescription = item.meta.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -788,9 +828,23 @@ fun VaultItemListCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
-                if (item.thumbnail != null && !item.thumbnail.isRecycled) {
+                val context = LocalContext.current
+                var displayBitmap by remember(item.meta.id, item.thumbnail) {
+                    mutableStateOf(item.thumbnail?.takeIf { !it.isRecycled })
+                }
+                LaunchedEffect(item.meta.id) {
+                    val cur = displayBitmap
+                    if (cur == null || cur.isRecycled) {
+                        val loaded = VaultThumbnailCache.loadThumbnail(context, item.meta.id)
+                        if (loaded != null && !loaded.isRecycled) {
+                            displayBitmap = loaded
+                        }
+                    }
+                }
+                val bmp = displayBitmap?.takeIf { !it.isRecycled }
+                if (bmp != null) {
                     Image(
-                        bitmap = item.thumbnail.asImageBitmap(),
+                        bitmap = bmp.asImageBitmap(),
                         contentDescription = item.meta.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1273,6 +1327,144 @@ private fun VaultFailedDownloadsBannerCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onErrorContainer.copy(alpha = 0.8f),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultUnresolvedExportsBannerCard(
+    items: List<VaultRepository.UnresolvedExportCleanupItem>,
+    onRetryAll: () -> Unit,
+    onDismiss: (VaultRepository.UnresolvedExportCleanupItem) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cs.tertiaryContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_error_24),
+                    contentDescription = null,
+                    tint = cs.tertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Unfinished export cleanup (${items.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onRetryAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text(
+                        text = "Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onTertiaryContainer,
+                    )
+                }
+            }
+
+            items.take(3).forEach { entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.targetLabel,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = cs.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = entry.reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onTertiaryContainer.copy(alpha = 0.82f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDismiss(entry) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_close_24),
+                            contentDescription = "Dismiss",
+                            tint = cs.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultUnreadableItemsBannerCard(
+    count: Int,
+    onReview: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.baseline_error_24),
+                contentDescription = null,
+                tint = cs.error,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$count unreadable Vault item${if (count == 1) "" else "s"}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "Files are preserved until you review or remove them.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onReview) {
+                Text("Review", fontWeight = FontWeight.SemiBold)
             }
         }
     }

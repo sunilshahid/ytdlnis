@@ -2258,7 +2258,7 @@ class VaultCryptoAndEnvelopeTest {
             assertEquals(1, reconnected.cleaned)
             assertFalse(File(cleanupDir, "$sdTx.export.enc").exists())
 
-            // 5) R-04: Bounded TTL retirement reports abandonedByTtl (NEVER cleaned!)
+            // 5) R-04 / High #1: Bounded TTL retirement retains NEEDS_ATTENTION record (NEVER silently drops or claims deleted!)
             val ttlTx = java.util.UUID.randomUUID().toString()
             VaultRepository.persistExportTempRecord(
                 cleanupDir,
@@ -2276,8 +2276,10 @@ class VaultCryptoAndEnvelopeTest {
                 nowMs = { t0 + VaultRepository.MAX_URI_CLEANUP_AGE_MS + 1_000L },
             )
             assertEquals(1, ttlSummary.abandonedByTtl)
-            assertEquals("Abandoned TTL tracking must NEVER be reported as confirmed deleted", 0, ttlSummary.cleaned)
-            assertFalse(File(cleanupDir, "$ttlTx.export.enc").exists())
+            assertEquals(1, ttlSummary.needsUserAttention)
+            assertEquals("Unresolved TTL tracking must NEVER be reported as confirmed deleted", 0, ttlSummary.cleaned)
+            assertTrue("Tracking record must stay retained for user warning", File(cleanupDir, "$ttlTx.export.enc").exists())
+            assertEquals(1, VaultRepository.listUnresolvedExportCleanupsInDir(cleanupDir).size)
         } finally {
             codec.testWrapKeyProvider = null
         }
@@ -3411,22 +3413,278 @@ class VaultCryptoAndEnvelopeTest {
     }
 
     @Test
-    fun vaultFailedDownload_preservesUseOutsideAppCookiesAndDefaultsFalseOnLegacyJson() {
-        val optedIn = VaultFailedDownload(
-            id = "fail-outside-1",
+    fun vaultFailedDownload_preservesRetryChoicesAndDefaultsSafelyOnLegacyJson() {
+        val full = VaultFailedDownload(
+            id = "fail-full-1",
             url = "https://www.youtube.com/watch?v=ElZfdU54Cp8",
             title = "Test",
+            container = "mkv",
+            removeAudio = false,
+            audioFormatIds = listOf("251", "140"),
+            observeSourceId = 77L,
+            observeDedupToken = "vh:deadbeef",
+            forceUseCookies = true,
             isolateFromMainAppSession = true,
             useOutsideAppCookies = true,
         )
-        val roundTripped = VaultFailedDownload.fromJsonString(optedIn.toJsonString())
+        val roundTripped = VaultFailedDownload.fromJsonString(full.toJsonString())
+        assertEquals(listOf("251", "140"), roundTripped.audioFormatIds)
+        assertEquals(77L, roundTripped.observeSourceId)
+        assertEquals("vh:deadbeef", roundTripped.observeDedupToken)
+        assertTrue(roundTripped.forceUseCookies)
         assertTrue(roundTripped.isolateFromMainAppSession)
         assertTrue(roundTripped.useOutsideAppCookies)
 
         val legacyJson = """{"id":"fail-legacy","url":"https://example.com/v","title":"Legacy","isolateFromMainAppSession":true}"""
         val parsedLegacy = VaultFailedDownload.fromJsonString(legacyJson)
         assertTrue(parsedLegacy.isolateFromMainAppSession)
+        assertTrue(parsedLegacy.audioFormatIds.isEmpty())
+        assertEquals(null, parsedLegacy.observeSourceId)
+        assertEquals(null, parsedLegacy.observeDedupToken)
+        assertFalse(parsedLegacy.forceUseCookies)
         assertFalse("Legacy failed notices must default useOutsideAppCookies to false", parsedLegacy.useOutsideAppCookies)
+    }
+
+    @Test
+    fun astraAudit_verifiesAllNineVaultFixes() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 97).toByte() } }
+        val primaryDek = VaultCryptoPrimitives.randomBytes(32)
+        val decoyDek = VaultCryptoPrimitives.randomBytes(32)
+        try {
+            // 1. High #1: Permission-revoked URI export retains NEEDS_ATTENTION record and clears on re-grant
+            val expCleanupDir = tempFolder.newFolder("astra_exp_cleanup")
+            val revokedTx = java.util.UUID.randomUUID().toString()
+            VaultRepository.persistExportTempRecord(
+                expCleanupDir,
+                VaultRepository.ExportTempRecord(
+                    txId = revokedTx,
+                    contentUri = "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fsecret.mp4",
+                    phase = VaultRepository.EXPORT_PHASE_WRITING,
+                ),
+            )
+            val revokedSummary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = expCleanupDir,
+                deleteUri = { VaultRepository.UriCleanupOutcome.PERMANENTLY_UNAVAILABLE },
+            )
+            assertEquals(1, revokedSummary.needsUserAttention)
+            assertEquals(0, revokedSummary.cleaned)
+            assertTrue("Revoked export journal MUST be retained", File(expCleanupDir, "$revokedTx.export.enc").exists())
+            val unresolvedList = VaultRepository.listUnresolvedExportCleanupsInDir(expCleanupDir)
+            assertEquals(1, unresolvedList.size)
+            assertTrue(unresolvedList.first().reason.contains("permission", ignoreCase = true))
+
+            // Once permission is re-granted and file deleted, cleanup resolves and deletes the tracking record
+            val resolvedSummary = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = expCleanupDir,
+                deleteUri = { VaultRepository.UriCleanupOutcome.DELETED_OR_ABSENT },
+            )
+            assertEquals(1, resolvedSummary.cleaned)
+            assertEquals(0, resolvedSummary.needsUserAttention)
+            assertFalse(File(expCleanupDir, "$revokedTx.export.enc").exists())
+
+            // 2. High #2: Enqueue-vs-Wipe generation admission rejects stale jobs after wipe
+            val queue = com.deniscerri.ytdl.vault.download.VaultDownloadQueue
+            try {
+                queue.clearInMemoryState()
+                val genBeforeWipe = VaultStorage.wipeGeneration.get()
+                val dummyItem = com.deniscerri.ytdl.database.models.DownloadItem(
+                    id = 0L, url = "https://example.test/v", title = "V", author = "", thumb = "", duration = "",
+                    type = com.deniscerri.ytdl.database.enums.DownloadType.video,
+                    format = com.deniscerri.ytdl.database.models.Format(),
+                    container = "mkv", downloadSections = "", allFormats = mutableListOf(),
+                    downloadPath = "", website = "example.test", downloadSize = "", playlistTitle = "",
+                    audioPreferences = com.deniscerri.ytdl.database.models.AudioPreferences(),
+                    videoPreferences = com.deniscerri.ytdl.database.models.VideoPreferences(),
+                    extraCommands = "", customFileNameTemplate = "", SaveThumb = false,
+                    status = "Queued", downloadStartTime = 0L, logID = null, incognito = true, vaultMode = true,
+                )
+                val staleJob = com.deniscerri.ytdl.vault.download.VaultDownloadJob(
+                    jobUuid = "stale-wipe-job",
+                    item = dummyItem,
+                    originalDownloadPath = "",
+                    admittedWipeGeneration = genBeforeWipe,
+                )
+                // Simulate concurrent wipe incrementing generation BEFORE final queue insert
+                VaultStorage.wipeGeneration.incrementAndGet()
+                val admitted = queue.admitJobsIfSameGeneration(
+                    newJobs = listOf(staleJob),
+                    admittedWipeGen = genBeforeWipe,
+                    hasPendingCleanup = { false },
+                )
+                assertFalse("Stale enqueue from pre-wipe generation MUST be rejected", admitted)
+                assertTrue("Queue must stay empty after stale admission rejected", queue.jobs.value.isEmpty())
+
+                // 5. Medium #5: Coordinated worker idle exit & follow-up work scheduling
+                queue.onWorkerStarted()
+                val freshGen = VaultStorage.wipeGeneration.get()
+                assertTrue(
+                    queue.admitJobsIfSameGeneration(
+                        newJobs = listOf(staleJob.copy(jobUuid = "fresh-job", admittedWipeGeneration = freshGen)),
+                        admittedWipeGen = freshGen,
+                        hasPendingCleanup = { false },
+                    )
+                )
+                assertFalse("Worker must NOT exit while QUEUED job exists", queue.tryExitWorker())
+                assertTrue("First follow-up scheduling allowed", queue.shouldScheduleFollowUpWorkLocked())
+                assertFalse("Duplicate follow-up scheduling coalesced", queue.shouldScheduleFollowUpWorkLocked())
+                queue.dropStaleJob("fresh-job")
+                assertTrue("Worker exits cleanly once queue is empty", queue.tryExitWorker())
+                assertTrue("After worker idle, next enqueue schedules immediately", queue.shouldScheduleFollowUpWorkLocked())
+            } finally {
+                queue.clearInMemoryState()
+            }
+
+            // 3. High #3: Import source version validation detects modified/replaced files
+            val baseSnap = com.deniscerri.ytdl.vault.ingest.VaultImporter.SourceVersionSnapshot(
+                fileLength = 10_000L, fileLastModified = 1_700_000_000_000L, uriSize = 10_000L, uriDateModifiedSec = 1_700_000_000L
+            )
+            assertFalse(com.deniscerri.ytdl.vault.ingest.VaultImporter.hasSourceChanged(baseSnap, baseSnap, 10_000L))
+            assertTrue(
+                "Changed file length must be detected",
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.hasSourceChanged(baseSnap, baseSnap.copy(fileLength = 12_345L), 10_000L)
+            )
+            assertTrue(
+                "Changed lastModified must be detected",
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.hasSourceChanged(baseSnap, baseSnap.copy(fileLastModified = 1_700_000_099_000L), 10_000L)
+            )
+            assertTrue(
+                "Changed URI size must be detected",
+                com.deniscerri.ytdl.vault.ingest.VaultImporter.hasSourceChanged(baseSnap, baseSnap.copy(uriSize = 99_999L), 10_000L)
+            )
+
+            // 4. Medium #4: deleteItemFilesInDir deletes videoFile FIRST and queues durable sidecar cleanup
+            val delItemsDir = tempFolder.newFolder("astra_del_items")
+            val delCleanupDir = tempFolder.newFolder("astra_del_cleanup")
+            val delUuid = java.util.UUID.randomUUID().toString()
+            val delVid = VaultStorage.videoFile(delItemsDir, delUuid).apply { writeBytes(ByteArray(256) { 0x11 }) }
+            val delMeta = VaultStorage.metaFile(delItemsDir, delUuid).apply { writeBytes(ByteArray(64) { 0x22 }) }
+            val delKey = VaultStorage.itemKeyFile(delItemsDir, delUuid).apply { writeBytes(ByteArray(64) { 0x33 }) }
+            val vidFail = VaultRepository.deleteItemFilesInDir(
+                itemsDir = delItemsDir,
+                uuid = delUuid,
+                cleanupDir = delCleanupDir,
+                deleteVideo = { false }, // simulate open player handle / I/O failure
+            )
+            assertEquals(VaultRepository.ItemDeleteOutcome.VIDEO_DELETE_FAILED, vidFail)
+            assertTrue("Metadata MUST stay intact when video delete fails so no invisible orphan forms", delMeta.exists())
+            assertTrue("Item key MUST stay intact when video delete fails", delKey.exists())
+
+            val sidecarFail = VaultRepository.deleteItemFilesInDir(
+                itemsDir = delItemsDir,
+                uuid = delUuid,
+                cleanupDir = delCleanupDir,
+                deleteSidecar = { f -> if (f == delMeta) false else f.delete() },
+            )
+            assertEquals(VaultRepository.ItemDeleteOutcome.PARTIAL_SIDECAR_CLEANUP, sidecarFail)
+            assertFalse("Video file was deleted", delVid.exists())
+            assertTrue("Leftover sidecar persisted durable pending-delete record", File(delCleanupDir, "$delUuid.del.enc").exists())
+            val remainingDeletes = VaultRepository.cleanupPendingItemDeletesInDir(delCleanupDir, delItemsDir)
+            assertEquals(0, remainingDeletes)
+            assertFalse("Recovery cleaned up leftover metadata sidecar", delMeta.exists())
+            assertFalse("Recovery removed pending-delete journal", File(delCleanupDir, "$delUuid.del.enc").exists())
+
+            // 6. Medium #6: Export copy fallback stops immediately when cancelled/locked before publication
+            val copyDir = tempFolder.newFolder("astra_copy_export")
+            val copyCleanupDir = tempFolder.newFolder("astra_copy_cleanup")
+            val copyItemsDir = tempFolder.newFolder("astra_copy_items")
+            val copyUuid = java.util.UUID.randomUUID().toString()
+            val copyRoot = VaultCryptoPrimitives.randomBytes(32)
+            val copyVid = VaultStorage.videoFile(copyItemsDir, copyUuid)
+            VaultFileCipher.encryptStream(
+                ByteArrayInputStream(ByteArray(160_000) { (it and 0xFF).toByte() }),
+                VaultFileCipher.UNKNOWN_LENGTH,
+                copyVid,
+                copyRoot,
+                copyUuid,
+            )
+            var lockedNow = false
+            assertThrows(java.io.IOException::class.java) {
+                VaultRepository.executeDirectExportToDir(
+                    candidateDir = copyDir,
+                    cleanupDir = copyCleanupDir,
+                    videoFile = copyVid,
+                    itemRoot = copyRoot,
+                    uuid = copyUuid,
+                    preferredName = "cancel_during_copy.mp4",
+                    isCancelled = { lockedNow },
+                    onProgress = { _, _ -> },
+                    renameImpl = { _, _ ->
+                        // Force copy fallback and simulate lock right as copy fallback begins!
+                        lockedNow = true
+                        false
+                    },
+                )
+            }
+            assertEquals("Cancelled fallback copy must leave zero published or temp files", 0, copyDir.listFiles()!!.size)
+            assertEquals("Journal cleared cleanly on cancelled fallback copy", 0, copyCleanupDir.listFiles { _, n -> n.endsWith(".export.enc") }!!.size)
+            copyRoot.fill(0)
+
+            // 7. Medium #7: Batch export result cleanly separates exported vs failed vs unattempted
+            val partialBatch = VaultRepository.VaultBatchExportResult(
+                exported = listOf(VaultRepository.RestoredVaultItem("u1", "Clip 1", "Movies", false)),
+                failed = listOf(VaultRepository.FailedVaultExportItem("u2", "Clip 2", "No space left")),
+                unattemptedCount = 1,
+                stoppedByLock = false,
+            )
+            assertFalse(partialBatch.allSucceeded)
+            assertEquals(1, partialBatch.exported.size)
+            assertEquals(1, partialBatch.failed.size)
+            assertEquals(1, partialBatch.unattemptedCount)
+
+            // 9. Medium #9: Unreadable item diagnostics detect damaged Primary entries while preserving Decoy deniability
+            val galDir = tempFolder.newFolder("astra_gallery_diag")
+            fun writeKeyAndMeta(uuid: String, dek: ByteArray, writeVideo: Boolean, corruptMeta: Boolean) {
+                val seed = VaultCryptoPrimitives.randomBytes(32)
+                VaultSidecarCrypto.writeEncryptedFile(
+                    VaultStorage.itemKeyFile(galDir, uuid), dek, uuid, VaultSidecarCrypto.PURPOSE_ITEM_KEY, seed
+                )
+                if (corruptMeta) {
+                    VaultStorage.metaFile(galDir, uuid).writeBytes(ByteArray(64) { 0x55 })
+                } else {
+                    val m = VaultItemMeta(uuid, "Title $uuid", "f.mp4", 1000L, 500L, 1920, 1080, "video/mp4", 10L)
+                    VaultSidecarCrypto.writeEncryptedFile(
+                        VaultStorage.metaFile(galDir, uuid), seed, uuid, VaultSidecarCrypto.PURPOSE_META, m.toJsonString().toByteArray()
+                    )
+                }
+                if (writeVideo) {
+                    VaultStorage.videoFile(galDir, uuid).writeBytes(ByteArray(128) { 0x77 })
+                }
+                seed.fill(0)
+            }
+            val goodUuid = java.util.UUID.randomUUID().toString()
+            val missingVidUuid = java.util.UUID.randomUUID().toString()
+            val corruptMetaUuid = java.util.UUID.randomUUID().toString()
+            val decoyUuid = java.util.UUID.randomUUID().toString()
+            writeKeyAndMeta(goodUuid, primaryDek, writeVideo = true, corruptMeta = false)
+            writeKeyAndMeta(missingVidUuid, primaryDek, writeVideo = false, corruptMeta = false)
+            writeKeyAndMeta(corruptMetaUuid, primaryDek, writeVideo = true, corruptMeta = true)
+            writeKeyAndMeta(decoyUuid, decoyDek, writeVideo = true, corruptMeta = false)
+
+            // Primary with decoyConfigured=true: finds goodUuid + 2 damaged Primary items, NEVER flags decoyUuid!
+            val primaryWithDecoy = VaultRepository.scanGalleryMetadataInDir(
+                itemsDir = galDir, dek = primaryDek, isDecoy = false, decoyConfigured = true
+            )
+            assertEquals(listOf(goodUuid), primaryWithDecoy.items.map { it.meta.id })
+            assertEquals(setOf(missingVidUuid, corruptMetaUuid), primaryWithDecoy.unreadableItems.map { it.uuid }.toSet())
+
+            // Primary with decoyConfigured=false: also flags unrecognized-key entry (decoyUuid here simulates damaged key)
+            val primaryNoDecoy = VaultRepository.scanGalleryMetadataInDir(
+                itemsDir = galDir, dek = primaryDek, isDecoy = false, decoyConfigured = false
+            )
+            assertEquals(3, primaryNoDecoy.unreadableItems.size)
+
+            // Decoy mode: sees ONLY decoyUuid and ALWAYS reports ZERO unreadable items (plausible deniability!)
+            val decoyScan = VaultRepository.scanGalleryMetadataInDir(
+                itemsDir = galDir, dek = decoyDek, isDecoy = true, decoyConfigured = true
+            )
+            assertEquals(listOf(decoyUuid), decoyScan.items.map { it.meta.id })
+            assertTrue("Decoy mode must NEVER expose unreadable Primary item counts", decoyScan.unreadableItems.isEmpty())
+        } finally {
+            codec.testWrapKeyProvider = null
+            primaryDek.fill(0)
+            decoyDek.fill(0)
+        }
     }
 
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {

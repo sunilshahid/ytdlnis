@@ -58,6 +58,8 @@ data class VaultDownloadJob(
     val isolateFromMainAppSession: Boolean = false,
     /** Explicit opt-in from Confidential Browser to use domain-scoped outside Cookie Center cookies. */
     val useOutsideAppCookies: Boolean = false,
+    /** Wipe generation observed at enqueue admission; stale jobs are dropped if Vault wipes. */
+    val admittedWipeGeneration: Long = VaultStorage.wipeGeneration.get(),
 )
 
 /**
@@ -79,6 +81,8 @@ object VaultDownloadQueue {
 
     private val lock = Any()
     private val userCancelledUuids = ConcurrentHashMap.newKeySet<String>()
+    private var workerLoopActive = false
+    private var followUpWorkEnqueued = false
 
     private val _jobs = MutableStateFlow<List<VaultDownloadJob>>(emptyList())
     val jobs: StateFlow<List<VaultDownloadJob>> = _jobs.asStateFlow()
@@ -126,8 +130,85 @@ object VaultDownloadQueue {
         synchronized(lock) {
             _jobs.value = emptyList()
             _isPausedAll.value = false
+            workerLoopActive = false
+            followUpWorkEnqueued = false
         }
         userCancelledUuids.clear()
+    }
+
+    internal fun admitJobsIfSameGeneration(
+        newJobs: List<VaultDownloadJob>,
+        admittedWipeGen: Long,
+        hasPendingCleanup: () -> Boolean,
+    ): Boolean = synchronized(lock) {
+        if (VaultStorage.wipeGeneration.get() != admittedWipeGen || hasPendingCleanup()) {
+            false
+        } else {
+            val existingUuids = _jobs.value.mapTo(HashSet()) { it.jobUuid }
+            val uniqueNew = newJobs.filter { it.jobUuid !in existingUuids }
+            if (uniqueNew.isNotEmpty()) {
+                _jobs.value = _jobs.value + uniqueNew
+            }
+            true
+        }
+    }
+
+    internal fun dropStaleJob(jobUuid: String) {
+        synchronized(lock) {
+            _jobs.value = _jobs.value.filterNot { it.jobUuid == jobUuid }
+        }
+        _signal.tryEmit(Unit)
+    }
+
+    internal fun onWorkerStarted() {
+        synchronized(lock) {
+            workerLoopActive = true
+            followUpWorkEnqueued = false
+        }
+    }
+
+    /**
+     * Atomically transitions the active worker loop to idle ONLY when zero runnable jobs remain.
+     * Returns `true` when the worker may safely exit, or `false` when new work arrived so the
+     * worker must stay in its loop and drain it.
+     */
+    internal fun tryExitWorker(): Boolean = synchronized(lock) {
+        val hasMore = !_isPausedAll.value && _jobs.value.any {
+            it.status == VaultDownloadStatus.QUEUED ||
+                it.status == VaultDownloadStatus.ACTIVE ||
+                it.status == VaultDownloadStatus.SEALING
+        }
+        if (hasMore) {
+            false
+        } else {
+            workerLoopActive = false
+            followUpWorkEnqueued = false
+            true
+        }
+    }
+
+    internal fun onWorkerStopped() {
+        synchronized(lock) {
+            workerLoopActive = false
+            followUpWorkEnqueued = false
+        }
+    }
+
+    /**
+     * Decides whether a new WorkManager `APPEND_OR_REPLACE` request must be scheduled (bounded
+     * to at most one chained follow-up while a worker loop is active so jobs arriving during
+     * worker teardown can never be silently dropped as under `ExistingWorkPolicy.KEEP`).
+     */
+    internal fun shouldScheduleFollowUpWorkLocked(): Boolean = synchronized(lock) {
+        if (!workerLoopActive) {
+            followUpWorkEnqueued = true
+            true
+        } else if (!followUpWorkEnqueued) {
+            followUpWorkEnqueued = true
+            true
+        } else {
+            false
+        }
     }
 
     internal fun seedJobForTest(job: VaultDownloadJob) {
@@ -208,10 +289,40 @@ object VaultDownloadQueue {
         ephemeralReferer: String? = null,
         isolateFromMainAppSession: Boolean = false,
         useOutsideAppCookies: Boolean = false,
+    ): Int = enqueueInternal(
+        context = context,
+        rawItems = rawItems,
+        forceUseCookies = forceUseCookies,
+        observeSourceId = observeSourceId,
+        observeDedupTokens = observeDedupTokens,
+        ephemeralNetscapeCookies = ephemeralNetscapeCookies,
+        ephemeralUserAgent = ephemeralUserAgent,
+        ephemeralReferer = ephemeralReferer,
+        isolateFromMainAppSession = isolateFromMainAppSession,
+        useOutsideAppCookies = useOutsideAppCookies,
+    )
+
+    internal suspend fun enqueueInternal(
+        context: Context,
+        rawItems: List<DownloadItem>,
+        forceUseCookies: Boolean = false,
+        observeSourceId: Long? = null,
+        observeDedupTokens: Map<String, String> = emptyMap(),
+        ephemeralNetscapeCookies: String? = null,
+        ephemeralUserAgent: String? = null,
+        ephemeralReferer: String? = null,
+        isolateFromMainAppSession: Boolean = false,
+        useOutsideAppCookies: Boolean = false,
+        beforeQueueInsertForTest: (() -> Unit)? = null,
     ): Int {
         val appCtx = context.applicationContext
         registerWipeHook()
         if (rawItems.isEmpty()) return 0
+
+        // Capture wipe generation BEFORE any I/O so an in-progress enqueue can never survive a
+        // concurrent Vault wipe and insert stale jobs into the queue or a replacement Vault.
+        val admittedWipeGen = VaultStorage.wipeGeneration.get()
+        if (VaultStorage.hasPendingCleanup(appCtx)) return 0
 
         // VA-M04 / VA-C01: Verify Vault envelope is validly loaded BEFORE modifying any Room rows.
         if (VaultRepository.loadEnvelopeState(appCtx) !is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded) {
@@ -229,6 +340,9 @@ object VaultDownloadQueue {
         val db = com.deniscerri.ytdl.database.DBManager.getInstance(appCtx)
 
         for (raw in validItems) {
+            if (VaultStorage.wipeGeneration.get() != admittedWipeGen || VaultStorage.hasPendingCleanup(appCtx)) {
+                break
+            }
             val jobUuid = raw.vaultJobUuid.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             val sanitized = sanitizeForVaultStreaming(raw, jobUuid)
             val origDir = raw.downloadPath.takeIf { it.isNotBlank() } ?: FileUtil.getDefaultVideoPath()
@@ -246,10 +360,14 @@ object VaultDownloadQueue {
                 failedAtMs = System.currentTimeMillis(),
                 container = sanitized.container,
                 removeAudio = sanitized.videoPreferences.removeAudio,
+                audioFormatIds = sanitized.videoPreferences.audioFormatIDs.toList(),
+                observeSourceId = observeSourceId,
+                observeDedupToken = observeDedupTokens[raw.url],
+                forceUseCookies = forceUseCookies,
                 isolateFromMainAppSession = isolateFromMainAppSession,
                 useOutsideAppCookies = useOutsideAppCookies,
             )
-            if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub)) {
+            if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub, admittedWipeGen)) {
                 continue
             }
 
@@ -281,6 +399,7 @@ object VaultDownloadQueue {
                     ephemeralReferer = ephemeralReferer,
                     isolateFromMainAppSession = isolateFromMainAppSession,
                     useOutsideAppCookies = useOutsideAppCookies,
+                    admittedWipeGeneration = admittedWipeGen,
                 )
             )
         }
@@ -289,13 +408,16 @@ object VaultDownloadQueue {
 
         // V-02: Scrub pre-download plaintext traces from Room, info.json, and image caches.
         VaultTraceScrubber.scrubPreDownloadTraces(appCtx, acceptedRawItems)
+        beforeQueueInsertForTest?.invoke()
 
-        synchronized(lock) {
-            val existingUuids = _jobs.value.mapTo(HashSet()) { it.jobUuid }
-            val uniqueNew = addedJobs.filter { it.jobUuid !in existingUuids }
-            if (uniqueNew.isNotEmpty()) {
-                _jobs.value = _jobs.value + uniqueNew
-            }
+        val admittedToQueue = admitJobsIfSameGeneration(
+            newJobs = addedJobs,
+            admittedWipeGen = admittedWipeGen,
+            hasPendingCleanup = { VaultStorage.hasPendingCleanup(appCtx) },
+        )
+        if (!admittedToQueue) {
+            addedJobs.forEach { VaultRepository.removeInFlightDownloadStub(appCtx, it.jobUuid) }
+            return 0
         }
         _signal.tryEmit(Unit)
 
@@ -332,7 +454,10 @@ object VaultDownloadQueue {
             downloadSize = "",
             playlistTitle = "",
             audioPreferences = AudioPreferences(),
-            videoPreferences = VideoPreferences(removeAudio = failed.removeAudio),
+            videoPreferences = VideoPreferences(
+                removeAudio = failed.removeAudio,
+                audioFormatIDs = ArrayList(failed.audioFormatIds),
+            ),
             extraCommands = "",
             customFileNameTemplate = "",
             SaveThumb = false,
@@ -344,9 +469,17 @@ object VaultDownloadQueue {
             vaultMode = true,
             vaultJobUuid = "",
         )
+        val dedupMap = if (failed.observeSourceId != null && !failed.observeDedupToken.isNullOrBlank()) {
+            mapOf(failed.url to failed.observeDedupToken)
+        } else {
+            emptyMap()
+        }
         val count = enqueue(
             context = appCtx,
             rawItems = listOf(item),
+            forceUseCookies = failed.forceUseCookies,
+            observeSourceId = failed.observeSourceId,
+            observeDedupTokens = dedupMap,
             isolateFromMainAppSession = failed.isolateFromMainAppSession,
             useOutsideAppCookies = failed.useOutsideAppCookies,
         )
@@ -659,6 +792,10 @@ object VaultDownloadQueue {
             failedAtMs = System.currentTimeMillis(),
             container = job.item.container,
             removeAudio = job.item.videoPreferences.removeAudio,
+            audioFormatIds = job.item.videoPreferences.audioFormatIDs.toList(),
+            observeSourceId = job.observeSourceId,
+            observeDedupToken = job.observeDedupToken,
+            forceUseCookies = job.forceUseCookies,
             isolateFromMainAppSession = job.isolateFromMainAppSession,
             useOutsideAppCookies = job.useOutsideAppCookies,
         )
@@ -688,6 +825,7 @@ object VaultDownloadQueue {
     }
 
     private fun ensureWorkerRunning(context: Context) {
+        if (!shouldScheduleFollowUpWorkLocked()) return
         val sp = PreferenceManager.getDefaultSharedPreferences(context)
         val allowMetered = sp.getBoolean("metered_networks", true)
         val constraints = Constraints.Builder().apply {
@@ -699,9 +837,11 @@ object VaultDownloadQueue {
             .setConstraints(constraints)
             .build()
 
+        // Use APPEND_OR_REPLACE instead of KEEP so an enqueue arriving during the worker's
+        // exit transition chains a guaranteed follow-up execution instead of being ignored.
         WorkManager.getInstance(context).enqueueUniqueWork(
             UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
     }

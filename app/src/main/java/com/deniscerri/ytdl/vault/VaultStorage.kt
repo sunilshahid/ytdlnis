@@ -170,6 +170,7 @@ object VaultStorage {
         PENDING_WIPE_CLEANUP,
         ORPHAN_TEMP_DIRS,
         INCOMPLETE_INGESTS,
+        PENDING_ITEM_DELETES,
         PENDING_TRACE_CLEANUPS,
         INTERRUPTED_EXPORT_TEMPS,
     }
@@ -555,11 +556,15 @@ object VaultStorage {
                     recoverIncompleteIngests(appCtx)
                     0
                 },
+                RecoveryStage.PENDING_ITEM_DELETES to {
+                    VaultRepository.cleanupPendingItemDeletes(appCtx)
+                },
                 RecoveryStage.PENDING_TRACE_CLEANUPS to {
                     com.deniscerri.ytdl.vault.ingest.VaultImporter.retryPendingTraceCleanupsReturningRemaining(appCtx)
                 },
                 RecoveryStage.INTERRUPTED_EXPORT_TEMPS to {
-                    VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx).pendingRetry
+                    val summary = VaultRepository.cleanupInterruptedExportTempsDetailed(appCtx)
+                    summary.pendingRetry + summary.needsUserAttention
                 },
             ),
         )
@@ -999,7 +1004,7 @@ object VaultStorage {
                 sweepOk = false
             }.getOrNull()
             if (exportSweep != null) {
-                unresolved += exportSweep.pendingRetry + exportSweep.abandonedByTtl
+                unresolved += exportSweep.pendingRetry + exportSweep.needsUserAttention + exportSweep.abandonedByTtl
             }
             val traceRemaining = runCatching {
                 runBlocking(Dispatchers.IO) {

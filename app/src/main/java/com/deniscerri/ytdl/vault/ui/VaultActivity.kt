@@ -455,6 +455,9 @@ class VaultActivity : AppCompatActivity() {
                         onCancelAllVaultJobs = { VaultDownloadQueue.cancelAll(this@VaultActivity) },
                         onRetryFailedVaultDownload = { failed -> handleRetryFailedVaultDownload(failed) },
                         onDismissFailedVaultDownload = { failed -> handleDismissFailedVaultDownload(failed) },
+                        onRetryUnresolvedExportCleanups = { handleRetryUnresolvedExportCleanups() },
+                        onDismissUnresolvedExportCleanup = { item -> handleDismissUnresolvedExportCleanup(item) },
+                        onInspectUnreadableItems = { showUnreadableItemsDialog() },
                         onCloseSettings = { closeVaultSettings() },
                         onToggleBiometric = { enable -> handleToggleBiometric(enable) },
                         onTogglePasswordManager = { enable -> handleTogglePasswordManager(enable) },
@@ -797,6 +800,8 @@ class VaultActivity : AppCompatActivity() {
             vaultQueueJobs = emptyList(),
             isVaultQueuePaused = false,
             failedVaultDownloads = emptyList(),
+            unresolvedExportCleanups = emptyList(),
+            unreadableVaultItems = emptyList(),
             onboardingRecoveryWords = emptyList(),
             onboardingKeyfileEnabled = false,
             selectedKeyfileLabel = null,
@@ -897,6 +902,8 @@ class VaultActivity : AppCompatActivity() {
                     vaultQueueJobs = if (isDecoyNow) emptyList() else VaultDownloadQueue.jobs.value,
                     isVaultQueuePaused = if (isDecoyNow) false else VaultDownloadQueue.isPausedAll.value,
                     failedVaultDownloads = if (isDecoyNow) emptyList() else uiState.failedVaultDownloads,
+                    unresolvedExportCleanups = if (isDecoyNow) emptyList() else uiState.unresolvedExportCleanups,
+                    unreadableVaultItems = if (isDecoyNow) emptyList() else uiState.unreadableVaultItems,
                 )
                 loadGallery()
             }
@@ -1536,14 +1543,24 @@ class VaultActivity : AppCompatActivity() {
         if (!VaultSessionManager.isUnlocked.value) return
         lifecycleScope.launch {
             val loadedSettings = withContext(Dispatchers.IO) { VaultRepository.loadSettings(this@VaultActivity) }
-            val loaded = VaultRepository.listItems(this@VaultActivity)
-            val failedList = if (VaultSessionManager.isDecoySession) {
+            val galleryResult = VaultRepository.listItemsWithDiagnostics(
+                context = this@VaultActivity,
+                decoyConfigured = loadedSettings.decoyConfigured,
+            )
+            val loaded = galleryResult.items
+            val decoy = VaultSessionManager.isDecoySession
+            val failedList = if (decoy) {
                 emptyList()
             } else {
                 VaultRepository.listSealedFailedDownloads(
                     this@VaultActivity,
                     activeJobUuids = VaultDownloadQueue.activeJobUuids()
                 )
+            }
+            val unresolvedExports = if (decoy) {
+                emptyList()
+            } else {
+                VaultRepository.listUnresolvedExportCleanups(this@VaultActivity)
             }
             if (!VaultSessionManager.isUnlocked.value) return@launch
             vaultViewSettings = loadedSettings
@@ -1554,15 +1571,98 @@ class VaultActivity : AppCompatActivity() {
             if (isSelectionMode && selectedIds.isEmpty()) {
                 isSelectionMode = false
             }
-            val decoy = VaultSessionManager.isDecoySession
             uiState = uiState.copy(
                 vaultQueueJobs = if (decoy) emptyList() else VaultDownloadQueue.jobs.value,
                 isVaultQueuePaused = if (decoy) false else VaultDownloadQueue.isPausedAll.value,
                 failedVaultDownloads = failedList,
+                unresolvedExportCleanups = unresolvedExports,
+                unreadableVaultItems = if (decoy) emptyList() else galleryResult.unreadableItems,
             )
             filterGallery(uiState.searchQuery)
             syncSelectionUi()
         }
+    }
+
+    private fun handleRetryUnresolvedExportCleanups() {
+        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
+        lifecycleScope.launch {
+            val cleaned = VaultRepository.retryUnresolvedExportCleanups(this@VaultActivity)
+            val remaining = VaultRepository.listUnresolvedExportCleanups(this@VaultActivity)
+            if (!VaultSessionManager.isUnlocked.value) return@launch
+            uiState = uiState.copy(unresolvedExportCleanups = remaining)
+            val msg = when {
+                remaining.isEmpty() -> "Interrupted export cleanup completed"
+                cleaned > 0 -> "Cleaned $cleaned file(s); ${remaining.size} still need manual removal or folder permission"
+                else -> "Still unable to remove ${remaining.size} file(s) — check storage permission or delete manually"
+            }
+            Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun handleDismissUnresolvedExportCleanup(item: VaultRepository.UnresolvedExportCleanupItem) {
+        if (!VaultSessionManager.isUnlocked.value || VaultSessionManager.isDecoySession) return
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Dismiss Cleanup Warning?")
+            .setMessage(
+                "Dismissing stops reminding you about \"${item.targetLabel}\". " +
+                    "Make sure you have already deleted any partial file outside the Vault."
+            )
+            .setPositiveButton("Dismiss") { _, _ ->
+                lifecycleScope.launch {
+                    VaultRepository.dismissUnresolvedExportCleanup(this@VaultActivity, item.txId)
+                    val remaining = VaultRepository.listUnresolvedExportCleanups(this@VaultActivity)
+                    if (VaultSessionManager.isUnlocked.value) {
+                        uiState = uiState.copy(unresolvedExportCleanups = remaining)
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        showVaultDialog(dialog)
+    }
+
+    private fun showUnreadableItemsDialog() {
+        val damaged = uiState.unreadableVaultItems
+        if (damaged.isEmpty() || VaultSessionManager.isDecoySession) return
+        val details = buildString {
+            append("The following encrypted entries could not be opened. Their files are kept untouched unless you remove them:\n\n")
+            damaged.take(10).forEach { entry ->
+                append("• ${entry.uuid.take(8)}… — ${entry.reason}\n")
+            }
+            if (damaged.size > 10) {
+                append("\n…and ${damaged.size - 10} more.")
+            }
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Unreadable Vault Items (${damaged.size})")
+            .setMessage(details)
+            .setPositiveButton("Keep Files", null)
+            .setNeutralButton("Remove Damaged") { _, _ ->
+                showBusy("Cleaning damaged entries…")
+                lifecycleScope.launch {
+                    try {
+                        val res = VaultRepository.removeUnreadableItems(
+                            context = this@VaultActivity,
+                            uuids = damaged.map { it.uuid },
+                            decoyConfigured = vaultViewSettings.decoyConfigured,
+                        )
+                        if (VaultSessionManager.isUnlocked.value) {
+                            val msg = when {
+                                res.allSucceeded -> "Removed ${res.deletedUuids.size} damaged entry(s)"
+                                res.deletedUuids.isNotEmpty() || res.partialCleanupUuids.isNotEmpty() ->
+                                    "Removed ${res.deletedUuids.size}; ${res.failedUuids.size + res.partialCleanupUuids.size} incomplete"
+                                else -> "Could not remove damaged entries"
+                            }
+                            Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
+                            loadGallery()
+                        }
+                    } finally {
+                        hideBusy()
+                    }
+                }
+            }
+            .create()
+        showVaultDialog(dialog)
     }
 
     private fun openConfidentialBrowserFromVault() {
@@ -1864,7 +1964,7 @@ class VaultActivity : AppCompatActivity() {
         showBusy(getString(R.string.vault_exporting_progress))
         lifecycleScope.launch {
             try {
-                val restored = VaultRepository.restoreVaultItems(
+                val batch = VaultRepository.restoreVaultItemsDetailed(
                     context = this@VaultActivity,
                     uuids = uuids,
                     deleteFromVaultAfter = deleteFromVaultAfter,
@@ -1883,23 +1983,58 @@ class VaultActivity : AppCompatActivity() {
                 hideBusy()
                 exitSelectionMode()
                 if (!VaultSessionManager.isUnlocked.value) return@launch
-                if (deleteFromVaultAfter) {
+                if (deleteFromVaultAfter && batch.exported.isNotEmpty()) {
                     loadGallery()
                 }
-                val msg = if (restored.size == 1) {
-                    val item = restored.first()
-                    val folderName = java.io.File(item.destinationLabel).name.ifBlank { item.destinationLabel }
-                    getString(
-                        if (deleteFromVaultAfter) R.string.vault_decrypted_single_generic else R.string.vault_decrypted_copy_single_generic,
-                        folderName
-                    )
+                val hasVaultDeleteIssue = batch.exported.any { it.vaultDeleteIncomplete }
+                if (batch.allSucceeded && !hasVaultDeleteIssue && batch.exported.isNotEmpty()) {
+                    val msg = if (batch.exported.size == 1) {
+                        val item = batch.exported.first()
+                        val folderName = java.io.File(item.destinationLabel).name.ifBlank { item.destinationLabel }
+                        getString(
+                            if (deleteFromVaultAfter) R.string.vault_decrypted_single_generic else R.string.vault_decrypted_copy_single_generic,
+                            folderName
+                        )
+                    } else {
+                        getString(
+                            if (deleteFromVaultAfter) R.string.vault_decrypted_multi else R.string.vault_decrypted_copy_multi,
+                            batch.exported.size
+                        )
+                    }
+                    Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
+                } else if (batch.exported.isNotEmpty()) {
+                    val summary = buildString {
+                        append("Exported ${batch.exported.size} video${if (batch.exported.size == 1) "" else "s"} outside the Vault:\n")
+                        batch.exported.take(5).forEach { item ->
+                            val folder = java.io.File(item.destinationLabel).name.ifBlank { item.destinationLabel }
+                            append("• ${item.title} → $folder")
+                            if (item.vaultDeleteIncomplete) append(" (Vault copy removal incomplete)")
+                            append("\n")
+                        }
+                        if (batch.exported.size > 5) {
+                            append("• +${batch.exported.size - 5} more exported\n")
+                        }
+                        if (batch.failed.isNotEmpty()) {
+                            append("\nFailed (${batch.failed.size}):\n")
+                            batch.failed.take(4).forEach { f ->
+                                append("• ${f.title}: ${f.reason}\n")
+                            }
+                        }
+                        if (batch.unattemptedCount > 0) {
+                            append("\nNot started: ${batch.unattemptedCount}")
+                        }
+                    }
+                    val dialog = MaterialAlertDialogBuilder(this@VaultActivity)
+                        .setTitle("Export Completed Partially")
+                        .setMessage(summary.trim())
+                        .setPositiveButton(R.string.ok, null)
+                        .create()
+                    showVaultDialog(dialog)
                 } else {
-                    getString(
-                        if (deleteFromVaultAfter) R.string.vault_decrypted_multi else R.string.vault_decrypted_copy_multi,
-                        restored.size
-                    )
+                    val reason = batch.failed.firstOrNull()?.reason
+                        ?: if (batch.stoppedByLock) "Vault locked during export" else "Decrypt failed"
+                    Toast.makeText(this@VaultActivity, reason, Toast.LENGTH_LONG).show()
                 }
-                Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 hideBusy()
                 throw ce
@@ -1926,10 +2061,33 @@ class VaultActivity : AppCompatActivity() {
                 showBusy(getString(R.string.delete))
                 lifecycleScope.launch {
                     try {
-                        VaultRepository.deleteItems(this@VaultActivity, items.map { it.meta.id })
+                        val delResult = VaultRepository.deleteItems(this@VaultActivity, items.map { it.meta.id })
                         exitSelectionMode()
                         if (VaultSessionManager.isUnlocked.value) {
-                            Toast.makeText(this@VaultActivity, R.string.vault_deleted, Toast.LENGTH_SHORT).show()
+                            when {
+                                delResult.allSucceeded -> {
+                                    Toast.makeText(this@VaultActivity, R.string.vault_deleted, Toast.LENGTH_SHORT).show()
+                                }
+                                delResult.failedUuids.isNotEmpty() -> {
+                                    val msg = buildString {
+                                        if (delResult.deletedUuids.isNotEmpty()) {
+                                            append("Deleted ${delResult.deletedUuids.size} item(s). ")
+                                        }
+                                        append("${delResult.failedUuids.size} item(s) could not be removed and were kept visible so you can retry.")
+                                        if (delResult.partialCleanupUuids.isNotEmpty()) {
+                                            append(" ${delResult.partialCleanupUuids.size} metadata cleanup(s) queued for automatic retry.")
+                                        }
+                                    }
+                                    Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
+                                }
+                                else -> {
+                                    Toast.makeText(
+                                        this@VaultActivity,
+                                        "Video removed; ${delResult.partialCleanupUuids.size} leftover metadata file(s) scheduled for automatic cleanup.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
                             loadGallery()
                         }
                     } finally {
@@ -2379,6 +2537,8 @@ class VaultActivity : AppCompatActivity() {
                 isSelectionMode = false,
                 vaultQueueJobs = emptyList(),
                 failedVaultDownloads = emptyList(),
+                unresolvedExportCleanups = emptyList(),
+                unreadableVaultItems = emptyList(),
                 settingsData = VaultSettingsData(),
             )
             if (!VaultRepository.isInitialized(this)) {
@@ -3176,6 +3336,8 @@ class VaultActivity : AppCompatActivity() {
                 vaultQueueJobs = emptyList(),
                 isVaultQueuePaused = false,
                 failedVaultDownloads = emptyList(),
+                unresolvedExportCleanups = emptyList(),
+                unreadableVaultItems = emptyList(),
                 settingsData = VaultSettingsData(),
             )
             // MED-06: Explicitly surface unverified external cleanup instead of implying verified removal.

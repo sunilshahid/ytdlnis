@@ -5,6 +5,7 @@ import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
 import com.deniscerri.ytdl.vault.VaultPickerField
+import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
@@ -77,6 +78,8 @@ data class VaultUiState(
     val vaultQueueJobs: List<VaultDownloadJob> = emptyList(),
     val isVaultQueuePaused: Boolean = false,
     val failedVaultDownloads: List<VaultFailedDownload> = emptyList(),
+    val unresolvedExportCleanups: List<VaultRepository.UnresolvedExportCleanupItem> = emptyList(),
+    val unreadableVaultItems: List<VaultRepository.UnreadableVaultItem> = emptyList(),
     // Unlock / Setup / Onboarding feedback
     val setupError: String? = null,
     val onboardingRecoveryWords: List<String> = emptyList(),

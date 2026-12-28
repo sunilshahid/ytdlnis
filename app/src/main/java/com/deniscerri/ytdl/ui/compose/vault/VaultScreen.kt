@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
 import com.deniscerri.ytdl.vault.VaultFailedDownload
+import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
 
@@ -78,6 +79,9 @@ fun VaultScreen(
     onCancelAllVaultJobs: () -> Unit = {},
     onRetryFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
     onDismissFailedVaultDownload: (VaultFailedDownload) -> Unit = {},
+    onRetryUnresolvedExportCleanups: () -> Unit = {},
+    onDismissUnresolvedExportCleanup: (VaultRepository.UnresolvedExportCleanupItem) -> Unit = {},
+    onInspectUnreadableItems: () -> Unit = {},
     // Settings
     onCloseSettings: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
@@ -226,11 +230,16 @@ fun VaultScreen(
                         vaultQueueJobs = state.vaultQueueJobs,
                         isVaultQueuePaused = state.isVaultQueuePaused,
                         failedVaultDownloads = state.failedVaultDownloads,
+                        unresolvedExportCleanups = state.unresolvedExportCleanups,
+                        unreadableVaultItems = state.unreadableVaultItems,
                         onPauseResumeVaultQueue = onPauseResumeVaultQueue,
                         onCancelVaultJob = onCancelVaultJob,
                         onCancelAllVaultJobs = onCancelAllVaultJobs,
                         onRetryFailedVaultDownload = onRetryFailedVaultDownload,
                         onDismissFailedVaultDownload = onDismissFailedVaultDownload,
+                        onRetryUnresolvedExportCleanups = onRetryUnresolvedExportCleanups,
+                        onDismissUnresolvedExportCleanup = onDismissUnresolvedExportCleanup,
+                        onInspectUnreadableItems = onInspectUnreadableItems,
                         onMenuVisibilityChange = onInternalOverlayVisibilityChange,
                         onBackClick = onBackClick
                     )

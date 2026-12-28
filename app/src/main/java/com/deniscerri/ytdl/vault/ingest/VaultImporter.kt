@@ -206,10 +206,14 @@ object VaultImporter {
         thumbUrl: String = "",
         durationText: String = "",
         formatJson: String = "",
-        downloadId: Long = 0L
+        downloadId: Long = 0L,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
     ): String = withContext(Dispatchers.IO) {
         VaultStorage.awaitStartupRecovery(context)
-        val startWipeGen = VaultStorage.wipeGeneration.get()
+        val startWipeGen = expectedWipeGen
+        if (VaultStorage.wipeGeneration.get() != startWipeGen || VaultStorage.hasPendingCleanup(context)) {
+            throw IOException("Vault wiped during ingest")
+        }
         val envelope = VaultRepository.loadEnvelopeOrNull(context)
             ?: throw IllegalStateException("Vault is not initialized")
         val uuid = UUID.randomUUID().toString()
@@ -396,9 +400,10 @@ object VaultImporter {
             val resolvedFilePath = request.filePath?.takeIf { it.isNotBlank() }
                 ?: request.contentUri?.let { resolveLocalFilePath(context, it) }
             val localFile = resolvedFilePath?.let(::File)?.takeIf { it.exists() && it.isFile && it.canRead() }
-            val sourceLengthBeforeDelete = localFile?.length() ?: -1L
-            val sourceLastModifiedBeforeDelete = localFile?.lastModified() ?: -1L
             val sourceUri = request.contentUri
+            val sourceVersionBeforeImport = querySourceVersionSnapshot(context, localFile, sourceUri)
+            val sourceLengthBeforeDelete = sourceVersionBeforeImport.fileLength
+            val sourceLastModifiedBeforeDelete = sourceVersionBeforeImport.fileLastModified
 
             val matchedHistory = lookupHistoryItem(context, request.historyId, resolvedFilePath)
 
@@ -566,7 +571,15 @@ object VaultImporter {
                 resolvedTitle = resolvedTitle,
                 cleanupDir = cleanupDir,
                 cleanupToken = cleanupToken,
-                deleteSource = { attemptSourceDeletion(context, resolvedFilePath, request.contentUri) },
+                deleteSource = {
+                    attemptSourceDeletion(
+                        context = context,
+                        filePath = resolvedFilePath,
+                        providedUri = request.contentUri,
+                        expectedSnapshot = sourceVersionBeforeImport,
+                        importedPayloadBytes = plaintextLength,
+                    )
+                },
                 runCleanup = { cleanupTracesTracked(context, it) },
                 persistRecordImpl = { d, r ->
                     persistPendingTraceCleanup(d, r, context = context, expectedWipeGen = admittedWipeGen)
@@ -1169,6 +1182,86 @@ object VaultImporter {
         }
     }
 
+    internal data class SourceVersionSnapshot(
+        val fileLength: Long = -1L,
+        val fileLastModified: Long = -1L,
+        val uriSize: Long = -1L,
+        val uriDateModifiedSec: Long = -1L,
+    )
+
+    internal fun hasSourceChanged(
+        expected: SourceVersionSnapshot,
+        current: SourceVersionSnapshot,
+        importedPayloadBytes: Long = -1L,
+    ): Boolean {
+        if (expected.fileLength >= 0L && current.fileLength >= 0L && current.fileLength != expected.fileLength) {
+            return true
+        }
+        if (expected.fileLastModified > 0L && current.fileLastModified > 0L &&
+            current.fileLastModified != expected.fileLastModified
+        ) {
+            return true
+        }
+        if (importedPayloadBytes > 0L && current.fileLength >= 0L && current.fileLength != importedPayloadBytes) {
+            return true
+        }
+        if (expected.uriSize >= 0L && current.uriSize >= 0L && current.uriSize != expected.uriSize) {
+            return true
+        }
+        if (expected.uriDateModifiedSec > 0L && current.uriDateModifiedSec > 0L &&
+            current.uriDateModifiedSec != expected.uriDateModifiedSec
+        ) {
+            return true
+        }
+        if (importedPayloadBytes > 0L && current.uriSize >= 0L && current.uriSize != importedPayloadBytes) {
+            return true
+        }
+        return false
+    }
+
+    private fun querySourceVersionSnapshot(
+        context: Context,
+        localFile: File?,
+        uri: Uri?,
+    ): SourceVersionSnapshot {
+        val fileLen = if (localFile != null && localFile.exists() && localFile.isFile) localFile.length() else -1L
+        val fileMod = if (localFile != null && localFile.exists() && localFile.isFile) localFile.lastModified() else -1L
+        var uriSize = -1L
+        var uriModSec = -1L
+        if (uri != null) {
+            runCatching {
+                val projection = if (isMediaStoreUri(uri)) {
+                    arrayOf(OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+                } else {
+                    arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                }
+                context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                            uriSize = c.getLong(sizeIdx)
+                        }
+                        val modCol = if (isMediaStoreUri(uri)) {
+                            MediaStore.MediaColumns.DATE_MODIFIED
+                        } else {
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                        }
+                        val modIdx = c.getColumnIndex(modCol)
+                        if (modIdx >= 0 && !c.isNull(modIdx)) {
+                            uriModSec = c.getLong(modIdx)
+                        }
+                    }
+                }
+            }
+        }
+        return SourceVersionSnapshot(
+            fileLength = fileLen,
+            fileLastModified = fileMod,
+            uriSize = uriSize,
+            uriDateModifiedSec = uriModSec,
+        )
+    }
+
     internal sealed class SourceDeleteResult {
         object Deleted : SourceDeleteResult()
         data class NeedsPermission(val intentSender: IntentSender) : SourceDeleteResult()
@@ -1178,7 +1271,9 @@ object VaultImporter {
     private fun attemptSourceDeletion(
         context: Context,
         filePath: String?,
-        providedUri: Uri?
+        providedUri: Uri?,
+        expectedSnapshot: SourceVersionSnapshot = SourceVersionSnapshot(),
+        importedPayloadBytes: Long = -1L,
     ): SourceDeleteResult {
         val localFile = filePath?.let(::File)
         if (localFile != null && !localFile.exists() && providedUri == null) {
@@ -1194,6 +1289,15 @@ object VaultImporter {
                 ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
             } }
             ?: filePath?.let { findMediaStoreVideoUri(context, it) }
+
+        // Validate that the original file/URI was NOT replaced or modified while encrypting.
+        // If another process updated it mid-import, preserve the newer source and report conflict.
+        val currentSnapshot = querySourceVersionSnapshot(context, localFile, providedUri ?: mediaUri)
+        if (hasSourceChanged(expectedSnapshot, currentSnapshot, importedPayloadBytes)) {
+            return SourceDeleteResult.NotDeleted(
+                "Original video changed during import — kept the updated original for safety."
+            )
+        }
 
         if (mediaUri != null) {
             try {

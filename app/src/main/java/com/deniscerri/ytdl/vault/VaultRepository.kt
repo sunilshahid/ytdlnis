@@ -1835,21 +1835,150 @@ object VaultRepository {
         )
     }
 
+    data class UnreadableVaultItem(
+        val uuid: String,
+        val reason: String,
+        val hasVideoFile: Boolean,
+        val hasMetaFile: Boolean,
+        val canSafelyRemove: Boolean,
+    )
+
+    data class VaultGalleryLoadResult(
+        val items: List<VaultUiItem>,
+        val unreadableItems: List<UnreadableVaultItem> = emptyList(),
+    )
+
     /**
-     * Loads gallery items by decrypting ONLY `.meta.enc` (~1 KB) and `.thumb.enc` (~50 KB).
-     * Never opens or decrypts `{uuid}.video.enc`.
+     * Pure metadata/integrity scanner decoupled from thumbnail bitmap decoding so unlocking large
+     * vaults stays fast and genuinely unreadable entries are reported without breaking Decoy
+     * plausible deniability (shared `items/` pool).
      */
-    suspend fun listItems(context: Context): List<VaultUiItem> = withContext(Dispatchers.IO) {
-        VaultStorage.awaitStartupRecovery(context)
-        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext emptyList()
-        fun abandonAndRecycle(accumulated: MutableList<VaultUiItem>, extra: android.graphics.Bitmap? = null): List<VaultUiItem> {
-            runCatching { if (extra != null && !extra.isRecycled) extra.recycle() }
-            for (entry in accumulated) {
-                runCatching { entry.thumbnail?.takeIf { !it.isRecycled }?.recycle() }
+    internal fun scanGalleryMetadataInDir(
+        itemsDir: File,
+        dek: ByteArray,
+        isDecoy: Boolean,
+        decoyConfigured: Boolean,
+        isActive: () -> Boolean = { true },
+        isIngestActive: (String) -> Boolean = { VaultStorage.isIngestActive(it) },
+        cachedThumbnailProvider: (String) -> android.graphics.Bitmap? = { null },
+    ): VaultGalleryLoadResult {
+        if (!itemsDir.exists() || !itemsDir.isDirectory) return VaultGalleryLoadResult(emptyList())
+        val allFiles = itemsDir.listFiles().orEmpty()
+        val candidateUuids = LinkedHashSet<String>()
+        for (f in allFiles) {
+            val name = f.name
+            val uuid = when {
+                name.endsWith(".meta.enc") -> name.removeSuffix(".meta.enc")
+                name.endsWith(".video.enc") -> name.removeSuffix(".video.enc")
+                else -> null
             }
-            accumulated.clear()
-            return emptyList()
+            if (uuid != null && VaultStorage.isValidUuid(uuid)) {
+                candidateUuids.add(uuid)
+            }
         }
+
+        val items = mutableListOf<VaultUiItem>()
+        val unreadable = mutableListOf<UnreadableVaultItem>()
+        for (uuid in candidateUuids) {
+            if (!isActive()) return VaultGalleryLoadResult(emptyList())
+            if (isIngestActive(uuid)) continue
+            val metaFile = VaultStorage.metaFile(itemsDir, uuid)
+            val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+            val wrapFile = VaultStorage.wrappedKeyFile(itemsDir, uuid)
+
+            val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, dek) }.getOrNull()
+            if (itemRoot == null) {
+                // In shared items/, an undecryptable key normally belongs to the other slot
+                // (Primary vs Decoy). NEVER expose unreadable counts in Decoy mode, and in
+                // Primary mode ONLY report key failures when no Decoy vault exists.
+                if (!isDecoy && !decoyConfigured && !wrapFile.exists()) {
+                    unreadable.add(
+                        UnreadableVaultItem(
+                            uuid = uuid,
+                            reason = "Item key missing or damaged",
+                            hasVideoFile = videoFile.exists(),
+                            hasMetaFile = metaFile.exists(),
+                            canSafelyRemove = true,
+                        )
+                    )
+                }
+                continue
+            }
+
+            try {
+                if (!videoFile.exists()) {
+                    if (!isDecoy) {
+                        unreadable.add(
+                            UnreadableVaultItem(
+                                uuid = uuid,
+                                reason = "Encrypted video file is missing",
+                                hasVideoFile = false,
+                                hasMetaFile = metaFile.exists(),
+                                canSafelyRemove = true,
+                            )
+                        )
+                    }
+                    continue
+                }
+                if (!metaFile.exists()) {
+                    if (!isDecoy) {
+                        unreadable.add(
+                            UnreadableVaultItem(
+                                uuid = uuid,
+                                reason = "Encrypted metadata file is missing",
+                                hasVideoFile = true,
+                                hasMetaFile = false,
+                                canSafelyRemove = true,
+                            )
+                        )
+                    }
+                    continue
+                }
+                val metaBytes = VaultSidecarCrypto.readEncryptedFile(
+                    sourceFile = metaFile,
+                    rootKey = itemRoot,
+                    itemId = uuid,
+                    purpose = VaultSidecarCrypto.PURPOSE_META
+                )
+                val meta = try {
+                    VaultItemMeta.fromJsonString(String(metaBytes, StandardCharsets.UTF_8))
+                } finally {
+                    metaBytes.fill(0)
+                }
+                items.add(VaultUiItem(meta = meta, thumbnail = cachedThumbnailProvider(uuid)))
+            } catch (_: Throwable) {
+                if (!isDecoy) {
+                    unreadable.add(
+                        UnreadableVaultItem(
+                            uuid = uuid,
+                            reason = "Metadata could not be decrypted or read",
+                            hasVideoFile = videoFile.exists(),
+                            hasMetaFile = metaFile.exists(),
+                            canSafelyRemove = true,
+                        )
+                    )
+                }
+            } finally {
+                itemRoot.fill(0)
+            }
+        }
+        if (!isActive()) return VaultGalleryLoadResult(emptyList())
+        return VaultGalleryLoadResult(
+            items = items.sortedByDescending { it.meta.dateAddedMs },
+            unreadableItems = unreadable,
+        )
+    }
+
+    /**
+     * Loads gallery metadata lazily (WITHOUT eagerly decoding bitmaps for the whole library) and
+     * reports genuinely unreadable Primary entries for recovery/cleanup.
+     */
+    suspend fun listItemsWithDiagnostics(
+        context: Context,
+        decoyConfigured: Boolean = true,
+    ): VaultGalleryLoadResult = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
+        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext VaultGalleryLoadResult(emptyList())
         snap.use { session ->
             val decoy = session.isDecoy
             val itemsDir = VaultStorage.itemsDir(context, decoy = decoy)
@@ -1862,31 +1991,46 @@ object VaultRepository {
                     }
                 }
             }
-            val metaFiles = itemsDir.listFiles { _, name -> name.endsWith(".meta.enc") }
-                ?: return@withContext emptyList()
+            if (!session.isActive()) return@withContext VaultGalleryLoadResult(emptyList())
+            val effectiveDecoyConfigured = if (decoy) true else decoyConfigured
+            session.withActiveLease { dek ->
+                scanGalleryMetadataInDir(
+                    itemsDir = itemsDir,
+                    dek = dek,
+                    isDecoy = decoy,
+                    decoyConfigured = effectiveDecoyConfigured,
+                    isActive = { session.isActive() },
+                    cachedThumbnailProvider = { uuid ->
+                        VaultThumbnailCache.getCached(uuid, session.generation)
+                    },
+                )
+            }
+        }
+    }
 
-            val items = mutableListOf<VaultUiItem>()
-            for (metaFile in metaFiles) {
-                if (!session.isActive()) return@withContext abandonAndRecycle(items)
-                val uuid = metaFile.name.removeSuffix(".meta.enc")
-                if (!VaultStorage.isValidUuid(uuid)) continue
-                if (!VaultStorage.videoFile(itemsDir, uuid).exists()) continue
+    /** Loads gallery items (metadata + any warm cached thumbnails; visible thumbnails load lazily). */
+    suspend fun listItems(context: Context): List<VaultUiItem> =
+        listItemsWithDiagnostics(context, decoyConfigured = true).items
+
+    /**
+     * Lazily decrypts and decodes a single item's encrypted thumbnail (falling back to encrypted
+     * video preview extraction & sidecar backfill only when scrolled into view).
+     */
+    suspend fun loadItemThumbnail(context: Context, uuid: String): android.graphics.Bitmap? =
+        withContext(Dispatchers.IO) {
+            if (!VaultStorage.isValidUuid(uuid)) return@withContext null
+            val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext null
+            snap.use { session ->
+                if (!session.isActive()) return@withContext null
+                val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
+                if (!itemsDir.exists()) return@withContext null
+                val metaFile = VaultStorage.metaFile(itemsDir, uuid)
+                val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+                if (!videoFile.exists()) return@withContext null
                 val itemRoot = runCatching {
                     session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
-                }.getOrNull() ?: continue
+                }.getOrNull() ?: return@withContext null
                 try {
-                    val metaBytes = VaultSidecarCrypto.readEncryptedFile(
-                        sourceFile = metaFile,
-                        rootKey = itemRoot,
-                        itemId = uuid,
-                        purpose = VaultSidecarCrypto.PURPOSE_META
-                    )
-                    val meta = try {
-                        VaultItemMeta.fromJsonString(String(metaBytes, StandardCharsets.UTF_8))
-                    } finally {
-                        metaBytes.fill(0)
-                    }
-
                     val thumbFile = VaultStorage.thumbFile(itemsDir, uuid)
                     val bitmap = if (thumbFile.exists()) {
                         runCatching {
@@ -1897,12 +2041,15 @@ object VaultRepository {
                                 purpose = VaultSidecarCrypto.PURPOSE_THUMB
                             )
                             try {
-                                val opts = BitmapFactory.Options().apply { inMutable = true }
+                                val opts = BitmapFactory.Options().apply {
+                                    inMutable = true
+                                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                                }
                                 BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size, opts)?.let { decoded ->
                                     val mutableBmp = if (decoded.isMutable) {
                                         decoded
                                     } else {
-                                        val copy = runCatching { decoded.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }.getOrNull()
+                                        val copy = runCatching { decoded.copy(android.graphics.Bitmap.Config.RGB_565, true) }.getOrNull()
                                         if (copy != null) {
                                             runCatching { decoded.recycle() }
                                             copy
@@ -1919,8 +2066,10 @@ object VaultRepository {
                     } else {
                         null
                     }
-                    val preview = bitmap ?: runCatching {
-                        if (!session.isActive()) return@runCatching null
+                    if (bitmap != null) return@withContext bitmap
+
+                    if (!session.isActive()) return@withContext null
+                    runCatching {
                         fun openSource() = com.deniscerri.ytdl.vault.playback.VaultMediaDataSource.openOrNull(itemsDir, uuid) {
                             runCatching { session.withActiveLease { it.copyOf() } }.getOrNull()
                         }
@@ -1934,7 +2083,7 @@ object VaultRepository {
                         val frame = if (rawFrame.isMutable) {
                             rawFrame
                         } else {
-                            val copy = runCatching { rawFrame.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }.getOrNull()
+                            val copy = runCatching { rawFrame.copy(android.graphics.Bitmap.Config.RGB_565, true) }.getOrNull()
                             if (copy != null) {
                                 runCatching { rawFrame.recycle() }
                                 copy
@@ -1942,9 +2091,7 @@ object VaultRepository {
                                 rawFrame
                             }
                         }
-                        // VA-M16: Encode thumbnail WebP BEFORE registering `frame` with
-                        // VaultSessionManager so an async lock cannot concurrently recycle `frame`
-                        // while Skia is reading its pixels on Dispatchers.IO.
+                        // VA-M16: Encode thumbnail WebP BEFORE registering `frame` with VaultSessionManager.
                         val encoded = encodeThumbnailWebp(frame)
                         if (!session.isActive() || !VaultSessionManager.registerBitmap(frame, session.generation)) {
                             encoded.fill(0)
@@ -1962,17 +2109,64 @@ object VaultRepository {
                         } finally { encoded.fill(0) }
                         frame
                     }.getOrNull()
-                    if (!session.isActive()) return@withContext abandonAndRecycle(items, preview)
-                    items.add(VaultUiItem(meta = meta, thumbnail = preview))
-                } catch (_: Throwable) {
-                    // Skip unreadable / tampered entry cleanly rather than crashing listing.
                 } finally {
                     itemRoot.fill(0)
                 }
             }
-            if (!session.isActive()) return@withContext abandonAndRecycle(items)
-            items.sortedByDescending { it.meta.dateAddedMs }
         }
+
+    /**
+     * Explicitly removes damaged/unreadable entries reported by [listItemsWithDiagnostics] in the
+     * unlocked Primary Vault (refuses to run in Decoy mode, and when [decoyConfigured] is true
+     * requires the entry's item key to unwrap under the Primary DEK so Decoy items can never be touched).
+     */
+    suspend fun removeUnreadableItems(
+        context: Context,
+        uuids: Collection<String>,
+        decoyConfigured: Boolean,
+    ): VaultDeleteResult = withContext(Dispatchers.IO) {
+        VaultStorage.awaitStartupRecovery(context)
+        val snap = VaultSessionManager.snapshotOrNull()
+            ?: return@withContext VaultDeleteResult(emptyList(), uuids.toList())
+        val deleted = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        val partial = mutableListOf<String>()
+        val startWipeGen = VaultStorage.wipeGeneration.get()
+        snap.use { session ->
+            if (session.isDecoy || !session.isActive()) {
+                return@withContext VaultDeleteResult(emptyList(), uuids.toList())
+            }
+            val itemsDir = VaultStorage.itemsDir(context, decoy = false, createIfMissing = false)
+            if (!itemsDir.exists()) return@withContext VaultDeleteResult(emptyList(), uuids.toList())
+            val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
+            for (uuid in uuids) {
+                if (!session.isActive() || !VaultStorage.isValidUuid(uuid)) {
+                    failed.add(uuid)
+                    continue
+                }
+                val itemRoot = runCatching {
+                    session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                }.getOrNull()
+                val allowed = if (itemRoot != null) {
+                    itemRoot.fill(0)
+                    true
+                } else {
+                    !decoyConfigured && !VaultStorage.wrappedKeyFile(itemsDir, uuid).exists()
+                }
+                if (!allowed) {
+                    failed.add(uuid)
+                    continue
+                }
+                VaultThumbnailCache.invalidate(uuid)
+                when (deleteItemFilesInDir(itemsDir, uuid, cleanupDir, context, startWipeGen)) {
+                    ItemDeleteOutcome.DELETED -> deleted.add(uuid)
+                    ItemDeleteOutcome.PARTIAL_SIDECAR_CLEANUP -> partial.add(uuid)
+                    ItemDeleteOutcome.VIDEO_DELETE_FAILED -> failed.add(uuid)
+                }
+            }
+            VaultStorage.normalizeTimestamp(itemsDir)
+        }
+        VaultDeleteResult(deleted, failed, partial)
     }
 
     suspend fun renameItem(context: Context, uuid: String, newTitle: String): Boolean =
@@ -2130,22 +2324,190 @@ object VaultRepository {
             updateItemPositionSync(context, uuid, positionMs, durationMs)
         }
 
-    suspend fun deleteItems(context: Context, uuids: Collection<String>) = withContext(Dispatchers.IO) {
+    data class VaultDeleteResult(
+        val deletedUuids: List<String>,
+        val failedUuids: List<String>,
+        val partialCleanupUuids: List<String> = emptyList(),
+    ) {
+        val allSucceeded: Boolean get() = failedUuids.isEmpty() && partialCleanupUuids.isEmpty()
+    }
+
+    internal enum class ItemDeleteOutcome {
+        DELETED,
+        VIDEO_DELETE_FAILED,
+        PARTIAL_SIDECAR_CLEANUP,
+    }
+
+    private const val PENDING_DELETE_PURPOSE = "pending_delete"
+    private const val PENDING_DELETE_SUFFIX = ".del.enc"
+
+    internal fun persistPendingItemDelete(
+        cleanupDir: File,
+        uuid: String,
+        context: Context? = null,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
+    ): File = synchronized(VaultStorage.journalWriteLock) {
+        VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
+        cleanupDir.mkdirs()
+        val target = File(cleanupDir, "$uuid$PENDING_DELETE_SUFFIX")
+        val tmp = File(cleanupDir, "$uuid$PENDING_DELETE_SUFFIX.${System.nanoTime()}.writing")
+        val json = JsonObject().apply { addProperty("uuid", uuid) }.toString()
+        val jsonBytes = json.toByteArray(StandardCharsets.UTF_8)
+        val encrypted = try {
+            VaultEnvelopeCodec.encryptAuxBlob(jsonBytes, PENDING_DELETE_PURPOSE)
+        } finally {
+            jsonBytes.fill(0)
+        }
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(encrypted)
+                fos.flush()
+                fos.fd.sync()
+            }
+            VaultStorage.assertJournalWriteAllowed(context, expectedWipeGen)
+            if (!VaultStorage.atomicReplaceFile(tmp, target)) {
+                tmp.delete()
+                throw IOException("Failed to persist pending delete cleanup record")
+            }
+            VaultStorage.syncParentDirectoryBestEffort(cleanupDir)
+            VaultStorage.normalizeTimestamp(target)
+            target
+        } catch (t: Throwable) {
+            VaultStorage.overwriteAndDelete(tmp, renameAfterZero = false)
+            throw t
+        } finally {
+            encrypted.fill(0)
+        }
+    }
+
+    internal fun deleteItemFilesInDir(
+        itemsDir: File,
+        uuid: String,
+        cleanupDir: File? = null,
+        context: Context? = null,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
+        deleteVideo: (File) -> Boolean = { f -> !f.exists() || (VaultStorage.shredHeadAndDelete(f) && !f.exists()) },
+        deleteSidecar: (File) -> Boolean = { f -> !f.exists() || (VaultStorage.overwriteAndDelete(f) && !f.exists()) },
+    ): ItemDeleteOutcome {
+        val videoFile = VaultStorage.videoFile(itemsDir, uuid)
+        // Delete encrypted payload FIRST so a failure leaves metadata & key intact (item remains
+        // visible and retryable instead of becoming an invisible multi-GB orphan on disk).
+        val videoGone = deleteVideo(videoFile) && !videoFile.exists()
+        if (!videoGone) {
+            return ItemDeleteOutcome.VIDEO_DELETE_FAILED
+        }
+        val sidecars = listOf(
+            VaultStorage.thumbFile(itemsDir, uuid),
+            VaultStorage.metaFile(itemsDir, uuid),
+            VaultStorage.wrappedKeyFile(itemsDir, uuid),
+            VaultStorage.itemKeyFile(itemsDir, uuid),
+        )
+        var allSidecarsGone = true
+        for (sf in sidecars) {
+            if (!deleteSidecar(sf) || sf.exists()) {
+                allSidecarsGone = false
+            }
+        }
+        return if (allSidecarsGone) {
+            ItemDeleteOutcome.DELETED
+        } else {
+            if (cleanupDir != null) {
+                runCatching { persistPendingItemDelete(cleanupDir, uuid, context, expectedWipeGen) }
+            }
+            ItemDeleteOutcome.PARTIAL_SIDECAR_CLEANUP
+        }
+    }
+
+    internal fun cleanupPendingItemDeletesInDir(
+        cleanupDir: File,
+        itemsDir: File,
+        deleteVideo: (File) -> Boolean = { f -> !f.exists() || (VaultStorage.shredHeadAndDelete(f) && !f.exists()) },
+        deleteSidecar: (File) -> Boolean = { f -> !f.exists() || (VaultStorage.overwriteAndDelete(f) && !f.exists()) },
+    ): Int {
+        if (!cleanupDir.exists() || !cleanupDir.isDirectory) return 0
+        cleanupDir.listFiles { _, name -> name.endsWith(".writing") && name.contains(PENDING_DELETE_SUFFIX) }
+            ?.forEach { VaultStorage.overwriteAndDelete(it, renameAfterZero = false) }
+        val files = cleanupDir.listFiles { _, name -> name.endsWith(PENDING_DELETE_SUFFIX) } ?: return 0
+        var remaining = 0
+        for (file in files) {
+            val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
+            val plain = when (val dec = VaultEnvelopeCodec.decryptAuxBlobResult(raw, PENDING_DELETE_PURPOSE)) {
+                is VaultEnvelopeCodec.AuxDecryptResult.Plaintext -> dec.bytes
+                is VaultEnvelopeCodec.AuxDecryptResult.TransientError -> {
+                    remaining++
+                    continue
+                }
+                is VaultEnvelopeCodec.AuxDecryptResult.InvalidOrCorrupted -> {
+                    VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                    continue
+                }
+            }
+            val uuid = try {
+                runCatching {
+                    JsonParser.parseString(String(plain, StandardCharsets.UTF_8))
+                        .asJsonObject.get("uuid")?.asString.orEmpty()
+                }.getOrDefault("")
+            } finally {
+                plain.fill(0)
+            }
+            if (!VaultStorage.isValidUuid(uuid)) {
+                VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                continue
+            }
+            val outcome = deleteItemFilesInDir(
+                itemsDir = itemsDir,
+                uuid = uuid,
+                cleanupDir = null,
+                deleteVideo = deleteVideo,
+                deleteSidecar = deleteSidecar,
+            )
+            if (outcome == ItemDeleteOutcome.DELETED) {
+                if (!VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) remaining++
+            } else {
+                remaining++
+            }
+        }
+        return remaining
+    }
+
+    internal fun cleanupPendingItemDeletes(context: Context): Int {
+        val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+        val itemsDir = VaultStorage.itemsDir(context, createIfMissing = false)
+        return cleanupPendingItemDeletesInDir(cleanupDir, itemsDir)
+    }
+
+    suspend fun deleteItems(context: Context, uuids: Collection<String>): VaultDeleteResult = withContext(Dispatchers.IO) {
         VaultStorage.awaitStartupRecovery(context)
-        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext
+        val snap = VaultSessionManager.snapshotOrNull()
+            ?: return@withContext VaultDeleteResult(emptyList(), uuids.toList())
+        val deleted = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        val partial = mutableListOf<String>()
+        val startWipeGen = VaultStorage.wipeGeneration.get()
         snap.use { session ->
             val itemsDir = VaultStorage.itemsDir(context, decoy = session.isDecoy, createIfMissing = false)
-            if (!itemsDir.exists()) return@withContext
+            if (!itemsDir.exists()) return@withContext VaultDeleteResult(emptyList(), uuids.toList())
+            val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
             for (uuid in uuids) {
-                if (!session.isActive()) return@withContext
-                if (!VaultStorage.isValidUuid(uuid)) continue
+                if (!session.isActive()) {
+                    failed.add(uuid)
+                    continue
+                }
+                if (!VaultStorage.isValidUuid(uuid)) {
+                    failed.add(uuid)
+                    continue
+                }
                 // VA-M17: Always prove session ownership unconditionally before deleting so a decoy
                 // session can never delete an unverified or partially-corrupt Primary entry by UUID.
                 val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                 val videoFile = VaultStorage.videoFile(itemsDir, uuid)
                 val itemRoot = runCatching {
                     session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
-                }.getOrNull() ?: continue
+                }.getOrNull()
+                if (itemRoot == null) {
+                    failed.add(uuid)
+                    continue
+                }
                 val owned = try {
                     if (metaFile.exists()) {
                         val plain = VaultSidecarCrypto.readEncryptedFile(
@@ -2167,15 +2529,24 @@ object VaultRepository {
                 } finally {
                     itemRoot.fill(0)
                 }
-                if (!owned || !session.isActive()) continue
-                VaultStorage.overwriteAndDelete(VaultStorage.itemKeyFile(itemsDir, uuid))
-                VaultStorage.overwriteAndDelete(VaultStorage.wrappedKeyFile(itemsDir, uuid))
-                VaultStorage.overwriteAndDelete(metaFile)
-                VaultStorage.overwriteAndDelete(VaultStorage.thumbFile(itemsDir, uuid))
-                VaultStorage.shredHeadAndDelete(VaultStorage.videoFile(itemsDir, uuid))
+                if (!owned || !session.isActive()) {
+                    failed.add(uuid)
+                    continue
+                }
+                VaultThumbnailCache.invalidate(uuid)
+                when (deleteItemFilesInDir(itemsDir, uuid, cleanupDir, context, startWipeGen)) {
+                    ItemDeleteOutcome.DELETED -> deleted.add(uuid)
+                    ItemDeleteOutcome.PARTIAL_SIDECAR_CLEANUP -> partial.add(uuid)
+                    ItemDeleteOutcome.VIDEO_DELETE_FAILED -> failed.add(uuid)
+                }
             }
             VaultStorage.normalizeTimestamp(itemsDir)
         }
+        VaultDeleteResult(
+            deletedUuids = deleted,
+            failedUuids = failed,
+            partialCleanupUuids = partial,
+        )
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -2198,13 +2569,18 @@ object VaultRepository {
     }
 
     /** Writes a sealed in-flight recovery stub so OS process-kill never loses a queued vault download silently. */
-    fun sealInFlightDownloadStub(context: Context, stub: VaultFailedDownload): Boolean =
+    fun sealInFlightDownloadStub(
+        context: Context,
+        stub: VaultFailedDownload,
+        expectedWipeGen: Long = VaultStorage.wipeGeneration.get(),
+    ): Boolean =
         runCatching {
-            val startWipeGen = VaultStorage.wipeGeneration.get()
-            if (VaultStorage.hasPendingCleanup(context)) return@runCatching false
+            if (VaultStorage.wipeGeneration.get() != expectedWipeGen || VaultStorage.hasPendingCleanup(context)) {
+                return@runCatching false
+            }
             val itemsDir = VaultStorage.itemsDir(context, createIfMissing = false)
             if (!itemsDir.exists()) return@runCatching false
-            writeSealedNoticeFile(context, VaultStorage.inFlightStubFile(itemsDir, stub.id), stub, startWipeGen)
+            writeSealedNoticeFile(context, VaultStorage.inFlightStubFile(itemsDir, stub.id), stub, expectedWipeGen)
         }.getOrDefault(false)
 
     fun removeInFlightDownloadStub(context: Context, jobUuid: String) {
@@ -2386,26 +2762,46 @@ object VaultRepository {
         val uuid: String,
         val title: String,
         val destinationLabel: String,
-        val restoredToDownloadsHistory: Boolean
+        val restoredToDownloadsHistory: Boolean,
+        val vaultDeleteIncomplete: Boolean = false,
     )
+
+    data class FailedVaultExportItem(
+        val uuid: String,
+        val title: String,
+        val reason: String,
+    )
+
+    data class VaultBatchExportResult(
+        val exported: List<RestoredVaultItem>,
+        val failed: List<FailedVaultExportItem>,
+        val unattemptedCount: Int,
+        val stoppedByLock: Boolean = false,
+    ) {
+        val allSucceeded: Boolean get() = failed.isEmpty() && unattemptedCount == 0 && !stoppedByLock
+    }
 
     /**
      * Decrypts one or more vault videos back to their original folder (or YTDLnis default video
-     * downloads directory when provenance is unavailable), scans into MediaStore, re-registers
-     * YTDLnis Download History / Play Home entries when applicable, and optionally deletes the
-     * encrypted vault copy ([deleteFromVaultAfter] = true for "Decrypt", false for "Decrypt a Copy").
+     * downloads directory when provenance is unavailable), returning a structured batch summary
+     * so partial success is never hidden when a later item fails or the Vault locks.
      */
-    suspend fun restoreVaultItems(
+    suspend fun restoreVaultItemsDetailed(
         context: Context,
         uuids: List<String>,
         deleteFromVaultAfter: Boolean,
         onProgress: ((itemIndex: Int, itemCount: Int, written: Long, total: Long) -> Unit)? = null
-    ): List<RestoredVaultItem> = withContext(Dispatchers.IO) {
-        if (uuids.isEmpty()) return@withContext emptyList()
+    ): VaultBatchExportResult = withContext(Dispatchers.IO) {
+        if (uuids.isEmpty()) {
+            return@withContext VaultBatchExportResult(emptyList(), emptyList(), 0, stoppedByLock = false)
+        }
         VaultStorage.awaitStartupRecovery(context)
         val snap = VaultSessionManager.snapshotOrNull()
-            ?: throw SecurityException("Private Vault is locked")
+            ?: return@withContext VaultBatchExportResult(emptyList(), emptyList(), uuids.size, stoppedByLock = true)
         val results = mutableListOf<RestoredVaultItem>()
+        val failures = mutableListOf<FailedVaultExportItem>()
+        var unattemptedCount = 0
+        var stoppedByLock = false
         val cleanupDir = VaultStorage.pendingCleanupDir(context, createIfMissing = true)
 
         snap.use { session ->
@@ -2415,16 +2811,23 @@ object VaultRepository {
             for (index in uuids.indices) {
                 val uuid = uuids[index]
                 if (!session.isActive()) {
-                    if (results.isEmpty()) throw IOException("Vault locked during restore")
+                    stoppedByLock = true
+                    unattemptedCount = uuids.size - index
                     break
                 }
-                if (!VaultStorage.isValidUuid(uuid)) continue
-                val itemRoot = session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                if (!VaultStorage.isValidUuid(uuid)) {
+                    failures += FailedVaultExportItem(uuid, uuid, "Invalid item identifier")
+                    continue
+                }
+                var itemTitle = uuid
+                var itemRoot: ByteArray? = null
                 try {
+                    val resolvedRoot = session.withActiveLease { dek -> resolveItemRootKey(itemsDir, uuid, dek) }
+                    itemRoot = resolvedRoot
                     val metaFile = VaultStorage.metaFile(itemsDir, uuid)
                     val metaBytes = VaultSidecarCrypto.readEncryptedFile(
                         sourceFile = metaFile,
-                        rootKey = itemRoot,
+                        rootKey = resolvedRoot,
                         itemId = uuid,
                         purpose = VaultSidecarCrypto.PURPOSE_META
                     )
@@ -2433,6 +2836,7 @@ object VaultRepository {
                     } finally {
                         metaBytes.fill(0)
                     }
+                    itemTitle = meta.title.ifBlank { uuid }
 
                     val videoFile = VaultStorage.videoFile(itemsDir, uuid)
                     if (!videoFile.exists()) {
@@ -2456,7 +2860,7 @@ object VaultRepository {
                             DocumentFile.fromTreeUri(context, Uri.parse(meta.originalDir))
                         }.getOrNull()
                         if (treeDoc != null && treeDoc.canWrite()) {
-                            val expectedBytes = VaultHeader.readAndVerify(videoFile, itemRoot).payloadLength
+                            val expectedBytes = VaultHeader.readAndVerify(videoFile, resolvedRoot).payloadLength
                             val uniqueDocName = uniqueDocumentName(treeDoc, targetName)
                             val created = treeDoc.createFile(concreteMime, uniqueDocName)
                                 ?: throw IOException("Could not create restored file in original folder")
@@ -2471,7 +2875,7 @@ object VaultRepository {
                                         context = context,
                                         uri = created.uri,
                                         videoFile = videoFile,
-                                        itemRoot = itemRoot,
+                                        itemRoot = resolvedRoot,
                                         uuid = uuid,
                                         onProgress = progressBridge,
                                         isCancelled = { !session.isActive() },
@@ -2496,7 +2900,7 @@ object VaultRepository {
                                 session = session,
                                 context = context,
                                 videoFile = videoFile,
-                                itemRoot = itemRoot,
+                                itemRoot = resolvedRoot,
                                 uuid = uuid,
                                 dir = File(FileUtil.getDefaultVideoPath()),
                                 preferredName = targetName,
@@ -2511,7 +2915,7 @@ object VaultRepository {
                             session = session,
                             context = context,
                             videoFile = videoFile,
-                            itemRoot = itemRoot,
+                            itemRoot = resolvedRoot,
                             uuid = uuid,
                             dir = File(preferredDirPath),
                             preferredName = targetName,
@@ -2536,26 +2940,74 @@ object VaultRepository {
                         }.getOrDefault(false)
                     }
 
+                    var deleteIncomplete = false
                     if (deleteFromVaultAfter && stillActiveAfterCommit) {
-                        runCatching { deleteItems(context, listOf(uuid)) }
+                        val delRes = runCatching { deleteItems(context, listOf(uuid)) }.getOrNull()
+                        if (delRes == null || !delRes.allSucceeded) {
+                            deleteIncomplete = true
+                        }
                     }
 
                     results += RestoredVaultItem(
                         uuid = uuid,
                         title = meta.title,
                         destinationLabel = destinationLabel,
-                        restoredToDownloadsHistory = restoredHistory
+                        restoredToDownloadsHistory = restoredHistory,
+                        vaultDeleteIncomplete = deleteIncomplete,
                     )
 
                     if (!stillActiveAfterCommit) {
+                        stoppedByLock = true
+                        unattemptedCount = uuids.size - (index + 1)
                         break
                     }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    if (!session.isActive()) {
+                        stoppedByLock = true
+                        failures += FailedVaultExportItem(uuid, itemTitle, "Vault locked before export completed")
+                        unattemptedCount = uuids.size - (index + 1)
+                        break
+                    }
+                    throw ce
+                } catch (t: Throwable) {
+                    if (!session.isActive()) {
+                        stoppedByLock = true
+                        failures += FailedVaultExportItem(uuid, itemTitle, "Vault locked before export completed")
+                        unattemptedCount = uuids.size - (index + 1)
+                        break
+                    }
+                    failures += FailedVaultExportItem(
+                        uuid = uuid,
+                        title = itemTitle,
+                        reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
+                    )
                 } finally {
-                    itemRoot.fill(0)
+                    itemRoot?.fill(0)
                 }
             }
-            results
         }
+        VaultBatchExportResult(
+            exported = results,
+            failed = failures,
+            unattemptedCount = unattemptedCount,
+            stoppedByLock = stoppedByLock,
+        )
+    }
+
+    suspend fun restoreVaultItems(
+        context: Context,
+        uuids: List<String>,
+        deleteFromVaultAfter: Boolean,
+        onProgress: ((itemIndex: Int, itemCount: Int, written: Long, total: Long) -> Unit)? = null
+    ): List<RestoredVaultItem> {
+        val batch = restoreVaultItemsDetailed(context, uuids, deleteFromVaultAfter, onProgress)
+        if (batch.exported.isEmpty() && batch.failed.isNotEmpty()) {
+            throw IOException(batch.failed.first().reason)
+        }
+        if (batch.exported.isEmpty() && batch.stoppedByLock) {
+            throw IOException("Vault locked during restore")
+        }
+        return batch.exported
     }
 
     internal class ExportJournalException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -2567,11 +3019,19 @@ object VaultRepository {
         RETRY_LATER,
     }
 
+    data class UnresolvedExportCleanupItem(
+        val txId: String,
+        val targetLabel: String,
+        val reason: String,
+        val createdAtMs: Long,
+    )
+
     internal data class ExportCleanupSummary(
         val cleaned: Int = 0,
         val preservedPublished: Int = 0,
         val preservedLegacy: Int = 0,
         val pendingRetry: Int = 0,
+        val needsUserAttention: Int = 0,
         val abandonedByTtl: Int = 0,
     ) {
         val resolvedRecords: Int get() = cleaned + preservedPublished + preservedLegacy
@@ -2587,6 +3047,7 @@ object VaultRepository {
         val retryCount: Int = 0,
         val schemaVersion: Int = CURRENT_EXPORT_RECORD_SCHEMA,
         val createdAtMs: Long = System.currentTimeMillis(),
+        val attentionReason: String = "",
     ) {
         fun toJsonString(): String = JsonObject().apply {
             addProperty("schemaVersion", schemaVersion)
@@ -2598,6 +3059,7 @@ object VaultRepository {
             addProperty("expectedBytes", expectedBytes)
             addProperty("retryCount", retryCount)
             addProperty("createdAtMs", createdAtMs)
+            if (attentionReason.isNotBlank()) addProperty("attentionReason", attentionReason)
         }.toString()
 
         companion object {
@@ -2637,6 +3099,7 @@ object VaultRepository {
                     retryCount = optInt("retryCount", 0),
                     schemaVersion = version,
                     createdAtMs = optLong("createdAtMs", 0L),
+                    attentionReason = optStr("attentionReason", ""),
                 )
             }.getOrNull()
         }
@@ -2645,6 +3108,7 @@ object VaultRepository {
     internal const val EXPORT_PHASE_WRITING = "WRITING"
     internal const val EXPORT_PHASE_PUBLISHED = "PUBLISHED"
     internal const val EXPORT_PHASE_ABORTING = "ABORTING"
+    internal const val EXPORT_PHASE_NEEDS_ATTENTION = "NEEDS_ATTENTION"
     private const val EXPORT_TEMP_PURPOSE = "export_temp"
     private const val EXPORT_TEMP_SUFFIX = ".export.enc"
     internal const val MAX_URI_CLEANUP_RETRIES = 20
@@ -2848,6 +3312,7 @@ object VaultRepository {
         var preservedPublished = 0
         var preservedLegacy = 0
         var pendingRetry = 0
+        var needsUserAttention = 0
         var abandonedByTtl = 0
         for (file in files) {
             val fileTxId = file.name.removeSuffix(EXPORT_TEMP_SUFFIX)
@@ -2904,20 +3369,48 @@ object VaultRepository {
                         }
                     }
                     UriCleanupOutcome.PERMANENTLY_UNAVAILABLE -> {
-                        // Permission revoked / invalid URI — tracking abandoned, never claimed deleted.
-                        if (VaultStorage.overwriteAndDelete(file, renameAfterZero = false)) {
-                            abandonedByTtl++
-                        } else {
-                            pendingRetry++
+                        // Retain an unresolved-cleanup record so partial plaintext exports never
+                        // vanish silently when storage permission is revoked; surface in Vault UI.
+                        val anchorCreated = if (record.createdAtMs > 0L) record.createdAtMs else nowMs()
+                        if (persistRetryUpdates &&
+                            (phase != EXPORT_PHASE_NEEDS_ATTENTION || record.attentionReason != "permission_revoked")
+                        ) {
+                            runCatching {
+                                persistUpdate(
+                                    cleanupDir,
+                                    record.copy(
+                                        phase = EXPORT_PHASE_NEEDS_ATTENTION,
+                                        createdAtMs = anchorCreated,
+                                        attentionReason = "permission_revoked",
+                                    ),
+                                )
+                            }
                         }
+                        needsUserAttention++
                     }
                     UriCleanupOutcome.RETRY_LATER -> {
                         val nextRetries = record.retryCount + 1
                         val anchorCreated = if (record.createdAtMs > 0L) record.createdAtMs else nowMs()
                         val ageMs = (nowMs() - anchorCreated).coerceAtLeast(0L)
-                        if (nextRetries >= MAX_URI_CLEANUP_RETRIES && ageMs >= MAX_URI_CLEANUP_AGE_MS) {
-                            // Bounded retention reached: abandon tracking explicitly (NEVER counted as cleaned!).
-                            VaultStorage.overwriteAndDelete(file, renameAfterZero = false)
+                        if (phase == EXPORT_PHASE_NEEDS_ATTENTION ||
+                            (nextRetries >= MAX_URI_CLEANUP_RETRIES && ageMs >= MAX_URI_CLEANUP_AGE_MS)
+                        ) {
+                            // Promote to NEEDS_ATTENTION rather than silently shredding the record
+                            // so the user still has an actionable cleanup warning & retry path.
+                            if (persistRetryUpdates) {
+                                runCatching {
+                                    persistUpdate(
+                                        cleanupDir,
+                                        record.copy(
+                                            phase = EXPORT_PHASE_NEEDS_ATTENTION,
+                                            retryCount = nextRetries,
+                                            createdAtMs = anchorCreated,
+                                            attentionReason = record.attentionReason.ifBlank { "retry_limit_exceeded" },
+                                        ),
+                                    )
+                                }
+                            }
+                            needsUserAttention++
                             abandonedByTtl++
                         } else {
                             if (persistRetryUpdates) {
@@ -2945,7 +3438,7 @@ object VaultRepository {
                     tmpFile == null || !tmpFile.exists() ||
                         VaultStorage.overwriteAndDelete(tmpFile, renameAfterZero = false)
                 }
-                EXPORT_PHASE_ABORTING -> {
+                EXPORT_PHASE_ABORTING, EXPORT_PHASE_NEEDS_ATTENTION -> {
                     val destClean = destFile == null || !destFile.exists() ||
                         VaultStorage.overwriteAndDelete(destFile)
                     val tmpClean = if (destClean) {
@@ -3003,7 +3496,34 @@ object VaultRepository {
                     pendingRetry++
                 }
             } else {
-                pendingRetry++
+                val nextRetries = record.retryCount + 1
+                val anchorCreated = if (record.createdAtMs > 0L) record.createdAtMs else nowMs()
+                if (phase == EXPORT_PHASE_NEEDS_ATTENTION || nextRetries >= MAX_URI_CLEANUP_RETRIES) {
+                    if (persistRetryUpdates) {
+                        runCatching {
+                            persistUpdate(
+                                cleanupDir,
+                                record.copy(
+                                    phase = EXPORT_PHASE_NEEDS_ATTENTION,
+                                    retryCount = nextRetries,
+                                    createdAtMs = anchorCreated,
+                                    attentionReason = record.attentionReason.ifBlank { "file_inaccessible" },
+                                ),
+                            )
+                        }
+                    }
+                    needsUserAttention++
+                } else {
+                    if (persistRetryUpdates) {
+                        runCatching {
+                            persistUpdate(
+                                cleanupDir,
+                                record.copy(retryCount = nextRetries, createdAtMs = anchorCreated),
+                            )
+                        }
+                    }
+                    pendingRetry++
+                }
             }
         }
         return ExportCleanupSummary(
@@ -3011,9 +3531,83 @@ object VaultRepository {
             preservedPublished = preservedPublished,
             preservedLegacy = preservedLegacy,
             pendingRetry = pendingRetry,
+            needsUserAttention = needsUserAttention,
             abandonedByTtl = abandonedByTtl,
         )
     }
+
+    internal fun listUnresolvedExportCleanupsInDir(
+        cleanupDir: File,
+        activeTxIds: Set<String> = activeExportTxIds,
+    ): List<UnresolvedExportCleanupItem> {
+        if (!cleanupDir.exists() || !cleanupDir.isDirectory) return emptyList()
+        val files = cleanupDir.listFiles { _, name -> name.endsWith(EXPORT_TEMP_SUFFIX) }
+            ?: return emptyList()
+        val items = mutableListOf<UnresolvedExportCleanupItem>()
+        for (file in files) {
+            val fileTxId = file.name.removeSuffix(EXPORT_TEMP_SUFFIX)
+            if (fileTxId in activeTxIds) continue
+            val raw = runCatching { file.readBytes() }.getOrNull() ?: continue
+            val dec = VaultEnvelopeCodec.decryptAuxBlobResult(raw, EXPORT_TEMP_PURPOSE)
+            val plain = (dec as? VaultEnvelopeCodec.AuxDecryptResult.Plaintext)?.bytes ?: continue
+            val record = try {
+                ExportTempRecord.fromJsonString(String(plain, StandardCharsets.UTF_8))
+            } finally {
+                plain.fill(0)
+            } ?: continue
+            if (record.txId in activeTxIds) continue
+            if (record.phase == EXPORT_PHASE_PUBLISHED) continue
+            val targetLabel = when {
+                record.reservedDestPath.isNotBlank() -> File(record.reservedDestPath).name.ifBlank { record.reservedDestPath }
+                record.tmpPath.isNotBlank() -> File(record.tmpPath).name.ifBlank { record.tmpPath }
+                record.contentUri.isNotBlank() -> record.contentUri.substringAfterLast('/').substringAfterLast("%2F").ifBlank { "External folder file" }
+                else -> "Interrupted export"
+            }
+            val reasonText = when (record.attentionReason) {
+                "permission_revoked" -> "Storage permission revoked — re-grant folder access or remove manually"
+                "retry_limit_exceeded" -> "Could not remove partial export after repeated retries"
+                "file_inaccessible" -> "External file is currently inaccessible"
+                else -> "Pending automatic cleanup of interrupted export"
+            }
+            items.add(
+                UnresolvedExportCleanupItem(
+                    txId = record.txId,
+                    targetLabel = targetLabel,
+                    reason = reasonText,
+                    createdAtMs = record.createdAtMs,
+                )
+            )
+        }
+        return items.sortedByDescending { it.createdAtMs }
+    }
+
+    suspend fun listUnresolvedExportCleanups(context: Context): List<UnresolvedExportCleanupItem> =
+        withContext(Dispatchers.IO) {
+            val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext emptyList()
+            snap.use { session ->
+                if (session.isDecoy || !session.isActive()) return@withContext emptyList()
+                val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+                listUnresolvedExportCleanupsInDir(dir)
+            }
+        }
+
+    suspend fun retryUnresolvedExportCleanups(context: Context): Int = withContext(Dispatchers.IO) {
+        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext 0
+        snap.use { session ->
+            if (session.isDecoy || !session.isActive()) return@withContext 0
+            cleanupInterruptedExportTempsDetailed(context, persistRetryUpdates = true).cleaned
+        }
+    }
+
+    suspend fun dismissUnresolvedExportCleanup(context: Context, txId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
+            snap.use { session ->
+                if (session.isDecoy || !session.isActive()) return@withContext false
+                val dir = VaultStorage.pendingCleanupDir(context, createIfMissing = false)
+                clearExportTempRecord(dir, txId)
+            }
+        }
 
     /**
      * Unified SAF / MediaStore URI export state machine (R-03, R-06):
@@ -3090,13 +3684,20 @@ object VaultRepository {
         }
     }
 
-    private fun copyFileWithSync(src: File, dst: File) {
+    private fun copyFileWithSync(
+        src: File,
+        dst: File,
+        isCancelled: () -> Boolean = { false },
+    ) {
+        if (isCancelled()) throw IOException("Vault locked during export copy")
         FileInputStream(src).use { input ->
             FileOutputStream(dst).use { fos ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
+                    if (isCancelled()) throw IOException("Vault locked during export copy")
                     val n = input.read(buf)
                     if (n <= 0) break
+                    if (isCancelled()) throw IOException("Vault locked during export copy")
                     fos.write(buf, 0, n)
                 }
                 fos.flush()
@@ -3166,7 +3767,7 @@ object VaultRepository {
         isCancelled: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
         renameImpl: (File, File) -> Boolean = { src, dst -> VaultStorage.atomicReplaceFile(src, dst) },
-        copyFallbackImpl: (File, File) -> Unit = { src, dst -> copyFileWithSync(src, dst) },
+        copyFallbackImpl: (File, File) -> Unit = { src, dst -> copyFileWithSync(src, dst, isCancelled) },
         persistRecordImpl: (File, ExportTempRecord) -> File = { d, r -> persistExportTempRecord(d, r) },
         syncTmpFdImpl: (FileDescriptor) -> Unit = { fd ->
             VaultStorage.syncFileDescriptor(fd, allowUnsupported = false)
@@ -3235,9 +3836,15 @@ object VaultRepository {
                 }
             } else {
                 copyFallbackImpl(tmp, reserved)
+                if (isCancelled()) {
+                    throw IOException("Vault locked before export publication")
+                }
                 VaultStorage.syncParentDirectoryBestEffort(candidateDir)
                 if (!reserved.exists() || reserved.length() != expectedBytes || (expectedBytes > 0L && reserved.length() <= 0L)) {
                     throw IOException("Restored file verification failed")
+                }
+                if (isCancelled()) {
+                    throw IOException("Vault locked before export publication")
                 }
                 // M-06: Persist PUBLISHED before deleting tmpFile so a crash between publication
                 // and tmpFile cleanup preserves destFile and sweeps only tmpFile on next startup.

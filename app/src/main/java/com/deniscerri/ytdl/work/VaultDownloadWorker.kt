@@ -5,7 +5,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.preference.PreferenceManager
 import androidx.work.ForegroundInfo
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.deniscerri.ytdl.App
 import com.deniscerri.ytdl.core.RuntimeManager
@@ -80,53 +79,52 @@ class VaultDownloadWorker(
         val ytdlpUtil = YTDLPUtil(context, dbManager.commandTemplateDao)
         val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
         val activeCoroutines = mutableListOf<Job>()
+        VaultDownloadQueue.onWorkerStarted()
+        try {
+            while (!isStopped) {
+                activeCoroutines.removeAll { !it.isActive }
 
-        while (!isStopped) {
-            activeCoroutines.removeAll { !it.isActive }
-
-            if (VaultDownloadQueue.isPausedAll.value) {
-                break
-            }
-
-            val tuning = VaultRepository.getVaultDownloadTuning(context)
-            val claimed = VaultDownloadQueue.claimNextJobs(tuning.concurrentDownloads)
-            for (job in claimed) {
-                val coroutine = workerScope.launch {
-                    executeVaultJob(job, ytdlpUtil, sharedPreferences)
-                }
-                activeCoroutines.add(coroutine)
-            }
-
-            if (!VaultDownloadQueue.hasPendingOrActive() && activeCoroutines.none { it.isActive }) {
-                // VA-H08: Brief double-check before exiting to avoid losing a racing enqueue under KEEP.
-                delay(150L)
-                if (!VaultDownloadQueue.hasPendingOrActive()) {
+                if (VaultDownloadQueue.isPausedAll.value) {
+                    VaultDownloadQueue.onWorkerStopped()
                     break
                 }
-                continue
+
+                val tuning = VaultRepository.getVaultDownloadTuning(context)
+                val claimed = VaultDownloadQueue.claimNextJobs(tuning.concurrentDownloads)
+                for (job in claimed) {
+                    val coroutine = workerScope.launch {
+                        executeVaultJob(job, ytdlpUtil, sharedPreferences)
+                    }
+                    activeCoroutines.add(coroutine)
+                }
+
+                if (!VaultDownloadQueue.hasPendingOrActive() && activeCoroutines.none { it.isActive }) {
+                    // Atomically check & transition worker state to idle under queue lock so
+                    // newly arrived jobs never strand between loop check and Result.success().
+                    if (VaultDownloadQueue.tryExitWorker()) {
+                        break
+                    }
+                    continue
+                }
+
+                // Wake up immediately on queue signal (enqueue, completion, tuning change) or 600ms tick
+                withTimeoutOrNull(600L) {
+                    VaultDownloadQueue.signal.first()
+                }
+                delay(100L)
             }
 
-            // Wake up immediately on queue signal (enqueue, completion, tuning change) or 600ms tick
-            withTimeoutOrNull(600L) {
-                VaultDownloadQueue.signal.first()
+            if (!isStopped) {
+                activeCoroutines.forEach { runCatching { it.join() } }
+                return Result.success()
             }
-            delay(100L)
-        }
-
-        // Wait briefly for any finishing sealing jobs if worker wasn't stopped externally
-        if (!isStopped) {
-            activeCoroutines.forEach { runCatching { it.join() } }
-            if (VaultDownloadQueue.hasPendingOrActive() && !VaultDownloadQueue.isPausedAll.value) {
-                // Re-enqueue so newly arrived jobs during teardown are never stranded by KEEP (VA-H08).
-                VaultDownloadQueue.notifyTuningChanged(context)
+            return if (VaultDownloadQueue.hasPendingOrActive() && !VaultDownloadQueue.isPausedAll.value) {
+                Result.retry()
+            } else {
+                Result.success()
             }
-            runCatching { WorkManager.getInstance(context.applicationContext).pruneWork() }
-            return Result.success()
-        }
-        return if (VaultDownloadQueue.hasPendingOrActive() && !VaultDownloadQueue.isPausedAll.value) {
-            Result.retry()
-        } else {
-            Result.success()
+        } finally {
+            VaultDownloadQueue.onWorkerStopped()
         }
     }
 
@@ -136,6 +134,11 @@ class VaultDownloadWorker(
         sharedPreferences: android.content.SharedPreferences,
     ) {
         val vaultUuid = job.jobUuid
+        val generation = job.admittedWipeGeneration
+        if (VaultStorage.wipeGeneration.get() != generation || VaultStorage.hasPendingCleanup(context)) {
+            VaultDownloadQueue.dropStaleJob(vaultUuid)
+            return
+        }
         val processId = VaultDownloadQueue.processIdFor(vaultUuid)
         val tempFileDir = VaultStorage.tempDirForJob(context, vaultUuid)
         // HIGH-04: Pre-create isolated `.deno_cache` inside tempFileDir BEFORE starting FileObserver
@@ -144,7 +147,6 @@ class VaultDownloadWorker(
         val denoCacheDir = java.io.File(tempFileDir, ".deno_cache").apply { mkdirs() }
         val item = job.item
         val workerJob = currentCoroutineContext()[Job]
-        val generation = VaultStorage.wipeGeneration.get()
         val unexpectedWrite = java.util.concurrent.atomic.AtomicBoolean(false)
         @Suppress("DEPRECATION")
         val observer = object : android.os.FileObserver(tempFileDir.absolutePath,
@@ -475,14 +477,13 @@ class VaultDownloadWorker(
                 fromDownloadHistory = false,
                 author = item.author, website = item.website, thumbUrl = item.thumb,
                 durationText = item.duration, formatJson = Gson().toJson(item.format),
+                expectedWipeGen = generation,
             )
             VaultDownloadQueue.completeJob(context, vaultUuid)
         } catch (t: Throwable) {
-            // VA-H08: External WorkManager stop (Wi-Fi constraint drop / OS background limit)
-            // should requeue the job rather than converting it into a permanent `.fail.enc` error.
-            if (isStopped && !unexpectedWrite.get() && generation == VaultStorage.wipeGeneration.get() &&
-                !VaultDownloadQueue.isPausedAll.value
-            ) {
+            if (VaultStorage.wipeGeneration.get() != generation || VaultStorage.hasPendingCleanup(context)) {
+                VaultDownloadQueue.dropStaleJob(vaultUuid)
+            } else if (isStopped && !unexpectedWrite.get() && !VaultDownloadQueue.isPausedAll.value) {
                 VaultDownloadQueue.requeueOnWorkerStop(vaultUuid)
             } else {
                 VaultDownloadQueue.failJob(

@@ -129,6 +129,10 @@ data class VaultFailedDownload(
     val failedAtMs: Long = System.currentTimeMillis(),
     val container: String = "",
     val removeAudio: Boolean = false,
+    val audioFormatIds: List<String> = emptyList(),
+    val observeSourceId: Long? = null,
+    val observeDedupToken: String? = null,
+    val forceUseCookies: Boolean = false,
     val isolateFromMainAppSession: Boolean = false,
     val useOutsideAppCookies: Boolean = false,
 ) {
@@ -146,6 +150,14 @@ data class VaultFailedDownload(
         addProperty("failedAtMs", failedAtMs)
         if (container.isNotBlank()) addProperty("container", container)
         if (removeAudio) addProperty("removeAudio", true)
+        if (audioFormatIds.isNotEmpty()) {
+            val arr = JsonArray()
+            audioFormatIds.forEach { if (it.isNotBlank()) arr.add(it) }
+            if (arr.size() > 0) add("audioFormatIds", arr)
+        }
+        if (observeSourceId != null) addProperty("observeSourceId", observeSourceId)
+        if (!observeDedupToken.isNullOrBlank()) addProperty("observeDedupToken", observeDedupToken)
+        if (forceUseCookies) addProperty("forceUseCookies", true)
         if (isolateFromMainAppSession) addProperty("isolateFromMainAppSession", true)
         if (useOutsideAppCookies) addProperty("useOutsideAppCookies", true)
     }.toString()
@@ -173,6 +185,12 @@ data class VaultFailedDownload(
                 failedAtMs = o.lng("failedAtMs", System.currentTimeMillis()),
                 container = o.str("container"),
                 removeAudio = o.get("removeAudio")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                audioFormatIds = o.get("audioFormatIds")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.mapNotNull { el -> el.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotEmpty() } }
+                    ?: emptyList(),
+                observeSourceId = o.get("observeSourceId")?.takeIf { !it.isJsonNull }?.asLong,
+                observeDedupToken = o.get("observeDedupToken")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
+                forceUseCookies = o.get("forceUseCookies")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
                 isolateFromMainAppSession = o.get("isolateFromMainAppSession")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
                 useOutsideAppCookies = o.get("useOutsideAppCookies")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
             )
