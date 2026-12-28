@@ -157,6 +157,7 @@ object CbCryptoEngine {
                 recoveryWrappedBdkCtB64 = encoder.encodeToString(recCt),
                 failedAttempts = 0,
                 lockoutUntilMs = 0L,
+                lockoutScheduledAtMs = 0L,
                 lockoutUntilElapsedMs = 0L,
                 lockoutBootCount = -1,
                 createdAtMs = nowMs,
@@ -200,6 +201,7 @@ object CbCryptoEngine {
             val resetEnv = envelope.copy(
                 failedAttempts = 0,
                 lockoutUntilMs = 0L,
+                lockoutScheduledAtMs = 0L,
                 lockoutUntilElapsedMs = 0L,
                 lockoutBootCount = -1,
             )
@@ -210,6 +212,7 @@ object CbCryptoEngine {
             val updated = envelope.copy(
                 failedAttempts = attempts,
                 lockoutUntilMs = if (backoff > 0L) nowMs + backoff else 0L,
+                lockoutScheduledAtMs = if (backoff > 0L) nowMs else 0L,
                 lockoutUntilElapsedMs = if (backoff > 0L && nowElapsedMs > 0L) nowElapsedMs + backoff else 0L,
                 lockoutBootCount = if (backoff > 0L) bootCount else -1,
             )
@@ -259,6 +262,7 @@ object CbCryptoEngine {
             val updated = envelope.copy(
                 failedAttempts = attempts,
                 lockoutUntilMs = if (backoff > 0L) nowMs + backoff else 0L,
+                lockoutScheduledAtMs = if (backoff > 0L) nowMs else 0L,
                 lockoutUntilElapsedMs = if (backoff > 0L && nowElapsedMs > 0L) nowElapsedMs + backoff else 0L,
                 lockoutBootCount = if (backoff > 0L) bootCount else -1,
             )
@@ -286,6 +290,7 @@ object CbCryptoEngine {
                 wrappedBdkCtB64 = encoder.encodeToString(newCt),
                 failedAttempts = 0,
                 lockoutUntilMs = 0L,
+                lockoutScheduledAtMs = 0L,
                 lockoutUntilElapsedMs = 0L,
                 lockoutBootCount = -1,
             )

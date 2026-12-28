@@ -710,7 +710,9 @@
             android:process=":cb"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.deniscerri.ytdl.cb"
+            android:resizeableActivity="false"
+            android:supportsPictureInPicture="false"
+            android:taskAffinity="${applicationId}.cb"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />

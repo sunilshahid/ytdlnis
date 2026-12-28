@@ -648,7 +648,24 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 )
         }
         vaultBridgeStatus = status
-        publicMeta = withContext(Dispatchers.IO) { CbStorage.loadPublicMeta(applicationContext) }
+        val metaState = withContext(Dispatchers.IO) { CbStorage.loadPublicMetaState(applicationContext) }
+        when (metaState) {
+            is CbStorage.CbPublicMetaLoadState.Corrupted -> {
+                // HIGH-14: Fail closed on corrupted metadata instead of silently resetting to Setup.
+                publicMeta = CbPublicMeta(initialized = true)
+                errorText = "Browser metadata is corrupted. Use Reset Browser Data to start fresh."
+                stage = Stage.UNLOCK
+                return
+            }
+            is CbStorage.CbPublicMetaLoadState.Missing -> {
+                publicMeta = CbPublicMeta()
+                stage = Stage.SETUP
+                return
+            }
+            is CbStorage.CbPublicMetaLoadState.Loaded -> {
+                publicMeta = metaState.meta
+            }
+        }
 
         if (!publicMeta.initialized) {
             stage = Stage.SETUP

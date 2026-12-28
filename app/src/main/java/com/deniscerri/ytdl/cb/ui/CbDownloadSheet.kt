@@ -251,19 +251,21 @@ fun CbDownloadSheet(
 
     fun submitNow(openFullDownloader: Boolean) {
         val chosenUrl = selectedStreamUrl ?: pageUrl
-        val chosenFmt = if (selectedStreamUrl == null) selectedFetchedFormatId else null
-        val chosenAudioFmt = if (selectedStreamUrl == null && !audioOnly) selectedAudioFormatId else null
+        val isDirect = selectedStreamUrl != null
+        val chosenFmt = if (!isDirect) selectedFetchedFormatId else null
+        val chosenAudioFmt = if (!isDirect && !audioOnly) selectedAudioFormatId else null
         onSubmit(
             CbDownloadSubmission(
                 targetUrl = chosenUrl,
                 pageUrl = pageUrl,
                 title = customTitle.trim().ifBlank { fetchedInfo?.title?.ifBlank { host } ?: host },
                 destination = destination,
-                quality = quality,
+                // MED-09: Direct streams carry a fixed media URL — never apply an unrelated ceiling.
+                quality = if (isDirect) 0 else quality,
                 audioOnly = audioOnly,
                 container = container,
                 useTabCookies = useTabCookies,
-                isDirectStream = selectedStreamUrl != null,
+                isDirectStream = isDirect,
                 openFullDownloader = openFullDownloader,
                 selectedFormatId = chosenFmt,
                 selectedAudioFormatId = chosenAudioFmt,

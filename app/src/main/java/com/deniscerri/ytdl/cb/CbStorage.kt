@@ -77,16 +77,37 @@ object CbStorage {
     private fun stateFile(context: Context, slot: CbProfileSlot): File =
         File(rootDir(context), "s_${slot.slotId}.bin")
 
+    sealed class CbPublicMetaLoadState {
+        data class Loaded(val meta: CbPublicMeta) : CbPublicMetaLoadState()
+        data object Missing : CbPublicMetaLoadState()
+        data class Corrupted(val reason: String) : CbPublicMetaLoadState()
+    }
+
     fun isInitialized(context: Context): Boolean = loadPublicMeta(context).initialized
 
-    fun loadPublicMeta(context: Context): CbPublicMeta = synchronized(ioLock) {
-        val file = publicMetaFile(context)
-        if (!file.exists()) return CbPublicMeta()
-        return runCatching {
+    /**
+     * Explicitly distinguishes missing vs corrupted `cb_meta.json` (HIGH-14) so a damaged metadata
+     * file is never silently treated as an uninitialized browser and overwritten by Setup.
+     */
+    fun loadPublicMetaState(context: Context): CbPublicMetaLoadState =
+        loadPublicMetaStateInDir(rootDir(context))
+
+    internal fun loadPublicMetaStateInDir(dir: File): CbPublicMetaLoadState = synchronized(ioLock) {
+        val file = File(dir, PUBLIC_META_FILE)
+        if (!file.exists()) return CbPublicMetaLoadState.Missing
+        return try {
             val obj = JsonParser.parseString(file.readText(StandardCharsets.UTF_8)).asJsonObject
-            parsePublicMeta(obj)
-        }.getOrDefault(CbPublicMeta())
+            CbPublicMetaLoadState.Loaded(parsePublicMeta(obj))
+        } catch (t: Throwable) {
+            CbPublicMetaLoadState.Corrupted(t.message ?: t.javaClass.simpleName)
+        }
     }
+
+    fun loadPublicMeta(context: Context): CbPublicMeta =
+        when (val state = loadPublicMetaState(context)) {
+            is CbPublicMetaLoadState.Loaded -> state.meta
+            else -> CbPublicMeta()
+        }
 
     fun savePublicMeta(context: Context, meta: CbPublicMeta) = synchronized(ioLock) {
         val bytes = gson.toJson(meta).toByteArray(StandardCharsets.UTF_8)
@@ -327,6 +348,7 @@ object CbStorage {
         recoveryWrappedBdkCtB64 = obj.str("recoveryWrappedBdkCtB64"),
         failedAttempts = obj.int("failedAttempts", 0),
         lockoutUntilMs = obj.long("lockoutUntilMs", 0L),
+        lockoutScheduledAtMs = obj.long("lockoutScheduledAtMs", 0L),
         lockoutUntilElapsedMs = obj.long("lockoutUntilElapsedMs", 0L),
         lockoutBootCount = obj.int("lockoutBootCount", -1),
         createdAtMs = obj.long("createdAtMs", 0L),

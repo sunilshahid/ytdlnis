@@ -236,18 +236,39 @@ data class CbStandaloneEnvelope(
     val recoveryWrappedBdkCtB64: String = "",
     val failedAttempts: Int = 0,
     val lockoutUntilMs: Long = 0L,
+    val lockoutScheduledAtMs: Long = 0L,
     val lockoutUntilElapsedMs: Long = 0L,
     val lockoutBootCount: Int = -1,
     val createdAtMs: Long = 0L,
 ) {
+    /**
+     * Reboot-safe & clock-tamper-resistant lockout computation (HIGH-14):
+     * - Same boot: enforces `maxOf(wallRemaining, sameBootMonotonicRemaining)`.
+     * - Across reboot: enforces `maxOf(wallRemaining, postBootMonotonicRemaining)` using
+     *   `scheduledDuration = lockoutUntilMs - lockoutScheduledAtMs` so rebooting + advancing the
+     *   wall clock can never bypass backoff.
+     */
     fun remainingLockoutMs(nowWallMs: Long, nowElapsedMs: Long, currentBootCount: Int): Long {
+        if (lockoutUntilMs <= 0L) return 0L
         val wallRem = (lockoutUntilMs - nowWallMs).coerceAtLeast(0L)
-        val monoRem = if (lockoutUntilElapsedMs > 0L && lockoutBootCount >= 0 && currentBootCount == lockoutBootCount) {
+        val sameBootMonoRem = if (lockoutUntilElapsedMs > 0L && lockoutBootCount >= 0 && currentBootCount == lockoutBootCount) {
             (lockoutUntilElapsedMs - nowElapsedMs).coerceAtLeast(0L)
         } else {
             0L
         }
-        return maxOf(wallRem, monoRem)
+        val postBootMonoRem = if (lockoutScheduledAtMs > 0L &&
+            lockoutUntilMs > lockoutScheduledAtMs &&
+            lockoutBootCount >= 0 &&
+            currentBootCount >= 0 &&
+            currentBootCount != lockoutBootCount &&
+            nowElapsedMs >= 0L
+        ) {
+            val scheduledDuration = (lockoutUntilMs - lockoutScheduledAtMs).coerceAtLeast(0L)
+            (scheduledDuration - nowElapsedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        return maxOf(wallRem, sameBootMonoRem, postBootMonoRem)
     }
 
     companion object {
@@ -265,9 +286,25 @@ object CbDomainMatcher {
         val trimmed = raw.trim().lowercase(Locale.ROOT)
         if (trimmed.isEmpty()) return ""
         val host = if (trimmed.contains("://")) {
-            runCatching { URI(trimmed).host }.getOrNull().orEmpty()
+            val parsed = runCatching { URI(trimmed).host }.getOrNull().orEmpty()
+            if (parsed.isNotEmpty()) {
+                parsed
+            } else {
+                // MED-11: Resilient fallback when query/fragment contains unescaped characters
+                // that cause java.net.URI to throw URISyntaxException.
+                val authority = trimmed.substringAfter("://")
+                    .substringBefore('/')
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .substringAfterLast('@')
+                if (authority.startsWith("[")) {
+                    authority.substringBefore(']').trimStart('[')
+                } else {
+                    authority.substringBefore(':')
+                }
+            }
         } else {
-            trimmed.substringBefore('/').substringBefore(':')
+            trimmed.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
         }
         return host.trimStart('.').trimEnd('.')
     }

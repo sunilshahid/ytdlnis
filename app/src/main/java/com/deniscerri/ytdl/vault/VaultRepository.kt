@@ -216,24 +216,36 @@ object VaultRepository {
      * - When unlocked in **Decoy** mode: wipes **only** the Decoy vault's items, settings slot,
      *   and key slot (replacing them with random chaff), leaving the Primary Vault untouched.
      */
-    suspend fun deleteActiveVaultSession(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val snap = VaultSessionManager.snapshotOrNull() ?: return@withContext false
+    /**
+     * Deletes the active unlocked Vault session and returns a structured [VaultWipeResult] so UI
+     * callers can distinguish full internal cryptographic erasure from unverified external cleanup
+     * (MED-06).
+     */
+    suspend fun deleteActiveVaultSessionResult(context: Context): VaultWipeResult = withContext(Dispatchers.IO) {
+        val snap = VaultSessionManager.snapshotOrNull()
+            ?: return@withContext VaultWipeResult(allClean = false, errors = listOf("Vault locked"))
         snap.use { session ->
             if (!session.isDecoy) {
                 synchronized(envelopeLock) {
-                    if (!session.isActive()) return@withContext false
-                    VaultStorage.wipeEntireVault(context).allClean
+                    if (!session.isActive()) {
+                        return@withContext VaultWipeResult(allClean = false, errors = listOf("Vault locked"))
+                    }
+                    VaultStorage.wipeEntireVault(context)
                 }
             } else {
-                runCatching {
+                val ok = runCatching {
                     session.withActiveLease { dek ->
                         wipeDecoySessionInternal(context, dek, session.slotIndex)
                     }
                     true
                 }.getOrDefault(false)
+                VaultWipeResult(allClean = ok, externalCleanupVerified = ok)
             }
         }
     }
+
+    suspend fun deleteActiveVaultSession(context: Context): Boolean =
+        deleteActiveVaultSessionResult(context).allClean
 
     private fun wipeDecoySessionInternal(context: Context, decoyDek: ByteArray, decoySlotIndex: Int) {
         synchronized(envelopeLock) {
@@ -381,6 +393,12 @@ object VaultRepository {
         val env = loadEnvelopeOrNull(context) ?: return StealthCheckResult.NOT_MATCHED
         if (!env.stealthEnabled || !env.hasStealthPin()) return StealthCheckResult.NOT_MATCHED
         val pinShaped = looksLikeStealthPin(trimmed)
+        // MED-03: Modern v2/v3 Stealth PINs are strictly numeric/`*`/`#`. Skip slow Argon2id/PBKDF2
+        // on normal single-word search queries (eliminating search-bar KDF DoS), while throttling
+        // EVERY attempt (including legacy v1 alphanumeric inputs) that reaches KDF verification.
+        if (!pinShaped && env.stealthPinVersion != VaultEnvelope.STEALTH_PIN_V1_HMAC) {
+            return StealthCheckResult.NOT_MATCHED
+        }
         val wall = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         val boot = currentBootCount(context)
@@ -390,7 +408,7 @@ object VaultRepository {
                 env.stealthDelayBoot, wall, elapsed, boot
             ) > 0
         ) {
-            return if (pinShaped) StealthCheckResult.THROTTLED else StealthCheckResult.NOT_MATCHED
+            return StealthCheckResult.THROTTLED
         }
         val chars = trimmed.toCharArray()
         try {
@@ -414,17 +432,15 @@ object VaultRepository {
                 }
                 return StealthCheckResult.MATCHED
             }
-            if (pinShaped) {
-                saveEnvelope(
-                    context,
-                    env.copy(
-                        stealthFailures = (env.stealthFailures + 1).coerceAtMost(11),
-                        stealthDelayStart = wall,
-                        stealthDelayElapsed = elapsed,
-                        stealthDelayBoot = boot,
-                    )
+            saveEnvelope(
+                context,
+                env.copy(
+                    stealthFailures = (env.stealthFailures + 1).coerceAtMost(11),
+                    stealthDelayStart = wall,
+                    stealthDelayElapsed = elapsed,
+                    stealthDelayBoot = boot,
                 )
-            }
+            )
             StealthCheckResult.NOT_MATCHED
         } catch (_: Exception) {
             StealthCheckResult.NOT_MATCHED
@@ -1026,9 +1042,13 @@ object VaultRepository {
                             is VaultEnvelopeEngine.UnlockOutcome.LockedOut -> false
                             is VaultEnvelopeEngine.UnlockOutcome.WrongPassword -> {
                                 if (outcome.autoWiped) {
-                                    VaultStorage.wipeEntireVault(context)
+                                    check(VaultStorage.wipeEntireVault(context).allClean)
                                 } else {
                                     saveEnvelope(context, outcome.updatedEnvelope)
+                                    // MED-02: Enforce parity with updateKeyProtection on pending auto-wipe.
+                                    if (outcome.pendingAutoWipeScheduled) {
+                                        VaultSessionManager.lockAndZeroize()
+                                    }
                                 }
                                 false
                             }

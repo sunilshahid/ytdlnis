@@ -1408,72 +1408,76 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         url: String,
         allowSessionCookies: Boolean = true,
         skipCache: Boolean = true,
+        isolateFromMainAppSession: Boolean = false,
     ) {
         request.setYoutubeExtractorArgs(
-            url,
-            PoTokenCoordinator.getOrMintForYtDlp(
+            url = url,
+            poTokenBundle = PoTokenCoordinator.getOrMintForYtDlp(
                 context = context,
                 url = url,
-                allowSessionCookies = allowSessionCookies,
+                allowSessionCookies = allowSessionCookies && !isolateFromMainAppSession,
                 skipCache = skipCache,
             ),
+            isolateFromMainAppSession = isolateFromMainAppSession,
         )
     }
 
-    private fun YTDLRequest.setYoutubeExtractorArgs(url: String?, poTokenBundle: PoTokenBundle? = null) {
+    private fun YTDLRequest.setYoutubeExtractorArgs(
+        url: String?,
+        poTokenBundle: PoTokenBundle? = null,
+        isolateFromMainAppSession: Boolean = false,
+    ) {
         val extractorArgs = mutableListOf<String>()
         val playerClients = mutableSetOf<String>()
         val poTokens = mutableListOf<String>()
 
-        val configuredPlayerClientsRaw = sharedPreferences.getString("youtube_player_clients", "[]")!!.ifEmpty { "[]" }
-        kotlin.runCatching {
-            val configuredPlayerClients = Gson().fromJson(configuredPlayerClientsRaw, Array<YoutubePlayerClientItem>::class.java).toMutableList()
+        // HIGH-08: Confidential Browser isolated jobs must never inherit main-app manual YouTube
+        // player clients, visitor_data, PO tokens, custom extractor args, or bgutil server prefs.
+        if (!isolateFromMainAppSession) {
+            val configuredPlayerClientsRaw = sharedPreferences.getString("youtube_player_clients", "[]")!!.ifEmpty { "[]" }
+            kotlin.runCatching {
+                val configuredPlayerClients = Gson().fromJson(configuredPlayerClientsRaw, Array<YoutubePlayerClientItem>::class.java).toMutableList()
 
-            for (value in configuredPlayerClients) {
-                if (value.enabled) {
-                    if (!value.useOnlyPoToken) {
-                        playerClients.add(value.playerClient)
-                    }
+                for (value in configuredPlayerClients) {
+                    if (value.enabled) {
+                        if (!value.useOnlyPoToken) {
+                            playerClients.add(value.playerClient)
+                        }
 
-                    var canUsePoToken = true
-                    if (value.urlRegex.isNotEmpty() && url != null) {
-                        canUsePoToken = value.urlRegex.any { url.matches(it.toRegex()) }
-                    }
+                        var canUsePoToken = true
+                        if (value.urlRegex.isNotEmpty() && url != null) {
+                            canUsePoToken = value.urlRegex.any { url.matches(it.toRegex()) }
+                        }
 
-                    if (canUsePoToken) {
-                        value.poTokens.forEach { pt ->
-                            poTokens.add("${value.playerClient}.${pt.context}+${pt.token}")
+                        if (canUsePoToken) {
+                            value.poTokens.forEach { pt ->
+                                poTokens.add("${value.playerClient}.${pt.context}+${pt.token}")
+                            }
                         }
                     }
                 }
             }
-        }
 
-//        val dataSyncID = sharedPreferences.getString("youtube_data_sync_id", "")!!
-//        if (dataSyncID.isNotBlank()) {
-//            extractorArgs.add("player_skip=webpage,configs")
-//            extractorArgs.add("data_sync_id=${dataSyncID}")
-//        }
-
-        val generatedPoTokensRaw = sharedPreferences.getString("youtube_generated_po_tokens", "[]")!!.ifEmpty { "[]" }
-        kotlin.runCatching {
-            val generatedPoTokens = Gson().fromJson(generatedPoTokensRaw,Array<YoutubeGeneratePoTokenItem>::class.java).toMutableList()
-            if (generatedPoTokens.isNotEmpty()) {
-                for (value in generatedPoTokens) {
-                    if (value.enabled) {
-                        for (cl in value.clients) {
-                            playerClients.add(cl)
-                            for (pt in value.poTokens) {
-                                if (pt.token.isNotBlank()) {
-                                    poTokens.add("${cl}.${pt.context}+${pt.token}")
+            val generatedPoTokensRaw = sharedPreferences.getString("youtube_generated_po_tokens", "[]")!!.ifEmpty { "[]" }
+            kotlin.runCatching {
+                val generatedPoTokens = Gson().fromJson(generatedPoTokensRaw,Array<YoutubeGeneratePoTokenItem>::class.java).toMutableList()
+                if (generatedPoTokens.isNotEmpty()) {
+                    for (value in generatedPoTokens) {
+                        if (value.enabled) {
+                            for (cl in value.clients) {
+                                playerClients.add(cl)
+                                for (pt in value.poTokens) {
+                                    if (pt.token.isNotBlank()) {
+                                        poTokens.add("${cl}.${pt.context}+${pt.token}")
+                                    }
                                 }
                             }
-                        }
 
-                        if (value.useVisitorData && value.visitorData.isNotBlank()) {
-                            extractorArgs.add("visitor_data=${value.visitorData}")
-                        }
+                            if (value.useVisitorData && value.visitorData.isNotBlank()) {
+                                extractorArgs.add("visitor_data=${value.visitorData}")
+                            }
 
+                        }
                     }
                 }
             }
@@ -1481,9 +1485,6 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
         if (playerClients.isNotEmpty()){
             extractorArgs.add("player_client=${playerClients.joinToString(",")}")
-        }else{
-            //TODO DISCUSS
-            //extractorArgs.add("player_client=default,-web,-web-safari,-android,-ios,-tv")
         }
 
         if (poTokenBundle != null) {
@@ -1503,22 +1504,22 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             extractorArgs.add("po_token=${poTokens.joinToString(",")}")
         }
 
-        //extractorArgs.add("skip=translated_subs")
-
-        val useLanguageForMetadata = sharedPreferences.getBoolean("use_app_language_for_metadata", false)
-        if (useLanguageForMetadata) {
-            val lang = java.util.Locale.getDefault().language
-            val langTag = java.util.Locale.getDefault().toLanguageTag()
-            if (context.getStringArray(R.array.subtitle_langs).contains(lang)) {
-                extractorArgs.add("lang=$lang")
-            }else if (context.getStringArray(R.array.subtitle_langs).contains(langTag)) {
-                extractorArgs.add("lang=$langTag")
+        if (!isolateFromMainAppSession) {
+            val useLanguageForMetadata = sharedPreferences.getBoolean("use_app_language_for_metadata", false)
+            if (useLanguageForMetadata) {
+                val lang = java.util.Locale.getDefault().language
+                val langTag = java.util.Locale.getDefault().toLanguageTag()
+                if (context.getStringArray(R.array.subtitle_langs).contains(lang)) {
+                    extractorArgs.add("lang=$lang")
+                }else if (context.getStringArray(R.array.subtitle_langs).contains(langTag)) {
+                    extractorArgs.add("lang=$langTag")
+                }
             }
-        }
 
-        val otherArgs = sharedPreferences.getString("youtube_other_extractor_args", "")!!
-        if (otherArgs.isNotBlank()) {
-            extractorArgs.add(otherArgs)
+            val otherArgs = sharedPreferences.getString("youtube_other_extractor_args", "")!!
+            if (otherArgs.isNotBlank()) {
+                extractorArgs.add(otherArgs)
+            }
         }
 
         val extArgs = extractorArgs.joinToString(";")
@@ -1526,11 +1527,13 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             this.addOption("--extractor-args", "youtube:${extArgs}")
         }
 
-        val useBgUtils = sharedPreferences.getBoolean("use_bgutils_potoken_generator", false)
-        val bgUtilsMethod = sharedPreferences.getString("bgutils_potoken_method", "server")
-        if (useBgUtils && bgUtilsMethod == "generation_script") {
-            val serverPath = File(BgUtilsPoTokenGeneratorUtil.getServerFolder(context), "server").absolutePath
-            this.addOption("--extractor-args", "youtubepot-bgutilscript:server_home=${serverPath}")
+        if (!isolateFromMainAppSession) {
+            val useBgUtils = sharedPreferences.getBoolean("use_bgutils_potoken_generator", false)
+            val bgUtilsMethod = sharedPreferences.getString("bgutils_potoken_method", "server")
+            if (useBgUtils && bgUtilsMethod == "generation_script") {
+                val serverPath = File(BgUtilsPoTokenGeneratorUtil.getServerFolder(context), "server").absolutePath
+                this.addOption("--extractor-args", "youtubepot-bgutilscript:server_home=${serverPath}")
+            }
         }
     }
 

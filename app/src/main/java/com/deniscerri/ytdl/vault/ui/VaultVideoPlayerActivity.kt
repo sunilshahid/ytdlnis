@@ -431,12 +431,18 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val (secure, vaultSettings) = withContext(Dispatchers.IO) {
-                val protect = runCatching {
-                    VaultRepository.isScreenshotProtectionEnabled(this@VaultVideoPlayerActivity)
-                }.getOrDefault(true)
                 val settings = runCatching {
                     VaultRepository.loadSettings(this@VaultVideoPlayerActivity)
                 }.getOrNull()
+                // MED-04: Decoy playback must read Decoy's own encrypted screenshot setting,
+                // never the Primary Vault envelope's flag.
+                val protect = if (isDecoy) {
+                    settings?.screenshotProtectionEnabled ?: true
+                } else {
+                    runCatching {
+                        VaultRepository.isScreenshotProtectionEnabled(this@VaultVideoPlayerActivity)
+                    }.getOrDefault(true)
+                }
                 protect to settings
             }
             if (panicLocked || smoothExitInFlight || isFinishing || isDestroyed || !VaultSessionManager.isUnlocked.value) {
@@ -453,6 +459,10 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             vaultSubtitleLang = vaultSettings?.subtitleLang.orEmpty()
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 theftDetector.start(theftSensitivity)
+                // MED-07: Apply loaded inactivityLockSeconds to watchdog immediately when paused.
+                if (::inactivityWatchdog.isInitialized && player?.isPlaying != true) {
+                    inactivityWatchdog.arm(inactivityLockSeconds)
+                }
             }
             initPlayer(uuid)
         }

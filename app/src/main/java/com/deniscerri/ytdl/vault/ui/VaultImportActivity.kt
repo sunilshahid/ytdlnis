@@ -593,6 +593,15 @@ class VaultImportActivity : AppCompatActivity() {
         }
     }
 
+    private var sensitiveClipboardPending = false
+
+    private fun scrubSensitiveClipboardIfPending() {
+        if (sensitiveClipboardPending) {
+            sensitiveClipboardPending = false
+            VaultRuntimeGuard.scrubClipboard(applicationContext)
+        }
+    }
+
     private fun handleOnboardingCopyRecoveryPhrase() {
         val phrase = pendingOnboardingKeyfile?.recoveryPhrase
             ?: uiState.onboardingRecoveryWords.takeIf { it.isNotEmpty() }?.joinToString(" ")
@@ -605,9 +614,13 @@ class VaultImportActivity : AppCompatActivity() {
             }
         }
         cm?.setPrimaryClip(clip)
+        sensitiveClipboardPending = true
         val appCtx = applicationContext
         Handler(Looper.getMainLooper()).postDelayed(
-            { VaultRuntimeGuard.scrubClipboard(appCtx) },
+            {
+                sensitiveClipboardPending = false
+                VaultRuntimeGuard.scrubClipboard(appCtx)
+            },
             CLIPBOARD_AUTO_SCRUB_DELAY_MS
         )
         Toast.makeText(this, R.string.vault_onboarding_recovery_copied, Toast.LENGTH_SHORT).show()
@@ -927,6 +940,8 @@ class VaultImportActivity : AppCompatActivity() {
                         context = this@VaultImportActivity,
                         request = req,
                         onProgress = { written, total ->
+                            // MED-07: Keep inactivity watchdog alive during active multi-GB encryption.
+                            if (::inactivityWatchdog.isInitialized) inactivityWatchdog.poke()
                             if (total > 0L) {
                                 val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
                                 uiState = uiState.copy(progressMessage = "$baseLabel ($prefix$pct%)")
@@ -1049,6 +1064,7 @@ class VaultImportActivity : AppCompatActivity() {
         setExternalPromptInFlight(false)
         if (::theftDetector.isInitialized) theftDetector.stop()
         if (::inactivityWatchdog.isInitialized) inactivityWatchdog.disarm()
+        scrubSensitiveClipboardIfPending()
         stopLockoutTicker()
         selectedKeyfileBytes?.fill(0)
         selectedKeyfileBytes = null

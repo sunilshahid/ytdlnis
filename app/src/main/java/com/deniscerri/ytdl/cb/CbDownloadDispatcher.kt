@@ -298,6 +298,7 @@ object CbDownloadDispatcher {
                         url = url,
                         allowSessionCookies = false,
                         skipCache = true,
+                        isolateFromMainAppSession = true,
                     )
                 }
             }

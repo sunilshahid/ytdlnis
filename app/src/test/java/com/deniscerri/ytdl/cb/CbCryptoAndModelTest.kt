@@ -400,4 +400,57 @@ class CbCryptoAndModelTest {
             bdk2.fill(0)
         }
     }
+
+    @Test
+    fun wave4_standaloneLockoutSurvivesRebootClockJump_corruptedMetaFailsClosed_andDomainMatcherHandlesUnescapedUrls() {
+        // 1. HIGH-14: Standalone CB lockout survives reboot + forward wall-clock jump
+        val phrase = CbCryptoEngine.generateRecoveryPhraseWords().joinToString(" ")
+        val created = CbCryptoEngine.createStandaloneEnvelope(
+            passwordChars = "StrongPass!77".toCharArray(),
+            recoveryPhraseChars = phrase.toCharArray(),
+            preferArgon2 = false,
+            pbkdf2FallbackIterations = 1_000,
+        )
+        var env = created.envelope
+        for (i in 1..3) {
+            val fail = CbCryptoEngine.unlockStandalone(
+                envelope = env,
+                passwordChars = "Wrong!$i".toCharArray(),
+                nowMs = 100_000L,
+                nowElapsedMs = 50_000L,
+                bootCount = 7,
+            ) as CbCryptoEngine.StandaloneUnlockOutcome.WrongPassword
+            env = fail.updatedEnvelope
+        }
+        assertEquals(100_000L, env.lockoutScheduledAtMs)
+        assertEquals(105_000L, env.lockoutUntilMs)
+        // Reboot to bootCount = 8 (elapsed=1_000ms) and jump wall clock +1 year forward -> MUST STILL BE LOCKED!
+        val postRebootJump = CbCryptoEngine.unlockStandalone(
+            envelope = env,
+            passwordChars = "StrongPass!77".toCharArray(),
+            nowMs = 100_000L + 31_536_000_000L,
+            nowElapsedMs = 1_000L,
+            bootCount = 8,
+        )
+        assertTrue("Reboot + wall-clock jump must NOT bypass Standalone CB cooldown", postRebootJump is CbCryptoEngine.StandaloneUnlockOutcome.LockedOut)
+        assertEquals(4_000L, (postRebootJump as CbCryptoEngine.StandaloneUnlockOutcome.LockedOut).remainingMs)
+
+        // 2. HIGH-14: Corrupted cb_meta.json classified as Corrupted (never Missing)
+        val metaDir = tempFolder.newFolder("cb_meta_state")
+        assertTrue(CbStorage.loadPublicMetaStateInDir(metaDir) is CbStorage.CbPublicMetaLoadState.Missing)
+        java.io.File(metaDir, "cb_meta.json").writeText("{corrupted-json", StandardCharsets.UTF_8)
+        assertTrue(CbStorage.loadPublicMetaStateInDir(metaDir) is CbStorage.CbPublicMetaLoadState.Corrupted)
+
+        // 3. MED-11: CbDomainMatcher extracts host cleanly even on URLs with unescaped characters
+        assertEquals(
+            "video.example.org",
+            CbDomainMatcher.normalizeDomain("https://video.example.org/watch?q=hello world&tag=[hd]#frag"),
+        )
+        assertTrue(
+            CbDomainMatcher.isFireproof(
+                "https://sub.trusted.org/path?query=a b|c",
+                setOf("trusted.org"),
+            )
+        )
+    }
 }

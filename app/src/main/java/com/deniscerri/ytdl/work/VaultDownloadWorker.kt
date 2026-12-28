@@ -313,12 +313,22 @@ class VaultDownloadWorker(
             if (retries.isNotBlank() && (retries.equals("infinite", ignoreCase = true) || retries.toIntOrNull()?.let { it >= 0 } == true)) {
                 request.addOption("--retries", retries)
             }
-            if (youtube && !hasSignedInCbYtCookies) {
+            // HIGH-08: Never mix an anonymous guest PoToken with signed-in cookies from either
+            // Confidential Browser OR imported `cookieDao` rows (only mint session PoToken when
+            // backed by YouTubeSessionEngine or when running anonymously without signed-in cookies).
+            val hasAnySignedInYtCookies = youtube &&
+                com.deniscerri.ytdl.cb.CbUrlNormalizer.hasSignedInYoutubeCookies(cookies)
+            val usingSessionEngineCookies = !job.isolateFromMainAppSession &&
+                youtube &&
+                sharedPreferences.getBoolean(com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES, false) &&
+                com.deniscerri.ytdl.auth.YouTubeSessionEngine.hasValidSession()
+            if (youtube && !hasSignedInCbYtCookies && (!hasAnySignedInYtCookies || usingSessionEngineCookies)) {
                 ytdlpUtil.prepareVaultExtractor(
                     request = request,
                     url = url,
-                    allowSessionCookies = !job.isolateFromMainAppSession && cookies.isNotBlank(),
+                    allowSessionCookies = usingSessionEngineCookies && cookies.isNotBlank(),
                     skipCache = true,
+                    isolateFromMainAppSession = job.isolateFromMainAppSession,
                 )
             }
             request.addCommands(listOf("--", url))

@@ -705,7 +705,13 @@ class VaultActivity : AppCompatActivity() {
         allowAutofill: Boolean = false,
         onDismiss: (() -> Unit)? = null,
     ) {
-        val protect = forceSecure || shouldForceSecureWindow() || VaultRepository.isScreenshotProtectionEnabled(this)
+        // MED-04: Respect Decoy's own screenshot setting instead of leaking Primary's flag.
+        val screenshotPref = if (VaultSessionManager.isUnlocked.value && VaultSessionManager.isDecoySession) {
+            vaultViewSettings.screenshotProtectionEnabled
+        } else {
+            VaultRepository.isScreenshotProtectionEnabled(this)
+        }
+        val protect = forceSecure || shouldForceSecureWindow() || screenshotPref
         if (protect) {
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -760,6 +766,7 @@ class VaultActivity : AppCompatActivity() {
         dismissAllVaultDialogs()
         theftDetector.stop()
         inactivityWatchdog.disarm()
+        scrubSensitiveClipboardIfPending()
         VaultSessionManager.lockAndZeroize()
         allItems = emptyList()
         visibleItems = emptyList()
@@ -904,6 +911,15 @@ class VaultActivity : AppCompatActivity() {
         pendingOnboardingAutoWipeThreshold = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD
     }
 
+    private var sensitiveClipboardPending = false
+
+    private fun scrubSensitiveClipboardIfPending() {
+        if (sensitiveClipboardPending) {
+            sensitiveClipboardPending = false
+            VaultRuntimeGuard.scrubClipboard(applicationContext)
+        }
+    }
+
     private fun copySensitiveToClipboard(label: String, text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val clip = ClipData.newPlainText(label, text)
@@ -913,10 +929,14 @@ class VaultActivity : AppCompatActivity() {
             }
         }
         cm.setPrimaryClip(clip)
+        sensitiveClipboardPending = true
         // Auto-scrub the sensitive recovery phrase after 60 seconds even if VaultActivity closes.
         val appCtx = applicationContext
         Handler(Looper.getMainLooper()).postDelayed(
-            { VaultRuntimeGuard.scrubClipboard(appCtx) },
+            {
+                sensitiveClipboardPending = false
+                VaultRuntimeGuard.scrubClipboard(appCtx)
+            },
             CLIPBOARD_AUTO_SCRUB_DELAY_MS
         )
     }
@@ -1849,6 +1869,8 @@ class VaultActivity : AppCompatActivity() {
                     uuids = uuids,
                     deleteFromVaultAfter = deleteFromVaultAfter,
                     onProgress = { idx, count, written, total ->
+                        // MED-07: Keep inactivity watchdog alive during active multi-GB decrypt/export.
+                        inactivityWatchdog.poke()
                         if (total > 0L) {
                             val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
                             val prefix = if (count > 1) "${idx + 1}/$count · " else ""
@@ -1969,6 +1991,8 @@ class VaultActivity : AppCompatActivity() {
                         context = this@VaultActivity,
                         request = req,
                         onProgress = { written, total ->
+                            // MED-07: Keep inactivity watchdog alive during active multi-GB vault import.
+                            inactivityWatchdog.poke()
                             if (total > 0L) {
                                 val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
                                 uiState = uiState.copy(busyLabel = "$baseLabel ($prefix$pct%)")
@@ -3128,8 +3152,8 @@ class VaultActivity : AppCompatActivity() {
         isDeletingVault = true
         val wasDecoy = VaultSessionManager.isDecoySession
         lifecycleScope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                VaultRepository.deleteActiveVaultSession(this@VaultActivity)
+            val wipeResult = withContext(Dispatchers.IO) {
+                VaultRepository.deleteActiveVaultSessionResult(this@VaultActivity)
             }
             VaultSessionManager.lockAndZeroize()
             isDeletingVault = false
@@ -3154,8 +3178,21 @@ class VaultActivity : AppCompatActivity() {
                 failedVaultDownloads = emptyList(),
                 settingsData = VaultSettingsData(),
             )
-            if (deleted && wasDecoy) {
-                Toast.makeText(this@VaultActivity, R.string.vault_deleted, Toast.LENGTH_SHORT).show()
+            // MED-06: Explicitly surface unverified external cleanup instead of implying verified removal.
+            when {
+                !wipeResult.allClean -> {
+                    Toast.makeText(this@VaultActivity, R.string.vault_wipe_incomplete_warn, Toast.LENGTH_LONG).show()
+                }
+                !wipeResult.externalCleanupVerified || wipeResult.unresolvedExternalCount > 0 -> {
+                    Toast.makeText(
+                        this@VaultActivity,
+                        "Vault keys erased, but external temporary cleanup could not be fully verified.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                wasDecoy -> {
+                    Toast.makeText(this@VaultActivity, R.string.vault_deleted, Toast.LENGTH_SHORT).show()
+                }
             }
             // Primary delete -> Setup onboarding; Decoy-only delete -> Unlock screen (Primary intact).
             renderCurrentState(autoTriggerBiometrics = false)
@@ -3230,6 +3267,7 @@ class VaultActivity : AppCompatActivity() {
         stopLockoutTicker()
         theftDetector.stop()
         inactivityWatchdog.disarm()
+        scrubSensitiveClipboardIfPending()
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
         clearOnboardingSecrets()
@@ -3252,6 +3290,7 @@ class VaultActivity : AppCompatActivity() {
         stopLockoutTicker()
         theftDetector.stop()
         inactivityWatchdog.disarm()
+        scrubSensitiveClipboardIfPending()
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
         onDialogKeyfilePicked = null
@@ -3376,6 +3415,8 @@ class VaultActivity : AppCompatActivity() {
             unlockForConfidentialBrowser = openCbAfterUnlock,
             isBlackout = false,
         )
+        // MED-07: Never wipe the one-time 12-word recovery phrase onboarding screen on re-launch.
+        if (uiState.stage == VaultStage.SETUP_RECOVERY) return
         renderCurrentState(autoTriggerBiometrics = !VaultSessionManager.isUnlocked.value)
     }
 
@@ -3403,6 +3444,7 @@ class VaultActivity : AppCompatActivity() {
         stopLockoutTicker()
         theftDetector.stop()
         inactivityWatchdog.disarm()
+        scrubSensitiveClipboardIfPending()
         selectedUnlockKeyfileBytes?.fill(0)
         selectedUnlockKeyfileBytes = null
         onDialogKeyfilePicked = null
