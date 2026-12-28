@@ -142,7 +142,10 @@ class CbKeyBridgeService : Service() {
                     val openFullDownloader = data.readInt() == 1
                     val selectedFormatId = data.readString()
                     val selectedAudioFormatId = data.readString()
-                    val accepted = downloadDispatchHandler?.invoke(
+                    val cookieSourceOrd = data.readInt()
+                    val cookieSource = CbCookieSource.entries.getOrNull(cookieSourceOrd)
+                        ?: CbCookieSource.TAB_COOKIES
+                    val result = downloadDispatchHandler?.invoke(
                         CbDownloadDispatchRequest(
                             context = applicationContext,
                             pageUrl = url,
@@ -158,10 +161,12 @@ class CbKeyBridgeService : Service() {
                             openFullDownloader = openFullDownloader,
                             selectedFormatId = selectedFormatId,
                             selectedAudioFormatId = selectedAudioFormatId,
+                            cookieSource = cookieSource,
                         )
-                    ) ?: false
+                    ) ?: CbDownloadDispatchResult(accepted = false, errorMessage = "Download handler unavailable")
                     reply?.writeNoException()
-                    reply?.writeInt(if (accepted) 1 else 0)
+                    reply?.writeInt(if (result.accepted) 1 else 0)
+                    reply?.writeString(result.errorMessage)
                     true
                 }
 
@@ -179,6 +184,9 @@ class CbKeyBridgeService : Service() {
                     val cookiesPfd = readPipeFromParcel(data)
                     val userAgent = data.readString()
                     val referer = data.readString()
+                    val cookieSourceOrd = data.readInt()
+                    val cookieSource = CbCookieSource.entries.getOrNull(cookieSourceOrd)
+                        ?: CbCookieSource.TAB_COOKIES
                     val resultCallback = data.readStrongBinder()
                     if (requestId.isBlank() || resultCallback == null) {
                         runCatching { cookiesPfd?.close() }
@@ -208,6 +216,7 @@ class CbKeyBridgeService : Service() {
                                     netscapeCookies = netscapeCookies,
                                     userAgent = userAgent,
                                     referer = referer,
+                                    cookieSource = cookieSource,
                                 )
                             ) ?: CbMediaFetchResult(ok = false, errorMessage = "Media fetch handler unavailable")
                         } catch (t: Throwable) {
@@ -251,6 +260,12 @@ class CbKeyBridgeService : Service() {
         val openFullDownloader: Boolean = false,
         val selectedFormatId: String? = null,
         val selectedAudioFormatId: String? = null,
+        val cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
+    )
+
+    data class CbDownloadDispatchResult(
+        val accepted: Boolean,
+        val errorMessage: String? = null,
     )
 
     data class CbMediaFetchRequest(
@@ -260,6 +275,7 @@ class CbKeyBridgeService : Service() {
         val netscapeCookies: String?,
         val userAgent: String?,
         val referer: String?,
+        val cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
     )
 
     data class CbMediaFetchResult(
@@ -332,7 +348,7 @@ class CbKeyBridgeService : Service() {
         private var vaultLockHookRegistered = false
 
         @Volatile
-        var downloadDispatchHandler: ((CbDownloadDispatchRequest) -> Boolean)? = null
+        var downloadDispatchHandler: ((CbDownloadDispatchRequest) -> CbDownloadDispatchResult)? = null
 
         @Volatile
         var mediaFetchHandler: ((CbMediaFetchRequest) -> CbMediaFetchResult)? = null
@@ -772,7 +788,8 @@ class CbKeyBridgeService : Service() {
             openFullDownloader: Boolean = false,
             selectedFormatId: String? = null,
             selectedAudioFormatId: String? = null,
-        ): Boolean {
+            cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
+        ): CbDownloadDispatchResult {
             val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
@@ -791,11 +808,15 @@ class CbKeyBridgeService : Service() {
                 data.writeInt(if (openFullDownloader) 1 else 0)
                 data.writeString(selectedFormatId)
                 data.writeString(selectedAudioFormatId)
+                data.writeInt(cookieSource.ordinal)
                 remote.transact(TRANSACT_ENQUEUE_DOWNLOAD, data, reply, 0)
                 reply.readException()
-                reply.readInt() == 1
+                CbDownloadDispatchResult(
+                    accepted = reply.readInt() == 1,
+                    errorMessage = reply.readString(),
+                )
             } catch (_: Throwable) {
-                false
+                CbDownloadDispatchResult(accepted = false, errorMessage = "Download bridge failed")
             } finally {
                 runCatching { cookiesPfd?.close() }
                 data.recycle()
@@ -838,6 +859,7 @@ class CbKeyBridgeService : Service() {
             netscapeCookies: String?,
             userAgent: String?,
             referer: String?,
+            cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
             requestId: String = UUID.randomUUID().toString(),
         ): CbMediaFetchResult = suspendCancellableCoroutine { cont ->
             val completed = AtomicBoolean(false)
@@ -912,6 +934,7 @@ class CbKeyBridgeService : Service() {
                 writePipeToParcel(data, cookiesPfd)
                 data.writeString(userAgent)
                 data.writeString(referer)
+                data.writeInt(cookieSource.ordinal)
                 data.writeStrongBinder(callbackBinder)
                 remote.transact(TRANSACT_FETCH_MEDIA_INFO_ASYNC, data, null, IBinder.FLAG_ONEWAY)
             } catch (t: Throwable) {

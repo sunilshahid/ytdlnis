@@ -126,9 +126,10 @@ object PoTokenCoordinator {
         forceRefresh: Boolean = false,
         allowSessionCookies: Boolean = true,
         skipCache: Boolean = false,
+        forceSessionCookies: Boolean = false,
     ): PoTokenBundle? {
         val videoId = PoTokenFormatting.extractYoutubeVideoId(url)
-        return getOrMintBundle(context, videoId, forceRefresh, allowSessionCookies, skipCache)
+        return getOrMintBundle(context, videoId, forceRefresh, allowSessionCookies, skipCache, forceSessionCookies)
     }
 
     fun getCachedOrMintOnWorker(
@@ -191,6 +192,7 @@ object PoTokenCoordinator {
         forceRefresh: Boolean,
         allowSessionCookies: Boolean = true,
         skipCache: Boolean = false,
+        forceSessionCookies: Boolean = false,
     ): PoTokenBundle? {
         ensureLifecycleHook()
         if (!supportsWebView) {
@@ -202,9 +204,9 @@ object PoTokenCoordinator {
         val policy = getPolicy(appContext)
         if (policy == PoTokenPolicy.MANUAL_ONLY) return null
 
-        val incognito = isIncognito(appContext)
+        val incognito = if (forceSessionCookies) false else isIncognito(appContext)
         val signedIn = allowSessionCookies && !incognito && YouTubeSessionEngine.hasValidSession()
-        val cookiesEnabled = allowSessionCookies && !incognito && isCookiesEnabled(appContext)
+        val cookiesEnabled = allowSessionCookies && !incognito && (forceSessionCookies || isCookiesEnabled(appContext))
 
         if (!forceRefresh && !skipCache) {
             getCachedBundleIfValid(appContext, videoId, allowSessionCookies)?.let { cached ->
@@ -220,6 +222,14 @@ object PoTokenCoordinator {
                     if (videoId.isNullOrBlank() || !cached.playerToken.isNullOrBlank()) {
                         return@withLock cached
                     }
+                }
+            }
+
+            if (forceSessionCookies) {
+                return@withLock if (signedIn) {
+                    mintSessionBundleLocked(appContext, videoId, forceRefresh, skipCache)
+                } else {
+                    null
                 }
             }
 
@@ -343,6 +353,13 @@ object PoTokenCoordinator {
 
         return try {
             val visitorData = withContext(Dispatchers.IO) {
+                if (runCatching { NewPipe.getDownloader() }.getOrNull() == null) {
+                    NewPipe.init(
+                        com.deniscerri.ytdl.util.extractors.newpipe.NewPipeDownloaderImpl(
+                            okhttp3.OkHttpClient.Builder()
+                        )
+                    )
+                }
                 val innertubeClientRequestInfo = InnertubeClientRequestInfo.ofWebClient()
                 innertubeClientRequestInfo.clientInfo.clientVersion =
                     YoutubeParsingHelper.getClientVersion()

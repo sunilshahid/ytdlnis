@@ -3410,6 +3410,25 @@ class VaultCryptoAndEnvelopeTest {
         )
     }
 
+    @Test
+    fun vaultFailedDownload_preservesUseOutsideAppCookiesAndDefaultsFalseOnLegacyJson() {
+        val optedIn = VaultFailedDownload(
+            id = "fail-outside-1",
+            url = "https://www.youtube.com/watch?v=ElZfdU54Cp8",
+            title = "Test",
+            isolateFromMainAppSession = true,
+            useOutsideAppCookies = true,
+        )
+        val roundTripped = VaultFailedDownload.fromJsonString(optedIn.toJsonString())
+        assertTrue(roundTripped.isolateFromMainAppSession)
+        assertTrue(roundTripped.useOutsideAppCookies)
+
+        val legacyJson = """{"id":"fail-legacy","url":"https://example.com/v","title":"Legacy","isolateFromMainAppSession":true}"""
+        val parsedLegacy = VaultFailedDownload.fromJsonString(legacyJson)
+        assertTrue(parsedLegacy.isolateFromMainAppSession)
+        assertFalse("Legacy failed notices must default useOutsideAppCookies to false", parsedLegacy.useOutsideAppCookies)
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

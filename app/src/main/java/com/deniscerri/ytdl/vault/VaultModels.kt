@@ -130,6 +130,7 @@ data class VaultFailedDownload(
     val container: String = "",
     val removeAudio: Boolean = false,
     val isolateFromMainAppSession: Boolean = false,
+    val useOutsideAppCookies: Boolean = false,
 ) {
     fun toJsonString(): String = JsonObject().apply {
         addProperty("id", id)
@@ -146,6 +147,7 @@ data class VaultFailedDownload(
         if (container.isNotBlank()) addProperty("container", container)
         if (removeAudio) addProperty("removeAudio", true)
         if (isolateFromMainAppSession) addProperty("isolateFromMainAppSession", true)
+        if (useOutsideAppCookies) addProperty("useOutsideAppCookies", true)
     }.toString()
 
     companion object {
@@ -172,6 +174,7 @@ data class VaultFailedDownload(
                 container = o.str("container"),
                 removeAudio = o.get("removeAudio")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
                 isolateFromMainAppSession = o.get("isolateFromMainAppSession")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                useOutsideAppCookies = o.get("useOutsideAppCookies")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
             )
         }
     }

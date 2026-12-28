@@ -77,6 +77,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.cb.CbAuthMode
 import com.deniscerri.ytdl.cb.CbBookmarkEntry
+import com.deniscerri.ytdl.cb.CbCookieSource
 import com.deniscerri.ytdl.cb.CbCryptoEngine
 import com.deniscerri.ytdl.cb.CbDockPosition
 import com.deniscerri.ytdl.cb.CbDomainMatcher
@@ -381,13 +382,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             downloadSheetRequest = null
                             clearDownloadFetchState()
                         },
-                        onRequestMediaFetch = {
-                            downloadSheetRequest?.pageUrl?.let { startDownloadMetadataFetch(it) }
+                        onRequestMediaFetch = { cookieSource ->
+                            downloadSheetRequest?.pageUrl?.let { startDownloadMetadataFetch(it, cookieSource) }
                         },
                         onSkipMediaFetch = {
                             cancelActiveMediaFetch()
                             isFetchingMedia = false
                             mediaFetchError = null
+                        },
+                        onOpenDownloadSettings = {
+                            downloadSheetRequest = null
+                            clearDownloadFetchState()
+                            activeSettingsSection = CbSettingsSection.DOWNLOADS
+                            overlay = BrowserOverlay.SETTINGS
                         },
                         onSubmitDownload = { submission ->
                             downloadSheetRequest = null
@@ -1214,7 +1221,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     quality = settings.directPresetQuality,
                     audioOnly = settings.directPresetAudioOnly && dest == CbDownloadDestination.REGULAR_DOWNLOADS,
                     container = "Default",
-                    useTabCookies = true,
+                    cookieSource = CbCookieSource.TAB_COOKIES,
                     isDirectStream = false,
                 )
             )
@@ -1226,7 +1233,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 detectedMedia = tab.detectedMedia,
             )
             if (!settings.dontFetchData) {
-                startDownloadMetadataFetch(tab.url)
+                startDownloadMetadataFetch(tab.url, CbCookieSource.TAB_COOKIES)
             }
         }
     }
@@ -1252,12 +1259,20 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
-    private fun startDownloadMetadataFetch(url: String) {
+    private fun startDownloadMetadataFetch(
+        url: String,
+        cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
+    ) {
         val remote = bridgeBinder ?: return
         if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
             mediaFetchError = "VPN Kill-Switch active — reconnect VPN first"
             stage = Stage.VPN_GATE
             return
+        }
+        val effectiveSource = if (cookieSource == CbCookieSource.APP_COOKIES && !encryptedSettings.allowOutsideAppCookies) {
+            CbCookieSource.TAB_COOKIES
+        } else {
+            cookieSource
         }
         clearDownloadFetchState()
         val requestId = UUID.randomUUID().toString()
@@ -1265,7 +1280,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         isFetchingMedia = true
         val gen = CbSessionManager.generation()
         downloadFetchJob = lifecycleScope.launch {
-            val cookieBundle = geckoController?.getCookiesForUrl(url)
+            val cookieBundle = if (effectiveSource == CbCookieSource.TAB_COOKIES) {
+                geckoController?.getCookiesForUrl(url)
+            } else {
+                null
+            }
             val result = withContext(Dispatchers.IO) {
                 CbKeyBridgeService.clientFetchMediaInfo(
                     remote = remote,
@@ -1273,6 +1292,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     netscapeCookies = cookieBundle?.netscapeCookies,
                     userAgent = cookieBundle?.userAgent,
                     referer = url,
+                    cookieSource = effectiveSource,
                     requestId = requestId,
                 )
             }
@@ -1420,13 +1440,18 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             Toast.makeText(this, "Download bridge unavailable", Toast.LENGTH_SHORT).show()
             return
         }
+        val effectiveSource = if (submission.cookieSource == CbCookieSource.APP_COOKIES && !encryptedSettings.allowOutsideAppCookies) {
+            CbCookieSource.TAB_COOKIES
+        } else {
+            submission.cookieSource
+        }
         geckoController?.pauseAllMedia()
         lifecycleScope.launch {
-            val cookieBundle = if (submission.useTabCookies) {
+            val cookieBundle = if (effectiveSource == CbCookieSource.TAB_COOKIES) {
                 geckoController?.getCookiesForUrl(submission.targetUrl)
             } else null
 
-            val ok = withContext(Dispatchers.IO) {
+            val dispatchResult = withContext(Dispatchers.IO) {
                 CbKeyBridgeService.clientEnqueueDownload(
                     remote = remote,
                     url = submission.pageUrl,
@@ -1442,15 +1467,20 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     openFullDownloader = submission.openFullDownloader,
                     selectedFormatId = submission.selectedFormatId,
                     selectedAudioFormatId = submission.selectedAudioFormatId,
+                    cookieSource = effectiveSource,
                 )
             }
             val msg = when {
-                !ok -> "Could not queue download"
+                !dispatchResult.accepted -> dispatchResult.errorMessage ?: "Could not queue download"
                 submission.destination == CbDownloadDestination.PRIVATE_VAULT ->
                     "Streaming encrypted to Private Vault"
                 else -> "Sent to YTDLnis Downloader"
             }
-            Toast.makeText(this@ConfidentialBrowserActivity, msg, Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this@ConfidentialBrowserActivity,
+                msg,
+                if (dispatchResult.accepted) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
@@ -1645,8 +1675,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onConfirmExternalUri: (String) -> Unit,
         onResolveExtensionPrompt: (Boolean) -> Unit,
         onDismissDownloadSheet: () -> Unit,
-        onRequestMediaFetch: () -> Unit,
+        onRequestMediaFetch: (CbCookieSource) -> Unit,
         onSkipMediaFetch: () -> Unit,
+        onOpenDownloadSettings: () -> Unit,
         onSubmitDownload: (CbDownloadSubmission) -> Unit,
         onCompleteSetup: (CbSetupSubmission) -> Unit,
         onUnlockStandalone: (CharArray) -> Unit,
@@ -1922,6 +1953,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 fetchError = mediaFetchError,
                 onRequestFetch = onRequestMediaFetch,
                 onSkipFetch = onSkipMediaFetch,
+                onOpenDownloadSettings = onOpenDownloadSettings,
                 onSubmit = onSubmitDownload,
                 onDismiss = onDismissDownloadSheet,
             )

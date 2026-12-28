@@ -1409,14 +1409,16 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         allowSessionCookies: Boolean = true,
         skipCache: Boolean = true,
         isolateFromMainAppSession: Boolean = false,
+        forceSessionCookies: Boolean = false,
     ) {
         request.setYoutubeExtractorArgs(
             url = url,
             poTokenBundle = PoTokenCoordinator.getOrMintForYtDlp(
                 context = context,
                 url = url,
-                allowSessionCookies = allowSessionCookies && !isolateFromMainAppSession,
+                allowSessionCookies = if (forceSessionCookies) true else (allowSessionCookies && !isolateFromMainAppSession),
                 skipCache = skipCache,
+                forceSessionCookies = forceSessionCookies,
             ),
             isolateFromMainAppSession = isolateFromMainAppSession,
         )

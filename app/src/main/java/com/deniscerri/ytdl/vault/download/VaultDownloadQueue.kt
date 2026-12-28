@@ -56,6 +56,8 @@ data class VaultDownloadJob(
     val ephemeralReferer: String? = null,
     /** When true (Confidential Browser jobs), never fall back to main-app YouTube cookies/session. */
     val isolateFromMainAppSession: Boolean = false,
+    /** Explicit opt-in from Confidential Browser to use domain-scoped outside Cookie Center cookies. */
+    val useOutsideAppCookies: Boolean = false,
 )
 
 /**
@@ -205,6 +207,7 @@ object VaultDownloadQueue {
         ephemeralUserAgent: String? = null,
         ephemeralReferer: String? = null,
         isolateFromMainAppSession: Boolean = false,
+        useOutsideAppCookies: Boolean = false,
     ): Int {
         val appCtx = context.applicationContext
         registerWipeHook()
@@ -244,6 +247,7 @@ object VaultDownloadQueue {
                 container = sanitized.container,
                 removeAudio = sanitized.videoPreferences.removeAudio,
                 isolateFromMainAppSession = isolateFromMainAppSession,
+                useOutsideAppCookies = useOutsideAppCookies,
             )
             if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub)) {
                 continue
@@ -276,6 +280,7 @@ object VaultDownloadQueue {
                     ephemeralUserAgent = ephemeralUserAgent,
                     ephemeralReferer = ephemeralReferer,
                     isolateFromMainAppSession = isolateFromMainAppSession,
+                    useOutsideAppCookies = useOutsideAppCookies,
                 )
             )
         }
@@ -343,6 +348,7 @@ object VaultDownloadQueue {
             context = appCtx,
             rawItems = listOf(item),
             isolateFromMainAppSession = failed.isolateFromMainAppSession,
+            useOutsideAppCookies = failed.useOutsideAppCookies,
         )
         if (count > 0) {
             VaultRepository.dismissSealedFailedDownload(appCtx, failed.id)
@@ -654,6 +660,7 @@ object VaultDownloadQueue {
             container = job.item.container,
             removeAudio = job.item.videoPreferences.removeAudio,
             isolateFromMainAppSession = job.isolateFromMainAppSession,
+            useOutsideAppCookies = job.useOutsideAppCookies,
         )
         VaultRepository.sealFailedDownloadNotice(appCtx, failedNotice)
         VaultRepository.removeInFlightDownloadStub(appCtx, uuid)

@@ -191,6 +191,13 @@ private val CB_SETTINGS_SEARCH_CATALOG = listOf(
         keywords = "destination vault regular downloads direct to vault save video",
     ),
     CbSettingsSearchEntry(
+        title = "Allow outside app cookies",
+        summary = "Opt in to Cookie Center cookies per download (strictly scoped to current website)",
+        section = CbSettingsSection.DOWNLOADS,
+        iconRes = R.drawable.baseline_cookie_24,
+        keywords = "outside app cookies cookie center youtube bot detection sign in fallback",
+    ),
+    CbSettingsSearchEntry(
         title = "VPN launch reminder & Kill-Switch",
         summary = "Prompt for Proton VPN / Windscribe or block loads without VPN",
         section = CbSettingsSection.VPN_PRIVACY,
@@ -727,6 +734,15 @@ fun CbSettingsSheet(
                                             },
                                         )
                                     }
+                                    CbSwitchPreference(
+                                        title = "Allow outside app cookies",
+                                        summary = "Lets you opt in to Cookie Center cookies per download (e.g. YouTube bot checks). Only cookies for the current website are sent, and your main app account will see that request.",
+                                        iconRes = R.drawable.baseline_cookie_24,
+                                        checked = settings.allowOutsideAppCookies,
+                                        onCheckedChange = {
+                                            onUpdateSettings(settings.copy(allowOutsideAppCookies = it))
+                                        },
+                                    )
                                 }
                             }
 

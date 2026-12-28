@@ -34,10 +34,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -63,8 +65,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -79,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.cb.CbCookieSource
 import com.deniscerri.ytdl.cb.CbDomainMatcher
 import com.deniscerri.ytdl.cb.CbDownloadDestination
 import com.deniscerri.ytdl.cb.CbEncryptedSettings
@@ -95,7 +100,7 @@ data class CbDownloadSubmission(
     val quality: Int,
     val audioOnly: Boolean,
     val container: String,
-    val useTabCookies: Boolean,
+    val cookieSource: CbCookieSource,
     val isDirectStream: Boolean,
     val openFullDownloader: Boolean = false,
     val selectedFormatId: String? = null,
@@ -123,8 +128,9 @@ fun CbDownloadSheet(
     isFetchingMetadata: Boolean,
     fetchedInfo: CbFetchedMediaInfo?,
     fetchError: String?,
-    onRequestFetch: () -> Unit,
+    onRequestFetch: (CbCookieSource) -> Unit,
     onSkipFetch: () -> Unit,
+    onOpenDownloadSettings: () -> Unit,
     onSubmit: (CbDownloadSubmission) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -156,13 +162,19 @@ fun CbDownloadSheet(
     var quality by remember { mutableIntStateOf(settings.directPresetQuality) }
     var selectedFetchedFormatId by remember(fetchedInfo?.url) { mutableStateOf<String?>(null) }
     var selectedAudioFormatId by remember(fetchedInfo?.url) { mutableStateOf<String?>(null) }
-    var useTabCookies by remember { mutableStateOf(true) }
+    var cookieSource by remember { mutableStateOf(CbCookieSource.TAB_COOKIES) }
     var selectedStreamUrl by remember(preselectedDirectUrl) { mutableStateOf(preselectedDirectUrl) }
     var showFormatPicker by remember { mutableStateOf(false) }
     var showAudioTrackPicker by remember { mutableStateOf(false) }
     var showAdvanced by remember(preselectedDirectUrl) { mutableStateOf(!preselectedDirectUrl.isNullOrBlank()) }
     var customTitle by remember(pageTitle) { mutableStateOf(pageTitle) }
     var container by remember { mutableStateOf("Default") }
+
+    LaunchedEffect(settings.allowOutsideAppCookies) {
+        if (!settings.allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+            cookieSource = CbCookieSource.TAB_COOKIES
+        }
+    }
 
     // Update custom title automatically when fetched metadata arrives (unless user edited it).
     LaunchedEffect(fetchedInfo?.title) {
@@ -264,7 +276,11 @@ fun CbDownloadSheet(
                 quality = if (isDirect) 0 else quality,
                 audioOnly = audioOnly,
                 container = container,
-                useTabCookies = useTabCookies,
+                cookieSource = if (!settings.allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+                    CbCookieSource.TAB_COOKIES
+                } else {
+                    cookieSource
+                },
                 isDirectStream = isDirect,
                 openFullDownloader = openFullDownloader,
                 selectedFormatId = chosenFmt,
@@ -410,7 +426,24 @@ fun CbDownloadSheet(
                     }
                 } else if (!fetchError.isNullOrBlank() && fetchedInfo == null && selectedStreamUrl == null) {
                     val isCookieError = fetchError.contains("bot detection", ignoreCase = true) ||
-                        fetchError.contains("cookies required", ignoreCase = true)
+                        fetchError.contains("cookies required", ignoreCase = true) ||
+                        fetchError.contains("sign-in", ignoreCase = true) ||
+                        fetchError.contains("no enabled outside cookies", ignoreCase = true)
+                    val isMissingOutside = fetchError.contains("no enabled outside cookies", ignoreCase = true)
+                    val canOfferOutsideShortcut = isCookieError &&
+                        !isMissingOutside &&
+                        settings.allowOutsideAppCookies &&
+                        cookieSource != CbCookieSource.APP_COOKIES
+                    val canOfferSettingsShortcut = isCookieError &&
+                        !isMissingOutside &&
+                        !settings.allowOutsideAppCookies
+                    val displayError = when {
+                        canOfferOutsideShortcut ->
+                            "$fetchError — sign in on this tab or switch to App Cookies"
+                        canOfferSettingsShortcut ->
+                            "$fetchError — sign in on this tab, or enable Outside App Cookies in Settings"
+                        else -> fetchError
+                    }
                     Spacer(Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -418,36 +451,120 @@ fun CbDownloadSheet(
                         border = if (isCookieError) BorderStroke(1.dp, cs.error.copy(alpha = 0.32f)) else null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (isCookieError) {
-                                Icon(
-                                    painter = painterResource(R.drawable.baseline_error_24),
-                                    contentDescription = null,
-                                    tint = cs.error,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
+                        if (canOfferOutsideShortcut || canOfferSettingsShortcut) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_error_24),
+                                        contentDescription = null,
+                                        tint = cs.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = displayError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = cs.onErrorContainer,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = { onRequestFetch(cookieSource) }) {
+                                        Text(
+                                            "Retry",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cs.onErrorContainer,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    if (canOfferOutsideShortcut) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                HapticUtil.performToggle(context, view)
+                                                cookieSource = CbCookieSource.APP_COOKIES
+                                                onRequestFetch(CbCookieSource.APP_COOKIES)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = cs.error,
+                                                contentColor = cs.onError,
+                                            ),
+                                        ) {
+                                            Text(
+                                                "Use App Cookies",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                HapticUtil.performTabSelect(context, view)
+                                                onOpenDownloadSettings()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = cs.error,
+                                                contentColor = cs.onError,
+                                            ),
+                                        ) {
+                                            Text(
+                                                "Settings",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            Text(
-                                text = fetchError,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (isCookieError) FontWeight.Medium else FontWeight.Normal,
-                                color = if (isCookieError) cs.onErrorContainer else cs.onSurfaceVariant,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onRequestFetch) {
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isCookieError) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_error_24),
+                                        contentDescription = null,
+                                        tint = cs.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
-                                    "Retry",
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isCookieError) cs.onErrorContainer else cs.primary,
+                                    text = displayError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isCookieError) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isCookieError) cs.onErrorContainer else cs.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                TextButton(onClick = { onRequestFetch(cookieSource) }) {
+                                    Text(
+                                        "Retry",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isCookieError) cs.onErrorContainer else cs.primary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -463,7 +580,7 @@ fun CbDownloadSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
-                        TextButton(onClick = onRequestFetch) {
+                        TextButton(onClick = { onRequestFetch(cookieSource) }) {
                             Text("Fetch formats", fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -580,18 +697,69 @@ fun CbDownloadSheet(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    CbQuickTile(
-                        iconRes = R.drawable.baseline_cookie_24,
-                        label = "Tab Cookies",
-                        selected = useTabCookies,
-                        enabled = true,
+                    CbCookieSourceTile(
+                        cookieSource = cookieSource,
+                        allowOutsideAppCookies = settings.allowOutsideAppCookies,
                         reduceMotion = reduceMotion,
                         onClick = {
                             HapticUtil.performToggle(context, view)
-                            useTabCookies = !useTabCookies
+                            cookieSource = if (settings.allowOutsideAppCookies) {
+                                when (cookieSource) {
+                                    CbCookieSource.TAB_COOKIES -> CbCookieSource.APP_COOKIES
+                                    CbCookieSource.APP_COOKIES -> CbCookieSource.NO_COOKIES
+                                    CbCookieSource.NO_COOKIES -> CbCookieSource.TAB_COOKIES
+                                }
+                            } else {
+                                if (cookieSource == CbCookieSource.TAB_COOKIES) {
+                                    CbCookieSource.NO_COOKIES
+                                } else {
+                                    CbCookieSource.TAB_COOKIES
+                                }
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )
+                }
+
+                // Explicit warning notice whenever outside Cookie Center cookies are selected
+                AnimatedVisibility(
+                    visible = cookieSource == CbCookieSource.APP_COOKIES && settings.allowOutsideAppCookies,
+                    enter = expandEnter,
+                    exit = expandExit,
+                ) {
+                    val isDarkSurface = cs.surface.luminance() < 0.5f
+                    val warnBg = if (isDarkSurface) Color(0xFF452D00) else Color(0xFFFFF3CD)
+                    val warnFg = if (isDarkSurface) Color(0xFFFFD54F) else Color(0xFF5D3A00)
+                    val warnBorder = if (isDarkSurface) Color(0xFFFFB74D).copy(alpha = 0.55f) else Color(0xFFD98200).copy(alpha = 0.5f)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = warnBg,
+                        border = BorderStroke(1.dp, warnBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_error_24),
+                                contentDescription = null,
+                                tint = warnFg,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Using outside Cookie Center cookies for $host only — linked to your main app account.",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = warnFg,
+                            )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -1040,10 +1208,15 @@ fun CbDownloadSheet(
 
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = if (isVaultMode) {
-                        "Zero-disk encrypted stream · never logged to history"
-                    } else {
-                        "Handed to Regular Downloads · $host"
+                    text = when {
+                        isVaultMode && cookieSource == CbCookieSource.APP_COOKIES ->
+                            "Encrypted Vault · outside cookies scoped to $host only"
+                        isVaultMode && cookieSource == CbCookieSource.NO_COOKIES ->
+                            "Zero-disk encrypted stream · anonymous (no cookies)"
+                        isVaultMode ->
+                            "Zero-disk encrypted stream · never logged to history"
+                        else ->
+                            "Handed to Regular Downloads · uses main app cookie settings"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant.copy(alpha = 0.78f),
@@ -1195,6 +1368,125 @@ private fun CbQuickTile(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CbCookieSourceTile(
+    cookieSource: CbCookieSource,
+    allowOutsideAppCookies: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cs = MaterialTheme.colorScheme
+    val isDarkSurface = cs.surface.luminance() < 0.5f
+
+    val effectiveSource = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+        CbCookieSource.TAB_COOKIES
+    } else {
+        cookieSource
+    }
+    val isActivePill = effectiveSource != CbCookieSource.NO_COOKIES
+    val isOutsideWarning = effectiveSource == CbCookieSource.APP_COOKIES
+
+    val targetContainer = when (effectiveSource) {
+        CbCookieSource.TAB_COOKIES -> cs.primary
+        CbCookieSource.APP_COOKIES -> if (isDarkSurface) Color(0xFF4E3400) else Color(0xFFFFECB3)
+        CbCookieSource.NO_COOKIES -> cs.surfaceContainerHigh
+    }
+    val targetContent = when (effectiveSource) {
+        CbCookieSource.TAB_COOKIES -> cs.onPrimary
+        CbCookieSource.APP_COOKIES -> if (isDarkSurface) Color(0xFFFFD54F) else Color(0xFF5D3A00)
+        CbCookieSource.NO_COOKIES -> cs.onSurfaceVariant
+    }
+    val borderStroke = when (effectiveSource) {
+        CbCookieSource.TAB_COOKIES -> null
+        CbCookieSource.APP_COOKIES -> BorderStroke(
+            1.dp,
+            if (isDarkSurface) Color(0xFFFFB74D).copy(alpha = 0.7f) else Color(0xFFD98200).copy(alpha = 0.6f),
+        )
+        CbCookieSource.NO_COOKIES -> BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f))
+    }
+    val label = when (effectiveSource) {
+        CbCookieSource.TAB_COOKIES -> "Tab Cookies"
+        CbCookieSource.APP_COOKIES -> "App Cookies"
+        CbCookieSource.NO_COOKIES -> "No Cookies"
+    }
+    val iconRes = if (isOutsideWarning) R.drawable.baseline_error_24 else R.drawable.baseline_cookie_24
+
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isActivePill) 32.dp else 14.dp,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "cbCookieTileCorner",
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (!reduceMotion && isActivePill) 1.08f else 1f,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "cbCookieTileIconScale",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = targetContainer,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "cbCookieTileBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = targetContent,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "cbCookieTileFg",
+    )
+
+    Surface(
+        modifier = modifier
+            .height(52.dp)
+            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion, enabled = true)
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            },
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+        border = borderStroke,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true),
+                    onClick = onClick,
+                )
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(19.dp)
+                    .alpha(if (effectiveSource == CbCookieSource.NO_COOKIES) 0.55f else 1f)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    },
+                tint = contentColor,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (isActivePill) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor,
                 maxLines = 1,
                 softWrap = false,

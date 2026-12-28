@@ -36,6 +36,12 @@ enum class CbDownloadDestination {
     REGULAR_DOWNLOADS,
 }
 
+enum class CbCookieSource {
+    TAB_COOKIES,
+    NO_COOKIES,
+    APP_COOKIES,
+}
+
 enum class CbTabViewStyle {
     PRIVACY_CARDS,
     VISUAL_THUMBNAILS,
@@ -181,6 +187,7 @@ data class CbEncryptedSettings(
     val desktopModeDefault: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
     val safeBrowsingEnabled: Boolean = true,
+    val allowOutsideAppCookies: Boolean = false,
 )
 
 data class CbCookieEntry(

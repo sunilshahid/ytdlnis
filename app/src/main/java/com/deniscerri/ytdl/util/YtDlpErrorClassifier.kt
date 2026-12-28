@@ -113,11 +113,11 @@ object YtDlpErrorClassifier {
         "sign in to confirm you're not a bot" in lower ||
             "confirm you're not a bot" in lower ||
             "not a bot" in lower && ("sign in" in lower || "cookies" in lower || "youtube" in lower) ||
-            "use --cookies-from-browser or --cookies" in lower ||
             "bot detection" in lower
 
     private fun isLoginRequired(lower: String): Boolean =
-        "confirm your age" in lower ||
+        "use --cookies-from-browser or --cookies" in lower ||
+            "confirm your age" in lower ||
             "sign in to confirm your age" in lower ||
             "sign in to view" in lower ||
             "login required" in lower ||

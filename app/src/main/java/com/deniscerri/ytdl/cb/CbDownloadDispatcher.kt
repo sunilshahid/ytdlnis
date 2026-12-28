@@ -71,23 +71,58 @@ object CbDownloadDispatcher {
         return meta.vpnKillSwitchEnabled && !CbVpnGuard.isVpnCurrentlyActive(context)
     }
 
-    private fun dispatch(req: CbKeyBridgeService.CbDownloadDispatchRequest): Boolean {
+    private fun dispatch(
+        req: CbKeyBridgeService.CbDownloadDispatchRequest,
+    ): CbKeyBridgeService.CbDownloadDispatchResult {
         if (isVpnKillSwitchBlocking(req.context)) {
-            return false
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+            )
         }
         val directStream = req.directStreamUrl?.trim()?.takeIf { it.startsWith("http") }
         val targetUrl = directStream ?: CbUrlNormalizer.normalizeForExtraction(req.pageUrl)
         if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-            return false
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "Unsupported URL",
+            )
         }
 
         if (req.destinationVault) {
-            if (req.audioOnly) return false
+            if (req.audioOnly) {
+                return CbKeyBridgeService.CbDownloadDispatchResult(
+                    accepted = false,
+                    errorMessage = "Private Vault supports video downloads only",
+                )
+            }
             val isYoutube = CbUrlNormalizer.isYoutubeHost(targetUrl)
-            val safeCookies = if (isYoutube && !CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)) {
-                null
-            } else {
-                req.netscapeCookies?.takeIf { it.isNotBlank() }
+            val host = CbDomainMatcher.extractHostFromUrl(req.pageUrl.ifBlank { targetUrl })
+            val targetHost = CbDomainMatcher.extractHostFromUrl(targetUrl).ifBlank { host }
+            val useOutsideCookies = req.cookieSource == CbCookieSource.APP_COOKIES
+            val safeCookies = when (req.cookieSource) {
+                CbCookieSource.NO_COOKIES -> null
+                CbCookieSource.APP_COOKIES -> {
+                    val resolved = runBlocking(Dispatchers.IO) {
+                        CbOutsideCookieResolver.resolveForUrl(req.context, targetUrl)
+                    }
+                    if (resolved.netscapeCookies.isBlank()) {
+                        return CbKeyBridgeService.CbDownloadDispatchResult(
+                            accepted = false,
+                            errorMessage = "No enabled outside cookies for ${targetHost.ifBlank { "this site" }} in Cookie Center",
+                        )
+                    }
+                    // Outside cookies are resolved fresh per-target-host inside VaultDownloadWorker
+                    // so raw cookies are never persisted into encrypted retry stubs.
+                    null
+                }
+                CbCookieSource.TAB_COOKIES -> {
+                    if (isYoutube && !CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)) {
+                        null
+                    } else {
+                        req.netscapeCookies?.takeIf { it.isNotBlank() }
+                    }
+                }
             }
             val chosenFormatId = req.selectedFormatId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (req.quality > 0) "${req.quality}p" else "best"
@@ -100,7 +135,6 @@ object CbDownloadDispatcher {
             val audioIds = arrayListOf<String>().apply {
                 req.selectedAudioFormatId?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             }
-            val host = CbDomainMatcher.extractHostFromUrl(req.pageUrl.ifBlank { targetUrl })
             val item = DownloadItem(
                 id = 0L,
                 url = targetUrl,
@@ -129,7 +163,7 @@ object CbDownloadDispatcher {
                 vaultMode = true,
             )
             // HIGH-01: Acknowledge ONLY after VaultDownloadQueue actually accepts and seals `.inflight.enc`.
-            return runCatching {
+            val enqueued = runCatching {
                 runBlocking(Dispatchers.IO) {
                     VaultDownloadQueue.enqueue(
                         context = req.context,
@@ -139,9 +173,14 @@ object CbDownloadDispatcher {
                         ephemeralUserAgent = req.userAgent?.takeIf { it.isNotBlank() },
                         ephemeralReferer = req.referer?.takeIf { it.isNotBlank() },
                         isolateFromMainAppSession = true,
+                        useOutsideAppCookies = useOutsideCookies,
                     ) > 0
                 }
             }.getOrDefault(false)
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = enqueued,
+                errorMessage = if (enqueued) null else "Could not queue encrypted Vault download",
+            )
         }
 
         // Regular Downloads (HIGH-01): honor all user-selected options instead of forwarding URL only.
@@ -158,10 +197,14 @@ object CbDownloadDispatcher {
                 putExtra(ShareActivity.EXTRA_CB_AUDIO_FORMAT_ID, req.selectedAudioFormatId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            return runCatching {
+            val started = runCatching {
                 req.context.startActivity(shareIntent)
                 true
             }.getOrDefault(false)
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = started,
+                errorMessage = if (started) null else "Could not open YTDLnis Downloader",
+            )
         }
 
         val dlType = if (req.audioOnly) DownloadType.audio else DownloadType.video
@@ -207,12 +250,16 @@ object CbDownloadDispatcher {
             incognito = true,
             vaultMode = false,
         )
-        return runCatching {
+        val queued = runCatching {
             runBlocking(Dispatchers.IO) {
                 val res = DownloadQueueUtil(req.context).enqueue(listOf(regularItem), ignoreDuplicates = false)
                 res.queued.isNotEmpty() || res.duplicates.isNotEmpty()
             }
         }.getOrDefault(false)
+        return CbKeyBridgeService.CbDownloadDispatchResult(
+            accepted = queued,
+            errorMessage = if (queued) null else "Could not queue download",
+        )
     }
 
     /**
@@ -247,15 +294,37 @@ object CbDownloadDispatcher {
             val ytdlpUtil = YTDLPUtil(ctx, dbManager.commandTemplateDao)
 
             val isYoutube = CbUrlNormalizer.isYoutubeHost(url)
-            val hasSignedInYtCookies = isYoutube &&
-                CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)
-            val effectiveCookies = if (isYoutube && !hasSignedInYtCookies) {
-                // Never forward anonymous GeckoView guest cookies (`VISITOR_INFO1_LIVE`/`SOCS`)
-                // alongside an anonymous PoToken — mismatched visitor_data triggers YouTube rejections.
-                ""
-            } else {
-                req.netscapeCookies.orEmpty()
+            val targetHost = CbDomainMatcher.extractHostFromUrl(url)
+            var usingOutsideYtSessionEngine = false
+            val effectiveCookies = when (req.cookieSource) {
+                CbCookieSource.NO_COOKIES -> ""
+                CbCookieSource.APP_COOKIES -> {
+                    val resolved = runBlocking(Dispatchers.IO) {
+                        CbOutsideCookieResolver.resolveForUrl(ctx, url)
+                    }
+                    if (resolved.netscapeCookies.isBlank()) {
+                        return CbKeyBridgeService.CbMediaFetchResult(
+                            ok = false,
+                            errorMessage = "No enabled outside cookies found for ${targetHost.ifBlank { "this website" }} — add or enable them in Cookie Center",
+                        )
+                    }
+                    usingOutsideYtSessionEngine = isYoutube && resolved.fromYoutubeSessionEngine
+                    resolved.netscapeCookies
+                }
+                CbCookieSource.TAB_COOKIES -> {
+                    val hasSignedInTabYt = isYoutube &&
+                        CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)
+                    if (isYoutube && !hasSignedInTabYt) {
+                        // Never forward anonymous GeckoView guest cookies (`VISITOR_INFO1_LIVE`/`SOCS`)
+                        // alongside an anonymous PoToken — mismatched visitor_data triggers YouTube rejections.
+                        ""
+                    } else {
+                        req.netscapeCookies.orEmpty()
+                    }
+                }
             }
+            val hasEffectiveSignedInYtCookies = isYoutube &&
+                CbUrlNormalizer.hasSignedInYoutubeCookies(effectiveCookies)
 
             val request = YTDLRequest(emptyList())
                 .addOption("--ignore-config")
@@ -284,11 +353,10 @@ object CbDownloadDispatcher {
             val effectiveTimeout = socketTimeout.takeIf { it.toDoubleOrNull()?.let { v -> v > 0.0 } == true } ?: "10"
             request.addOption("--socket-timeout", effectiveTimeout)
 
-            // Prepare anonymous BotGuard PoToken BEFORE starting the yt-dlp extraction timer so
-            // cold WebView initialization never starves extraction timeout. Never uses main-app
-            // YouTube session cookies (allowSessionCookies = false) and never caches private video
-            // IDs in main-process RAM (skipCache = true).
-            if (isYoutube && !hasSignedInYtCookies) {
+            // Prepare BotGuard PoToken BEFORE starting the yt-dlp extraction timer so cold WebView
+            // initialization never starves extraction timeout. Never caches private video IDs in
+            // main-process RAM (skipCache = true) and never mixes anonymous PoTokens with signed-in cookies.
+            if (isYoutube && (!hasEffectiveSignedInYtCookies || usingOutsideYtSessionEngine)) {
                 if (cancelFlag.get() || isVpnKillSwitchBlocking(ctx)) {
                     return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Fetch cancelled")
                 }
@@ -296,9 +364,10 @@ object CbDownloadDispatcher {
                     ytdlpUtil.prepareVaultExtractor(
                         request = request,
                         url = url,
-                        allowSessionCookies = false,
+                        allowSessionCookies = usingOutsideYtSessionEngine,
                         skipCache = true,
                         isolateFromMainAppSession = true,
+                        forceSessionCookies = usingOutsideYtSessionEngine,
                     )
                 }
             }
@@ -366,7 +435,7 @@ object CbDownloadDispatcher {
                     } else null
                     return@streamVault CbKeyBridgeService.CbMediaFetchResult(
                         ok = false,
-                        errorMessage = friendlyFetchError(errMsg),
+                        errorMessage = friendlyFetchError(errMsg, req.cookieSource),
                     )
                 }
                 if (magic != 0x43424D31) { // "CBM1"
@@ -404,7 +473,7 @@ object CbDownloadDispatcher {
                 errorMessage = when {
                     isVpnKillSwitchBlocking(ctx) -> "VPN Kill-Switch stopped format fetch"
                     cancelFlag.get() -> "Format fetch cancelled"
-                    else -> friendlyFetchError(t.message)
+                    else -> friendlyFetchError(t.message, req.cookieSource)
                 },
             )
         } finally {
@@ -414,7 +483,7 @@ object CbDownloadDispatcher {
         }
     }
 
-    private fun friendlyFetchError(raw: String?): String {
+    private fun friendlyFetchError(raw: String?, cookieSource: CbCookieSource): String {
         val clean = com.deniscerri.ytdl.util.YtDlpErrorClassifier.extractCleanErrorLine(raw)
         if (clean.isEmpty()) return "No downloadable formats found on this page"
         val lower = clean.lowercase(java.util.Locale.ROOT)
@@ -427,9 +496,17 @@ object CbDownloadDispatcher {
         val classified = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(clean)
         return when (classified.category) {
             com.deniscerri.ytdl.util.YtDlpErrorCategory.BOT_CHECK_COOKIES ->
-                "Bot detection — cookies required (sign in on tab with Tab Cookies on, or retry)"
+                if (cookieSource == CbCookieSource.APP_COOKIES) {
+                    "Bot detection — outside cookies may be expired (refresh in Cookie Center)"
+                } else {
+                    "Bot detection — cookies required"
+                }
             com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED ->
-                "Sign-in / cookies required — sign in on this tab and keep Tab Cookies on"
+                if (cookieSource == CbCookieSource.APP_COOKIES) {
+                    "Sign-in required — outside cookies may be expired (refresh in Cookie Center)"
+                } else {
+                    "Sign-in / cookies required"
+                }
             com.deniscerri.ytdl.util.YtDlpErrorCategory.UNAVAILABLE ->
                 "This video is unavailable or geo-restricted"
             else -> clean.take(140)

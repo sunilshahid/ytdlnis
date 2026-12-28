@@ -190,11 +190,22 @@ class VaultDownloadWorker(
             require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
             val host = android.net.Uri.parse(url).host.orEmpty().lowercase()
             val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
-            val hasSignedInCbYtCookies = youtube &&
+            val hasSignedInCbYtCookies = youtube && !job.useOutsideAppCookies &&
                 com.deniscerri.ytdl.cb.CbUrlNormalizer.hasSignedInYoutubeCookies(job.ephemeralNetscapeCookies)
             val useCookies = !job.isolateFromMainAppSession &&
                 (job.forceUseCookies || sharedPreferences.getBoolean("use_cookies", false))
+            var usingOutsideYtSessionEngine = false
             val cookies = when {
+                job.useOutsideAppCookies -> {
+                    val resolved = com.deniscerri.ytdl.cb.CbOutsideCookieResolver.resolveForUrl(context, url)
+                    if (resolved.netscapeCookies.isBlank()) {
+                        throw IOException(
+                            "No enabled outside cookies found for ${host.ifBlank { "this website" }} — add or enable them in Cookie Center"
+                        )
+                    }
+                    usingOutsideYtSessionEngine = youtube && resolved.fromYoutubeSessionEngine
+                    resolved.netscapeCookies
+                }
                 job.isolateFromMainAppSession -> {
                     if (youtube) {
                         if (hasSignedInCbYtCookies) job.ephemeralNetscapeCookies.orEmpty() else ""
@@ -205,7 +216,7 @@ class VaultDownloadWorker(
                 !job.ephemeralNetscapeCookies.isNullOrBlank() -> job.ephemeralNetscapeCookies
                 else -> {
                     if (youtube && useCookies) SessionOrchestrator.checkAndHealYoutubeSessionIfNeeded(context)
-                    if (useCookies) vaultCookies(youtube) else ""
+                    if (useCookies) vaultCookies(url, youtube) else ""
                 }
             }
             val videoId = item.format.format_id
@@ -318,10 +329,12 @@ class VaultDownloadWorker(
             // backed by YouTubeSessionEngine or when running anonymously without signed-in cookies).
             val hasAnySignedInYtCookies = youtube &&
                 com.deniscerri.ytdl.cb.CbUrlNormalizer.hasSignedInYoutubeCookies(cookies)
-            val usingSessionEngineCookies = !job.isolateFromMainAppSession &&
-                youtube &&
-                sharedPreferences.getBoolean(com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES, false) &&
-                com.deniscerri.ytdl.auth.YouTubeSessionEngine.hasValidSession()
+            val usingSessionEngineCookies = usingOutsideYtSessionEngine || (
+                !job.isolateFromMainAppSession &&
+                    youtube &&
+                    sharedPreferences.getBoolean(com.deniscerri.ytdl.auth.YouTubeSessionEngine.PREF_YOUTUBE_ACCOUNT_COOKIES, false) &&
+                    com.deniscerri.ytdl.auth.YouTubeSessionEngine.hasValidSession()
+                )
             if (youtube && !hasSignedInCbYtCookies && (!hasAnySignedInYtCookies || usingSessionEngineCookies)) {
                 ytdlpUtil.prepareVaultExtractor(
                     request = request,
@@ -329,6 +342,7 @@ class VaultDownloadWorker(
                     allowSessionCookies = usingSessionEngineCookies && cookies.isNotBlank(),
                     skipCache = true,
                     isolateFromMainAppSession = job.isolateFromMainAppSession,
+                    forceSessionCookies = usingOutsideYtSessionEngine,
                 )
             }
             request.addCommands(listOf("--", url))
@@ -485,15 +499,19 @@ class VaultDownloadWorker(
         }
     }
 
-    private fun vaultCookies(youtube: Boolean): String {
+    private fun vaultCookies(targetUrl: String, youtube: Boolean): String {
         val session = com.deniscerri.ytdl.auth.YouTubeSessionEngine
         if (youtube && PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean(session.PREF_YOUTUBE_ACCOUNT_COOKIES, false) && session.hasValidSession()) {
-            return session.buildNetscapeCookies()
+            return com.deniscerri.ytdl.cb.CbOutsideCookieFilter.filterForUrl(
+                session.buildNetscapeCookies(),
+                targetUrl,
+            )
         }
         val rows = DBManager.getInstance(context).cookieDao.getAllEnabledCookies()
         if (rows.isEmpty()) return ""
-        return rows.joinToString("\n", prefix = "# Netscape HTTP Cookie File\n", postfix = "\n") { it.content.trim() }
+        val combined = rows.joinToString("\n") { it.content.trim() }
+        return com.deniscerri.ytdl.cb.CbOutsideCookieFilter.filterForUrl(combined, targetUrl)
     }
 
     private fun recommendedFfmpegThreads(): Int {

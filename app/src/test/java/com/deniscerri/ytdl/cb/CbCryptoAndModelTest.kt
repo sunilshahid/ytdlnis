@@ -228,15 +228,17 @@ class CbCryptoAndModelTest {
         assertTrue(partialSettings.screenshotProtectionEnabled)
         assertFalse(partialSettings.dontFetchData)
         assertTrue(partialSettings.safeBrowsingEnabled)
+        assertFalse(partialSettings.allowOutsideAppCookies)
 
         val explicitFlags = CbStorage.parseEncryptedSettings(
             JsonParser.parseString(
-                """{"screenshotProtectionEnabled":false,"dontFetchData":true,"safeBrowsingEnabled":false}"""
+                """{"screenshotProtectionEnabled":false,"dontFetchData":true,"safeBrowsingEnabled":false,"allowOutsideAppCookies":true}"""
             ).asJsonObject
         )
         assertFalse(explicitFlags.screenshotProtectionEnabled)
         assertTrue(explicitFlags.dontFetchData)
         assertFalse(explicitFlags.safeBrowsingEnabled)
+        assertTrue(explicitFlags.allowOutsideAppCookies)
     }
 
     @Test
@@ -474,11 +476,108 @@ class CbCryptoAndModelTest {
         assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED, ageError.category)
         assertTrue(ageError.requiresCookies)
 
+        val igLoginError = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(
+            "ERROR: [Instagram] xyz: Requested content is not available, rate-limit reached or login required. Use --cookies-from-browser or --cookies for the authentication."
+        )
+        assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED, igLoginError.category)
+        assertTrue(igLoginError.requiresCookies)
+
         val genericError = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(
             "WARNING: linker: Warning: libc++_shared.so\nERROR: Unsupported URL: https://example.com"
         )
         assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.UNAVAILABLE, genericError.category)
         assertFalse(genericError.requiresCookies)
         assertEquals("Unsupported URL: https://example.com", genericError.cleanErrorLine)
+    }
+
+    @Test
+    fun outsideCookieFilter_sendsCookiesStrictlyToIntendedWebsiteOnly() {
+        val nowSec = 1_800_000_000L
+        val futureSec = nowSec + 86_400L
+        val pastSec = nowSec - 60L
+
+        val mixedJar = """
+            # Netscape HTTP Cookie File
+            .youtube.com	TRUE	/	TRUE	$futureSec	SID	yt_fresh_sid
+            .youtube.com	TRUE	/	TRUE	$futureSec	SID	yt_stale_duplicate
+            #HttpOnly_.youtube.com	TRUE	/	TRUE	$futureSec	__Secure-3PSID	yt_httponly_secret
+            .youtube.com	TRUE	/	TRUE	$pastSec	OLD_SID	yt_expired
+            .youtube.com	TRUE	/	TRUE	$futureSec	REMOVED	deleted
+            .google.com	TRUE	/	TRUE	$futureSec	SAPISID	goog_sapisid
+            .vimeo.com	TRUE	/	TRUE	$futureSec	vimeo_auth	vimeo_secret
+            .instagram.com	TRUE	/	TRUE	$futureSec	sessionid	ig_secret
+            .x.com	TRUE	/	TRUE	$futureSec	auth_token	x_secret
+            .twitter.com	TRUE	/	TRUE	$futureSec	ct0	tw_csrf
+            .evil-youtube.com	TRUE	/	TRUE	$futureSec	SID	evil_yt_cookie
+            .youtube.com.attacker.com	TRUE	/	TRUE	$futureSec	SID	attacker_cookie
+            .com	TRUE	/	TRUE	$futureSec	BAD	tld_poison
+            .co.uk	TRUE	/	TRUE	$futureSec	BAD2	cctld_poison
+            .github.io	TRUE	/	TRUE	$futureSec	BAD3	shared_host_poison
+            a.github.io	FALSE	/	TRUE	$futureSec	SITE_A	secret_a
+            b.github.io	FALSE	/	TRUE	$futureSec	SITE_B	secret_b
+            admin.company.com	FALSE	/	TRUE	$futureSec	ADMIN_SESS	admin_only_secret
+            video.company.com	FALSE	/	TRUE	$futureSec	VID_SESS	video_ok_secret
+        """.trimIndent()
+
+        // 1. YouTube receives ONLY YouTube/Google cookies (fresh deduped, HttpOnly kept, no expired/deleted, zero other sites)
+        val forYoutube = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://m.youtube.com/watch?v=ElZfdU54Cp8", nowSec)
+        assertTrue(forYoutube.contains("yt_fresh_sid"))
+        assertFalse("Duplicate older cookie must be deduplicated", forYoutube.contains("yt_stale_duplicate"))
+        assertTrue("#HttpOnly_ prefix must be preserved", forYoutube.contains("#HttpOnly_.youtube.com") && forYoutube.contains("yt_httponly_secret"))
+        assertTrue(forYoutube.contains("goog_sapisid"))
+        assertFalse("Expired cookie must be dropped", forYoutube.contains("yt_expired"))
+        assertFalse("Deleted cookie must be dropped", forYoutube.contains("REMOVED"))
+        assertFalse("Vimeo cookies must NEVER go to YouTube", forYoutube.contains("vimeo_secret"))
+        assertFalse("Instagram cookies must NEVER go to YouTube", forYoutube.contains("ig_secret"))
+        assertFalse("X cookies must NEVER go to YouTube", forYoutube.contains("x_secret"))
+        assertFalse("Spoofed evil-youtube cookies must NEVER match", forYoutube.contains("evil_yt_cookie"))
+        assertFalse("Attacker subdomain cookies must NEVER match", forYoutube.contains("attacker_cookie"))
+        assertFalse("TLD poison must NEVER match", forYoutube.contains("tld_poison"))
+
+        // 2. Vimeo receives ONLY Vimeo cookies — ZERO YouTube or Google cookies!
+        val forVimeo = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://vimeo.com/123456", nowSec)
+        assertTrue(forVimeo.contains("vimeo_secret"))
+        assertFalse("YouTube cookies must NEVER go to Vimeo", forVimeo.contains("yt_fresh_sid"))
+        assertFalse("YouTube HttpOnly cookies must NEVER go to Vimeo", forVimeo.contains("yt_httponly_secret"))
+        assertFalse("Google cookies must NEVER go to Vimeo", forVimeo.contains("goog_sapisid"))
+        assertFalse("Instagram cookies must NEVER go to Vimeo", forVimeo.contains("ig_secret"))
+        assertFalse("TLD poison must NEVER go to Vimeo", forVimeo.contains("tld_poison"))
+
+        // 3. Suffix-spoofed / lookalike sites NEVER receive YouTube or Google cookies
+        val forEvilYt = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://evil-youtube.com/watch?v=1", nowSec)
+        assertTrue(forEvilYt.contains("evil_yt_cookie"))
+        assertFalse(forEvilYt.contains("yt_fresh_sid"))
+        assertFalse(forEvilYt.contains("goog_sapisid"))
+
+        val forAttacker = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://youtube.com.attacker.com/watch?v=1", nowSec)
+        assertTrue(forAttacker.contains("attacker_cookie"))
+        assertFalse(forAttacker.contains("yt_fresh_sid"))
+        assertFalse(forAttacker.contains("goog_sapisid"))
+
+        // 4. Directional check: Google.com NEVER receives YouTube cookies
+        val forGoogle = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://drive.google.com/file/d/1", nowSec)
+        assertTrue(forGoogle.contains("goog_sapisid"))
+        assertFalse("YouTube cookies must NOT be sent to google.com", forGoogle.contains("yt_fresh_sid"))
+
+        // 5. X/Twitter alias shares only x.com & twitter.com — zero YouTube/Vimeo/Instagram
+        val forX = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://x.com/user/status/999", nowSec)
+        assertTrue(forX.contains("x_secret"))
+        assertTrue(forX.contains("tw_csrf"))
+        assertFalse(forX.contains("yt_fresh_sid"))
+        assertFalse(forX.contains("vimeo_secret"))
+
+        // 6. Shared hosting & multi-label public suffix isolation (b.github.io != a.github.io; .co.uk dropped)
+        val forGithubB = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://b.github.io/clip.mp4", nowSec)
+        assertTrue(forGithubB.contains("secret_b"))
+        assertFalse("Cross-tenant github.io cookie must NEVER leak", forGithubB.contains("secret_a"))
+        assertFalse("Shared-host suffix cookie must NEVER leak", forGithubB.contains("shared_host_poison"))
+
+        val forUkSite = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://videos.example.co.uk/clip", nowSec)
+        assertEquals("Bare .co.uk poison must be dropped leaving empty result", "", forUkSite)
+
+        // 7. Unrelated distinct host-only subdomain isolation (admin.company.com != video.company.com)
+        val forVideoSub = CbOutsideCookieFilter.filterForUrl(mixedJar, "https://video.company.com/play", nowSec)
+        assertTrue(forVideoSub.contains("video_ok_secret"))
+        assertFalse("admin.company.com cookie must NEVER leak to video.company.com", forVideoSub.contains("admin_only_secret"))
     }
 }
