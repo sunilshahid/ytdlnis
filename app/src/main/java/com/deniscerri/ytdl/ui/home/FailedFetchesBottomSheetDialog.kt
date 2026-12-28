@@ -5,6 +5,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.ViewModelProvider
+import androidx.navigation.fragment.findNavController
+import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
 import com.deniscerri.ytdl.ui.compose.dialogs.FailedFetchesContent
 import com.deniscerri.ytdl.ui.compose.host.ComposeSheetFragment
@@ -50,7 +52,11 @@ class FailedFetchesBottomSheetDialog : ComposeSheetFragment() {
                 resultViewModel.removeFailedQuery(item.query)
                 dismiss()
                 (parentFragment as? Listener)?.onDownloadAnyway(item.query)
-            }
+            },
+            onOpenCookies = {
+                dismiss()
+                runCatching { findNavController().navigate(R.id.cookiesFragment) }
+            },
         )
     }
 

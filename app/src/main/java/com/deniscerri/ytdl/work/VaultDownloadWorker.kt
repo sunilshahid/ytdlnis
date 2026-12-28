@@ -401,13 +401,23 @@ class VaultDownloadWorker(
                                         String(errBuf, java.nio.charset.StandardCharsets.UTF_8).trim()
                                     }.getOrDefault("")
                                 } else ""
+                                val classifiedDetail = if (detail.isNotBlank()) {
+                                    val c = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(detail)
+                                    when (c.category) {
+                                        com.deniscerri.ytdl.util.YtDlpErrorCategory.BOT_CHECK_COOKIES ->
+                                            "Bot detection — cookies required"
+                                        com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED ->
+                                            "Sign-in / cookies required"
+                                        else -> c.cleanErrorLine.ifBlank { detail }
+                                    }
+                                } else ""
                                 val baseMsg = when (errCode) {
-                                    1 -> detail.ifBlank { "Vault could not resolve video formats" }
+                                    1 -> classifiedDetail.ifBlank { "Vault could not resolve video formats" }
                                     2 -> "Vault does not support live streams"
                                     3 -> "No compatible unprotected video stream"
                                     4 -> "Vault streaming supports one video at a time (playlist detected)"
                                     5 -> "Could not extract a playable video from this page"
-                                    else -> detail.ifBlank { "Vault extraction failed" }
+                                    else -> classifiedDetail.ifBlank { "Vault extraction failed" }
                                 }
                                 throw IOException(baseMsg)
                             }

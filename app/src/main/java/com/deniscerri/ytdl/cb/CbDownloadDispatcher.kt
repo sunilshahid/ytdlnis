@@ -415,19 +415,22 @@ object CbDownloadDispatcher {
     }
 
     private fun friendlyFetchError(raw: String?): String {
-        val clean = raw?.trim().orEmpty()
+        val clean = com.deniscerri.ytdl.util.YtDlpErrorClassifier.extractCleanErrorLine(raw)
         if (clean.isEmpty()) return "No downloadable formats found on this page"
         val lower = clean.lowercase(java.util.Locale.ROOT)
-        return when {
-            "read interrupted" in lower || "cancelled download" in lower || "timed out" in lower ->
-                "Format fetch timed out — tap Retry or pick a quick preset"
-            "unsupported url" in lower ->
-                "No downloadable media detected on this page"
-            "sign in to confirm" in lower || "confirm you’re not a bot" in lower || "confirm you're not a bot" in lower ->
-                "Site asked for verification — retry or toggle Tab RAM Cookies"
-            "private video" in lower || "members-only" in lower ->
-                "Login required — sign in on this tab and keep Tab RAM Cookies on"
-            "video unavailable" in lower ->
+        if ("read interrupted" in lower || "cancelled download" in lower || "timed out" in lower) {
+            return "Format fetch timed out — tap Retry or pick a quick preset"
+        }
+        if ("unsupported url" in lower) {
+            return "No downloadable media detected on this page"
+        }
+        val classified = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(clean)
+        return when (classified.category) {
+            com.deniscerri.ytdl.util.YtDlpErrorCategory.BOT_CHECK_COOKIES ->
+                "Bot detection — cookies required (sign in on tab with Tab Cookies on, or retry)"
+            com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED ->
+                "Sign-in / cookies required — sign in on this tab and keep Tab Cookies on"
+            com.deniscerri.ytdl.util.YtDlpErrorCategory.UNAVAILABLE ->
                 "This video is unavailable or geo-restricted"
             else -> clean.take(140)
         }

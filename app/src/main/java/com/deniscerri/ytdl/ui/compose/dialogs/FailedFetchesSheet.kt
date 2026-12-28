@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -36,12 +37,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel.FailedQuery
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.util.Extensions.isURL
+import com.deniscerri.ytdl.util.YtDlpErrorClassifier
 
 /**
  * Failed fetches bottom sheet composable.
@@ -57,6 +60,7 @@ fun FailedFetchesSheet(
     onRetryAll: () -> Unit,
     onRetryItem: (FailedQuery) -> Unit,
     onDownloadAnyway: (FailedQuery) -> Unit,
+    onOpenCookies: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     YtdlBottomSheet(onDismissRequest = onDismiss) {
@@ -66,6 +70,7 @@ fun FailedFetchesSheet(
             onRetryAll = onRetryAll,
             onRetryItem = onRetryItem,
             onDownloadAnyway = onDownloadAnyway,
+            onOpenCookies = onOpenCookies,
             modifier = modifier,
         )
     }
@@ -78,6 +83,7 @@ fun FailedFetchesContent(
     onRetryAll: () -> Unit,
     onRetryItem: (FailedQuery) -> Unit,
     onDownloadAnyway: (FailedQuery) -> Unit,
+    onOpenCookies: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -159,7 +165,8 @@ fun FailedFetchesContent(
                 FailedFetchItemCard(
                     item = item,
                     onRetry = { onRetryItem(item) },
-                    onDownloadAnyway = { onDownloadAnyway(item) }
+                    onDownloadAnyway = { onDownloadAnyway(item) },
+                    onOpenCookies = onOpenCookies,
                 )
             }
         }
@@ -171,10 +178,12 @@ fun FailedFetchItemCard(
     item: FailedQuery,
     onRetry: () -> Unit,
     onDownloadAnyway: () -> Unit,
+    onOpenCookies: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var isExpanded by remember { mutableStateOf(false) }
+    val classified = remember(item.error) { YtDlpErrorClassifier.classify(item.error) }
 
     OutlinedCard(
         modifier = modifier.fillMaxWidth(),
@@ -210,8 +219,23 @@ fun FailedFetchItemCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            if (classified.requiresCookies) {
+                Text(
+                    text = classified.headline,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 28.dp, bottom = 2.dp),
+                )
+            }
+
+            val displayError = if (isExpanded) {
+                item.error.trim()
+            } else {
+                classified.detail.ifBlank { classified.cleanErrorLine.ifBlank { item.error.trim() } }
+            }
+
             Text(
-                text = item.error.trim(),
+                text = displayError,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = if (isExpanded) Int.MAX_VALUE else 3,
@@ -234,6 +258,20 @@ fun FailedFetchItemCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (classified.requiresCookies && onOpenCookies != null) {
+                    FilledTonalButton(
+                        onClick = onOpenCookies,
+                        modifier = Modifier.padding(end = 4.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_cookie_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Use Cookies")
+                    }
+                }
                 if (item.query.isURL()) {
                     TextButton(onClick = onDownloadAnyway) {
                         Text(text = stringResource(R.string.download_anyway))

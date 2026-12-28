@@ -409,28 +409,45 @@ fun CbDownloadSheet(
                         }
                     }
                 } else if (!fetchError.isNullOrBlank() && fetchedInfo == null && selectedStreamUrl == null) {
+                    val isCookieError = fetchError.contains("bot detection", ignoreCase = true) ||
+                        fetchError.contains("cookies required", ignoreCase = true)
                     Spacer(Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = cs.surfaceContainerHigh,
+                        color = if (isCookieError) cs.errorContainer.copy(alpha = 0.65f) else cs.surfaceContainerHigh,
+                        border = if (isCookieError) BorderStroke(1.dp, cs.error.copy(alpha = 0.32f)) else null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isCookieError) {
+                                Icon(
+                                    painter = painterResource(R.drawable.baseline_error_24),
+                                    contentDescription = null,
+                                    tint = cs.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text(
                                 text = fetchError,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 2,
+                                fontWeight = if (isCookieError) FontWeight.Medium else FontWeight.Normal,
+                                color = if (isCookieError) cs.onErrorContainer else cs.onSurfaceVariant,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = onRequestFetch) {
-                                Text("Retry", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Retry",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isCookieError) cs.onErrorContainer else cs.primary,
+                                )
                             }
                         }
                     }

@@ -58,6 +58,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,6 +98,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,6 +115,7 @@ import com.deniscerri.ytdl.ui.compose.components.YtdlChip
 import com.deniscerri.ytdl.ui.compose.dialogs.FailedFetchesSheet
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.util.HapticUtil
+import com.deniscerri.ytdl.util.YtDlpErrorClassifier
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -157,6 +160,7 @@ fun HomeScreen(
     onRetryAllFailed: () -> Unit = {},
     onRetryFailedItem: (ResultViewModel.FailedQuery) -> Unit = {},
     onDownloadAnywayFailed: (ResultViewModel.FailedQuery) -> Unit = {},
+    onOpenCookies: () -> Unit = {},
     onUpdateSelected: (ResultViewModel.AvailableUpdate) -> Unit = {},
     onDismissUpdate: (ResultViewModel.AvailableUpdate) -> Unit = {},
     onDismissAllUpdates: () -> Unit = {},
@@ -758,6 +762,38 @@ fun HomeScreen(
                 }
             }
 
+            // 3.5 Always-visible Top Error Banner when a fetch fails (surfaces bot detection &
+            //     cookies-required errors clearly even after the search bar closes).
+            AnimatedVisibility(
+                visible = !state.isSelectionMode && state.failedQueries.isNotEmpty(),
+                enter = expandVertically(
+                    animationSpec = if (config.reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec()
+                ) + fadeIn(animationSpec = if (config.reduceMotion) snap() else tween(160)),
+                exit = shrinkVertically(
+                    animationSpec = if (config.reduceMotion) snap() else tween(150)
+                ) + fadeOut(animationSpec = tween(120)),
+            ) {
+                HomeFailedFetchBannerCard(
+                    failedQueries = state.failedQueries,
+                    onOpenCookies = {
+                        HapticUtil.performTabSelect(context, view)
+                        onOpenCookies()
+                    },
+                    onRetryAll = {
+                        HapticUtil.performTabSelect(context, view)
+                        onRetryAllFailed()
+                    },
+                    onOpenDetails = {
+                        HapticUtil.performTabSelect(context, view)
+                        showFailedFetchesSheet = true
+                    },
+                    onDismissAll = {
+                        HapticUtil.performTabSelect(context, view)
+                        onDeleteAllFailed()
+                    },
+                )
+            }
+
             // 4. Playlist Filter Chips (if multiple playlists detected)
             if (state.playlistFilters.isNotEmpty() && !state.isSearchActive) {
                 LazyRow(
@@ -975,6 +1011,10 @@ fun HomeScreen(
                     showFailedFetchesSheet = false
                 }
             },
+            onOpenCookies = {
+                showFailedFetchesSheet = false
+                onOpenCookies()
+            },
         )
     }
 
@@ -1083,5 +1123,132 @@ fun HomeScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun HomeFailedFetchBannerCard(
+    failedQueries: List<ResultViewModel.FailedQuery>,
+    onOpenCookies: () -> Unit,
+    onRetryAll: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onDismissAll: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val classifiedPairs = remember(failedQueries) {
+        failedQueries.map { it to YtDlpErrorClassifier.classify(it.error) }
+    }
+    val featured = classifiedPairs.firstOrNull { it.second.requiresCookies }
+        ?: classifiedPairs.lastOrNull()
+        ?: return
+    val info = featured.second
+    val countSuffix = if (failedQueries.size > 1) " (${failedQueries.size})" else ""
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onOpenDetails),
+        shape = RoundedCornerShape(20.dp),
+        color = cs.errorContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, cs.error.copy(alpha = 0.32f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_error_24),
+                    contentDescription = null,
+                    tint = cs.error,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${info.headline}$countSuffix",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onErrorContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = info.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onErrorContainer.copy(alpha = 0.86f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onDismissAll,
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.baseline_close_24),
+                        contentDescription = stringResource(R.string.dismiss),
+                        tint = cs.onErrorContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (info.requiresCookies) {
+                    FilledTonalButton(
+                        onClick = onOpenCookies,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_cookie_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Use Cookies",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                TextButton(
+                    onClick = onOpenDetails,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Text(
+                        text = "Details",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onErrorContainer,
+                    )
+                }
+                TextButton(
+                    onClick = onRetryAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.retry),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onErrorContainer,
+                    )
+                }
+            }
+        }
     }
 }

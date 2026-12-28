@@ -392,6 +392,9 @@ class HomeFragment : ComposeFragment(), UpdatesDialog.Listener {
                 resultViewModel.removeFailedQuery(item.query)
                 onDownloadAnyway(item.query)
             },
+            onOpenCookies = {
+                runCatching { findNavController().navigate(R.id.cookiesFragment) }
+            },
             onUpdateSelected = { update ->
                 onUpdateSelected(update)
             },

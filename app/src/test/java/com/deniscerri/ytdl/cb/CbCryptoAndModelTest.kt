@@ -453,4 +453,32 @@ class CbCryptoAndModelTest {
             )
         )
     }
+
+    @Test
+    fun ytdlpErrorClassifier_stripsAndroidLinkerWarningsAndDetectsBotCheckCookies() {
+        val noisyBotError = """
+            WARNING: linker: Warning: "/data/app/com.deniscerri.ytdl.extended.debug-j4gnkQmIQ_TXDTshhZTVjg==/lib/arm64/libc++_shared.so" has unsupported flags DT_FLAGS_1=0x81
+            WARNING: [youtube] GO3s0Qz0KJE: nsig extraction failed
+            ERROR: [youtube] GO3s0Qz0KJE: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.
+        """.trimIndent()
+        val classified = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(noisyBotError)
+        assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.BOT_CHECK_COOKIES, classified.category)
+        assertTrue(classified.requiresCookies)
+        assertEquals("Bot detection — cookies required", classified.headline)
+        assertFalse("Clean line must strip Android linker warning", classified.cleanErrorLine.contains("libc++_shared.so"))
+        assertTrue(classified.cleanErrorLine.contains("Sign in to confirm"))
+
+        val ageError = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(
+            "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users."
+        )
+        assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.LOGIN_REQUIRED, ageError.category)
+        assertTrue(ageError.requiresCookies)
+
+        val genericError = com.deniscerri.ytdl.util.YtDlpErrorClassifier.classify(
+            "WARNING: linker: Warning: libc++_shared.so\nERROR: Unsupported URL: https://example.com"
+        )
+        assertEquals(com.deniscerri.ytdl.util.YtDlpErrorCategory.UNAVAILABLE, genericError.category)
+        assertFalse(genericError.requiresCookies)
+        assertEquals("Unsupported URL: https://example.com", genericError.cleanErrorLine)
+    }
 }
