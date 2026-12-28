@@ -31,6 +31,7 @@ data class CbFetchedFormat(
     val isAudioOnly: Boolean,
     val hasAudio: Boolean,
     val tbrKbps: Double,
+    val protocolLabel: String = "",
 )
 
 data class CbFetchedMediaInfo(

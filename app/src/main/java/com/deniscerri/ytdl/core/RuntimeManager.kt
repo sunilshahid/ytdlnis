@@ -706,16 +706,18 @@ object RuntimeManager {
         cookies: String,
         cancelled: () -> Boolean,
         extraPayload: Map<String, Any?> = emptyMap(),
+        extraEnv: Map<String, String> = emptyMap(),
         consume: (InputStream) -> T
     ): T {
         val command = buildYTDLCommand(request, usingCacheDir = false)
+        val env = HashMap<String, String>(4 + extraEnv.size).apply {
+            put("TMPDIR", directory.absolutePath)
+            put("HOME", directory.absolutePath)
+            put("XDG_CACHE_HOME", directory.absolutePath)
+            putAll(extraEnv)
+        }
         val process = startProcess(
-            listOf(command[0], "-B", "-c", script, command[1]), processId, directory,
-            mapOf(
-                "TMPDIR" to directory.absolutePath,
-                "HOME" to directory.absolutePath,
-                "XDG_CACHE_HOME" to directory.absolutePath,
-            )
+            listOf(command[0], "-B", "-c", script, command[1]), processId, directory, env
         )
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         val bestErrorPriority = java.util.concurrent.atomic.AtomicInteger(Int.MAX_VALUE)
@@ -832,19 +834,33 @@ object RuntimeManager {
         request: YTDLRequest,
         processId: String? = null,
         usingCacheDir: Boolean = false,
+        executeDirectory: File? = null,
+        envOverrides: Map<String, String> = emptyMap(),
         outputHandler: (InputStream) -> T
     ): T {
         val fullCommand = buildYTDLCommand(request, usingCacheDir)
-        return executeStreamingImpl(fullCommand, processId, outputHandler = outputHandler)
+        return executeStreamingImpl(
+            fullCommand = fullCommand,
+            processId = processId,
+            executeDirectory = executeDirectory,
+            envOverrides = envOverrides,
+            outputHandler = outputHandler,
+        )
     }
 
     fun <T> executeStreamingImpl(
         fullCommand: List<String>,
         processId: String? = null,
         executeDirectory: File? = null,
+        envOverrides: Map<String, String> = emptyMap(),
         outputHandler: (InputStream) -> T
     ): T {
-        val process = startProcess(fullCommand, processId, executeDirectory = executeDirectory)
+        val process = startProcess(
+            fullCommand = fullCommand,
+            processId = processId,
+            executeDirectory = executeDirectory,
+            environment = envOverrides,
+        )
         val errBuffer = StringBuffer()
 
         return try {

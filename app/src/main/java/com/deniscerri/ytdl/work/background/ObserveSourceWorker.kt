@@ -261,6 +261,8 @@ class ObserveSourceWorker(
             }
             val toProcess = mutableListOf<ResultItem>()
             val newlyIgnoredUrls = mutableListOf<String>()
+            val newlyIgnoredStoredLinks = mutableListOf<String>()
+            val newlyProcessedLinks = mutableListOf<String>()
 
             // Filter what results need to be downloaded or skipped (canonical Video ID diff prevents re-downloading watched/deleted videos)
             for (result in list) {
@@ -283,6 +285,7 @@ class ObserveSourceWorker(
                 // First-run "only new uploads" — ONLY if truly new (no history exists)
                 if (item.getOnlyNewUploads && item.runCount == 0 && !hasHistory) {
                     item.ignoredLinks.add(storedLink)
+                    newlyIgnoredStoredLinks.add(storedLink)
                     ignoredKeys.add(vaultToken ?: canonicalKey)
                     newlyIgnoredUrls.add(url)
                     continue
@@ -372,7 +375,7 @@ class ObserveSourceWorker(
                     }
                     val confirmedUrls = (enqueueResult.queued.map { it.url } + duplicateUrls).distinct()
                     if (confirmedUrls.isNotEmpty()) {
-                        item.alreadyProcessedLinks.addAll(confirmedUrls)
+                        newlyProcessedLinks.addAll(confirmedUrls)
                         ObserveNetworkGuard.markSynced(
                             context = context,
                             sourceId = sourceID,
@@ -393,11 +396,26 @@ class ObserveSourceWorker(
                 return Result.success()
             }
 
-            item.runCount += 1
+            // HIGH-11: Merge scan deltas onto the latest Room row inside a @Transaction so
+            // concurrent VaultDownloadQueue.completeJob dedup writes are never overwritten.
             val currentTime = System.currentTimeMillis()
-            finished = item.hasReachedEnd(currentTime)
-            if (finished) item.status = ObserveSourcesRepository.SourceStatus.STOPPED
-            withContext(Dispatchers.IO) { repo.update(item) }
+            val projectedItem = item.copy(runCount = item.runCount + 1)
+            finished = projectedItem.hasReachedEnd(currentTime)
+            val updatedRow = withContext(Dispatchers.IO) {
+                dbManager.observeSourcesDao.recordObserveRunCompletion(
+                    sourceId = sourceID,
+                    addProcessedLinks = newlyProcessedLinks,
+                    addIgnoredLinks = newlyIgnoredStoredLinks,
+                    incrementRunCount = true,
+                    newStatus = if (finished) ObserveSourcesRepository.SourceStatus.STOPPED else null,
+                )
+            }
+            if (updatedRow == null) {
+                finished = true
+                return Result.success()
+            }
+            item.runCount = updatedRow.runCount
+            item.status = updatedRow.status
             ObserveNetworkGuard.markCheckedNow(context, sourceID, currentTime)
 
         } catch (ce: CancellationException) {

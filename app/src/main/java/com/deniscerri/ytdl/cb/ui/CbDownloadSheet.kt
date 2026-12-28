@@ -222,9 +222,11 @@ fun CbDownloadSheet(
             val sizeTxt = formatCompactSize(activeVideoFormat.filesizeBytes)
             listOfNotNull(
                 activeVideoFormat.codecLabel.takeIf { it.isNotBlank() },
+                activeVideoFormat.protocolLabel.takeIf { it.isNotBlank() },
+                activeVideoFormat.ext.uppercase(Locale.ROOT).takeIf { it.isNotBlank() },
                 sizeTxt.takeIf { it.isNotBlank() },
                 "Tap to change",
-            ).joinToString(" · ")
+            ).distinctBy { it.uppercase(Locale.ROOT) }.joinToString(" · ")
         }
         usingFetchedFormats -> "${fetchedVideoFormats.size} formats ready · Tap to choose"
         else -> "Auto ceiling · Tap to choose resolution"
@@ -634,11 +636,13 @@ fun CbDownloadSheet(
                                     },
                                 )
                                 fetchedVideoFormats.forEach { fmt ->
+                                    val sizeTxt = formatCompactSize(fmt.filesizeBytes)
                                     val detail = listOfNotNull(
                                         fmt.codecLabel.takeIf { it.isNotBlank() },
+                                        fmt.protocolLabel.takeIf { it.isNotBlank() },
                                         fmt.ext.uppercase(Locale.ROOT).takeIf { it.isNotBlank() },
-                                        formatCompactSize(fmt.filesizeBytes).takeIf { it.isNotBlank() },
-                                    ).joinToString(" · ")
+                                        sizeTxt.ifBlank { if (fmt.protocolLabel.isNotBlank()) "Stream" else null },
+                                    ).distinctBy { it.uppercase(Locale.ROOT) }.joinToString(" · ")
                                     CbFormatChoiceRow(
                                         title = fmt.label,
                                         subtitle = detail.ifBlank { "Video stream" },

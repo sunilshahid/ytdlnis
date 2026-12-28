@@ -155,6 +155,13 @@ class ShareActivity : BaseActivity() {
 
             val type = intent.getStringExtra("TYPE")
             val background = intent.getBooleanExtra("BACKGROUND", ai.metaData?.getBoolean("quick_run_background", false) == true)
+            val cbTitle = intent.getStringExtra(EXTRA_CB_TITLE)?.trim().orEmpty()
+            val cbQuality = intent.getIntExtra(EXTRA_CB_QUALITY, 0)
+            val cbContainer = intent.getStringExtra(EXTRA_CB_CONTAINER)?.trim().orEmpty()
+            val cbFormatId = intent.getStringExtra(EXTRA_CB_FORMAT_ID)?.trim().orEmpty()
+            val cbAudioFormatId = intent.getStringExtra(EXTRA_CB_AUDIO_FORMAT_ID)?.trim().orEmpty()
+            val hasCbOverrides = cbTitle.isNotEmpty() || cbQuality > 0 || cbContainer.isNotEmpty() ||
+                cbFormatId.isNotEmpty() || cbAudioFormatId.isNotEmpty()
 
             lifecycleScope.launch {
                 val result: ResultItem
@@ -168,12 +175,38 @@ class ShareActivity : BaseActivity() {
                 }else{
                     result = existingResults.first()
                 }
+                if (cbTitle.isNotEmpty() && result.title.isBlank()) {
+                    result.title = cbTitle
+                }
 
                 val downloadType = DownloadType.valueOf(type ?: downloadViewModel.getDownloadType(url = result.url).toString())
+                val prefilledDownload = if (hasCbOverrides) {
+                    withContext(Dispatchers.IO) {
+                        downloadViewModel.createDownloadItemFromResult(
+                            result = result,
+                            givenType = downloadType,
+                        )
+                    }.apply {
+                        if (cbTitle.isNotEmpty()) title = cbTitle
+                        if (cbContainer.isNotEmpty() && !cbContainer.equals("Default", ignoreCase = true)) {
+                            container = cbContainer
+                        }
+                        if (cbFormatId.isNotEmpty()) {
+                            format = format.copy(format_id = cbFormatId)
+                        } else if (downloadType == DownloadType.video && cbQuality > 0) {
+                            format = format.copy(format_id = "${cbQuality}p", _height = cbQuality.toString())
+                        }
+                        if (downloadType == DownloadType.video && cbAudioFormatId.isNotEmpty()) {
+                            videoPreferences.audioFormatIDs = arrayListOf(cbAudioFormatId)
+                        }
+                        incognito = true
+                    }
+                } else null
+
                 if (sharedPreferences.getBoolean("download_card", true) && !background){
 
                     downloadCardViewModel.setResultItem(result)
-                    downloadCardViewModel.setDownloadItem(null)
+                    downloadCardViewModel.setDownloadItem(prefilledDownload)
                     val bundle = Bundle()
                     bundle.putSerializable("type", downloadType)
                     val dialog = com.deniscerri.ytdl.ui.downloadcard.DownloadBottomSheetDialog().apply {
@@ -184,7 +217,7 @@ class ShareActivity : BaseActivity() {
                     Toast.makeText(this@ShareActivity, "${getString(R.string.downloading)} $inputQuery", Toast.LENGTH_SHORT).show()
 
                     lifecycleScope.launch(Dispatchers.IO){
-                        val downloadItem = downloadViewModel.createDownloadItemFromResult(
+                        val downloadItem = prefilledDownload ?: downloadViewModel.createDownloadItemFromResult(
                             result = result,
                             givenType = downloadType)
 
@@ -221,5 +254,13 @@ class ShareActivity : BaseActivity() {
             or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         )
+    }
+
+    companion object {
+        const val EXTRA_CB_TITLE = "cb_title"
+        const val EXTRA_CB_QUALITY = "cb_quality"
+        const val EXTRA_CB_CONTAINER = "cb_container"
+        const val EXTRA_CB_FORMAT_ID = "cb_format_id"
+        const val EXTRA_CB_AUDIO_FORMAT_ID = "cb_audio_format_id"
     }
 }

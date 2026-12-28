@@ -61,6 +61,7 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
 
     private var itemsList by mutableStateOf<List<DownloadItem>>(emptyList())
     private var incognitoState by mutableStateOf(false)
+    private var configuringItemIndex: Int = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,14 +120,24 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
                         incognito = incognitoState,
                         onToggleIncognito = {
                             incognitoState = !incognitoState
-                            itemsList = itemsList.map { it.copy(incognito = incognitoState) }
+                            // HIGH-16: Never clear `incognito` on Vault-mode items.
+                            itemsList = itemsList.map { it.copy(incognito = incognitoState || it.vaultMode) }
                         },
                         onConfigureItem = { item ->
+                            configuringItemIndex = itemsList.indexOfFirst {
+                                it === item || (item.id != 0L && it.id == item.id)
+                            }
                             val sheet = ConfigureDownloadBottomSheetDialog(item, this@DownloadMultipleBottomSheetDialog)
                             sheet.show(parentFragmentManager, "configureDownload")
                         },
                         onRemoveItem = { item ->
-                            itemsList = itemsList.filter { it.id != item.id }
+                            // HIGH-16: Remove ONLY the targeted entry (unsaved items all share id == 0L).
+                            val idx = itemsList.indexOfFirst {
+                                it === item || (item.id != 0L && it.id == item.id)
+                            }
+                            if (idx >= 0) {
+                                itemsList = itemsList.toMutableList().apply { removeAt(idx) }
+                            }
                             if (itemsList.isEmpty()) {
                                 dismiss()
                             }
@@ -224,6 +235,13 @@ class DownloadMultipleBottomSheetDialog : BottomSheetDialogFragment(),
     }
 
     override fun onDownloadItemUpdated(downloadItem: DownloadItem) {
-        itemsList = itemsList.map { if (it.id == downloadItem.id) downloadItem else it }
+        val targetIdx = configuringItemIndex
+        configuringItemIndex = -1
+        // HIGH-16: Replace by captured index so unsaved batch entries (id == 0L) never clobber siblings.
+        if (targetIdx in itemsList.indices) {
+            itemsList = itemsList.toMutableList().apply { set(targetIdx, downloadItem) }
+        } else if (downloadItem.id != 0L) {
+            itemsList = itemsList.map { if (it.id == downloadItem.id) downloadItem else it }
+        }
     }
 }

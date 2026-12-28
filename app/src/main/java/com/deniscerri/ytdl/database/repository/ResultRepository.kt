@@ -312,6 +312,10 @@ class ResultRepository(private val resultDao: ResultDao, commandTemplateDao: Com
     }
 
     suspend fun getFormats(url: String, source : String? = null, ignoreInfoJson: Boolean = false) : List<Format> {
+        // HIGH-15: Vault-safe format fetch must never route through NewPipe or persistent caches.
+        if (ignoreInfoJson) {
+            return ytdlpUtil.getFormats(url, ignoreInfoJSON = true, vaultSafe = true)
+        }
         val formatSource = source ?: sharedPreferences.getString("formats_source", "yt-dlp")
         val res = if (url.isYoutubeURL()) {
             when(formatSource) {

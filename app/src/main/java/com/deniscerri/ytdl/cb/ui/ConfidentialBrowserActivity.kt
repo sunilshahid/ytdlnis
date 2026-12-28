@@ -1318,6 +1318,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         isAudioOnly = f.get("isAudioOnly")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
                         hasAudio = f.get("hasAudio")?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
                         tbrKbps = f.get("tbrKbps")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0,
+                        protocolLabel = f.get("protocolLabel")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
                     )
                 )
             }

@@ -799,54 +799,105 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         return Result.success(formatCollection)
     }
 
-    suspend fun getFormats(url: String, ignoreInfoJSON: Boolean) : List<Format> {
-        val request = YTDLRequest(url)
-        request.addOption("--print", "%(formats)j")
-        request.addOption("--print", "%(duration)s")
-        request.applyDefaultOptionsForFetchingData(url)
-        if (url.isYoutubeURL()) {
-            request.setYoutubeExtractorArgs(url, PoTokenCoordinator.getOrMintForYtDlp(context, url))
+    suspend fun getFormats(url: String, ignoreInfoJSON: Boolean, vaultSafe: Boolean = ignoreInfoJSON) : List<Format> {
+        val vaultJobId = if (vaultSafe) "vfmt_${UUID.randomUUID()}" else null
+        val vaultTempDir = vaultJobId?.let {
+            com.deniscerri.ytdl.vault.VaultStorage.tempDirForJob(context, it).apply { mkdirs() }
         }
-        if (!request.hasOption("--no-check-certificates")) request.addOption("--no-check-certificates")
-
-        val canUseWriteInfoJson =
-            !ignoreInfoJSON &&
-            !sharedPreferences.getBoolean("disable_write_info_json", false) &&
-            !request.toString().contains("--download-sections")
-
-        if (canUseWriteInfoJson) {
-            val infoJsonFile = getInfoJsonFile(url)
-            //ignore info file if its older than 5 hours. puny measure to prevent expired formats in some cases
-            if (infoJsonFile != null && System.currentTimeMillis() - infoJsonFile.lastModified() <= (1000 * 60 * 60 * 5)) {
-                request.addOption("--load-info-json", infoJsonFile.absolutePath)
-            }else {
-                request.addWriteInfoJson(url)
+        var request: YTDLRequest? = null
+        try {
+            val builtRequest = if (vaultSafe && vaultTempDir != null) {
+                val urlsFile = File(vaultTempDir, "urls.txt").apply { writeText("$url\n") }
+                YTDLRequest(emptyList()).apply {
+                    addOption("-a", urlsFile.absolutePath)
+                    addOption("--no-cache-dir")
+                }
+            } else {
+                YTDLRequest(url)
             }
-        }
+            request = builtRequest
+            builtRequest.addOption("--print", "%(formats)j")
+            builtRequest.addOption("--print", "%(duration)s")
+            builtRequest.applyDefaultOptionsForFetchingData(
+                url = url,
+                isVaultTarget = vaultSafe,
+                vaultTempDir = vaultTempDir,
+            )
+            if (url.isYoutubeURL()) {
+                builtRequest.setYoutubeExtractorArgs(
+                    url,
+                    PoTokenCoordinator.getOrMintForYtDlp(
+                        context = context,
+                        url = url,
+                        skipCache = vaultSafe,
+                    ),
+                )
+            }
+            // HIGH-15: Do not silently bypass TLS certificate verification in vaultSafe mode unless
+            // the user explicitly enabled `no_check_certificates`.
+            if (!vaultSafe && !builtRequest.hasOption("--no-check-certificates")) {
+                builtRequest.addOption("--no-check-certificates")
+            }
 
-        val formats = try {
-            RuntimeManager.getInstance().runKillable { processId ->
-                RuntimeManager.getInstance().executeStreaming(request, processId) { stream ->
-                    JsonReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
-                        reader.strictness = Strictness.LENIENT
-                        readFormatsList(reader)
-                    }
+            val canUseWriteInfoJson =
+                !vaultSafe &&
+                !ignoreInfoJSON &&
+                !sharedPreferences.getBoolean("disable_write_info_json", false) &&
+                !builtRequest.toString().contains("--download-sections")
+
+            if (canUseWriteInfoJson) {
+                val infoJsonFile = getInfoJsonFile(url)
+                //ignore info file if its older than 5 hours. puny measure to prevent expired formats in some cases
+                if (infoJsonFile != null && System.currentTimeMillis() - infoJsonFile.lastModified() <= (1000 * 60 * 60 * 5)) {
+                    builtRequest.addOption("--load-info-json", infoJsonFile.absolutePath)
+                }else {
+                    builtRequest.addWriteInfoJson(url)
                 }
             }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            arrayListOf()
-        } finally {
-            FileUtil.scrubConfigFiles(request)
-        }
 
-        if (formats.isEmpty()) {
-            runCatching {
-                getInfoJsonFile(url)?.apply { this.delete() }
+            val envOverrides = if (vaultSafe && vaultTempDir != null) {
+                mapOf(
+                    "TMPDIR" to vaultTempDir.absolutePath,
+                    "HOME" to vaultTempDir.absolutePath,
+                    "XDG_CACHE_HOME" to vaultTempDir.absolutePath,
+                )
+            } else {
+                emptyMap()
+            }
+
+            val formats = try {
+                RuntimeManager.getInstance().runKillable { processId ->
+                    RuntimeManager.getInstance().executeStreaming(
+                        request = builtRequest,
+                        processId = processId,
+                        usingCacheDir = false,
+                        executeDirectory = vaultTempDir,
+                        envOverrides = envOverrides,
+                    ) { stream ->
+                        JsonReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                            reader.strictness = Strictness.LENIENT
+                            readFormatsList(reader)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                arrayListOf()
+            }
+
+            if (formats.isEmpty() && !vaultSafe) {
+                runCatching {
+                    getInfoJsonFile(url)?.apply { this.delete() }
+                }
+            }
+
+            return formats
+        } finally {
+            FileUtil.scrubConfigFiles(request, secureOverwrite = vaultSafe)
+            if (vaultJobId != null) {
+                com.deniscerri.ytdl.vault.VaultStorage.releaseTempDirForJob(context, vaultJobId)
             }
         }
-
-        return formats
     }
 
     fun readFormatsList(reader: JsonReader): ArrayList<Format> {

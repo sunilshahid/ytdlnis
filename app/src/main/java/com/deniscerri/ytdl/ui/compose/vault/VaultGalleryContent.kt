@@ -993,7 +993,9 @@ private fun VaultQueueBannerCard(
         it.status == VaultDownloadStatus.ACTIVE || it.status == VaultDownloadStatus.SEALING
     }
     val queuedCount = jobs.count {
-        it.status == VaultDownloadStatus.QUEUED || it.status == VaultDownloadStatus.PAUSED
+        it.status == VaultDownloadStatus.QUEUED ||
+            it.status == VaultDownloadStatus.PAUSED ||
+            it.status == VaultDownloadStatus.WAITING_FOR_WIFI
     }
 
     Surface(
@@ -1105,6 +1107,7 @@ private fun VaultQueueBannerCard(
                             val detail = when (job.status) {
                                 VaultDownloadStatus.SEALING -> "Encrypting…"
                                 VaultDownloadStatus.PAUSED -> stringResource(R.string.vault_queue_paused)
+                                VaultDownloadStatus.WAITING_FOR_WIFI -> job.statusLine.ifBlank { "Waiting for Wi-Fi…" }
                                 VaultDownloadStatus.QUEUED -> "Queued"
                                 VaultDownloadStatus.ACTIVE -> {
                                     if (job.progress > 0) "${job.progress}% · ${job.statusLine}"

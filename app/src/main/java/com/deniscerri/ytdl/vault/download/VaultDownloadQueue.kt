@@ -36,6 +36,7 @@ enum class VaultDownloadStatus {
     ACTIVE,
     PAUSED,
     SEALING,
+    WAITING_FOR_WIFI,
 }
 
 data class VaultDownloadJob(
@@ -125,6 +126,12 @@ object VaultDownloadQueue {
             _isPausedAll.value = false
         }
         userCancelledUuids.clear()
+    }
+
+    internal fun seedJobForTest(job: VaultDownloadJob) {
+        synchronized(lock) {
+            _jobs.value = _jobs.value.filterNot { it.jobUuid == job.jobUuid } + job
+        }
     }
 
     /**
@@ -363,7 +370,8 @@ object VaultDownloadQueue {
                         toKill.add(job.jobUuid)
                         job.copy(status = VaultDownloadStatus.PAUSED, statusLine = "Paused")
                     }
-                    VaultDownloadStatus.QUEUED -> {
+                    VaultDownloadStatus.QUEUED,
+                    VaultDownloadStatus.WAITING_FOR_WIFI -> {
                         job.copy(status = VaultDownloadStatus.PAUSED, statusLine = "Paused")
                     }
                     else -> job
@@ -397,14 +405,28 @@ object VaultDownloadQueue {
         synchronized(lock) {
             _isPausedAll.value = false
             _jobs.value = _jobs.value.map { job ->
-                if (job.status == VaultDownloadStatus.PAUSED) {
-                    hasWork = true
-                    job.copy(status = VaultDownloadStatus.QUEUED, statusLine = "")
-                } else {
-                    if (job.status == VaultDownloadStatus.QUEUED || job.status == VaultDownloadStatus.ACTIVE) {
+                when (job.status) {
+                    VaultDownloadStatus.PAUSED -> {
                         hasWork = true
+                        job.copy(status = VaultDownloadStatus.QUEUED, statusLine = "")
                     }
-                    job
+                    VaultDownloadStatus.WAITING_FOR_WIFI -> {
+                        val srcId = job.observeSourceId
+                        val allowedNow = srcId == null ||
+                            com.deniscerri.ytdl.util.ObserveNetworkGuard.evaluateNetworkForRun(appCtx, srcId).allowed
+                        if (allowedNow) {
+                            hasWork = true
+                            job.copy(status = VaultDownloadStatus.QUEUED, statusLine = "")
+                        } else {
+                            job
+                        }
+                    }
+                    VaultDownloadStatus.QUEUED,
+                    VaultDownloadStatus.ACTIVE -> {
+                        hasWork = true
+                        job
+                    }
+                    VaultDownloadStatus.SEALING -> job
                 }
             }
         }
@@ -520,6 +542,56 @@ object VaultDownloadQueue {
         _signal.tryEmit(Unit)
     }
 
+    /**
+     * Parks an Observe-originated Vault job in [VaultDownloadStatus.WAITING_FOR_WIFI] (CRIT-07)
+     * so `claimNextJobs()` and `hasPendingOrActive()` exclude it until Wi-Fi reconnects.
+     */
+    internal fun markWaitingForWifi(jobUuid: String, reasonLine: String = "Waiting for Wi-Fi…") {
+        synchronized(lock) {
+            if (_isPausedAll.value) return
+            _jobs.value = _jobs.value.map { job ->
+                if (job.jobUuid == jobUuid &&
+                    (job.status == VaultDownloadStatus.ACTIVE || job.status == VaultDownloadStatus.QUEUED)
+                ) {
+                    job.copy(status = VaultDownloadStatus.WAITING_FOR_WIFI, statusLine = reasonLine.take(120))
+                } else job
+            }
+        }
+        _signal.tryEmit(Unit)
+    }
+
+    /**
+     * Promotes any [VaultDownloadStatus.WAITING_FOR_WIFI] jobs whose Observe network gate is now
+     * satisfied back to [VaultDownloadStatus.QUEUED] and wakes `VaultDownloadWorker` (CRIT-07).
+     */
+    fun resumeWaitingForWifiJobs(context: Context): Int {
+        val appCtx = context.applicationContext
+        var promoted = 0
+        synchronized(lock) {
+            if (_isPausedAll.value) return 0
+            _jobs.value = _jobs.value.map { job ->
+                if (job.status == VaultDownloadStatus.WAITING_FOR_WIFI) {
+                    val srcId = job.observeSourceId
+                    val allowed = srcId == null ||
+                        com.deniscerri.ytdl.util.ObserveNetworkGuard.evaluateNetworkForRun(appCtx, srcId).allowed
+                    if (allowed) {
+                        promoted++
+                        job.copy(status = VaultDownloadStatus.QUEUED, statusLine = "")
+                    } else {
+                        job
+                    }
+                } else {
+                    job
+                }
+            }
+        }
+        if (promoted > 0) {
+            _signal.tryEmit(Unit)
+            ensureWorkerRunning(appCtx)
+        }
+        return promoted
+    }
+
     internal suspend fun completeJob(context: Context, jobUuid: String) {
         val appCtx = context.applicationContext
         val startWipeGen = VaultStorage.wipeGeneration.get()
@@ -530,7 +602,8 @@ object VaultDownloadQueue {
             completedJob = _jobs.value.firstOrNull { it.jobUuid == jobUuid }
             _jobs.value = _jobs.value.filterNot { it.jobUuid == jobUuid }
         }
-        // VA-H01 / VA-M02: Commit Observe `vh:` dedup token only after encrypted ingest actually succeeds.
+        // VA-H01 / VA-M02 / HIGH-11: Commit Observe `vh:` dedup token inside a Room @Transaction
+        // so concurrent ObserveSourceWorker runs never overwrite each other's updates.
         val srcId = completedJob?.observeSourceId
         val dedupToken = completedJob?.observeDedupToken
         if (srcId != null && !dedupToken.isNullOrBlank() &&
@@ -539,13 +612,8 @@ object VaultDownloadQueue {
         ) {
             runCatching {
                 val dao = com.deniscerri.ytdl.database.DBManager.getInstance(appCtx).observeSourcesDao
-                val src = dao.getAllSources().firstOrNull { it.id == srcId }
-                if (src != null && src.downloadItemTemplate.vaultMode &&
-                    VaultStorage.wipeGeneration.get() == startWipeGen &&
-                    !src.alreadyProcessedLinks.contains(dedupToken)
-                ) {
-                    src.alreadyProcessedLinks.add(dedupToken)
-                    dao.update(src)
+                if (VaultStorage.wipeGeneration.get() == startWipeGen) {
+                    dao.appendProcessedLinkIfVault(srcId, dedupToken)
                 }
             }
         }

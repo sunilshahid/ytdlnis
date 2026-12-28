@@ -3282,6 +3282,134 @@ class VaultCryptoAndEnvelopeTest {
         assertFalse("Rejected prepareParent must not create vault items dir", blockedDir.exists())
     }
 
+    @Test
+    fun wave3_uriExportPostPublishJournalFailureNeverDeletesUserFile_andWaitingForWifiStopsSpin() {
+        val codec = com.deniscerri.ytdl.vault.crypto.VaultEnvelopeCodec
+        codec.testWrapKeyProvider = { ByteArray(32) { (it + 71).toByte() } }
+        try {
+            // 1. HIGH-03: publishUri() succeeds, then persistRecordImpl(PUBLISHED) throws ->
+            //    deleteUri() MUST NOT be called AND ExportJournalException MUST be thrown so
+            //    caller retains encrypted vault source.
+            val cleanupDir = tempFolder.newFolder("wave3_uri_export")
+            var deleteCalled = false
+            var persistCalls = 0
+            assertThrows(VaultRepository.ExportJournalException::class.java) {
+                VaultRepository.executeUriExport(
+                    cleanupDir = cleanupDir,
+                    contentUri = "content://com.android.externalstorage.documents/document/primary%3AExport%2Fvid.mp4",
+                    expectedBytes = 4096L,
+                    isCancelled = { false },
+                    writePayload = {},
+                    publishUri = {},
+                    deleteUri = {
+                        deleteCalled = true
+                        true
+                    },
+                    persistRecordImpl = { dir, rec ->
+                        persistCalls++
+                        if (rec.phase == VaultRepository.EXPORT_PHASE_PUBLISHED) {
+                            throw java.io.IOException("Simulated disk full after publish")
+                        }
+                        VaultRepository.persistExportTempRecord(dir, rec)
+                    },
+                )
+            }
+            assertFalse("Already-published URI MUST NEVER be deleted when PUBLISHED journal write fails", deleteCalled)
+            assertEquals(2, persistCalls)
+            // Recovery conservatively preserves when provider reports ALREADY_PUBLISHED (e.g. matching expectedBytes)
+            val recovery = VaultRepository.cleanupInterruptedExportTempsInDirDetailed(
+                cleanupDir = cleanupDir,
+                deleteUri = { _, expected ->
+                    assertEquals(4096L, expected)
+                    VaultRepository.UriCleanupOutcome.ALREADY_PUBLISHED
+                },
+            )
+            assertEquals(1, recovery.preservedPublished)
+            assertEquals(0, recovery.cleaned)
+        } finally {
+            codec.testWrapKeyProvider = null
+        }
+
+        // 2. CRIT-07: VaultDownloadStatus.WAITING_FOR_WIFI is excluded from claiming & hasPendingOrActive
+        val queue = com.deniscerri.ytdl.vault.download.VaultDownloadQueue
+        try {
+            queue.clearInMemoryState()
+            val item = com.deniscerri.ytdl.database.models.DownloadItem(
+                id = 0L,
+                url = "https://example.test/watch?v=abc",
+                title = "Observe video",
+                author = "",
+                thumb = "",
+                duration = "",
+                type = com.deniscerri.ytdl.database.enums.DownloadType.video,
+                format = com.deniscerri.ytdl.database.models.Format(),
+                container = "mkv",
+                downloadSections = "",
+                allFormats = mutableListOf(),
+                downloadPath = "",
+                website = "example.test",
+                downloadSize = "",
+                playlistTitle = "",
+                audioPreferences = com.deniscerri.ytdl.database.models.AudioPreferences(),
+                videoPreferences = com.deniscerri.ytdl.database.models.VideoPreferences(),
+                extraCommands = "",
+                customFileNameTemplate = "",
+                SaveThumb = false,
+                status = "Queued",
+                downloadStartTime = 0L,
+                logID = null,
+                incognito = true,
+                vaultMode = true,
+            )
+            queue.seedJobForTest(
+                com.deniscerri.ytdl.vault.download.VaultDownloadJob(
+                    jobUuid = "wifi-wait-1",
+                    item = item,
+                    originalDownloadPath = "",
+                    status = com.deniscerri.ytdl.vault.download.VaultDownloadStatus.QUEUED,
+                    observeSourceId = 42L,
+                )
+            )
+            assertTrue(queue.hasPendingOrActive())
+            val claimed = queue.claimNextJobs(2)
+            assertEquals(1, claimed.size)
+            queue.markWaitingForWifi("wifi-wait-1", "Waiting for Home Wi-Fi")
+            assertFalse("WAITING_FOR_WIFI must not keep worker spinning", queue.hasPendingOrActive())
+            assertTrue("WAITING_FOR_WIFI must not be re-claimed", queue.claimNextJobs(2).isEmpty())
+            assertEquals(
+                com.deniscerri.ytdl.vault.download.VaultDownloadStatus.WAITING_FOR_WIFI,
+                queue.jobs.value.single().status,
+            )
+        } finally {
+            queue.clearInMemoryState()
+        }
+
+        // 3. HIGH-10: Direct-to-Vault / CB / Observe items (fromDownloadHistory=false) NEVER
+        //    reinsert private sourceUrl/thumbUrl into public Room history on export.
+        val directVaultMeta = VaultItemMeta(
+            id = "direct-1",
+            title = "Private Clip",
+            originalFileName = "private.mp4",
+            durationMs = 10_000L,
+            filesizeBytes = 1_000L,
+            width = 1920,
+            height = 1080,
+            mimeType = "video/mp4",
+            dateAddedMs = 1L,
+            sourceUrl = "https://private.example/watch?v=secret",
+            thumbUrl = "https://private.example/thumb.jpg",
+            fromDownloadHistory = false,
+        )
+        assertFalse(
+            "Direct-to-vault download must NOT restore into public Room history",
+            VaultRepository.shouldRestoreToDownloadHistory(directVaultMeta, "/storage/emulated/0/Download/YTDLnis/Video/private.mp4"),
+        )
+        assertTrue(
+            "Genuine Flow B history import SHOULD restore into Downloads History",
+            VaultRepository.shouldRestoreToDownloadHistory(directVaultMeta.copy(fromDownloadHistory = true), "/storage/emulated/0/Download/YTDLnis/Video/private.mp4"),
+        )
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

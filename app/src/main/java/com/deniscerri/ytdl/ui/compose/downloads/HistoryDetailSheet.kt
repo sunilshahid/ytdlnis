@@ -475,12 +475,18 @@ fun HistoryDetailSheetContent(
                     onClick = {
                         val path = videoPath ?: return@OutlinedButton
                         onDismiss()
+                        val isContentUri = path.startsWith("content://", ignoreCase = true)
                         context.startActivity(
                             VaultImportActivity.createIntent(
                                 context = context,
                                 title = item.title,
-                                filePath = path,
-                                originalFileName = File(path).name,
+                                filePath = if (isContentUri) null else path,
+                                contentUri = if (isContentUri) android.net.Uri.parse(path) else null,
+                                originalFileName = if (isContentUri) {
+                                    android.net.Uri.parse(path).lastPathSegment?.substringAfterLast('/')
+                                } else {
+                                    File(path).name
+                                },
                                 playbackMediaId = "dl:${item.id}",
                                 historyId = item.id
                             )

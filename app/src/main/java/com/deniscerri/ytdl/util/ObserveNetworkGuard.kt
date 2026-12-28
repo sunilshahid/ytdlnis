@@ -228,6 +228,8 @@ object ObserveNetworkGuard {
                     lastAutoDispatchMs[src.id] = now
                     enqueueObserveWork(appCtx, src.id, initialDelayMs = 500L, replaceExisting = false)
                 }
+                // CRIT-07: Wake any parked Vault Observe downloads now that Wi-Fi is back.
+                com.deniscerri.ytdl.vault.download.VaultDownloadQueue.resumeWaitingForWifiJobs(appCtx)
             }
         }
     }

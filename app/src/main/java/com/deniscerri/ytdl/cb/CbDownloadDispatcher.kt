@@ -13,14 +13,13 @@ import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.models.VideoPreferences
 import com.deniscerri.ytdl.receiver.ShareActivity
+import com.deniscerri.ytdl.util.DownloadQueueUtil
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
 import com.deniscerri.ytdl.vault.VaultStorage
 import com.deniscerri.ytdl.vault.download.VaultDownloadQueue
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets
@@ -40,7 +39,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object CbDownloadDispatcher {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeFetches = ConcurrentHashMap<String, AtomicBoolean>()
     private val cancelledFetchIds = ConcurrentHashMap.newKeySet<String>()
 
@@ -84,6 +82,7 @@ object CbDownloadDispatcher {
         }
 
         if (req.destinationVault) {
+            if (req.audioOnly) return false
             val isYoutube = CbUrlNormalizer.isYoutubeHost(targetUrl)
             val safeCookies = if (isYoutube && !CbUrlNormalizer.hasSignedInYoutubeCookies(req.netscapeCookies)) {
                 null
@@ -129,30 +128,90 @@ object CbDownloadDispatcher {
                 incognito = true,
                 vaultMode = true,
             )
-            scope.launch {
-                VaultDownloadQueue.enqueue(
-                    context = req.context,
-                    rawItems = listOf(item),
-                    forceUseCookies = false,
-                    ephemeralNetscapeCookies = safeCookies,
-                    ephemeralUserAgent = req.userAgent?.takeIf { it.isNotBlank() },
-                    ephemeralReferer = req.referer?.takeIf { it.isNotBlank() },
-                    isolateFromMainAppSession = true,
-                )
-            }
-            return true
+            // HIGH-01: Acknowledge ONLY after VaultDownloadQueue actually accepts and seals `.inflight.enc`.
+            return runCatching {
+                runBlocking(Dispatchers.IO) {
+                    VaultDownloadQueue.enqueue(
+                        context = req.context,
+                        rawItems = listOf(item),
+                        forceUseCookies = false,
+                        ephemeralNetscapeCookies = safeCookies,
+                        ephemeralUserAgent = req.userAgent?.takeIf { it.isNotBlank() },
+                        ephemeralReferer = req.referer?.takeIf { it.isNotBlank() },
+                        isolateFromMainAppSession = true,
+                    ) > 0
+                }
+            }.getOrDefault(false)
         }
 
-        // Regular Downloads: open YTDLnis's standard ShareActivity bottom sheet cleanly.
-        val shareIntent = Intent(req.context, ShareActivity::class.java).apply {
-            action = Intent.ACTION_SEND
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, targetUrl)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Regular Downloads (HIGH-01): honor all user-selected options instead of forwarding URL only.
+        if (req.openFullDownloader) {
+            val shareIntent = Intent(req.context, ShareActivity::class.java).apply {
+                action = Intent.ACTION_SEND
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, targetUrl)
+                putExtra("TYPE", if (req.audioOnly) DownloadType.audio.name else DownloadType.video.name)
+                putExtra(ShareActivity.EXTRA_CB_TITLE, req.title)
+                putExtra(ShareActivity.EXTRA_CB_QUALITY, req.quality)
+                putExtra(ShareActivity.EXTRA_CB_CONTAINER, req.container)
+                putExtra(ShareActivity.EXTRA_CB_FORMAT_ID, req.selectedFormatId)
+                putExtra(ShareActivity.EXTRA_CB_AUDIO_FORMAT_ID, req.selectedAudioFormatId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                req.context.startActivity(shareIntent)
+                true
+            }.getOrDefault(false)
         }
+
+        val dlType = if (req.audioOnly) DownloadType.audio else DownloadType.video
+        val chosenFormatId = req.selectedFormatId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (req.audioOnly) "best" else if (req.quality > 0) "${req.quality}p" else "best"
+        val cleanContainer = req.container?.takeUnless { it.isBlank() || it.equals("Default", ignoreCase = true) }.orEmpty()
+        val fmt = Format(
+            format_id = chosenFormatId,
+            container = cleanContainer,
+            format_note = if (!req.audioOnly && req.quality > 0) "${req.quality}p" else chosenFormatId,
+            _height = if (!req.audioOnly) req.quality.takeIf { it > 0 }?.toString() else null,
+        )
+        val audioIds = arrayListOf<String>().apply {
+            if (!req.audioOnly) {
+                req.selectedAudioFormatId?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }
+        val host = CbDomainMatcher.extractHostFromUrl(req.pageUrl.ifBlank { targetUrl })
+        val regularItem = DownloadItem(
+            id = 0L,
+            url = targetUrl,
+            title = req.title.ifBlank { host.ifBlank { "Downloaded media" } },
+            author = "",
+            thumb = "",
+            duration = "",
+            type = dlType,
+            format = fmt,
+            container = cleanContainer.ifBlank { "Default" },
+            downloadSections = "",
+            allFormats = mutableListOf(),
+            downloadPath = if (req.audioOnly) FileUtil.getDefaultAudioPath() else FileUtil.getDefaultVideoPath(),
+            website = host,
+            downloadSize = "",
+            playlistTitle = "",
+            audioPreferences = AudioPreferences(),
+            videoPreferences = VideoPreferences(audioFormatIDs = audioIds),
+            extraCommands = "",
+            customFileNameTemplate = "",
+            SaveThumb = false,
+            status = "Queued",
+            downloadStartTime = 0L,
+            logID = null,
+            incognito = true,
+            vaultMode = false,
+        )
         return runCatching {
-            req.context.startActivity(shareIntent)
-            true
+            runBlocking(Dispatchers.IO) {
+                val res = DownloadQueueUtil(req.context).enqueue(listOf(regularItem), ignoreDuplicates = false)
+                res.queued.isNotEmpty() || res.duplicates.isNotEmpty()
+            }
         }.getOrDefault(false)
     }
 
@@ -446,6 +505,7 @@ object CbDownloadDispatcher {
             hdrs.update(cb_hdrs)
             opts['http_headers'] = hdrs
         opts.update(
+            ignoreerrors=False,
             logtostderr=True, cachedir=False, allow_playlist_files=False,
             check_formats=None, writesubtitles=False, writeautomaticsub=False,
             writethumbnail=False, write_all_thumbnails=False, writeinfojson=False,
@@ -490,13 +550,23 @@ object CbDownloadDispatcher {
                     fsize = int((tbr * 1000.0 / 8.0) * duration)
                 ext = str(f.get('ext') or '')
                 ext_lower = ext.lower()
+                proto = (f.get('protocol') or '').lower()
+                if proto in ('m3u8', 'm3u8_native'):
+                    proto_label = 'HLS'
+                elif proto == 'http_dash_segments':
+                    proto_label = 'DASH'
+                else:
+                    proto_label = ''
 
                 is_unknown_video = (vcodec == 'none' and acodec == 'none' and (height >= 144 or ext_lower in video_exts))
                 if (vcodec != 'none' and height >= 144) or is_unknown_video:
-                    cfam = codec_family(vcodec, is_audio=False) or ext.upper()
+                    cfam = codec_family(vcodec, is_audio=False)
                     has_audio = acodec != 'none' or is_unknown_video
-                    key = (height, cfam, fid if height < 144 else '')
-                    score = (1 if fps >= 50 else 0, tbr, 1 if has_audio else 0)
+                    # ASTRA-3: Keep high-FPS (>=50) and standard-FPS (<=49) as separate tiers so
+                    # 1080p30 is never silently hidden behind 1080p60 on mid-range hardware.
+                    fps_tier = 1 if fps >= 50 else 0
+                    key = (height, fps_tier, cfam, proto_label, ext_lower, fid if height < 144 else '')
+                    score = (1 if fsize > 0 else 0, tbr, 1 if has_audio else 0, fps)
                     prev = best_video.get(key)
                     if prev is None or score > prev[0]:
                         if height >= 144:
@@ -514,16 +584,19 @@ object CbDownloadDispatcher {
                             'isAudioOnly': False,
                             'hasAudio': has_audio,
                             'tbrKbps': round(tbr, 1),
+                            'protocolLabel': proto_label,
                         })
                 elif vcodec == 'none' and acodec != 'none':
-                    afam = codec_family(acodec, is_audio=True) or ext.upper()
+                    afam = codec_family(acodec, is_audio=True)
                     abr = float(f.get('abr') or tbr or 0.0)
-                    prev = best_audio.get(afam)
+                    akey = (afam or ext_lower, proto_label)
+                    prev = best_audio.get(akey)
                     if prev is None or abr > prev[0]:
                         kbps_txt = f" {int(round(abr))}k" if abr > 0 else ""
-                        best_audio[afam] = (abr, {
+                        title_fam = afam or ext.upper() or 'Audio'
+                        best_audio[akey] = (abr, {
                             'formatId': fid,
-                            'label': f"{afam}{kbps_txt}",
+                            'label': f"{title_fam}{kbps_txt}",
                             'height': 0,
                             'fps': 0,
                             'codecLabel': afam,
@@ -532,11 +605,34 @@ object CbDownloadDispatcher {
                             'isAudioOnly': True,
                             'hasAudio': True,
                             'tbrKbps': round(abr, 1),
+                            'protocolLabel': proto_label,
                         })
 
+            # BUG-03 (refined per Astra): Never blindly drop unknown-codec formats; only suppress
+            # an unknown-codec twin when a known-codec entry ALREADY exists for the exact same
+            # (height, fps_tier, protocolLabel, ext). Distinct protocols (e.g. Direct vs HLS) stay
+            # visible with clear protocol labels.
+            known_video_buckets = set()
+            for v_entry in best_video.values():
+                v = v_entry[1]
+                if v['codecLabel'] and v['height'] >= 144:
+                    known_video_buckets.add((
+                        v['height'],
+                        1 if v['fps'] >= 50 else 0,
+                        v['protocolLabel'],
+                        v['ext'].lower(),
+                    ))
+
             codec_rank = {'H.264': 3, 'VP9': 2, 'AV1': 1, 'HEVC': 1}
-            video_list = [v[1] for v in best_video.values()]
-            video_list.sort(key=lambda x: (x['height'], x['fps'], codec_rank.get(x['codecLabel'], 0), x['tbrKbps']), reverse=True)
+            video_list = []
+            for v_entry in best_video.values():
+                v = v_entry[1]
+                if not v['codecLabel'] and v['height'] >= 144:
+                    bucket = (v['height'], 1 if v['fps'] >= 50 else 0, v['protocolLabel'], v['ext'].lower())
+                    if bucket in known_video_buckets:
+                        continue
+                video_list.append(v)
+            video_list.sort(key=lambda x: (x['height'], x['fps'], codec_rank.get(x['codecLabel'], 0), 1 if x['filesizeBytes'] > 0 else 0, x['tbrKbps']), reverse=True)
             audio_list = [a[1] for a in best_audio.values()]
             audio_list.sort(key=lambda x: x['tbrKbps'], reverse=True)
 

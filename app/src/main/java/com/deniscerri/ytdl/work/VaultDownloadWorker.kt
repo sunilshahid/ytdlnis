@@ -138,6 +138,10 @@ class VaultDownloadWorker(
         val vaultUuid = job.jobUuid
         val processId = VaultDownloadQueue.processIdFor(vaultUuid)
         val tempFileDir = VaultStorage.tempDirForJob(context, vaultUuid)
+        // HIGH-04: Pre-create isolated `.deno_cache` inside tempFileDir BEFORE starting FileObserver
+        // so Deno's JS runtime cache never triggers false-positive `"Unexpected temporary file"`
+        // aborts while still being shredded by `releaseTempDirForJob` in `finally`.
+        val denoCacheDir = java.io.File(tempFileDir, ".deno_cache").apply { mkdirs() }
         val item = job.item
         val workerJob = currentCoroutineContext()[Job]
         val generation = VaultStorage.wipeGeneration.get()
@@ -146,7 +150,7 @@ class VaultDownloadWorker(
         val observer = object : android.os.FileObserver(tempFileDir.absolutePath,
             android.os.FileObserver.CREATE or android.os.FileObserver.MOVED_TO or android.os.FileObserver.MODIFY) {
             override fun onEvent(event: Int, path: String?) {
-                if (path != null && path != ".nomedia") unexpectedWrite.set(true)
+                if (path != null && path != ".nomedia" && path != ".deno_cache") unexpectedWrite.set(true)
             }
         }
         val cancelled = {
@@ -163,13 +167,14 @@ class VaultDownloadWorker(
                 prefs.sponsorBlockFilters.isEmpty() && !prefs.liveFromStart) {
                 "Vault streaming does not support edits, chapters, or subtitle burning"
             }
-            // VA-M02: Enforce Observe source's Home/Unmetered Wi-Fi policy for Observe-originated jobs.
+            // VA-M02 / CRIT-07: Enforce Observe source's Home/Unmetered Wi-Fi policy and park
+            // job in WAITING_FOR_WIFI (excluded from claiming) so worker exits instead of spinning.
             val observeSrcId = job.observeSourceId
             if (observeSrcId != null) {
                 val gate = com.deniscerri.ytdl.util.ObserveNetworkGuard.evaluateNetworkForRun(context, observeSrcId)
                 if (!gate.allowed) {
                     com.deniscerri.ytdl.util.ObserveNetworkGuard.markPendingWifiCheck(context, observeSrcId, gate.reason)
-                    VaultDownloadQueue.requeueOnWorkerStop(vaultUuid, "Waiting for Wi-Fi…")
+                    VaultDownloadQueue.markWaitingForWifi(vaultUuid, gate.reason ?: "Waiting for Wi-Fi…")
                     return
                 }
             }
@@ -210,12 +215,20 @@ class VaultDownloadWorker(
                 videoId == "worst" || videoId == context.getString(com.deniscerri.ytdl.R.string.worst_quality) -> "wv"
                 limit != null && videoId.contains("p_") -> "bv[height<=$limit]"
                 videoId.matches(Regex("[0-9]{2,5}p")) -> "bv[height<=${videoId.dropLast(1)}]"
-                else -> videoId.also { require(it.matches(Regex("[a-zA-Z0-9._-]+"))) { "Unsupported vault video selection" } }
+                else -> videoId.also {
+                    require(!it.startsWith("-") && it.matches(Regex("[a-zA-Z0-9._:@-]+"))) {
+                        "Unsupported vault video selection"
+                    }
+                }
             }
             val rawAudioId = prefs.audioFormatIDs.singleOrNull()
                 ?.takeUnless { it.contains("kbps_ytdlnisgeneric") || it.isBlank() }
             val audio = rawAudioId ?: if (video == "wv") "wa" else "ba"
-            require(prefs.audioFormatIDs.size <= 1 && audio.matches(Regex("[a-zA-Z0-9._-]+"))) {
+            require(
+                prefs.audioFormatIDs.size <= 1 &&
+                    !audio.startsWith("-") &&
+                    audio.matches(Regex("[a-zA-Z0-9._:@-]+"))
+            ) {
                 "Select one audio stream for Vault"
             }
             val audioLangSelector = rawAudioId?.takeIf { it.matches(Regex(".*-[0-9]+")) }?.let { id ->
@@ -225,7 +238,7 @@ class VaultDownloadWorker(
                             it.matches(Regex("[a-zA-Z0-9_-]+"))
                     }
                 val baseId = id.substringBefore("-")
-                if (lang != null && baseId.matches(Regex("[a-zA-Z0-9._]+"))) {
+                if (lang != null && baseId.matches(Regex("[a-zA-Z0-9._:@]+"))) {
                     "ba[format_id~='^($baseId)'][language^=$lang]"
                 } else {
                     null
@@ -244,6 +257,7 @@ class VaultDownloadWorker(
             val alternate = if (video.startsWith("bv[") || video == "wv" || video == "bv") video
                 else height?.let { "bv[height<=$it]" } ?: "bv"
             val combined = alternate.replaceFirst("bv", "b").replaceFirst("wv", "w")
+            val isExplicitFormatId = video != "bv" && video != "wv" && !video.startsWith("bv[")
             val selector = if (prefs.removeAudio) {
                 listOf(video, alternate, combined).distinct().joinToString("/")
             } else {
@@ -251,6 +265,11 @@ class VaultDownloadWorker(
                     if (audioLangSelector != null) add("$video+$audioLangSelector")
                     add("$video+$audio")
                     add("$video+ba")
+                    if (isExplicitFormatId) {
+                        // Preserve exact muxed / unknown-codec non-YouTube selection before falling back.
+                        add("$video[acodec!=none]")
+                        add(video)
+                    }
                     if (audioLangSelector != null) add("$alternate+$audioLangSelector")
                     add("$alternate+$audio")
                     add("$alternate+ba")
@@ -343,6 +362,7 @@ class VaultDownloadWorker(
                         cookies = cookies,
                         cancelled = cancelled,
                         extraPayload = extraPayload,
+                        extraEnv = mapOf("DENO_DIR" to denoCacheDir.absolutePath),
                     ) { input ->
                         val stream = java.io.BufferedInputStream(input, 8192)
                         val framed = java.io.DataInputStream(stream)
@@ -361,10 +381,32 @@ class VaultDownloadWorker(
                             0x56535431 -> { // VST1 legacy framing
                                 duration = framed.readLong().coerceAtLeast(0L)
                             }
+                            0x56455232 -> { // VER2: code (1B) + msgLen (2B) + sanitized UTF-8 detail
+                                val errCode = framed.readUnsignedByte()
+                                val msgLen = framed.readUnsignedShort()
+                                val detail = if (msgLen in 1..256) {
+                                    val errBuf = ByteArray(msgLen)
+                                    runCatching {
+                                        framed.readFully(errBuf)
+                                        String(errBuf, java.nio.charset.StandardCharsets.UTF_8).trim()
+                                    }.getOrDefault("")
+                                } else ""
+                                val baseMsg = when (errCode) {
+                                    1 -> detail.ifBlank { "Vault could not resolve video formats" }
+                                    2 -> "Vault does not support live streams"
+                                    3 -> "No compatible unprotected video stream"
+                                    4 -> "Vault streaming supports one video at a time (playlist detected)"
+                                    5 -> "Could not extract a playable video from this page"
+                                    else -> detail.ifBlank { "Vault extraction failed" }
+                                }
+                                throw IOException(baseMsg)
+                            }
                             0x56455252 -> throw IOException(when (framed.readUnsignedByte()) {
                                 1 -> "Vault could not resolve the video formats"
-                                2 -> "Vault requires a non-live video"
+                                2 -> "Vault does not support live streams"
                                 3 -> "No compatible unprotected video stream"
+                                4 -> "Vault streaming supports one video at a time (playlist detected)"
+                                5 -> "Could not extract a playable video from this page"
                                 else -> "Vault extraction failed"
                             })
                             else -> throw IOException("Invalid vault stream header")
@@ -393,7 +435,10 @@ class VaultDownloadWorker(
                 originalFileNameFallback = { "$safeName.${if (actualMp4) "mp4" else "mkv"}" },
                 durationFallbackMs = { duration },
                 originalDir = job.originalDownloadPath.ifBlank { FileUtil.getDefaultVideoPath() },
-                fromDownloadHistory = true,
+                // HIGH-10: Direct-to-Vault / CB / Observe downloads never originated from public
+                // Downloads History; keeping this false prevents export from leaking private URLs
+                // or thumbnails into Room `history`.
+                fromDownloadHistory = false,
                 author = item.author, website = item.website, thumbUrl = item.thumb,
                 durationText = item.duration, formatJson = Gson().toJson(item.format),
             )
@@ -451,13 +496,22 @@ class VaultDownloadWorker(
         // Resolve only. Calling FFmpegFD directly excludes native fragment downloaders,
         // the normal merger and all file-based post-processors.
         private val VAULT_PIPE = """
-            import io, json, struct, sys, urllib.parse
+            import io, json, re, struct, sys, urllib.parse
             sys.path.insert(0, sys.argv[1])
             import yt_dlp
             from yt_dlp.downloader.external import FFmpegFD
 
-            def fail(code):
-                sys.stdout.buffer.write(b'VERR' + bytes([code]))
+            def sanitize_err(msg):
+                clean = re.sub(r'\x1b\[[0-9;]*m', '', str(msg or ''))
+                clean = re.sub(r'https?://\S+', '[url]', clean)
+                clean = ' '.join(clean.split()).replace('ERROR:', '').strip()
+                return clean[:160]
+
+            def fail(code, detail=''):
+                msg_bytes = sanitize_err(detail).encode('utf-8', errors='replace')[:180] if detail else b''
+                sys.stdout.buffer.write(struct.pack('>4sBH', b'VER2', code, len(msg_bytes)))
+                if msg_bytes:
+                    sys.stdout.buffer.write(msg_bytes)
                 sys.stdout.buffer.flush()
                 raise SystemExit(code)
 
@@ -549,7 +603,10 @@ class VaultDownloadWorker(
                 opts['http_headers'] = hdrs
             # check_formats=None delegates __needs_testing formats to VaultResolver._check_formats
             # (purely in RAM, zero .tmp files on disk).
+            # BUG-02: ignoreerrors=False prevents yt_dlp.parse_options's 'only_download' default
+            # from swallowing DownloadError into info=None (which previously misreported as live!).
             opts.update(
+                ignoreerrors=False,
                 logtostderr=True, cachedir=False, allow_playlist_files=False,
                 check_formats=None, writesubtitles=False, writeautomaticsub=False,
                 writethumbnail=False, write_all_thumbnails=False, writeinfojson=False,
@@ -558,12 +615,32 @@ class VaultDownloadWorker(
             with VaultResolver(opts) as ydl:
                 try:
                     info = ydl.extract_info(urls[0], download=False)
-                except Exception:
-                    fail(1)
-                if not info or info.get('_type', 'video') != 'video' or info.get('is_live'):
+                except Exception as exc:
+                    fail(1, str(exc))
+                if not info:
+                    fail(5)
+                if info.get('_type') == 'playlist':
+                    entries = [e for e in (info.get('entries') or []) if e]
+                    if len(entries) == 1:
+                        info = entries[0]
+                    else:
+                        fail(4)
+                if info.get('is_live'):
                     fail(2)
+                if info.get('_type', 'video') != 'video':
+                    fail(5)
                 formats = info.get('requested_formats') or [info]
-                if not all(map(compatible, formats)) or not any(f.get('vcodec') != 'none' for f in formats):
+                video_exts = ('mp4', 'mkv', 'webm', 'mov', 'm4v', 'flv', 'ts', 'm3u8', '3gp')
+                has_video_stream = any(
+                    (f.get('vcodec') not in ('none', ''))
+                    or (
+                        f.get('vcodec') == 'none'
+                        and f.get('acodec') in ('none', '', None)
+                        and (int(f.get('height') or 0) > 0 or (f.get('ext') or '').lower() in video_exts)
+                    )
+                    for f in formats
+                )
+                if not all(map(compatible, formats)) or not has_video_stream:
                     fail(3)
 
                 want_mp4 = bool(payload.get('want_mp4'))
@@ -574,18 +651,26 @@ class VaultDownloadWorker(
 
                 # YouTube HLS audio (e.g. 233/234) is raw ADTS AAC without extradata:
                 # Matroska rejects it even with aac_adtstoasc, whereas fMP4 + aac_adtstoasc succeeds.
+                # Avoid applying aac_adtstoasc to single-stream HLS whose acodec is absent/unknown.
                 audio_formats = [
                     f for f in formats
-                    if f.get('acodec') != 'none' and (len(formats) == 1 or f.get('vcodec') in ('none', '', None))
+                    if f.get('acodec') not in ('none', '') and (len(formats) == 1 or f.get('vcodec') in ('none', '', None))
                 ]
                 has_hls_aac_audio = (not remove_audio) and bool(audio_formats) and all(
                     f.get('protocol') in ('m3u8', 'm3u8_native')
-                    and codec_prefix(f.get('acodec')) in ('', 'unknown', 'aac', 'mp4a')
+                    and (
+                        codec_prefix(f.get('acodec')) in ('aac', 'mp4a')
+                        or (
+                            len(formats) > 1
+                            and f.get('vcodec') in ('none', '', None)
+                            and codec_prefix(f.get('acodec')) in ('', 'unknown')
+                        )
+                    )
                     for f in audio_formats
                 )
                 mp4_incompatible = any(
                     codec_prefix(f.get('vcodec')) in ('vp8', 'theora', 'wmv1', 'wmv2', 'wmv3', 'rv10', 'rv20', 'rv30', 'rv40', 'flv1')
-                    or ((not remove_audio) and codec_prefix(f.get('acodec')) in ('vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'wmav1', 'wmav2'))
+                    or ((not remove_audio) and codec_prefix(f.get('acodec')) in ('vorbis', 'opus', 'flac', 'pcm_s16le', 'pcm_s24le', 'wmav1', 'wmav2'))
                     for f in formats
                 )
                 use_mp4 = (has_hls_aac_audio or want_mp4) and not mp4_incompatible
