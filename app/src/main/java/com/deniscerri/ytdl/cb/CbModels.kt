@@ -187,7 +187,6 @@ data class CbEncryptedSettings(
     val desktopModeDefault: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
     val safeBrowsingEnabled: Boolean = true,
-    val allowOutsideAppCookies: Boolean = false,
 )
 
 data class CbCookieEntry(

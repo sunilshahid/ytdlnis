@@ -379,7 +379,6 @@ object CbStorage {
         desktopModeDefault = obj.bool("desktopModeDefault", false),
         screenshotProtectionEnabled = obj.bool("screenshotProtectionEnabled", true),
         safeBrowsingEnabled = obj.bool("safeBrowsingEnabled", true),
-        allowOutsideAppCookies = obj.bool("allowOutsideAppCookies", false),
     )
 
     internal fun parsePersistedState(obj: JsonObject): CbPersistedState {

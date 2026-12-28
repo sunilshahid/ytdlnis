@@ -1,9 +1,6 @@
 package com.deniscerri.ytdl.cb.ui
 
-import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandVertically
@@ -74,10 +71,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,12 +118,12 @@ fun CbDownloadSheet(
     preselectedDirectUrl: String?,
     settings: CbEncryptedSettings,
     privateVaultInitialized: Boolean,
+    allowOutsideAppCookies: Boolean,
     isFetchingMetadata: Boolean,
     fetchedInfo: CbFetchedMediaInfo?,
     fetchError: String?,
     onRequestFetch: (CbCookieSource) -> Unit,
     onSkipFetch: () -> Unit,
-    onOpenDownloadSettings: () -> Unit,
     onSubmit: (CbDownloadSubmission) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -170,8 +163,8 @@ fun CbDownloadSheet(
     var customTitle by remember(pageTitle) { mutableStateOf(pageTitle) }
     var container by remember { mutableStateOf("Default") }
 
-    LaunchedEffect(settings.allowOutsideAppCookies) {
-        if (!settings.allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+    LaunchedEffect(allowOutsideAppCookies) {
+        if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
             cookieSource = CbCookieSource.TAB_COOKIES
         }
     }
@@ -276,7 +269,7 @@ fun CbDownloadSheet(
                 quality = if (isDirect) 0 else quality,
                 audioOnly = audioOnly,
                 container = container,
-                cookieSource = if (!settings.allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+                cookieSource = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
                     CbCookieSource.TAB_COOKIES
                 } else {
                     cookieSource
@@ -432,16 +425,13 @@ fun CbDownloadSheet(
                     val isMissingOutside = fetchError.contains("no enabled outside cookies", ignoreCase = true)
                     val canOfferOutsideShortcut = isCookieError &&
                         !isMissingOutside &&
-                        settings.allowOutsideAppCookies &&
+                        allowOutsideAppCookies &&
                         cookieSource != CbCookieSource.APP_COOKIES
-                    val canOfferSettingsShortcut = isCookieError &&
-                        !isMissingOutside &&
-                        !settings.allowOutsideAppCookies
                     val displayError = when {
                         canOfferOutsideShortcut ->
-                            "$fetchError — sign in on this tab or switch to App Cookies"
-                        canOfferSettingsShortcut ->
-                            "$fetchError — sign in on this tab, or enable Outside App Cookies in Settings"
+                            "$fetchError — sign in on this tab or use App cookies"
+                        isCookieError && !isMissingOutside && !allowOutsideAppCookies ->
+                            "$fetchError — sign in on this tab with Tab cookies"
                         else -> fetchError
                     }
                     Spacer(Modifier.height(12.dp))
@@ -451,7 +441,7 @@ fun CbDownloadSheet(
                         border = if (isCookieError) BorderStroke(1.dp, cs.error.copy(alpha = 0.32f)) else null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if (canOfferOutsideShortcut || canOfferSettingsShortcut) {
+                        if (canOfferOutsideShortcut) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -489,47 +479,25 @@ fun CbDownloadSheet(
                                         )
                                     }
                                     Spacer(Modifier.width(4.dp))
-                                    if (canOfferOutsideShortcut) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                HapticUtil.performToggle(context, view)
-                                                cookieSource = CbCookieSource.APP_COOKIES
-                                                onRequestFetch(CbCookieSource.APP_COOKIES)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = cs.error,
-                                                contentColor = cs.onError,
-                                            ),
-                                        ) {
-                                            Text(
-                                                "Use App Cookies",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    } else {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                HapticUtil.performTabSelect(context, view)
-                                                onOpenDownloadSettings()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = cs.error,
-                                                contentColor = cs.onError,
-                                            ),
-                                        ) {
-                                            Text(
-                                                "Settings",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            HapticUtil.performToggle(context, view)
+                                            cookieSource = CbCookieSource.APP_COOKIES
+                                            onRequestFetch(CbCookieSource.APP_COOKIES)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = cs.error,
+                                            contentColor = cs.onError,
+                                        ),
+                                    ) {
+                                        Text(
+                                            "Use App Cookies",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
                                     }
                                 }
                             }
@@ -667,24 +635,26 @@ fun CbDownloadSheet(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
-                // Morphing M3E Quick Tiles: Private Vault & Tab RAM Cookies (exact ConfigQuickTile motion)
+                // Location: connected M3E selector (Vault | Normal)
+                Text(
+                    text = "Location",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 ) {
-                    CbQuickTile(
-                        iconRes = R.drawable.ic_lock,
-                        label = "Private Vault",
-                        selected = isVaultMode,
+                    ToggleButton(
+                        checked = isVaultMode,
                         enabled = privateVaultInitialized,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            HapticUtil.performToggle(context, view)
-                            if (isVaultMode) {
-                                destination = CbDownloadDestination.REGULAR_DOWNLOADS
-                            } else {
+                        onCheckedChange = {
+                            if (!isVaultMode && privateVaultInitialized) {
+                                HapticUtil.performTabSelect(context, view)
                                 destination = CbDownloadDestination.PRIVATE_VAULT
                                 if (audioOnly) {
                                     audioOnly = false
@@ -696,38 +666,175 @@ fun CbDownloadSheet(
                             }
                         },
                         modifier = Modifier.weight(1f),
-                    )
-                    CbCookieSourceTile(
-                        cookieSource = cookieSource,
-                        allowOutsideAppCookies = settings.allowOutsideAppCookies,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            HapticUtil.performToggle(context, view)
-                            cookieSource = if (settings.allowOutsideAppCookies) {
-                                when (cookieSource) {
-                                    CbCookieSource.TAB_COOKIES -> CbCookieSource.APP_COOKIES
-                                    CbCookieSource.APP_COOKIES -> CbCookieSource.NO_COOKIES
-                                    CbCookieSource.NO_COOKIES -> CbCookieSource.TAB_COOKIES
-                                }
-                            } else {
-                                if (cookieSource == CbCookieSource.TAB_COOKIES) {
-                                    CbCookieSource.NO_COOKIES
-                                } else {
-                                    CbCookieSource.TAB_COOKIES
-                                }
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_lock),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Vault",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    ToggleButton(
+                        checked = !isVaultMode,
+                        onCheckedChange = {
+                            if (isVaultMode) {
+                                HapticUtil.performTabSelect(context, view)
+                                destination = CbDownloadDestination.REGULAR_DOWNLOADS
                             }
                         },
                         modifier = Modifier.weight(1f),
-                    )
+                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_download_rounded),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Normal",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Cookies: connected M3E selector (Tab | None | App; App hidden in Decoy mode)
+                Text(
+                    text = "Cookies",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 5.dp),
+                )
+                val isDarkSurface = cs.surface.luminance() < 0.5f
+                val appCookieCheckedBg = if (isDarkSurface) Color(0xFF4E3400) else Color(0xFFFFECB3)
+                val appCookieCheckedFg = if (isDarkSurface) Color(0xFFFFD54F) else Color(0xFF5D3A00)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    ToggleButton(
+                        checked = cookieSource == CbCookieSource.TAB_COOKIES,
+                        onCheckedChange = {
+                            if (cookieSource != CbCookieSource.TAB_COOKIES) {
+                                HapticUtil.performTabSelect(context, view)
+                                cookieSource = CbCookieSource.TAB_COOKIES
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.primaryContainer,
+                            checkedContentColor = cs.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_cookie_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Tab",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    ToggleButton(
+                        checked = cookieSource == CbCookieSource.NO_COOKIES,
+                        onCheckedChange = {
+                            if (cookieSource != CbCookieSource.NO_COOKIES) {
+                                HapticUtil.performTabSelect(context, view)
+                                cookieSource = CbCookieSource.NO_COOKIES
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shapes = if (allowOutsideAppCookies) {
+                            ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        } else {
+                            ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            checkedContainerColor = cs.secondaryContainer,
+                            checkedContentColor = cs.onSecondaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = "None",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    if (allowOutsideAppCookies) {
+                        ToggleButton(
+                            checked = cookieSource == CbCookieSource.APP_COOKIES,
+                            onCheckedChange = {
+                                if (cookieSource != CbCookieSource.APP_COOKIES) {
+                                    HapticUtil.performToggle(context, view)
+                                    cookieSource = CbCookieSource.APP_COOKIES
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            colors = ToggleButtonDefaults.colors(
+                                containerColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurfaceVariant,
+                                checkedContainerColor = appCookieCheckedBg,
+                                checkedContentColor = appCookieCheckedFg,
+                            ),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.baseline_error_24),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "App",
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
 
                 // Explicit warning notice whenever outside Cookie Center cookies are selected
                 AnimatedVisibility(
-                    visible = cookieSource == CbCookieSource.APP_COOKIES && settings.allowOutsideAppCookies,
+                    visible = cookieSource == CbCookieSource.APP_COOKIES && allowOutsideAppCookies,
                     enter = expandEnter,
                     exit = expandExit,
                 ) {
-                    val isDarkSurface = cs.surface.luminance() < 0.5f
                     val warnBg = if (isDarkSurface) Color(0xFF452D00) else Color(0xFFFFF3CD)
                     val warnFg = if (isDarkSurface) Color(0xFFFFD54F) else Color(0xFF5D3A00)
                     val warnBorder = if (isDarkSurface) Color(0xFFFFB74D).copy(alpha = 0.55f) else Color(0xFFD98200).copy(alpha = 0.5f)
@@ -737,7 +844,7 @@ fun CbDownloadSheet(
                         border = BorderStroke(1.dp, warnBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 10.dp),
+                            .padding(top = 8.dp),
                     ) {
                         Row(
                             modifier = Modifier
@@ -762,25 +869,11 @@ fun CbDownloadSheet(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
-                // Section header + destination indicator
+                // Section header
                 CbSectionHeader(
                     title = if (audioOnly) stringResource(R.string.audio) else stringResource(R.string.video),
-                    trailing = {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isVaultMode) cs.primaryContainer.copy(alpha = 0.7f) else cs.surfaceContainerHigh,
-                        ) {
-                            Text(
-                                text = if (isVaultMode) "Encrypted Vault" else "Regular Downloads",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isVaultMode) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    },
                 )
 
                 // Large Format Selector Pill (matching outside FormatSelectorPill pixel-for-pixel)
@@ -1285,213 +1378,6 @@ fun CbDownloadSheet(
                     }
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CbQuickTile(
-    @DrawableRes iconRes: Int,
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    reduceMotion: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val cs = MaterialTheme.colorScheme
-
-    val cornerRadius by animateDpAsState(
-        targetValue = if (selected) 32.dp else 14.dp,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "cbQuickTileCorner",
-    )
-    val iconScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && selected) 1.08f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "cbQuickTileIconScale",
-    )
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) cs.primary else cs.surfaceContainerHigh,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "cbQuickTileBg",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "cbQuickTileFg",
-    )
-
-    Surface(
-        modifier = modifier
-            .height(52.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion, enabled = enabled)
-            .semantics {
-                contentDescription = label
-                role = Role.Switch
-            },
-        shape = RoundedCornerShape(cornerRadius),
-        color = containerColor,
-        contentColor = contentColor,
-        border = if (!selected) BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)) else null,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = ripple(bounded = true),
-                    onClick = onClick,
-                )
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(19.dp)
-                    .graphicsLayer {
-                        scaleX = iconScale
-                        scaleY = iconScale
-                    },
-                tint = contentColor,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CbCookieSourceTile(
-    cookieSource: CbCookieSource,
-    allowOutsideAppCookies: Boolean,
-    reduceMotion: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val cs = MaterialTheme.colorScheme
-    val isDarkSurface = cs.surface.luminance() < 0.5f
-
-    val effectiveSource = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
-        CbCookieSource.TAB_COOKIES
-    } else {
-        cookieSource
-    }
-    val isActivePill = effectiveSource != CbCookieSource.NO_COOKIES
-    val isOutsideWarning = effectiveSource == CbCookieSource.APP_COOKIES
-
-    val targetContainer = when (effectiveSource) {
-        CbCookieSource.TAB_COOKIES -> cs.primary
-        CbCookieSource.APP_COOKIES -> if (isDarkSurface) Color(0xFF4E3400) else Color(0xFFFFECB3)
-        CbCookieSource.NO_COOKIES -> cs.surfaceContainerHigh
-    }
-    val targetContent = when (effectiveSource) {
-        CbCookieSource.TAB_COOKIES -> cs.onPrimary
-        CbCookieSource.APP_COOKIES -> if (isDarkSurface) Color(0xFFFFD54F) else Color(0xFF5D3A00)
-        CbCookieSource.NO_COOKIES -> cs.onSurfaceVariant
-    }
-    val borderStroke = when (effectiveSource) {
-        CbCookieSource.TAB_COOKIES -> null
-        CbCookieSource.APP_COOKIES -> BorderStroke(
-            1.dp,
-            if (isDarkSurface) Color(0xFFFFB74D).copy(alpha = 0.7f) else Color(0xFFD98200).copy(alpha = 0.6f),
-        )
-        CbCookieSource.NO_COOKIES -> BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f))
-    }
-    val label = when (effectiveSource) {
-        CbCookieSource.TAB_COOKIES -> "Tab Cookies"
-        CbCookieSource.APP_COOKIES -> "App Cookies"
-        CbCookieSource.NO_COOKIES -> "No Cookies"
-    }
-    val iconRes = if (isOutsideWarning) R.drawable.baseline_error_24 else R.drawable.baseline_cookie_24
-
-    val cornerRadius by animateDpAsState(
-        targetValue = if (isActivePill) 32.dp else 14.dp,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "cbCookieTileCorner",
-    )
-    val iconScale by animateFloatAsState(
-        targetValue = if (!reduceMotion && isActivePill) 1.08f else 1f,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "cbCookieTileIconScale",
-    )
-    val containerColor by animateColorAsState(
-        targetValue = targetContainer,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "cbCookieTileBg",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = targetContent,
-        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "cbCookieTileFg",
-    )
-
-    Surface(
-        modifier = modifier
-            .height(52.dp)
-            .bouncyPressScale(interactionSource, reduceMotion = reduceMotion, enabled = true)
-            .semantics {
-                contentDescription = label
-                role = Role.Button
-            },
-        shape = RoundedCornerShape(cornerRadius),
-        color = containerColor,
-        contentColor = contentColor,
-        border = borderStroke,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(bounded = true),
-                    onClick = onClick,
-                )
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(19.dp)
-                    .alpha(if (effectiveSource == CbCookieSource.NO_COOKIES) 0.55f else 1f)
-                    .graphicsLayer {
-                        scaleX = iconScale
-                        scaleY = iconScale
-                    },
-                tint = contentColor,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (isActivePill) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

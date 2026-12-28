@@ -228,7 +228,6 @@ class CbCryptoAndModelTest {
         assertTrue(partialSettings.screenshotProtectionEnabled)
         assertFalse(partialSettings.dontFetchData)
         assertTrue(partialSettings.safeBrowsingEnabled)
-        assertFalse(partialSettings.allowOutsideAppCookies)
 
         val explicitFlags = CbStorage.parseEncryptedSettings(
             JsonParser.parseString(
@@ -238,7 +237,6 @@ class CbCryptoAndModelTest {
         assertFalse(explicitFlags.screenshotProtectionEnabled)
         assertTrue(explicitFlags.dontFetchData)
         assertFalse(explicitFlags.safeBrowsingEnabled)
-        assertTrue(explicitFlags.allowOutsideAppCookies)
     }
 
     @Test

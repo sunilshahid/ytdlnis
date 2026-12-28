@@ -390,12 +390,6 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             isFetchingMedia = false
                             mediaFetchError = null
                         },
-                        onOpenDownloadSettings = {
-                            downloadSheetRequest = null
-                            clearDownloadFetchState()
-                            activeSettingsSection = CbSettingsSection.DOWNLOADS
-                            overlay = BrowserOverlay.SETTINGS
-                        },
                         onSubmitDownload = { submission ->
                             downloadSheetRequest = null
                             clearDownloadFetchState()
@@ -1269,7 +1263,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             stage = Stage.VPN_GATE
             return
         }
-        val effectiveSource = if (cookieSource == CbCookieSource.APP_COOKIES && !encryptedSettings.allowOutsideAppCookies) {
+        val allowOutside = !CbSessionManager.isDecoy
+        val effectiveSource = if (cookieSource == CbCookieSource.APP_COOKIES && !allowOutside) {
             CbCookieSource.TAB_COOKIES
         } else {
             cookieSource
@@ -1440,7 +1435,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             Toast.makeText(this, "Download bridge unavailable", Toast.LENGTH_SHORT).show()
             return
         }
-        val effectiveSource = if (submission.cookieSource == CbCookieSource.APP_COOKIES && !encryptedSettings.allowOutsideAppCookies) {
+        val allowOutside = !CbSessionManager.isDecoy
+        val effectiveSource = if (submission.cookieSource == CbCookieSource.APP_COOKIES && !allowOutside) {
             CbCookieSource.TAB_COOKIES
         } else {
             submission.cookieSource
@@ -1677,7 +1673,6 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onDismissDownloadSheet: () -> Unit,
         onRequestMediaFetch: (CbCookieSource) -> Unit,
         onSkipMediaFetch: () -> Unit,
-        onOpenDownloadSettings: () -> Unit,
         onSubmitDownload: (CbDownloadSubmission) -> Unit,
         onCompleteSetup: (CbSetupSubmission) -> Unit,
         onUnlockStandalone: (CharArray) -> Unit,
@@ -1948,12 +1943,12 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 preselectedDirectUrl = downloadSheetRequest.preselectedDirectUrl,
                 settings = settings,
                 privateVaultInitialized = vaultInitialized,
+                allowOutsideAppCookies = !CbSessionManager.isDecoy,
                 isFetchingMetadata = isFetchingMedia,
                 fetchedInfo = fetchedMediaInfo,
                 fetchError = mediaFetchError,
                 onRequestFetch = onRequestMediaFetch,
                 onSkipFetch = onSkipMediaFetch,
-                onOpenDownloadSettings = onOpenDownloadSettings,
                 onSubmit = onSubmitDownload,
                 onDismiss = onDismissDownloadSheet,
             )
