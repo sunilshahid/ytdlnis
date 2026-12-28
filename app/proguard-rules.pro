@@ -162,6 +162,11 @@
 -dontwarn com.google.re2j.Matcher
 -dontwarn com.google.re2j.Pattern
 
+# GeckoView is intentionally built GMS-free (`exclude group: 'com.google.android.gms'`);
+# its optional WebAuthn FIDO2 Play Services bridge is unused and excluded at build time.
+-dontwarn com.google.android.gms.fido.**
+-dontwarn com.google.android.gms.tasks.**
+
 # Strip verbose/debug logcat calls in release builds (including GeckoView GeckoSession URL logs)
 -assumenosideeffects class android.util.Log {
     public static int v(...);
