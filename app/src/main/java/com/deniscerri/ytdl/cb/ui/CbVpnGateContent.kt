@@ -137,9 +137,9 @@ fun CbVpnGateContent(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = if (vpnStatus.isVpnActive) {
-                    "Your network traffic is encrypted through an active VPN tunnel. WebRTC IP leaks are also blocked."
+                    "Your network traffic is routed through an active VPN tunnel. WebRTC IP leaks are also blocked."
                 } else if (killSwitchEnabled) {
-                    "Strict VPN Kill-Switch is enabled. Connect a trusted VPN (such as Proton VPN or Windscribe) before browsing."
+                    "App-level VPN Kill-Switch is enabled (defense in depth). Connect a trusted VPN before browsing. For strict OS-enforced zero-leak routing, also enable Always-on VPN + Block connections without VPN in Android Settings."
                 } else {
                     "For stronger privacy, connect a trusted public VPN like Proton VPN or Windscribe before loading any page. No pages have been loaded yet."
                 },

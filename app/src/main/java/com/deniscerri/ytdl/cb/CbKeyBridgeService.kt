@@ -8,14 +8,25 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
  * Non-exported Main-Process Binder service providing zero-disk, RAM-only cross-process handoff
@@ -122,8 +133,8 @@ class CbKeyBridgeService : Service() {
                     val toVault = data.readInt() == 1
                     val quality = data.readInt()
                     val audioOnly = data.readInt() == 1
-                    val cookieHeader = data.readString()
-                    val netscapeCookies = data.readString()
+                    val cookiesPfd = readPipeFromParcel(data)
+                    val netscapeCookies = readUtf8FromPipe(cookiesPfd, MAX_COOKIES_PIPE_BYTES)
                     val userAgent = data.readString()
                     val referer = data.readString()
                     val directStreamUrl = data.readString()
@@ -139,7 +150,6 @@ class CbKeyBridgeService : Service() {
                             destinationVault = toVault,
                             quality = quality,
                             audioOnly = audioOnly,
-                            cookieHeader = cookieHeader,
                             netscapeCookies = netscapeCookies,
                             userAgent = userAgent,
                             referer = referer,
@@ -162,26 +172,60 @@ class CbKeyBridgeService : Service() {
                     true
                 }
 
-                TRANSACT_FETCH_MEDIA_INFO -> {
+                TRANSACT_FETCH_MEDIA_INFO_ASYNC -> {
                     data.enforceInterface(DESCRIPTOR)
+                    val requestId = data.readString().orEmpty()
                     val url = data.readString().orEmpty()
-                    val netscapeCookies = data.readString()
+                    val cookiesPfd = readPipeFromParcel(data)
                     val userAgent = data.readString()
                     val referer = data.readString()
-                    val result = mediaFetchHandler?.invoke(
-                        CbMediaFetchRequest(
-                            context = applicationContext,
-                            url = url,
-                            netscapeCookies = netscapeCookies,
-                            userAgent = userAgent,
-                            referer = referer,
-                        )
-                    ) ?: CbMediaFetchResult(ok = false, errorMessage = "Media fetch handler unavailable")
-                    reply?.writeNoException()
-                    reply?.writeInt(if (result.ok) 1 else 0)
-                    reply?.writeString(result.jsonMeta)
-                    reply?.writeByteArray(result.thumbnailBytes)
-                    reply?.writeString(result.errorMessage)
+                    val resultCallback = data.readStrongBinder()
+                    if (requestId.isBlank() || resultCallback == null) {
+                        runCatching { cookiesPfd?.close() }
+                        return true
+                    }
+                    // HIGH-06: Link death so if `:cb` dies/burns mid-fetch, main process immediately
+                    // cancels and kills the yt-dlp extraction subprocess.
+                    val deathRecipient = IBinder.DeathRecipient {
+                        mediaFetchCancelHandler?.invoke(requestId)
+                    }
+                    val linked = runCatching {
+                        resultCallback.linkToDeath(deathRecipient, 0)
+                        true
+                    }.getOrDefault(false)
+                    if (!linked) {
+                        runCatching { cookiesPfd?.close() }
+                        return true
+                    }
+                    bridgeIoScope.launch {
+                        val netscapeCookies = readUtf8FromPipe(cookiesPfd, MAX_COOKIES_PIPE_BYTES)
+                        val result = try {
+                            mediaFetchHandler?.invoke(
+                                CbMediaFetchRequest(
+                                    context = applicationContext,
+                                    requestId = requestId,
+                                    url = url,
+                                    netscapeCookies = netscapeCookies,
+                                    userAgent = userAgent,
+                                    referer = referer,
+                                )
+                            ) ?: CbMediaFetchResult(ok = false, errorMessage = "Media fetch handler unavailable")
+                        } catch (t: Throwable) {
+                            CbMediaFetchResult(ok = false, errorMessage = t.message ?: "Metadata fetch failed")
+                        } finally {
+                            runCatching { resultCallback.unlinkToDeath(deathRecipient, 0) }
+                        }
+                        deliverMediaFetchResult(resultCallback, requestId, result)
+                    }
+                    true
+                }
+
+                TRANSACT_CANCEL_MEDIA_FETCH -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val requestId = data.readString().orEmpty()
+                    if (requestId.isNotBlank()) {
+                        mediaFetchCancelHandler?.invoke(requestId)
+                    }
                     true
                 }
 
@@ -199,7 +243,6 @@ class CbKeyBridgeService : Service() {
         val destinationVault: Boolean,
         val quality: Int,
         val audioOnly: Boolean,
-        val cookieHeader: String?,
         val netscapeCookies: String?,
         val userAgent: String?,
         val referer: String?,
@@ -212,6 +255,7 @@ class CbKeyBridgeService : Service() {
 
     data class CbMediaFetchRequest(
         val context: Context,
+        val requestId: String,
         val url: String,
         val netscapeCookies: String?,
         val userAgent: String?,
@@ -250,6 +294,7 @@ class CbKeyBridgeService : Service() {
     companion object {
         const val DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbKeyBridge"
         const val CALLBACK_DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbLockCallback"
+        const val MEDIA_FETCH_CALLBACK_DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbMediaFetchCallback"
         const val TRANSACT_CLAIM_LINKED_SESSION = IBinder.FIRST_CALL_TRANSACTION + 1
         const val TRANSACT_QUERY_VAULT_STATUS = IBinder.FIRST_CALL_TRANSACTION + 2
         const val TRANSACT_REGISTER_LOCK_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 3
@@ -258,11 +303,18 @@ class CbKeyBridgeService : Service() {
         const val TRANSACT_STAGE_SETUP_SETTINGS = IBinder.FIRST_CALL_TRANSACTION + 6
         const val TRANSACT_CLAIM_SETUP_SETTINGS = IBinder.FIRST_CALL_TRANSACTION + 7
         const val TRANSACT_LOCK_LINKED_VAULT = IBinder.FIRST_CALL_TRANSACTION + 8
-        const val TRANSACT_FETCH_MEDIA_INFO = IBinder.FIRST_CALL_TRANSACTION + 9
+        const val TRANSACT_FETCH_MEDIA_INFO_ASYNC = IBinder.FIRST_CALL_TRANSACTION + 9
+        const val TRANSACT_CANCEL_MEDIA_FETCH = IBinder.FIRST_CALL_TRANSACTION + 10
         const val CALLBACK_ON_VAULT_LOCKED = IBinder.FIRST_CALL_TRANSACTION + 1
+        const val CALLBACK_ON_MEDIA_FETCH_RESULT = IBinder.FIRST_CALL_TRANSACTION + 1
 
         private const val HANDOFF_TTL_MS = 10_000L
         private const val HANDOFF_WATCHDOG_MS = 12_000L
+        private const val MAX_COOKIES_PIPE_BYTES = 512 * 1024
+        private const val MAX_JSON_PIPE_BYTES = 512 * 1024
+        private const val MAX_THUMB_PIPE_BYTES = 512 * 1024
+
+        private val bridgeIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private class RegisteredLockCallback(
             @Volatile var lockVaultOnDeath: Boolean,
@@ -284,6 +336,119 @@ class CbKeyBridgeService : Service() {
 
         @Volatile
         var mediaFetchHandler: ((CbMediaFetchRequest) -> CbMediaFetchResult)? = null
+
+        @Volatile
+        var mediaFetchCancelHandler: ((String) -> Unit)? = null
+
+        // --- Pipe helpers (HIGH-06: bypass 1 MiB Binder transaction buffer without disk writes) ---
+
+        private fun writeBytesToPipe(
+            bytes: ByteArray?,
+            wipeAfterWrite: Boolean = false,
+        ): ParcelFileDescriptor? {
+            if (bytes == null || bytes.isEmpty()) return null
+            val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull() ?: run {
+                if (wipeAfterWrite) bytes.fill(0)
+                return null
+            }
+            val readEnd = pipe[0]
+            val writeEnd = pipe[1]
+            bridgeIoScope.launch {
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                } catch (_: Throwable) {
+                    runCatching { writeEnd.close() }
+                } finally {
+                    if (wipeAfterWrite) bytes.fill(0)
+                }
+            }
+            return readEnd
+        }
+
+        private fun writeUtf8ToPipe(text: String?): ParcelFileDescriptor? {
+            if (text.isNullOrEmpty()) return null
+            return writeBytesToPipe(text.toByteArray(StandardCharsets.UTF_8), wipeAfterWrite = true)
+        }
+
+        private fun writePipeToParcel(parcel: Parcel, readEnd: ParcelFileDescriptor?) {
+            if (readEnd != null) {
+                parcel.writeInt(1)
+                readEnd.writeToParcel(parcel, 0)
+            } else {
+                parcel.writeInt(0)
+            }
+        }
+
+        private fun readPipeFromParcel(parcel: Parcel): ParcelFileDescriptor? {
+            return if (parcel.readInt() == 1) {
+                ParcelFileDescriptor.CREATOR.createFromParcel(parcel)
+            } else {
+                null
+            }
+        }
+
+        private fun readBytesFromPipe(pfd: ParcelFileDescriptor?, maxBytes: Int): ByteArray? {
+            if (pfd == null) return null
+            val buf = ByteArray(8192)
+            return try {
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    val baos = ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (total + n > maxBytes) {
+                            return null
+                        }
+                        baos.write(buf, 0, n)
+                        total += n
+                    }
+                    baos.toByteArray()
+                }
+            } catch (_: Throwable) {
+                runCatching { pfd.close() }
+                null
+            } finally {
+                buf.fill(0)
+            }
+        }
+
+        private fun readUtf8FromPipe(pfd: ParcelFileDescriptor?, maxBytes: Int): String? {
+            val bytes = readBytesFromPipe(pfd, maxBytes) ?: return null
+            return try {
+                String(bytes, StandardCharsets.UTF_8)
+            } finally {
+                bytes.fill(0)
+            }
+        }
+
+        private fun deliverMediaFetchResult(
+            callback: IBinder,
+            requestId: String,
+            result: CbMediaFetchResult,
+        ) {
+            val jsonPfd = writeUtf8ToPipe(result.jsonMeta)
+            val thumbPfd = writeBytesToPipe(result.thumbnailBytes, wipeAfterWrite = true)
+            val payload = Parcel.obtain()
+            try {
+                payload.writeInterfaceToken(MEDIA_FETCH_CALLBACK_DESCRIPTOR)
+                payload.writeString(requestId)
+                payload.writeInt(if (result.ok) 1 else 0)
+                writePipeToParcel(payload, jsonPfd)
+                writePipeToParcel(payload, thumbPfd)
+                payload.writeString(result.errorMessage)
+                callback.transact(CALLBACK_ON_MEDIA_FETCH_RESULT, payload, null, IBinder.FLAG_ONEWAY)
+            } catch (_: Throwable) {
+                // Caller died or disappeared; closing read ends unblocks pipe writers cleanly.
+            } finally {
+                runCatching { jsonPfd?.close() }
+                runCatching { thumbPfd?.close() }
+                payload.recycle()
+            }
+        }
 
         private fun ensureVaultLockHookRegistered() {
             if (vaultLockHookRegistered) return
@@ -599,7 +764,6 @@ class CbKeyBridgeService : Service() {
             toVault: Boolean,
             quality: Int,
             audioOnly: Boolean,
-            cookieHeader: String?,
             netscapeCookies: String?,
             userAgent: String?,
             referer: String?,
@@ -609,6 +773,7 @@ class CbKeyBridgeService : Service() {
             selectedFormatId: String? = null,
             selectedAudioFormatId: String? = null,
         ): Boolean {
+            val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
             return try {
@@ -618,8 +783,7 @@ class CbKeyBridgeService : Service() {
                 data.writeInt(if (toVault) 1 else 0)
                 data.writeInt(quality)
                 data.writeInt(if (audioOnly) 1 else 0)
-                data.writeString(cookieHeader)
-                data.writeString(netscapeCookies)
+                writePipeToParcel(data, cookiesPfd)
                 data.writeString(userAgent)
                 data.writeString(referer)
                 data.writeString(directStreamUrl)
@@ -633,6 +797,7 @@ class CbKeyBridgeService : Service() {
             } catch (_: Throwable) {
                 false
             } finally {
+                runCatching { cookiesPfd?.close() }
                 data.recycle()
                 reply.recycle()
             }
@@ -649,38 +814,114 @@ class CbKeyBridgeService : Service() {
             }
         }
 
-        fun clientFetchMediaInfo(
+        fun clientCancelMediaFetch(remote: IBinder, requestId: String) {
+            if (requestId.isBlank()) return
+            val data = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                data.writeString(requestId)
+                remote.transact(TRANSACT_CANCEL_MEDIA_FETCH, data, null, IBinder.FLAG_ONEWAY)
+            } catch (_: Throwable) {
+            } finally {
+                data.recycle()
+            }
+        }
+
+        /**
+         * Non-blocking, pipe-backed, cancellable metadata fetch over [CbKeyBridgeService] (HIGH-06).
+         * Cancelling the calling coroutine immediately sends [TRANSACT_CANCEL_MEDIA_FETCH] so the
+         * main process tears down the active yt-dlp subprocess.
+         */
+        suspend fun clientFetchMediaInfo(
             remote: IBinder,
             url: String,
             netscapeCookies: String?,
             userAgent: String?,
             referer: String?,
-        ): CbMediaFetchResult {
+            requestId: String = UUID.randomUUID().toString(),
+        ): CbMediaFetchResult = suspendCancellableCoroutine { cont ->
+            val completed = AtomicBoolean(false)
+            val remoteDeath = IBinder.DeathRecipient {
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbMediaFetchResult(ok = false, errorMessage = "Download bridge disconnected"))
+                }
+            }
+            val callbackBinder = object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    if (getCallingUid() != Process.myUid()) {
+                        throw SecurityException("Cross-UID media fetch callback denied")
+                    }
+                    if (code == CALLBACK_ON_MEDIA_FETCH_RESULT) {
+                        data.enforceInterface(MEDIA_FETCH_CALLBACK_DESCRIPTOR)
+                        val respId = data.readString().orEmpty()
+                        val ok = data.readInt() == 1
+                        val jsonPfd = readPipeFromParcel(data)
+                        val thumbPfd = readPipeFromParcel(data)
+                        val errMsg = data.readString()
+                        if (respId != requestId) {
+                            runCatching { jsonPfd?.close() }
+                            runCatching { thumbPfd?.close() }
+                            return true
+                        }
+                        bridgeIoScope.launch {
+                            val jsonMeta = readUtf8FromPipe(jsonPfd, MAX_JSON_PIPE_BYTES)
+                            val thumbBytes = readBytesFromPipe(thumbPfd, MAX_THUMB_PIPE_BYTES)
+                            runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                            if (completed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resume(
+                                    CbMediaFetchResult(
+                                        ok = ok,
+                                        jsonMeta = jsonMeta,
+                                        thumbnailBytes = thumbBytes,
+                                        errorMessage = errMsg,
+                                    )
+                                )
+                            } else {
+                                thumbBytes?.fill(0)
+                            }
+                        }
+                        return true
+                    }
+                    return super.onTransact(code, data, reply, flags)
+                }
+            }
+
+            cont.invokeOnCancellation {
+                completed.set(true)
+                runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                clientCancelMediaFetch(remote, requestId)
+            }
+
+            val linked = runCatching {
+                remote.linkToDeath(remoteDeath, 0)
+                true
+            }.getOrDefault(false)
+            if (!linked) {
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbMediaFetchResult(ok = false, errorMessage = "Download bridge disconnected"))
+                }
+                return@suspendCancellableCoroutine
+            }
+
+            val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
             val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            return try {
+            try {
                 data.writeInterfaceToken(DESCRIPTOR)
+                data.writeString(requestId)
                 data.writeString(url)
-                data.writeString(netscapeCookies)
+                writePipeToParcel(data, cookiesPfd)
                 data.writeString(userAgent)
                 data.writeString(referer)
-                remote.transact(TRANSACT_FETCH_MEDIA_INFO, data, reply, 0)
-                reply.readException()
-                val ok = reply.readInt() == 1
-                val jsonMeta = reply.readString()
-                val thumbBytes = reply.createByteArray()
-                val errMsg = reply.readString()
-                CbMediaFetchResult(
-                    ok = ok,
-                    jsonMeta = jsonMeta,
-                    thumbnailBytes = thumbBytes,
-                    errorMessage = errMsg,
-                )
+                data.writeStrongBinder(callbackBinder)
+                remote.transact(TRANSACT_FETCH_MEDIA_INFO_ASYNC, data, null, IBinder.FLAG_ONEWAY)
             } catch (t: Throwable) {
-                CbMediaFetchResult(ok = false, errorMessage = t.message ?: "Metadata fetch failed")
+                runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbMediaFetchResult(ok = false, errorMessage = t.message ?: "Metadata fetch failed"))
+                }
             } finally {
+                runCatching { cookiesPfd?.close() }
                 data.recycle()
-                reply.recycle()
             }
         }
     }

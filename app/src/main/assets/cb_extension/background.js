@@ -79,7 +79,8 @@ async function exportPrivateCookies() {
   const result = [];
   for (const storeId of storeIds) {
     try {
-      const list = await browser.cookies.getAll({ storeId });
+      // Include dFPI (Total Cookie Protection) partitioned cookies via `partitionKey: {}` (HIGH-13).
+      const list = await browser.cookies.getAll({ storeId, partitionKey: {} });
       for (const c of list) {
         result.push({
           name: c.name || "",
@@ -143,7 +144,7 @@ async function clearNonFireproofCookies(allowedDomains) {
   let removed = 0;
   for (const storeId of storeIds) {
     try {
-      const list = await browser.cookies.getAll({ storeId });
+      const list = await browser.cookies.getAll({ storeId, partitionKey: {} });
       for (const c of list) {
         const topLevel = (c.partitionKey && c.partitionKey.topLevelSite) ? c.partitionKey.topLevelSite : "";
         const keep = topLevel
@@ -168,6 +169,10 @@ async function clearNonFireproofCookies(allowedDomains) {
   return removed;
 }
 
+function sanitizeNetscapeField(raw) {
+  return String(raw || "").replace(/[\r\n\t]+/g, "");
+}
+
 async function getCookieHeaderForUrl(targetUrl) {
   if (!targetUrl) return { cookieHeader: "", netscapeCookies: "" };
   const storeIds = await getPrivateStoreIds();
@@ -177,23 +182,24 @@ async function getCookieHeaderForUrl(targetUrl) {
   const seenNetscape = new Set();
   for (const storeId of storeIds) {
     try {
-      const list = await browser.cookies.getAll({ url: targetUrl, storeId });
+      const list = await browser.cookies.getAll({ url: targetUrl, storeId, partitionKey: {} });
       for (const c of list) {
-        if (!c.name) continue;
-        const val = c.value || "";
-        const hKey = c.name + "=" + val;
+        const cleanName = sanitizeNetscapeField(c.name);
+        if (!cleanName) continue;
+        const cleanVal = sanitizeNetscapeField(c.value);
+        const hKey = cleanName + "=" + cleanVal;
         if (!seenHeader.has(hKey)) {
           seenHeader.add(hKey);
           pairs.push(hKey);
         }
-        const dom = c.domain || "";
+        const dom = sanitizeNetscapeField(c.domain);
         const includeSub = dom.startsWith(".") ? "TRUE" : "FALSE";
-        const path = c.path && c.path.startsWith("/") ? c.path : "/";
+        const path = sanitizeNetscapeField(c.path && c.path.startsWith("/") ? c.path : "/");
         const secure = c.secure ? "TRUE" : "FALSE";
         const exp = typeof c.expirationDate === "number" && c.expirationDate > 0
           ? String(Math.floor(c.expirationDate))
           : "0";
-        const nLine = [dom, includeSub, path, secure, exp, c.name, val].join("\t");
+        const nLine = [dom, includeSub, path, secure, exp, cleanName, cleanVal].join("\t");
         if (dom && !seenNetscape.has(nLine)) {
           seenNetscape.add(nLine);
           netscapeLines.push(nLine);

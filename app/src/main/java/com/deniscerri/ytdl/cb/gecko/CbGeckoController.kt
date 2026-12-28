@@ -7,6 +7,7 @@ import android.os.Looper
 import com.deniscerri.ytdl.cb.CbCookieEntry
 import com.deniscerri.ytdl.cb.CbDohProvider
 import com.deniscerri.ytdl.cb.CbEncryptedSettings
+import com.deniscerri.ytdl.cb.CbProfileSlot
 import com.deniscerri.ytdl.cb.CbSearchEngine
 import com.deniscerri.ytdl.cb.CbSessionManager
 import com.deniscerri.ytdl.cb.CbStorage
@@ -45,9 +46,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class CbUrlCookieBundle(
-    val cookieHeader: String,
     val netscapeCookies: String,
     val userAgent: String,
+)
+
+data class CbExtensionPromptRequest(
+    val extensionId: String,
+    val extensionName: String,
+    val isUpdate: Boolean,
+    val permissions: List<String>,
+    val origins: List<String>,
+    val onDecision: (allow: Boolean) -> Unit,
 )
 
 /**
@@ -57,11 +66,15 @@ data class CbUrlCookieBundle(
  * Security & RAM guarantees:
  * - Always creates sessions with `usePrivateMode(true)`, `useTrackingProtection(true)`, and
  *   `suspendMediaWhenInactive(true)`.
- * - Disables WebRTC (`media.peerconnection.enabled = false`), disk HTTP cache, WebAuthn/GMS,
- *   search suggestions, battery/beacon/geo APIs, autofill, and remote debugging.
+ * - Isolates Primary vs Decoy Gecko profiles via `-profile <no_backup/cb_gecko_profiles/{slot}>`
+ *   and scrubs ephemeral caches on Fire/shutdown.
+ * - Disables WebRTC (`media.peerconnection.enabled = false`), disk HTTP/media cache, WebAuthn/GMS,
+ *   search suggestions, telemetry/studies, prefetch, captive portal, battery/beacon/geo APIs,
+ *   autofill, and remote debugging.
  * - Hibernates background tabs (`setActive(false)` + `PRIORITY_DEFAULT`).
  * - Suppresses lock-screen media notifications via [MediaSession.Delegate] and pauses media on lock.
- * - Enforces VPN Kill-Switch and blocks external app URI escapes by default.
+ * - Enforces VPN Kill-Switch, LNA blocking, explicit extension permission review, and blocks
+ *   external app URI escapes by default.
  */
 class CbGeckoController(
     context: Context,
@@ -71,6 +84,7 @@ class CbGeckoController(
     private val onExternalDownloadIntercepted: (url: String, contentType: String) -> Unit,
     private val onFullscreenChanged: (Boolean) -> Unit,
     private val onCheckpointSessionRequested: () -> Unit,
+    private val onExtensionPermissionPrompt: ((CbExtensionPromptRequest) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -100,7 +114,8 @@ class CbGeckoController(
     val extensionsState: StateFlow<List<CbInstalledExtension>> = _extensionsState.asStateFlow()
 
     private val userExtensionsById = ConcurrentHashMap<String, WebExtension>()
-    private val pendingUserExtensionInstall = AtomicBoolean(false)
+    private val pendingUserInstallUrls = ConcurrentHashMap.newKeySet<String>()
+    private val pendingPromptDeniers = ConcurrentHashMap.newKeySet<() -> Unit>()
 
     @Volatile
     private var nativePort: WebExtension.Port? = null
@@ -109,12 +124,22 @@ class CbGeckoController(
     private val pendingRpc = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private var isShutDown = false
 
-    fun initialize(settings: CbEncryptedSettings) {
+    fun initialize(
+        settings: CbEncryptedSettings,
+        profileSlot: CbProfileSlot = CbProfileSlot.PRIMARY,
+    ) {
         if (runtime != null || isShutDown) return
 
         val configYaml = writePrivacyConfigYaml(settings)
+        val profileDir = CbStorage.geckoProfileDir(appContext, profileSlot)
+        val safeBrowsingMode = if (settings.safeBrowsingEnabled) {
+            ContentBlocking.SafeBrowsing.DEFAULT
+        } else {
+            ContentBlocking.SafeBrowsing.NONE
+        }
         val cbSettingsBuilder = ContentBlocking.Settings.Builder()
             .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .safeBrowsing(safeBrowsingMode)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
@@ -125,6 +150,7 @@ class CbGeckoController(
             .queryParameterStrippingPrivateBrowsingEnabled(true)
 
         val runtimeBuilder = GeckoRuntimeSettings.Builder()
+            .arguments(arrayOf("-profile", profileDir.absolutePath))
             .configFilePath(configYaml.absolutePath)
             .contentBlocking(cbSettingsBuilder.build())
             .globalPrivacyControlEnabled(true)
@@ -137,15 +163,16 @@ class CbGeckoController(
             .consoleOutput(false)
             .debugLogging(false)
             .aboutConfigEnabled(false)
+            .setLnaEnabled(true)
             .setLnaBlocking(true)
             .setLnaBlockTrackers(true)
 
         if (settings.dohProvider != CbDohProvider.OFF && settings.dohProvider.trrUri.isNotBlank()) {
             runtimeBuilder
-                .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+                .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
                 .trustedRecursiveResolverUri(settings.dohProvider.trrUri)
         } else {
-            runtimeBuilder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            runtimeBuilder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_DISABLED)
         }
 
         val rt = GeckoRuntime.create(appContext, runtimeBuilder.build())
@@ -172,11 +199,15 @@ class CbGeckoController(
             s.setGlobalPrivacyControl(true)
             s.setFingerprintingProtection(settings.strictAntiFingerprinting)
             s.setFingerprintingProtectionPrivateBrowsing(settings.strictAntiFingerprinting)
+            s.contentBlocking.setSafeBrowsing(
+                if (settings.safeBrowsingEnabled) ContentBlocking.SafeBrowsing.DEFAULT
+                else ContentBlocking.SafeBrowsing.NONE
+            )
             if (settings.dohProvider != CbDohProvider.OFF && settings.dohProvider.trrUri.isNotBlank()) {
-                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
                 s.setTrustedRecursiveResolverUri(settings.dohProvider.trrUri)
             } else {
-                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+                s.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_DISABLED)
             }
         }
     }
@@ -419,6 +450,21 @@ class CbGeckoController(
         }
     }
 
+    /**
+     * Immediately stops all active page loads and pauses media across every tab (e.g. when the
+     * VPN tunnel drops while Kill-Switch is enabled).
+     */
+    fun stopAllTabs() {
+        tabs.forEach { tab ->
+            runCatching { tab.session.stop() }
+            runCatching { tab.activeMediaSession?.pause() }
+            if (tab.model.isLoading) {
+                tab.model = tab.model.copy(isLoading = false, progress = 0)
+            }
+        }
+        publishTabsState()
+    }
+
     fun activeTabModel(): CbTabUiModel? = currentManagedTab()?.model
 
     fun snapshotTabs(): List<CbTabSnapshot> = tabs
@@ -504,19 +550,18 @@ class CbGeckoController(
 
     /**
      * Reads cookies strictly for [targetUrl] directly out of Gecko's private RAM store without
-     * touching disk, returning both Netscape format (for yt-dlp StringIO) and raw `Cookie:` header.
+     * touching disk, returning Netscape format (for yt-dlp StringIO) and the active User-Agent.
      */
     suspend fun getCookiesForUrl(targetUrl: String): CbUrlCookieBundle {
         val ua = runCatching { GeckoSession.getDefaultUserAgent() }.getOrDefault("")
         if (!awaitBridgeReady(1_500L)) {
-            return CbUrlCookieBundle(cookieHeader = "", netscapeCookies = "", userAgent = ua)
+            return CbUrlCookieBundle(netscapeCookies = "", userAgent = ua)
         }
         val resp = sendBridgeRpc(
             JSONObject().put("cmd", "get_cookies_for_url").put("url", targetUrl),
             timeoutMs = 3_000L,
         )
         return CbUrlCookieBundle(
-            cookieHeader = resp?.optString("cookieHeader", "").orEmpty(),
             netscapeCookies = resp?.optString("netscapeCookies", "").orEmpty(),
             userAgent = ua,
         )
@@ -532,16 +577,51 @@ class CbGeckoController(
                 origins: Array<out String>,
                 dataCollectionPermissions: Array<out String>,
             ): GeckoResult<WebExtension.PermissionPromptResponse> {
-                // Only approve installs explicitly triggered from Confidential Browser's Extensions tab;
-                // always grant private browsing permission and always refuse telemetry/data collection.
-                val approve = pendingUserExtensionInstall.get()
-                return GeckoResult.fromValue(
-                    WebExtension.PermissionPromptResponse(
-                        approve,
-                        approve,
-                        false,
+                // HIGH-05: Only permit installs initiated from Confidential Browser's Extensions tab,
+                // require explicit UI review of requested permissions & host origins, and ALWAYS
+                // deny telemetry / data collection (`false`).
+                val promptHandler = onExtensionPermissionPrompt
+                if (pendingUserInstallUrls.isEmpty() || promptHandler == null || isShutDown) {
+                    return GeckoResult.fromValue(
+                        WebExtension.PermissionPromptResponse(false, false, false)
                     )
-                )
+                }
+                val result = GeckoResult<WebExtension.PermissionPromptResponse>()
+                val decided = AtomicBoolean(false)
+                var denierRef: (() -> Unit)? = null
+                val finish: (Boolean) -> Unit = { allow ->
+                    if (decided.compareAndSet(false, true)) {
+                        denierRef?.let { pendingPromptDeniers.remove(it) }
+                        result.complete(
+                            WebExtension.PermissionPromptResponse(
+                                allow,
+                                allow,
+                                false,
+                            )
+                        )
+                    }
+                }
+                val denier: () -> Unit = { finish(false) }
+                denierRef = denier
+                pendingPromptDeniers.add(denier)
+                val name = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id
+                mainHandler.post {
+                    if (isShutDown) {
+                        finish(false)
+                    } else {
+                        promptHandler(
+                            CbExtensionPromptRequest(
+                                extensionId = extension.id,
+                                extensionName = name,
+                                isUpdate = false,
+                                permissions = permissions.toList(),
+                                origins = origins.toList(),
+                                onDecision = finish,
+                            )
+                        )
+                    }
+                }
+                return result
             }
 
             override fun onUpdatePrompt(
@@ -550,7 +630,41 @@ class CbGeckoController(
                 origins: Array<out String>,
                 dataCollectionPermissions: Array<out String>,
             ): GeckoResult<AllowOrDeny> {
-                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                // HIGH-05: Never silently grant escalated permissions on extension updates.
+                val promptHandler = onExtensionPermissionPrompt
+                if (promptHandler == null || isShutDown) {
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                val result = GeckoResult<AllowOrDeny>()
+                val decided = AtomicBoolean(false)
+                var denierRef: (() -> Unit)? = null
+                val finish: (Boolean) -> Unit = { allow ->
+                    if (decided.compareAndSet(false, true)) {
+                        denierRef?.let { pendingPromptDeniers.remove(it) }
+                        result.complete(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                    }
+                }
+                val denier: () -> Unit = { finish(false) }
+                denierRef = denier
+                pendingPromptDeniers.add(denier)
+                val name = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id
+                mainHandler.post {
+                    if (isShutDown) {
+                        finish(false)
+                    } else {
+                        promptHandler(
+                            CbExtensionPromptRequest(
+                                extensionId = extension.id,
+                                extensionName = name,
+                                isUpdate = true,
+                                permissions = permissions.toList(),
+                                origins = origins.toList(),
+                                onDecision = finish,
+                            )
+                        )
+                    }
+                }
+                return result
             }
         })
     }
@@ -603,10 +717,10 @@ class CbGeckoController(
             onComplete(false, "Browser engine is still starting.")
             return
         }
-        pendingUserExtensionInstall.set(true)
+        pendingUserInstallUrls.add(trimmed)
         controller.install(trimmed, WebExtensionController.INSTALLATION_METHOD_MANAGER).accept(
             { ext ->
-                pendingUserExtensionInstall.set(false)
+                pendingUserInstallUrls.remove(trimmed)
                 if (ext == null) {
                     refreshExtensions()
                     onComplete(false, "Extension installation returned empty result.")
@@ -624,7 +738,7 @@ class CbGeckoController(
                 )
             },
             { err ->
-                pendingUserExtensionInstall.set(false)
+                pendingUserInstallUrls.remove(trimmed)
                 refreshExtensions()
                 onComplete(false, err?.message ?: "Failed to install extension.")
             },
@@ -700,6 +814,9 @@ class CbGeckoController(
     fun shutdown() {
         if (isShutDown) return
         isShutDown = true
+        pendingUserInstallUrls.clear()
+        pendingPromptDeniers.toList().forEach { runCatching { it() } }
+        pendingPromptDeniers.clear()
         pendingRpc.values.forEach { it.cancel() }
         pendingRpc.clear()
         runCatching { nativePort?.disconnect() }
@@ -1108,14 +1225,31 @@ class CbGeckoController(
               security.webauth.webauthn: false
               browser.cache.disk.enable: false
               browser.cache.disk.capacity: 0
+              browser.cache.offline.enable: false
               browser.cache.memory.enable: true
               browser.cache.memory.capacity: 32768
+              browser.privatebrowsing.forceMediaMemoryCache: true
+              media.cache_size: 0
               browser.sessionstore.interval: 999999999
               browser.search.suggest.enabled: false
               cookiebanners.service.mode.privateBrowsing: 1
               dom.battery.enabled: false
               beacon.enabled: false
               geo.enabled: false
+              datareporting.healthreport.uploadEnabled: false
+              datareporting.policy.dataSubmissionEnabled: false
+              toolkit.telemetry.enabled: false
+              toolkit.telemetry.unified: false
+              app.shield.optoutstudies.enabled: false
+              network.captive-portal-service.enabled: false
+              network.connectivity-service.enabled: false
+              network.dns.disablePrefetch: true
+              network.prefetch-next: false
+              network.predictor.enabled: false
+              network.http.speculative-parallel-limit: 0
+              dom.push.enabled: false
+              extensions.update.enabled: false
+              extensions.blocklist.enabled: false
               fission.webContentIsolationStrategy: 2
               dom.ipc.processCount: 2
               dom.ipc.processCount.webIsolated: 1

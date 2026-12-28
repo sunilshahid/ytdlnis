@@ -92,6 +92,7 @@ import com.deniscerri.ytdl.cb.CbSessionManager
 import com.deniscerri.ytdl.cb.CbStorage
 import com.deniscerri.ytdl.cb.CbStorageMode
 import com.deniscerri.ytdl.cb.CbVpnGuard
+import com.deniscerri.ytdl.cb.gecko.CbExtensionPromptRequest
 import com.deniscerri.ytdl.cb.gecko.CbGeckoController
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultNoPersonalizedLearningProvider
@@ -160,6 +161,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var installingExtensionUrls by mutableStateOf<Set<String>>(emptySet())
     private var isFullscreen by mutableStateOf(false)
     private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
+    private var pendingExtensionPrompt by mutableStateOf<CbExtensionPromptRequest?>(null)
     private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
     private var isFetchingMedia by mutableStateOf(false)
     private var fetchedMediaInfo by mutableStateOf<CbFetchedMediaInfo?>(null)
@@ -184,6 +186,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var backgroundLockAtElapsedMs: Long = 0L
     private var checkpointJob: Job? = null
     private var downloadFetchJob: Job? = null
+    private var activeFetchRequestId: String? = null
     private var closingInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var fireBurnForceKillRunnable: Runnable? = null
@@ -303,8 +306,26 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         encryptedSettings.screenshotProtectionEnabled,
                         secureDialogVisible,
                         showConfirmFireDialog,
+                        pendingExtensionPrompt,
                     ) {
                         refreshWindowSecurity()
+                    }
+
+                    // CRIT-06: Live VPN Kill-Switch enforcement — if VPN disconnects while browsing
+                    // with Kill-Switch enabled, immediately abort active page loads and format fetch
+                    // and return to the VPN gate.
+                    LaunchedEffect(stage, vpnStatus.isVpnActive, publicMeta.vpnKillSwitchEnabled) {
+                        if (stage == Stage.BROWSER && publicMeta.vpnKillSwitchEnabled && !vpnStatus.isVpnActive) {
+                            geckoController?.stopAllTabs()
+                            clearDownloadFetchState()
+                            downloadSheetRequest = null
+                            Toast.makeText(
+                                this@ConfidentialBrowserActivity,
+                                "VPN disconnected — Kill-Switch stopped active loads",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            stage = Stage.VPN_GATE
+                        }
                     }
 
                     BrowserScreenRouter(
@@ -327,6 +348,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         lockoutRemainingMs = lockoutRemainingMs,
                         showConfirmFireDialog = showConfirmFireDialog,
                         pendingExternalUri = pendingExternalUriPrompt,
+                        pendingExtensionPrompt = pendingExtensionPrompt,
                         downloadSheetRequest = downloadSheetRequest,
                         isFetchingMedia = isFetchingMedia,
                         fetchedMediaInfo = fetchedMediaInfo,
@@ -350,6 +372,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 })
                             }
                         },
+                        onResolveExtensionPrompt = { allow ->
+                            val req = pendingExtensionPrompt
+                            pendingExtensionPrompt = null
+                            req?.onDecision?.invoke(allow)
+                        },
                         onDismissDownloadSheet = {
                             downloadSheetRequest = null
                             clearDownloadFetchState()
@@ -358,8 +385,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             downloadSheetRequest?.pageUrl?.let { startDownloadMetadataFetch(it) }
                         },
                         onSkipMediaFetch = {
-                            downloadFetchJob?.cancel()
-                            downloadFetchJob = null
+                            cancelActiveMediaFetch()
                             isFetchingMedia = false
                             mediaFetchError = null
                         },
@@ -569,6 +595,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     override fun onDestroy() {
         fireBurnForceKillRunnable?.let { mainHandler.removeCallbacks(it) }
         fireBurnForceKillRunnable = null
+        dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
         vpnGuard.stop()
         theftDetector.stop()
@@ -706,7 +733,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             stage == Stage.SETUP ||
             stage == Stage.UNLOCK ||
             secureDialogVisible ||
-            showConfirmFireDialog
+            showConfirmFireDialog ||
+            pendingExtensionPrompt != null
 
     private fun refreshWindowSecurity() {
         val protect = shouldForceSecureWindow() || encryptedSettings.screenshotProtectionEnabled
@@ -965,8 +993,12 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             onCheckpointSessionRequested = {
                 scheduleSessionCheckpoint()
             },
+            onExtensionPermissionPrompt = { request ->
+                dismissPendingExtensionPromptAsDenied()
+                pendingExtensionPrompt = request
+            },
         )
-        controller.initialize(encryptedSettings)
+        controller.initialize(encryptedSettings, CbSessionManager.profileSlot)
         geckoController = controller
 
         // Import encrypted cookies into Gecko's private RAM store BEFORE loading restored tabs.
@@ -1136,8 +1168,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
+    private fun dismissPendingExtensionPromptAsDenied() {
+        val pending = pendingExtensionPrompt
+        pendingExtensionPrompt = null
+        pending?.onDecision?.invoke(false)
+    }
+
     private fun handleDockDownloadTap(tab: CbTabUiModel) {
         if (tab.isBlank || !tab.url.startsWith("http")) return
+        if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
+            Toast.makeText(this, "VPN Kill-Switch blocked download — reconnect VPN first", Toast.LENGTH_SHORT).show()
+            stage = Stage.VPN_GATE
+            return
+        }
         val settings = encryptedSettings
         if (settings.downloadAction == CbDownloadAction.DIRECT_PRESET) {
             val dest = if (settings.downloadDestination == CbDownloadDestination.PRIVATE_VAULT && vaultBridgeStatus.initialized) {
@@ -1171,9 +1214,18 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearDownloadFetchState() {
+    private fun cancelActiveMediaFetch() {
+        val reqId = activeFetchRequestId
+        activeFetchRequestId = null
         downloadFetchJob?.cancel()
         downloadFetchJob = null
+        if (!reqId.isNullOrBlank()) {
+            bridgeBinder?.let { CbKeyBridgeService.clientCancelMediaFetch(it, reqId) }
+        }
+    }
+
+    private fun clearDownloadFetchState() {
+        cancelActiveMediaFetch()
         isFetchingMedia = false
         mediaFetchError = null
         val oldBmp = fetchedMediaInfo?.thumbnail
@@ -1185,7 +1237,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun startDownloadMetadataFetch(url: String) {
         val remote = bridgeBinder ?: return
+        if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
+            mediaFetchError = "VPN Kill-Switch active — reconnect VPN first"
+            stage = Stage.VPN_GATE
+            return
+        }
         clearDownloadFetchState()
+        val requestId = UUID.randomUUID().toString()
+        activeFetchRequestId = requestId
         isFetchingMedia = true
         val gen = CbSessionManager.generation()
         downloadFetchJob = lifecycleScope.launch {
@@ -1197,10 +1256,18 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     netscapeCookies = cookieBundle?.netscapeCookies,
                     userAgent = cookieBundle?.userAgent,
                     referer = url,
+                    requestId = requestId,
                 )
             }
-            if (downloadSheetRequest?.pageUrl != url) return@launch
+            if (activeFetchRequestId == requestId) {
+                activeFetchRequestId = null
+            }
+            if (downloadSheetRequest?.pageUrl != url) {
+                result.thumbnailBytes?.fill(0)
+                return@launch
+            }
             if (!result.ok || result.jsonMeta.isNullOrBlank()) {
+                result.thumbnailBytes?.fill(0)
                 isFetchingMedia = false
                 mediaFetchError = result.errorMessage ?: "Couldn't fetch formats (using quick mode)"
                 return@launch
@@ -1325,6 +1392,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     }
 
     private fun handleDownloadSubmission(submission: CbDownloadSubmission) {
+        if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
+            Toast.makeText(this, "VPN Kill-Switch blocked download — reconnect VPN first", Toast.LENGTH_SHORT).show()
+            stage = Stage.VPN_GATE
+            return
+        }
         val remote = bridgeBinder
         if (remote == null) {
             Toast.makeText(this, "Download bridge unavailable", Toast.LENGTH_SHORT).show()
@@ -1344,7 +1416,6 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     toVault = submission.destination == CbDownloadDestination.PRIVATE_VAULT,
                     quality = submission.quality,
                     audioOnly = submission.audioOnly,
-                    cookieHeader = cookieBundle?.cookieHeader,
                     netscapeCookies = cookieBundle?.netscapeCookies,
                     userAgent = cookieBundle?.userAgent,
                     referer = submission.pageUrl,
@@ -1368,6 +1439,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun executeFireBurn(syncCookiesFirst: Boolean, animate: Boolean = true) {
         if (closingInFlight) return
         closingInFlight = true
+        dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
         theftDetector.stop()
         geckoController?.pauseAllMedia()
@@ -1446,6 +1518,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private fun lockAndClose(fastKill: Boolean) {
         if (closingInFlight) return
         closingInFlight = true
+        dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
         theftDetector.stop()
         geckoController?.pauseAllMedia()
@@ -1541,6 +1614,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         lockoutRemainingMs: Long,
         showConfirmFireDialog: Boolean,
         pendingExternalUri: String?,
+        pendingExtensionPrompt: CbExtensionPromptRequest?,
         downloadSheetRequest: DownloadSheetRequest?,
         isFetchingMedia: Boolean,
         fetchedMediaInfo: CbFetchedMediaInfo?,
@@ -1551,6 +1625,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onFireBurnAnimationDone: () -> Unit,
         onDismissExternalUri: () -> Unit,
         onConfirmExternalUri: (String) -> Unit,
+        onResolveExtensionPrompt: (Boolean) -> Unit,
         onDismissDownloadSheet: () -> Unit,
         onRequestMediaFetch: () -> Unit,
         onSkipMediaFetch: () -> Unit,
@@ -1871,6 +1946,54 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 },
                 dismissButton = {
                     TextButton(onClick = onDismissExternalUri) { Text("Keep Blocked") }
+                },
+            )
+        }
+
+        if (pendingExtensionPrompt != null) {
+            AlertDialog(
+                onDismissRequest = { onResolveExtensionPrompt(false) },
+                title = {
+                    Text(
+                        if (pendingExtensionPrompt.isUpdate) {
+                            "Approve Extension Update?"
+                        } else {
+                            "Install ${pendingExtensionPrompt.extensionName}?"
+                        }
+                    )
+                },
+                text = {
+                    val perms = pendingExtensionPrompt.permissions.take(8)
+                    val hosts = pendingExtensionPrompt.origins.take(6)
+                    val details = buildString {
+                        append("Extension: ${pendingExtensionPrompt.extensionName}\n")
+                        if (perms.isNotEmpty()) {
+                            append("\nPermissions:\n")
+                            perms.forEach { append("• $it\n") }
+                            if (pendingExtensionPrompt.permissions.size > perms.size) {
+                                append("• +${pendingExtensionPrompt.permissions.size - perms.size} more\n")
+                            }
+                        }
+                        if (hosts.isNotEmpty()) {
+                            append("\nSite access:\n")
+                            hosts.forEach { append("• $it\n") }
+                            if (pendingExtensionPrompt.origins.size > hosts.size) {
+                                append("• +${pendingExtensionPrompt.origins.size - hosts.size} more\n")
+                            }
+                        }
+                        append("\nTelemetry / data collection: Denied automatically.")
+                    }
+                    Text(details)
+                },
+                confirmButton = {
+                    TextButton(onClick = { onResolveExtensionPrompt(true) }) {
+                        Text(if (pendingExtensionPrompt.isUpdate) "Approve Update" else "Install")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onResolveExtensionPrompt(false) }) {
+                        Text("Deny")
+                    }
                 },
             )
         }

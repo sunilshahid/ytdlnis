@@ -740,8 +740,8 @@ fun CbSettingsSheet(
                                         onCheckedChange = { onUpdatePublicMeta(publicMeta.copy(vpnReminderEnabled = it)) },
                                     )
                                     CbSwitchPreference(
-                                        title = "Strict VPN Kill-Switch",
-                                        summary = "Block all page loads automatically if VPN drops",
+                                        title = "VPN Kill-Switch (app-level)",
+                                        summary = "Stop loads & downloads if VPN drops. For kernel-level guarantee, also enable Android Always-on VPN lockdown.",
                                         iconRes = R.drawable.baseline_security_24,
                                         checked = publicMeta.vpnKillSwitchEnabled,
                                         onCheckedChange = {
@@ -766,6 +766,13 @@ fun CbSettingsSheet(
                                         onSelect = { idx ->
                                             onUpdateSettings(settings.copy(dohProvider = CbDohProvider.entries[idx]))
                                         },
+                                    )
+                                    CbSwitchPreference(
+                                        title = "Safe Browsing protection",
+                                        summary = "Warn against malware & phishing sites (disable if you prefer zero Safe Browsing list updates)",
+                                        iconRes = R.drawable.ic_cb_shield_vpn,
+                                        checked = settings.safeBrowsingEnabled,
+                                        onCheckedChange = { onUpdateSettings(settings.copy(safeBrowsingEnabled = it)) },
                                     )
                                     CbSwitchPreference(
                                         title = "Strict Anti-Fingerprinting (RFP)",

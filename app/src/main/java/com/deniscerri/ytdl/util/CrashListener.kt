@@ -54,9 +54,10 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
 
         val fullTrace = runCatching { throwable.stackTraceToString() }
             .getOrElse { "${throwable.javaClass.name}: ${throwable.message.orEmpty()}" }
-        val isVaultRelated = isVaultSensitiveText(fullTrace)
+        val currentProc = currentProcessName()
+        val isSensitive = isSensitiveProcessName(currentProc) || isVaultSensitiveText(fullTrace)
 
-        if (!isVaultRelated) {
+        if (!isSensitive) {
             runCatching {
                 Log.e(TAG, "FATAL EXCEPTION in thread ${thread.name}", throwable)
                 val report = buildReport(
@@ -130,6 +131,7 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
         }
 
         fun recordNonFatal(tag: String, throwable: Throwable, extra: String? = null) {
+            if (isSensitiveProcessName(currentProcessName())) return
             val app = cachedAppContext ?: return
             val fullTrace = runCatching { throwable.stackTraceToString() }
                 .getOrElse { "${throwable.javaClass.name}: ${throwable.message.orEmpty()}" }
@@ -221,6 +223,12 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
 
             for (info in relevant) {
                 if (info.timestamp > maxSeen) maxSeen = info.timestamp
+                // HIGH-09: Entry-point process classification — never import crashes/ANRs/LMKs from
+                // Confidential Browser (`:cb`), GeckoView child processes (`:tab*`, `:gpu`, etc.),
+                // or `:incognito_process` into the public Room `logs` table.
+                if (isSensitiveProcessName(info.processName)) {
+                    continue
+                }
                 val reasonLabel = when (info.reason) {
                     ApplicationExitInfo.REASON_CRASH_NATIVE -> "NATIVE CRASH"
                     ApplicationExitInfo.REASON_ANR -> "ANR"
@@ -363,16 +371,59 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
         private val urlRedactionRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
         private val storagePathRedactionRegex = Regex("""/(?:storage|data)/\S+""")
 
-        private fun isVaultSensitiveText(text: String): Boolean {
+        internal fun isSensitiveProcessName(processName: String?): Boolean {
+            val proc = processName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (proc.isEmpty()) return false
+            val suffix = proc.substringAfter(':', "")
+            if (suffix.isEmpty()) return false
+            return suffix == "cb" ||
+                suffix == "incognito_process" ||
+                suffix.startsWith("tab") ||
+                suffix.startsWith("isolatedtab") ||
+                suffix.startsWith("gpu") ||
+                suffix.startsWith("socket") ||
+                suffix.startsWith("media") ||
+                suffix.contains("gecko") ||
+                suffix.contains("mozilla")
+        }
+
+        private fun currentProcessName(): String? {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { android.app.Application.getProcessName() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            }
+            return runCatching {
+                File("/proc/self/cmdline").readText(Charsets.UTF_8).trim('\u0000', ' ', '\n', '\r')
+            }.getOrNull()
+        }
+
+        internal fun isVaultSensitiveText(text: String): Boolean {
             if (text.isEmpty()) return false
             return text.contains(".vault.", ignoreCase = true) ||
+                text.contains(".cb.", ignoreCase = true) ||
+                text.contains(":cb", ignoreCase = true) ||
                 text.contains("vault://", ignoreCase = true) ||
                 text.contains("vault_tmp", ignoreCase = true) ||
                 text.contains("no_backup/vault", ignoreCase = true) ||
+                text.contains("no_backup/cb", ignoreCase = true) ||
+                text.contains("cb_vault", ignoreCase = true) ||
+                text.contains("cb_gecko", ignoreCase = true) ||
+                text.contains("cbmeta_", ignoreCase = true) ||
                 text.contains("VaultDownload", ignoreCase = true) ||
                 text.contains("VaultActivity", ignoreCase = true) ||
                 text.contains("VaultVideoPlayer", ignoreCase = true) ||
                 text.contains("VaultImport", ignoreCase = true) ||
+                text.contains("VaultCooldownCheckpointWorker", ignoreCase = true) ||
+                text.contains("app_state_checkpoint", ignoreCase = true) ||
+                text.contains("ConfidentialBrowser", ignoreCase = true) ||
+                text.contains("CbDownload", ignoreCase = true) ||
+                text.contains("CbKeyBridge", ignoreCase = true) ||
+                text.contains("CbStorage", ignoreCase = true) ||
+                text.contains("CbSession", ignoreCase = true) ||
+                text.contains("CbGecko", ignoreCase = true) ||
+                text.contains("geckoview", ignoreCase = true) ||
                 text.contains("streamVault", ignoreCase = true) ||
                 text.contains("VaultResolver", ignoreCase = true) ||
                 text.contains("prepareVaultExtractor", ignoreCase = true) ||
@@ -380,7 +431,9 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
                 text.contains("AppStartupVault", ignoreCase = true) ||
                 text.contains("observe_default_vault_target", ignoreCase = true) ||
                 text.contains("VST2") ||
-                text.contains("VERR")
+                text.contains("VERR") ||
+                text.contains("CBM1") ||
+                text.contains("CBME")
         }
 
         private fun captureLogcatTail(): String = runCatching {
@@ -395,7 +448,12 @@ class CrashListener(context: Context) : Thread.UncaughtExceptionHandler {
                         line.contains("media_sync", ignoreCase = true) ||
                         line.contains("observe", ignoreCase = true) ||
                         line.contains("PoToken", ignoreCase = true) ||
-                        line.contains("SessionOrchestrator", ignoreCase = true)
+                        line.contains("SessionOrchestrator", ignoreCase = true) ||
+                        line.contains("Gecko", ignoreCase = true) ||
+                        line.contains("ConfidentialBrowser", ignoreCase = true) ||
+                        line.contains("CbKeyBridge", ignoreCase = true) ||
+                        line.contains("CbDownload", ignoreCase = true) ||
+                        line.contains("cb_extension", ignoreCase = true)
                 }
                 .map { line ->
                     line.replace(urlRedactionRegex, "<redacted-url>")

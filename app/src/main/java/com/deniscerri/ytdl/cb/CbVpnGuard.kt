@@ -103,11 +103,23 @@ class CbVpnGuard(context: Context) {
         private fun isVpnCurrentlyActive(cm: ConnectivityManager?): Boolean {
             if (cm == null) return false
             return runCatching {
+                // Prefer activeNetwork check first (verifies VPN transport + internet routing
+                // rather than accepting local-only non-routing VPN stubs).
+                val active = cm.activeNetwork
+                val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+                if (activeCaps != null &&
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                ) {
+                    return@runCatching true
+                }
                 @Suppress("DEPRECATION")
                 val networks = cm.allNetworks
                 networks.any { net ->
                     val caps = cm.getNetworkCapabilities(net)
-                    caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    caps != null &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 }
             }.getOrDefault(false)
         }

@@ -180,6 +180,7 @@ data class CbEncryptedSettings(
     val clipboardAutoClear: Boolean = true,
     val desktopModeDefault: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
+    val safeBrowsingEnabled: Boolean = true,
 )
 
 data class CbCookieEntry(

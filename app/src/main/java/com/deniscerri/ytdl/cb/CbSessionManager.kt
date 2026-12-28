@@ -337,8 +337,14 @@ object CbSessionManager {
         terminateProcess: Boolean = true,
         shutdownGecko: Boolean = true,
     ) {
+        val activeSlot = synchronized(lock) { profileSlot }
         burnSessionInDir(CbStorage.rootDir(context), shutdownGecko = shutdownGecko)
-        runCatching { CbStorage.scrubEphemeralGeckoDir(context) }
+        runCatching {
+            CbStorage.scrubEphemeralGeckoDir(
+                context = context,
+                scrubSlotProfile = if (activeSlot == CbProfileSlot.DECOY) CbProfileSlot.DECOY else null,
+            )
+        }
         if (terminateProcess) {
             Process.killProcess(Process.myPid())
         }

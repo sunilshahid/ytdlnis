@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.cb
 
+import com.deniscerri.ytdl.util.CrashListener
 import com.deniscerri.ytdl.vault.crypto.VaultCryptoPrimitives
 import com.google.gson.JsonParser
 import org.junit.Assert.assertArrayEquals
@@ -226,12 +227,39 @@ class CbCryptoAndModelTest {
         assertEquals(CbTabViewStyle.PRIVACY_CARDS, partialSettings.tabViewStyle)
         assertTrue(partialSettings.screenshotProtectionEnabled)
         assertFalse(partialSettings.dontFetchData)
+        assertTrue(partialSettings.safeBrowsingEnabled)
 
         val explicitFlags = CbStorage.parseEncryptedSettings(
-            JsonParser.parseString("""{"screenshotProtectionEnabled":false,"dontFetchData":true}""").asJsonObject
+            JsonParser.parseString(
+                """{"screenshotProtectionEnabled":false,"dontFetchData":true,"safeBrowsingEnabled":false}"""
+            ).asJsonObject
         )
         assertFalse(explicitFlags.screenshotProtectionEnabled)
         assertTrue(explicitFlags.dontFetchData)
+        assertFalse(explicitFlags.safeBrowsingEnabled)
+    }
+
+    @Test
+    fun crashListener_classifiesSensitiveProcessesAndCbVaultText() {
+        // Entry-point process classification (HIGH-09)
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl.extended.debug:cb"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:incognito_process"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:tab0"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:isolatedTab1"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:gpu"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:socket"))
+        assertTrue(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl:media"))
+        assertFalse(CrashListener.isSensitiveProcessName("com.deniscerri.ytdl.extended.debug"))
+        assertFalse(CrashListener.isSensitiveProcessName(""))
+        assertFalse(CrashListener.isSensitiveProcessName(null))
+
+        // Text / stacktrace classification covers Confidential Browser, Gecko, and Vault workers
+        assertTrue(CrashListener.isVaultSensitiveText("at com.deniscerri.ytdl.cb.CbKeyBridgeService.onTransact"))
+        assertTrue(CrashListener.isVaultSensitiveText("ConfidentialBrowserActivity crashed"))
+        assertTrue(CrashListener.isVaultSensitiveText("org.mozilla.geckoview.GeckoRuntime"))
+        assertTrue(CrashListener.isVaultSensitiveText("job cbmeta_1234 failed"))
+        assertTrue(CrashListener.isVaultSensitiveText("VaultCooldownCheckpointWorker failed"))
+        assertFalse(CrashListener.isVaultSensitiveText("at com.deniscerri.ytdl.MainActivity.onCreate"))
     }
 
     @Test

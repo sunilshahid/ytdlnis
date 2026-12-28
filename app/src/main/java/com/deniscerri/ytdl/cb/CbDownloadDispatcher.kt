@@ -1,6 +1,8 @@
 package com.deniscerri.ytdl.cb
 
+import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.core.RuntimeManager
 import com.deniscerri.ytdl.core.models.YTDLRequest
@@ -23,6 +25,8 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Main-process download & zero-disk metadata dispatcher receiving RAM-only requests from `:cb`
@@ -37,6 +41,8 @@ import java.util.UUID
 object CbDownloadDispatcher {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeFetches = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cancelledFetchIds = ConcurrentHashMap.newKeySet<String>()
 
     fun register() {
         CbKeyBridgeService.downloadDispatchHandler = { req ->
@@ -45,9 +51,32 @@ object CbDownloadDispatcher {
         CbKeyBridgeService.mediaFetchHandler = { req ->
             fetchMediaInfo(req)
         }
+        CbKeyBridgeService.mediaFetchCancelHandler = { requestId ->
+            cancelMediaFetch(requestId)
+        }
+    }
+
+    fun cancelMediaFetch(requestId: String) {
+        if (requestId.isBlank()) return
+        if (cancelledFetchIds.size > 64) {
+            cancelledFetchIds.clear()
+        }
+        cancelledFetchIds.add(requestId)
+        activeFetches[requestId]?.set(true)
+        runCatching { RuntimeManager.destroyProcessById(mediaFetchProcessId(requestId)) }
+    }
+
+    private fun mediaFetchProcessId(requestId: String): String = "cbmeta_$requestId"
+
+    private fun isVpnKillSwitchBlocking(context: Context): Boolean {
+        val meta = CbStorage.loadPublicMeta(context)
+        return meta.vpnKillSwitchEnabled && !CbVpnGuard.isVpnCurrentlyActive(context)
     }
 
     private fun dispatch(req: CbKeyBridgeService.CbDownloadDispatchRequest): Boolean {
+        if (isVpnKillSwitchBlocking(req.context)) {
+            return false
+        }
         val directStream = req.directStreamUrl?.trim()?.takeIf { it.startsWith("http") }
         val targetUrl = directStream ?: CbUrlNormalizer.normalizeForExtraction(req.pageUrl)
         if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
@@ -132,13 +161,26 @@ object CbDownloadDispatcher {
      * Never touches Room DB, Picasso cache, or persistent yt-dlp cache.
      */
     private fun fetchMediaInfo(req: CbKeyBridgeService.CbMediaFetchRequest): CbKeyBridgeService.CbMediaFetchResult {
+        val ctx = req.context
+        if (isVpnKillSwitchBlocking(ctx)) {
+            return CbKeyBridgeService.CbMediaFetchResult(
+                ok = false,
+                errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+            )
+        }
         val url = CbUrlNormalizer.normalizeForExtraction(req.url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Unsupported URL")
         }
 
-        val ctx = req.context
-        val jobId = "cbmeta_${UUID.randomUUID()}"
+        val requestId = req.requestId.ifBlank { UUID.randomUUID().toString() }
+        val jobId = mediaFetchProcessId(requestId)
+        val cancelFlag = AtomicBoolean(cancelledFetchIds.remove(requestId))
+        activeFetches[requestId] = cancelFlag
+        if (cancelFlag.get()) {
+            activeFetches.remove(requestId, cancelFlag)
+            return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Fetch cancelled")
+        }
         val tempDir = VaultStorage.tempDirForJob(ctx, jobId)
         try {
             val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(ctx)
@@ -188,6 +230,9 @@ object CbDownloadDispatcher {
             // YouTube session cookies (allowSessionCookies = false) and never caches private video
             // IDs in main-process RAM (skipCache = true).
             if (isYoutube && !hasSignedInYtCookies) {
+                if (cancelFlag.get() || isVpnKillSwitchBlocking(ctx)) {
+                    return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Fetch cancelled")
+                }
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                     ytdlpUtil.prepareVaultExtractor(
                         request = request,
@@ -196,6 +241,15 @@ object CbDownloadDispatcher {
                         skipCache = true,
                     )
                 }
+            }
+            if (cancelFlag.get()) {
+                return CbKeyBridgeService.CbMediaFetchResult(ok = false, errorMessage = "Fetch cancelled")
+            }
+            if (isVpnKillSwitchBlocking(ctx)) {
+                return CbKeyBridgeService.CbMediaFetchResult(
+                    ok = false,
+                    errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+                )
             }
             request.addCommands(listOf("--", url))
 
@@ -211,9 +265,11 @@ object CbDownloadDispatcher {
                 "cb_http_headers" to cbHttpHeaders.takeIf { it.isNotEmpty() },
             )
 
-            val startMs = android.os.SystemClock.elapsedRealtime()
+            val startMs = SystemClock.elapsedRealtime()
             val cancelled = {
-                android.os.SystemClock.elapsedRealtime() - startMs > FETCH_TIMEOUT_MS
+                cancelFlag.get() ||
+                    isVpnKillSwitchBlocking(ctx) ||
+                    SystemClock.elapsedRealtime() - startMs > FETCH_TIMEOUT_MS
             }
 
             return RuntimeManager.streamVault(
@@ -231,10 +287,11 @@ object CbDownloadDispatcher {
                 } catch (_: java.io.EOFException) {
                     return@streamVault CbKeyBridgeService.CbMediaFetchResult(
                         ok = false,
-                        errorMessage = if (cancelled()) {
-                            "Format fetch timed out — tap Retry or use quick quality"
-                        } else {
-                            "Could not extract formats for this page"
+                        errorMessage = when {
+                            isVpnKillSwitchBlocking(ctx) -> "VPN Kill-Switch stopped format fetch"
+                            cancelFlag.get() -> "Format fetch cancelled"
+                            cancelled() -> "Format fetch timed out — tap Retry or use quick quality"
+                            else -> "Could not extract formats for this page"
                         },
                     )
                 }
@@ -284,9 +341,15 @@ object CbDownloadDispatcher {
         } catch (t: Throwable) {
             return CbKeyBridgeService.CbMediaFetchResult(
                 ok = false,
-                errorMessage = friendlyFetchError(t.message),
+                errorMessage = when {
+                    isVpnKillSwitchBlocking(ctx) -> "VPN Kill-Switch stopped format fetch"
+                    cancelFlag.get() -> "Format fetch cancelled"
+                    else -> friendlyFetchError(t.message)
+                },
             )
         } finally {
+            activeFetches.remove(requestId, cancelFlag)
+            cancelledFetchIds.remove(requestId)
             VaultStorage.releaseTempDirForJob(ctx, jobId)
         }
     }

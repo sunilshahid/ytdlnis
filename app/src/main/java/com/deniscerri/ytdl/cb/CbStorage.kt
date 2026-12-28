@@ -23,6 +23,7 @@ object CbStorage {
 
     private const val CB_DIR_NAME = "cb_vault"
     private const val GECKO_TMP_DIR_NAME = "cb_gecko_tmp"
+    private const val GECKO_PROFILES_DIR_NAME = "cb_gecko_profiles"
     private const val PUBLIC_META_FILE = "cb_meta.json"
     private const val STANDALONE_ENVELOPE_FILE = "cb_envelope.json"
 
@@ -51,6 +52,22 @@ object CbStorage {
             runCatching { nomedia.createNewFile() }
         }
         return dir
+    }
+
+    /**
+     * Per-slot isolated GeckoView profile directory (`no_backup/cb_gecko_profiles/{slotId}`) so
+     * Primary and Decoy sessions never share Gecko prefs, certs, or extension storage (CRIT-02).
+     * Note: provides ephemeral profile isolation + verified post-shutdown scrub, not zero-disk
+     * guarantee while Gecko is running.
+     */
+    fun geckoProfileDir(context: Context, slot: CbProfileSlot): File {
+        val root = File(context.noBackupFilesDir, GECKO_PROFILES_DIR_NAME)
+        if (!root.exists()) root.mkdirs()
+        val nomedia = File(root, ".nomedia")
+        if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+        val slotDir = File(root, slot.slotId)
+        if (!slotDir.exists()) slotDir.mkdirs()
+        return slotDir
     }
 
     private fun publicMetaFile(context: Context): File = File(rootDir(context), PUBLIC_META_FILE)
@@ -197,20 +214,43 @@ object CbStorage {
         }
     }
 
-    /** Scrubs any ephemeral GeckoView runtime temp directory without touching encrypted vaults. */
-    fun scrubEphemeralGeckoDir(context: Context) {
-        val dir = File(context.noBackupFilesDir, GECKO_TMP_DIR_NAME)
-        if (!dir.exists()) return
-        deleteRecursivelyShredded(dir)
+    /**
+     * Scrubs ephemeral GeckoView config, cache, and temp spill directories (`cb_gecko_tmp/`,
+     * `cacheDir/mozilla/`, `cacheDir/gecko_temp/`) without touching encrypted vaults or Primary
+     * extension profile. When [scrubSlotProfile] is non-null (e.g., Decoy Fire Burn), also
+     * shreds that slot's isolated Gecko profile directory (CRIT-02).
+     */
+    fun scrubEphemeralGeckoDir(
+        context: Context,
+        scrubSlotProfile: CbProfileSlot? = null,
+    ) {
+        val tmpDir = File(context.noBackupFilesDir, GECKO_TMP_DIR_NAME)
+        if (tmpDir.exists()) deleteRecursivelyShredded(tmpDir)
+
+        val geckoCache = File(context.cacheDir, "mozilla")
+        if (geckoCache.exists()) deleteRecursivelyShredded(geckoCache)
+
+        val geckoTemp = File(context.cacheDir, "gecko_temp")
+        if (geckoTemp.exists()) deleteRecursivelyShredded(geckoTemp)
+
+        if (scrubSlotProfile != null) {
+            val slotDir = File(File(context.noBackupFilesDir, GECKO_PROFILES_DIR_NAME), scrubSlotProfile.slotId)
+            if (slotDir.exists()) deleteRecursivelyShredded(slotDir)
+        }
     }
 
-    /** Permanently wipes all Confidential Browser metadata, envelopes, encrypted blobs, and temp dirs. */
+    /**
+     * Permanently wipes all Confidential Browser metadata, envelopes, encrypted blobs, isolated
+     * Gecko profiles, legacy `filesDir/mozilla/` profile, and Gecko cache/temp dirs (CRIT-02).
+     */
     fun wipeAllBrowserData(context: Context) = synchronized(ioLock) {
         scrubEphemeralGeckoDir(context)
+        val profilesDir = File(context.noBackupFilesDir, GECKO_PROFILES_DIR_NAME)
+        if (profilesDir.exists()) deleteRecursivelyShredded(profilesDir)
+        val legacyMozilla = File(context.filesDir, "mozilla")
+        if (legacyMozilla.exists()) deleteRecursivelyShredded(legacyMozilla)
         val dir = File(context.noBackupFilesDir, CB_DIR_NAME)
-        if (dir.exists()) {
-            deleteRecursivelyShredded(dir)
-        }
+        if (dir.exists()) deleteRecursivelyShredded(dir)
     }
 
     private fun deleteRecursivelyShredded(target: File) {
@@ -316,6 +356,7 @@ object CbStorage {
         clipboardAutoClear = obj.bool("clipboardAutoClear", true),
         desktopModeDefault = obj.bool("desktopModeDefault", false),
         screenshotProtectionEnabled = obj.bool("screenshotProtectionEnabled", true),
+        safeBrowsingEnabled = obj.bool("safeBrowsingEnabled", true),
     )
 
     internal fun parsePersistedState(obj: JsonObject): CbPersistedState {

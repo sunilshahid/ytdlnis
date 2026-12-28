@@ -173,6 +173,13 @@ class VaultDownloadWorker(
                     return
                 }
             }
+            // CRIT-05: Enforce Confidential Browser VPN Kill-Switch on CB-originated Vault jobs.
+            if (job.isolateFromMainAppSession) {
+                val cbMeta = com.deniscerri.ytdl.cb.CbStorage.loadPublicMeta(context)
+                if (cbMeta.vpnKillSwitchEnabled && !com.deniscerri.ytdl.cb.CbVpnGuard.isVpnCurrentlyActive(context)) {
+                    throw IOException("VPN Kill-Switch active — connect VPN before downloading")
+                }
+            }
             val rawUrl = item.url.trim()
             val url = com.deniscerri.ytdl.cb.CbUrlNormalizer.normalizeForExtraction(rawUrl)
             require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
