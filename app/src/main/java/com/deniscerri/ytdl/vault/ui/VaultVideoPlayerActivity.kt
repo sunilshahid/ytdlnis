@@ -122,6 +122,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var vaultLiveScrubPreview = true
     private var vaultSubtitleEnabled = false
     private var vaultSubtitleLang = ""
+    private var vaultVideoEndBehavior = com.deniscerri.ytdl.vault.VaultVideoEndBehavior.EXIT_TO_VAULT
+    private var vaultEndCountdownEnabled = true
+    private var vaultEqualizerEnabled = false
+    private var pendingEndAction: PendingEndAction? = null
+    private var endCountdownRemainingSec = 0
     private var cachedScreenshotProtectionEnabled = true
     private var vaultItemsDir: java.io.File? = null
     private var zeroingAllocator: VaultZeroingAllocator? = null
@@ -257,6 +262,29 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private val hideResumeBannerRunnable = Runnable {
         pendingResumePositionMs = 0L
         uiState = uiState.copy(resumeBannerText = null)
+    }
+
+    private sealed class PendingEndAction {
+        data object ExitToVault : PendingEndAction()
+        data class PlayNext(val targetIndex: Int) : PendingEndAction()
+        data object ReplayCurrent : PendingEndAction()
+    }
+
+    private val endCountdownTickRunnable = object : Runnable {
+        override fun run() {
+            val action = pendingEndAction ?: return
+            if (panicLocked || smoothExitInFlight || !VaultSessionManager.isUnlocked.value) {
+                cancelEndCountdown()
+                return
+            }
+            if (endCountdownRemainingSec <= 1) {
+                executeEndAction(action)
+            } else {
+                endCountdownRemainingSec--
+                publishEndCountdownUi(action, endCountdownRemainingSec)
+                handler.postDelayed(this, 1_000L)
+            }
+        }
     }
     private val periodicPositionSaveRunnable = object : Runnable {
         override fun run() {
@@ -407,6 +435,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                             hideZoomPillImmediately()
                         },
                         onResumeSavedClick = { resumeVaultVideoPosition() },
+                        onEndCountdownConfirm = {
+                            val action = pendingEndAction ?: return@VaultPlayerScreen
+                            executeEndAction(action)
+                        },
+                        onEndCountdownCancel = { cancelEndCountdown() },
                     )
                 }
             }
@@ -457,6 +490,12 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             showRemainingTime = vaultSettings?.showRemainingTime ?: false
             vaultSubtitleEnabled = vaultSettings?.subtitleEnabled ?: false
             vaultSubtitleLang = vaultSettings?.subtitleLang.orEmpty()
+            vaultVideoEndBehavior = vaultSettings?.videoEndBehavior
+                ?: com.deniscerri.ytdl.vault.VaultVideoEndBehavior.EXIT_TO_VAULT
+            vaultEndCountdownEnabled = vaultSettings?.endCountdownEnabled ?: true
+            vaultEqualizerEnabled = vaultSettings?.equalizerEnabled ?: false
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.init(this@VaultVideoPlayerActivity)
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.setVaultEqEnabledInMemory(vaultEqualizerEnabled)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 theftDetector.start(theftSensitivity)
                 // MED-07: Apply loaded inactivityLockSeconds to watchdog immediately when paused.
@@ -631,6 +670,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun holdPlaybackForPreview() {
+        cancelEndCountdown()
         val p = player ?: return
         if (!resumeAfterScrub) {
             resumeAfterScrub = p.playWhenReady && p.playbackState != Player.STATE_ENDED
@@ -745,6 +785,39 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 onBackgroundPlayToggled = {},
                 onOpenSponsorBlock = {},
                 onImportSubtitle = null,
+                onOpenEqualizer = {
+                    com.deniscerri.ytdl.ui.compose.play.showEqualizerBottomSheetDialog(
+                        context = this,
+                        isVaultSession = true,
+                        secureWindow = secure,
+                        onVaultEqToggled = { enabled ->
+                            vaultEqualizerEnabled = enabled
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    VaultRepository.updateEncryptedPlaybackPrefs(this@VaultVideoPlayerActivity) { cur ->
+                                        cur.copy(equalizerEnabled = enabled)
+                                    }
+                                }
+                            }
+                        },
+                        onDialogCreated = { d ->
+                            activeOverlayDialogs.add(d)
+                        },
+                        onUserInteraction = {
+                            if (::inactivityWatchdog.isInitialized) inactivityWatchdog.poke()
+                        },
+                        onDialogVisibilityChange = { visible ->
+                            if (!visible) {
+                                activeOverlayDialogs.removeAll { !it.isShowing }
+                            }
+                            onInternalOverlayChanged(visible)
+                        },
+                    )
+                },
+                equalizerSummary = run {
+                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value
+                    eq.summaryLabel(activeForCurrentPlayer = vaultEqualizerEnabled && eq.enabled)
+                },
                 onOpenInfo = {
                     val activeUuid = currentVaultUuid
                     val itemsDir = vaultItemsDir
@@ -852,6 +925,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
 
         playerView.findViewById<ImageButton>(androidx.media3.ui.R.id.exo_play_pause)?.setOnClickListener {
+            cancelEndCountdown()
             val p = player ?: return@setOnClickListener
             if (p.isPlaying) {
                 p.pause()
@@ -942,6 +1016,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     private fun switchToVaultItem(targetIndex: Int) {
         if (targetIndex !in playlistUuids.indices || panicLocked || smoothExitInFlight) return
+        cancelEndCountdown()
         val p = player ?: return
         cancelActiveSingleFingerGesture()
         multiTouchSession = false
@@ -1091,6 +1166,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             extensionsEnabled = true,
             loadControlOverride = vaultLoadControl,
             handleAudioFocus = true,
+            isVaultPlayer = true,
+            isVideoPlayback = { true },
         )
         applyEncryptedVaultSubtitlePreference(built)
         player = built
@@ -1131,6 +1208,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     else inactivityWatchdog.arm(inactivityLockSeconds)
                 }
                 if (isPlaying) {
+                    cancelEndCountdown()
                     renderedFirstFrame = true
                     uiState = uiState.copy(isLoading = false)
                 }
@@ -1171,6 +1249,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     saveVaultPositionAsync(overridePositionMs = 0L)
+                    onVaultVideoEnded()
                 }
             }
 
@@ -1866,8 +1945,120 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun onVaultVideoEnded() {
+        if (panicLocked || smoothExitInFlight || isScrubbingSeekBar || !VaultSessionManager.isUnlocked.value) return
+        val action: PendingEndAction? = when (vaultVideoEndBehavior) {
+            com.deniscerri.ytdl.vault.VaultVideoEndBehavior.STAY_PAUSED -> null
+            com.deniscerri.ytdl.vault.VaultVideoEndBehavior.EXIT_TO_VAULT -> PendingEndAction.ExitToVault
+            com.deniscerri.ytdl.vault.VaultVideoEndBehavior.PLAY_NEXT_THEN_EXIT -> {
+                if (currentPlaylistIndex < playlistUuids.lastIndex) {
+                    PendingEndAction.PlayNext(currentPlaylistIndex + 1)
+                } else {
+                    PendingEndAction.ExitToVault
+                }
+            }
+            com.deniscerri.ytdl.vault.VaultVideoEndBehavior.PLAY_NEXT_LOOP -> {
+                if (playlistUuids.size > 1) {
+                    PendingEndAction.PlayNext((currentPlaylistIndex + 1) % playlistUuids.size)
+                } else {
+                    PendingEndAction.ReplayCurrent
+                }
+            }
+        }
+        if (action == null) return
+        if (vaultEndCountdownEnabled) {
+            startEndCountdown(action)
+        } else {
+            executeEndAction(action)
+        }
+    }
+
+    private fun startEndCountdown(action: PendingEndAction) {
+        handler.removeCallbacks(endCountdownTickRunnable)
+        pendingEndAction = action
+        endCountdownRemainingSec = END_COUNTDOWN_SECONDS
+        publishEndCountdownUi(action, endCountdownRemainingSec)
+        handler.postDelayed(endCountdownTickRunnable, 1_000L)
+    }
+
+    private fun publishEndCountdownUi(action: PendingEndAction, secondsLeft: Int) {
+        when (action) {
+            PendingEndAction.ExitToVault -> uiState = uiState.copy(
+                endCountdownHeadline = "Exiting to Vault in ${secondsLeft}s",
+                endCountdownSubtitle = null,
+                endCountdownPrimaryLabel = "Exit now",
+                endCountdownCancelLabel = "Stay",
+            )
+            is PendingEndAction.PlayNext -> {
+                val nextTitle = playlistTitles.getOrNull(action.targetIndex).orEmpty().ifBlank { "Private Video" }
+                uiState = uiState.copy(
+                    endCountdownHeadline = "Up next in ${secondsLeft}s",
+                    endCountdownSubtitle = nextTitle,
+                    endCountdownPrimaryLabel = "Play now",
+                    endCountdownCancelLabel = "Cancel",
+                )
+            }
+            PendingEndAction.ReplayCurrent -> uiState = uiState.copy(
+                endCountdownHeadline = "Replaying in ${secondsLeft}s",
+                endCountdownSubtitle = null,
+                endCountdownPrimaryLabel = "Replay",
+                endCountdownCancelLabel = "Stay",
+            )
+        }
+    }
+
+    private fun cancelEndCountdown() {
+        handler.removeCallbacks(endCountdownTickRunnable)
+        pendingEndAction = null
+        endCountdownRemainingSec = 0
+        if (uiState.endCountdownHeadline != null) {
+            uiState = uiState.copy(
+                endCountdownHeadline = null,
+                endCountdownSubtitle = null,
+                endCountdownPrimaryLabel = null,
+                endCountdownCancelLabel = null,
+            )
+        }
+    }
+
+    private fun executeEndAction(action: PendingEndAction) {
+        cancelEndCountdown()
+        if (panicLocked || smoothExitInFlight || !VaultSessionManager.isUnlocked.value) return
+        when (action) {
+            PendingEndAction.ExitToVault -> exitToOpenVault()
+            is PendingEndAction.PlayNext -> switchToVaultItem(action.targetIndex)
+            PendingEndAction.ReplayCurrent -> {
+                player?.let { p ->
+                    p.seekTo(0L)
+                    p.play()
+                }
+            }
+        }
+    }
+
+    private fun exitToOpenVault() {
+        if (smoothExitInFlight || panicLocked) return
+        cancelEndCountdown()
+        smoothExitInFlight = true
+        saveVaultPositionSyncBeforeLock()
+        if (VaultSessionManager.isUnlocked.value) {
+            exitingToGallery = true
+            releasePlayerOnly()
+            finish()
+            applyCloseTransition(0, 0)
+        } else {
+            panicLocked = true
+            handler.removeCallbacksAndMessages(null)
+            releasePlayerOnly()
+            VaultSessionManager.lockAndZeroize()
+            finishAndRemoveTask()
+            applyCloseTransition(0, 0)
+        }
+    }
+
     private fun handleBackAction() {
         if (smoothExitInFlight || panicLocked) return
+        cancelEndCountdown()
         smoothExitInFlight = true
         saveVaultPositionSyncBeforeLock()
         if (keepOpenOnBack && VaultSessionManager.isUnlocked.value) {
@@ -2088,6 +2279,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         private const val EXTRA_HANDOFF_TOKEN = "vault_handoff_token"
         private const val VAULT_SEEKBAR_COLOR = 0xFF2196F3.toInt()
         private const val RESUME_BANNER_TIMEOUT_MS = 5_000L
+        private const val END_COUNTDOWN_SECONDS = 3
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L
         private const val POSITION_SAVE_INTERVAL_MS = 10_000L
         private const val SEEK_WINDOW_MS = 60_000L

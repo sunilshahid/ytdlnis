@@ -26,7 +26,6 @@ data class VideoPlayerUiState(
     val chapterBarVisible: Boolean = false,
     val skipSponsorLabel: String? = null,
     val skipSponsorColorArgb: Int? = null,
-    val skipSponsorIsJumpOnly: Boolean = false,
     val sponsorUndoMessage: String? = null,
     val seekPreviewText: String? = null,
     val errorMessage: String? = null,

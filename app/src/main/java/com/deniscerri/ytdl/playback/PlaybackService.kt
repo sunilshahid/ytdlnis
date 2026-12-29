@@ -197,7 +197,11 @@ class PlaybackService : MediaSessionService() {
         VideoPlayerUtil.buildPlayer(
             this,
             PlaybackMediaSourceFactory(this, dataSourceFactory),
-            extensionsEnabled = useExtensions
+            extensionsEnabled = useExtensions,
+            isVaultPlayer = false,
+            isVideoPlayback = {
+                PlaybackController.state.value.currentItem?.type == PlaybackType.VIDEO
+            },
         ).apply {
             setWakeMode(C.WAKE_MODE_NETWORK)
             setAudioAttributes(

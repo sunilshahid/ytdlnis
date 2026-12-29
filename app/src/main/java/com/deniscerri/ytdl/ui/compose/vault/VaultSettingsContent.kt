@@ -79,6 +79,7 @@ import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
+import com.deniscerri.ytdl.vault.VaultVideoEndBehavior
 
 private const val SCREENSHOT_CONFIRM_PHRASE = "ALLOW SCREENSHOTS"
 
@@ -97,6 +98,9 @@ fun VaultSettingsContent(
     onToggleResetCooldown: (Boolean) -> Unit,
     onToggleKeepOpen: (Boolean) -> Unit,
     onToggleLiveScrubPreview: (Boolean) -> Unit = {},
+    onSelectVideoEndBehavior: (VaultVideoEndBehavior) -> Unit = {},
+    onToggleEndCountdown: (Boolean) -> Unit = {},
+    onToggleVaultEqualizer: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -111,6 +115,7 @@ fun VaultSettingsContent(
 ) {
     val stealthPinState = remember { TextFieldState() }
     var showDisableScreenshotDialog by remember { mutableStateOf(false) }
+    var showVideoEndDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { stealthPinState.wipeAndClear() }
@@ -553,6 +558,21 @@ fun VaultSettingsContent(
                             onValueChange = onSetConcurrentDownloads,
                         )
                     },
+                    { shape ->
+                        VaultSegmentedStepperRow(
+                            title = stringResource(R.string.vault_setting_concurrent_fragments),
+                            subtitle = stringResource(
+                                R.string.vault_setting_concurrent_fragments_summary,
+                                settings.concurrentFragments
+                            ),
+                            value = settings.concurrentFragments,
+                            minValue = VaultSettings.MIN_CONCURRENT_FRAGMENTS,
+                            maxValue = VaultSettings.MAX_CONCURRENT_FRAGMENTS,
+                            iconRes = R.drawable.ic_tune,
+                            shape = shape,
+                            onValueChange = onSetConcurrentFragments,
+                        )
+                    },
                 )
             )
 
@@ -561,8 +581,39 @@ fun VaultSettingsContent(
             // ── 5. Player & Session ─────────────────────────────────────────
             VaultSettingsGroupHeader(text = stringResource(R.string.vault_setting_section_player))
             VaultSegmentedGroup(
-                rows = listOf(
-                    { shape ->
+                rows = buildList {
+                    add { shape ->
+                        VaultSegmentedActionRow(
+                            title = "When video ends",
+                            subtitle = settings.videoEndBehavior.label,
+                            iconRes = R.drawable.ic_skip_next,
+                            shape = shape,
+                            onClick = { showVideoEndDialog = true },
+                        )
+                    }
+                    if (settings.videoEndBehavior != VaultVideoEndBehavior.STAY_PAUSED) {
+                        add { shape ->
+                            VaultSegmentedSwitchRow(
+                                title = "3-second end countdown",
+                                subtitle = "Show a 3s countdown before exiting or playing the next video",
+                                checked = settings.endCountdownEnabled,
+                                iconRes = R.drawable.ic_clock,
+                                shape = shape,
+                                onCheckedChange = onToggleEndCountdown,
+                            )
+                        }
+                    }
+                    add { shape ->
+                        VaultSegmentedSwitchRow(
+                            title = "Equalizer in Vault",
+                            subtitle = "Apply the in-app 10-band Equalizer privately in RAM",
+                            checked = settings.equalizerEnabled,
+                            iconRes = R.drawable.ic_equalizer,
+                            shape = shape,
+                            onCheckedChange = onToggleVaultEqualizer,
+                        )
+                    }
+                    add { shape ->
                         VaultSegmentedSwitchRow(
                             title = stringResource(R.string.vault_setting_scrub_preview),
                             subtitle = stringResource(R.string.vault_setting_scrub_preview_summary),
@@ -571,8 +622,8 @@ fun VaultSettingsContent(
                             shape = shape,
                             onCheckedChange = onToggleLiveScrubPreview,
                         )
-                    },
-                    { shape ->
+                    }
+                    add { shape ->
                         VaultSegmentedSwitchRow(
                             title = stringResource(R.string.vault_setting_keep_open_on_back),
                             subtitle = stringResource(R.string.vault_setting_keep_open_summary),
@@ -581,9 +632,65 @@ fun VaultSettingsContent(
                             shape = shape,
                             onCheckedChange = onToggleKeepOpen,
                         )
+                    }
+                }
+            )
+
+            if (showVideoEndDialog) {
+                DisposableEffect(Unit) {
+                    onOverlayVisibilityChange(true)
+                    onDispose { onOverlayVisibilityChange(false) }
+                }
+                AlertDialog(
+                    onDismissRequest = { showVideoEndDialog = false },
+                    properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                    title = { Text("When video ends") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VaultVideoEndBehavior.entries.forEach { option ->
+                                val selected = settings.videoEndBehavior == option
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            onSelectVideoEndBehavior(option)
+                                            showVideoEndDialog = false
+                                        },
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                        )
+                                        Text(
+                                            text = option.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showVideoEndDialog = false }) {
+                            Text(stringResource(R.string.close))
+                        }
                     },
                 )
-            )
+            }
 
             Spacer(Modifier.height(22.dp))
 

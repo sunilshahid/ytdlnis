@@ -463,6 +463,20 @@ class VideoPlayerActivity : BaseActivity() {
         }
     }
 
+    private var highlightAutoFadeArmedForId: Int? = null
+
+    private val highlightAutoFadeRunnable = Runnable {
+        val fadedId = highlightAutoFadeArmedForId ?: return@Runnable
+        skippedSegmentIds.add(fadedId)
+        if (activeManualSegment?.id == fadedId) {
+            activeManualSegment = null
+            uiState = uiState.copy(
+                skipSponsorLabel = null,
+                skipSponsorColorArgb = null,
+            )
+        }
+    }
+
     private val clearSponsorUndoRunnable = Runnable {
         lastAutoSkippedSegment = null
         uiState = uiState.copy(sponsorUndoMessage = null)
@@ -821,7 +835,6 @@ class VideoPlayerActivity : BaseActivity() {
                         onRetryClick = { retryPlayback() },
                         onUnlockClick = { setLocked(false) },
                         onSkipSponsorClick = { skipCurrentSponsorSegment() },
-                        onDismissSponsorPillClick = { dismissCurrentSponsorPill() },
                         onUndoSponsorSkipClick = { undoLastSponsorSkip() },
                         onZoomOut = {
                             zoomController.zoomByStep(-0.5f)
@@ -1096,6 +1109,18 @@ class VideoPlayerActivity : BaseActivity() {
                             "*/*"
                         )
                     )
+                },
+                onOpenEqualizer = {
+                    com.deniscerri.ytdl.ui.compose.play.showEqualizerBottomSheetDialog(
+                        context = this,
+                        isVaultSession = false,
+                        secureWindow = isIncognito,
+                    )
+                },
+                equalizerSummary = run {
+                    com.deniscerri.ytdl.playback.audio.EqualizerStore.init(this)
+                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value
+                    eq.summaryLabel(activeForCurrentPlayer = eq.enabled && eq.applyToVideo)
                 },
                 onOpenInfo = {
                     val item = PlaybackController.state.value.currentItem
@@ -1487,6 +1512,11 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private fun refreshSponsorBlockUi() {
+        uiHandler.removeCallbacks(highlightAutoFadeRunnable)
+        highlightAutoFadeArmedForId = null
+        sponsorSegments
+            .filter { it.category.isJumpOnly }
+            .forEach { skippedSegmentIds.remove(it.id) }
         if (::chapterTimeBar.isInitialized) {
             chapterTimeBar.setSponsorSegments(visibleSponsorSegments(), currentDuration())
         }
@@ -1511,8 +1541,9 @@ class VideoPlayerActivity : BaseActivity() {
 
     private fun nextHighlightSegment(positionMs: Long): SponsorSegment? =
         visibleSponsorSegments().firstOrNull { seg ->
+            val mode = SponsorBlockPrefs.getAction(this, seg.category)
             seg.category == SponsorBlockCategory.POI_HIGHLIGHT &&
-                SponsorBlockPrefs.getAction(this, seg.category) == SponsorBlockActionMode.SHOW_SKIP_BUTTON &&
+                (mode == SponsorBlockActionMode.SHOW_SKIP_BUTTON || mode == SponsorBlockActionMode.AUTO_FADE_10S) &&
                 seg.id !in skippedSegmentIds &&
                 positionMs < seg.startTimeMs - 500L
         }
@@ -1533,33 +1564,28 @@ class VideoPlayerActivity : BaseActivity() {
         }
         val targetSeg = activeSkip ?: nextHighlightSegment(positionMs)
         activeManualSegment = targetSeg
+
+        if (targetSeg != null &&
+            targetSeg.category.isJumpOnly &&
+            SponsorBlockPrefs.getAction(this, targetSeg.category) == SponsorBlockActionMode.AUTO_FADE_10S
+        ) {
+            if (highlightAutoFadeArmedForId != targetSeg.id) {
+                highlightAutoFadeArmedForId = targetSeg.id
+                uiHandler.removeCallbacks(highlightAutoFadeRunnable)
+                uiHandler.postDelayed(highlightAutoFadeRunnable, HIGHLIGHT_AUTO_FADE_MS)
+            }
+        }
+
         val label = targetSeg?.category?.buttonLabel
         val colorArgb = targetSeg?.category?.colorArgb
-        val isJumpOnly = targetSeg?.category?.isJumpOnly == true
         if (uiState.skipSponsorLabel != label ||
-            uiState.skipSponsorColorArgb != colorArgb ||
-            uiState.skipSponsorIsJumpOnly != isJumpOnly
+            uiState.skipSponsorColorArgb != colorArgb
         ) {
             uiState = uiState.copy(
                 skipSponsorLabel = label,
                 skipSponsorColorArgb = colorArgb,
-                skipSponsorIsJumpOnly = isJumpOnly,
             )
         }
-    }
-
-    private fun dismissCurrentSponsorPill() {
-        val segment = activeManualSegment
-            ?: attachedPlayer?.let { p -> activeSkipSegment(p.currentPosition) ?: nextHighlightSegment(p.currentPosition) }
-        if (segment != null) {
-            skippedSegmentIds.add(segment.id)
-        }
-        activeManualSegment = null
-        uiState = uiState.copy(
-            skipSponsorLabel = null,
-            skipSponsorColorArgb = null,
-            skipSponsorIsJumpOnly = false,
-        )
     }
 
     private fun skipCurrentSponsorSegment() {
@@ -1569,6 +1595,9 @@ class VideoPlayerActivity : BaseActivity() {
             ?: nextHighlightSegment(player.currentPosition)
             ?: return
         skippedSegmentIds.add(segment.id)
+        if (segment.category.isJumpOnly) {
+            uiHandler.removeCallbacks(highlightAutoFadeRunnable)
+        }
         lastSponsorSkipAt = SystemClock.elapsedRealtime()
         val seekTarget = if (segment.category.isJumpOnly) segment.startTimeMs else segment.endTimeMs
         player.seekTo(seekTarget)
@@ -1576,7 +1605,6 @@ class VideoPlayerActivity : BaseActivity() {
         uiState = uiState.copy(
             skipSponsorLabel = null,
             skipSponsorColorArgb = null,
-            skipSponsorIsJumpOnly = false,
         )
         HapticUtil.performTabSelect(this, playerView)
     }
@@ -1604,10 +1632,11 @@ class VideoPlayerActivity : BaseActivity() {
             lastAutoSkippedSegment = null
             activeManualSegment = null
             uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+            uiHandler.removeCallbacks(highlightAutoFadeRunnable)
+            highlightAutoFadeArmedForId = null
             uiState = uiState.copy(
                 skipSponsorLabel = null,
                 skipSponsorColorArgb = null,
-                skipSponsorIsJumpOnly = false,
                 sponsorUndoMessage = null,
                 chapterBarVisible = false,
             )
@@ -1633,10 +1662,11 @@ class VideoPlayerActivity : BaseActivity() {
         lastAutoSkippedSegment = null
         activeManualSegment = null
         uiHandler.removeCallbacks(clearSponsorUndoRunnable)
+        uiHandler.removeCallbacks(highlightAutoFadeRunnable)
+        highlightAutoFadeArmedForId = null
         uiState = uiState.copy(
             skipSponsorLabel = null,
             skipSponsorColorArgb = null,
-            skipSponsorIsJumpOnly = false,
             sponsorUndoMessage = null,
         )
 
@@ -1712,7 +1742,6 @@ class VideoPlayerActivity : BaseActivity() {
         uiState = uiState.copy(
             skipSponsorLabel = null,
             skipSponsorColorArgb = null,
-            skipSponsorIsJumpOnly = false,
             sponsorUndoMessage = "Skipped ${segment.category.displayName}"
         )
         uiHandler.postDelayed(clearSponsorUndoRunnable, SPONSOR_UNDO_TIMEOUT_MS)
@@ -2831,6 +2860,7 @@ class VideoPlayerActivity : BaseActivity() {
         private const val SPONSOR_SKIP_GUARD_MS = 1_200L
         private const val SPONSOR_CHECK_INTERVAL_MS = 250L
         private const val SPONSOR_UNDO_TIMEOUT_MS = 3_000L
+        private const val HIGHLIGHT_AUTO_FADE_MS = 10_000L
     }
 
     private enum class GestureMode {

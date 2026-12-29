@@ -10,6 +10,7 @@ import com.deniscerri.ytdl.vault.VaultSettings
 import com.deniscerri.ytdl.vault.VaultSortBy
 import com.deniscerri.ytdl.vault.VaultTheftSensitivity
 import com.deniscerri.ytdl.vault.VaultUiItem
+import com.deniscerri.ytdl.vault.VaultVideoEndBehavior
 import com.deniscerri.ytdl.vault.download.VaultDownloadJob
 
 enum class VaultStage {
@@ -33,6 +34,9 @@ data class VaultSettingsData(
     val autoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD,
     val keepOpenInSession: Boolean = false,
     val liveScrubPreview: Boolean = true,
+    val videoEndBehavior: VaultVideoEndBehavior = VaultVideoEndBehavior.EXIT_TO_VAULT,
+    val endCountdownEnabled: Boolean = true,
+    val equalizerEnabled: Boolean = false,
     val resetCooldownEnabled: Boolean = true,
     val screenshotProtectionEnabled: Boolean = true,
     val inactivityLockSeconds: Int = VaultSettings.DEFAULT_INACTIVITY_LOCK_SEC,

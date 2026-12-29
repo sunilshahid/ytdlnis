@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -247,6 +246,7 @@ fun AudioPlayerScreen(
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioInfoSheet by remember { mutableStateOf(false) }
+    var showEqualizerSheet by remember { mutableStateOf(false) }
     var artPalette by remember { mutableStateOf<PlaybackColors.LyricsArtPalette?>(null) }
     var dominantColor by remember { mutableStateOf<Int?>(null) }
 
@@ -1072,22 +1072,28 @@ fun AudioPlayerScreen(
                         )
                     },
                     onOpenEqualizer = {
-                        val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                            putExtra(
-                                AudioEffect.EXTRA_AUDIO_SESSION,
-                                PlaybackController.player()?.audioSessionId ?: 0
-                            )
-                        }
-                        if (intent.resolveActivity(context.packageManager) != null) {
-                            context.startActivity(intent)
-                        }
+                        HapticUtil.performTabSelect(context, view)
                         showAudioInfoSheet = false
+                        showEqualizerSheet = true
                     },
                     onOpenQueue = {
                         showAudioInfoSheet = false
                         showQueueSheet = true
                     },
+                )
+            }
+        }
+
+        // 7b. Built-in 10-band M3E Equalizer & DSP Sheet
+        if (showEqualizerSheet) {
+            @Suppress("DEPRECATION")
+            val eqSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showEqualizerSheet = false },
+                sheetState = eqSheetState,
+            ) {
+                com.deniscerri.ytdl.ui.compose.play.EqualizerSheetContent(
+                    isVaultSession = false,
                 )
             }
         }

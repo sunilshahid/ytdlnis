@@ -471,6 +471,12 @@ class VaultActivity : AppCompatActivity() {
                         onToggleResetCooldown = { enable -> handleToggleResetCooldown(enable) },
                         onToggleKeepOpen = { enable -> handleToggleKeepOpen(enable) },
                         onToggleLiveScrubPreview = { enabled -> handleToggleLiveScrubPreview(enabled) },
+                        onSelectVideoEndBehavior = { mode -> persistQuickSettings(videoEndBehavior = mode) },
+                        onToggleEndCountdown = { enabled -> persistQuickSettings(endCountdownEnabled = enabled) },
+                        onToggleVaultEqualizer = { enabled ->
+                            com.deniscerri.ytdl.playback.audio.EqualizerStore.setVaultEqEnabledInMemory(enabled)
+                            persistQuickSettings(equalizerEnabled = enabled)
+                        },
                         onToggleScreenshotProtection = { enable -> handleToggleScreenshotProtection(enable) },
                         onSelectInactivityLock = { promptSelectInactivityLock() },
                         onSelectTheftSensitivity = { mode -> handleSelectTheftSensitivity(mode) },
@@ -2299,6 +2305,9 @@ class VaultActivity : AppCompatActivity() {
         keyfileEnabled: Boolean? = null,
         concurrentDownloads: Int? = null,
         concurrentFragments: Int? = null,
+        videoEndBehavior: com.deniscerri.ytdl.vault.VaultVideoEndBehavior? = null,
+        endCountdownEnabled: Boolean? = null,
+        equalizerEnabled: Boolean? = null,
         onPersisted: (() -> Unit)? = null,
     ) {
         if (!VaultSessionManager.isUnlocked.value) return
@@ -2318,6 +2327,9 @@ class VaultActivity : AppCompatActivity() {
                 stealthEnabled = stealthMode ?: curUi.stealthEnabled,
                 keepOpenInSession = keepOpenOnPlayerBack ?: curUi.keepOpenInSession,
                 liveScrubPreview = liveScrubPreview ?: curUi.liveScrubPreview,
+                videoEndBehavior = videoEndBehavior ?: curUi.videoEndBehavior,
+                endCountdownEnabled = endCountdownEnabled ?: curUi.endCountdownEnabled,
+                equalizerEnabled = equalizerEnabled ?: curUi.equalizerEnabled,
                 biometricEnabled = biometricsEnabled ?: curUi.biometricEnabled,
                 passwordManagerEnabled = passwordManagerEnabled ?: curUi.passwordManagerEnabled,
                 resetCooldownEnabled = resetCooldownEnabled ?: curUi.resetCooldownEnabled,
@@ -2343,6 +2355,9 @@ class VaultActivity : AppCompatActivity() {
                         stealthMode = stealthMode ?: (env?.stealthEnabled ?: cur.stealthMode),
                         keepOpenOnPlayerBack = keepOpenOnPlayerBack ?: cur.keepOpenOnPlayerBack,
                         liveScrubPreview = liveScrubPreview ?: cur.liveScrubPreview,
+                        videoEndBehavior = videoEndBehavior ?: cur.videoEndBehavior,
+                        endCountdownEnabled = endCountdownEnabled ?: cur.endCountdownEnabled,
+                        equalizerEnabled = equalizerEnabled ?: cur.equalizerEnabled,
                         biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
                         passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
                         resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled,
@@ -2396,6 +2411,9 @@ class VaultActivity : AppCompatActivity() {
             autoWipeThreshold = if (decoy) currentSettings.autoWipeThreshold else (env?.autoWipeThreshold ?: currentSettings.autoWipeThreshold),
             keepOpenInSession = currentSettings.keepOpenOnPlayerBack,
             liveScrubPreview = currentSettings.liveScrubPreview,
+            videoEndBehavior = currentSettings.videoEndBehavior,
+            endCountdownEnabled = currentSettings.endCountdownEnabled,
+            equalizerEnabled = currentSettings.equalizerEnabled,
             resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled,
             screenshotProtectionEnabled = env?.screenshotProtectionEnabled ?: currentSettings.screenshotProtectionEnabled,
             inactivityLockSeconds = currentSettings.inactivityLockSeconds,

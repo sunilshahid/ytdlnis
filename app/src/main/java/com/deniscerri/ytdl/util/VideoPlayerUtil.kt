@@ -11,8 +11,12 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.deniscerri.ytdl.playback.audio.EqualizerAudioProcessor
+import com.deniscerri.ytdl.playback.audio.EqualizerStore
 import kotlin.math.max
 
 object VideoPlayerUtil {
@@ -25,7 +29,10 @@ object VideoPlayerUtil {
         extensionsEnabled: Boolean = true,
         loadControlOverride: androidx.media3.exoplayer.LoadControl? = null,
         handleAudioFocus: Boolean = false,
+        isVaultPlayer: Boolean = false,
+        isVideoPlayback: () -> Boolean = { false },
     ) : ExoPlayer {
+        EqualizerStore.init(context)
         val dataSourceFactory = DefaultDataSource.Factory(context)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -43,7 +50,21 @@ object VideoPlayerUtil {
             )
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(context)
+        val equalizerProcessor = EqualizerAudioProcessor(
+            isVaultPlayer = isVaultPlayer,
+            isVideoPlayback = isVideoPlayback,
+        )
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(equalizerProcessor))
+                .build()
+        }
             .setEnableDecoderFallback(true)
             // Only enable the compiled-in extension renderers (dav1d AV1 software
             // decoder) when this device has no hardware AV1 decoder. Hardware AV1

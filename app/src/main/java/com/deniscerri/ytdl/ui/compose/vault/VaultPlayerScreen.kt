@@ -1,17 +1,29 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -30,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -59,6 +73,10 @@ data class VaultPlayerUiState(
     val zoomScale: Float = 1.0f,
     val zoomPillVisible: Boolean = false,
     val resumeBannerText: String? = null,
+    val endCountdownHeadline: String? = null,
+    val endCountdownSubtitle: String? = null,
+    val endCountdownPrimaryLabel: String? = null,
+    val endCountdownCancelLabel: String? = null,
 )
 
 /**
@@ -79,6 +97,8 @@ fun VaultPlayerScreen(
     onCenterZoom: () -> Unit = {},
     onResetZoom: () -> Unit = {},
     onResumeSavedClick: () -> Unit = {},
+    onEndCountdownConfirm: () -> Unit = {},
+    onEndCountdownCancel: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val accent = cs.primary
@@ -195,6 +215,89 @@ fun VaultPlayerScreen(
             controlsVisible = state.controlsVisible,
             onResumeClick = onResumeSavedClick,
         )
+
+        // 3-second End Countdown pill (Exit to open Vault / Up next / Replay)
+        val endBannerBottomPadding by animateDpAsState(
+            targetValue = if (state.controlsVisible) 118.dp else 36.dp,
+            animationSpec = tween(durationMillis = 180),
+            label = "vault_end_countdown_bottom",
+        )
+        AnimatedVisibility(
+            visible = state.endCountdownHeadline != null && !state.isLocked && !state.isBlackout,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 0.dp)
+                .padding(bottom = endBannerBottomPadding),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xE616161E),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                modifier = Modifier.widthIn(max = 380.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = state.endCountdownHeadline.orEmpty(),
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        state.endCountdownSubtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                            Text(
+                                text = sub,
+                                color = Color(0xCCFFFFFF),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = state.endCountdownCancelLabel ?: "Stay",
+                            color = Color(0xCCFFFFFF),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onEndCountdownCancel() }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onEndCountdownConfirm() },
+                        ) {
+                            Text(
+                                text = state.endCountdownPrimaryLabel ?: "Now",
+                                color = cs.onPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Top-most pure black blackout veil for instant panic blanking
         if (state.isBlackout) {

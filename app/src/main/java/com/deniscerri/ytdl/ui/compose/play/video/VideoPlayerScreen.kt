@@ -74,7 +74,6 @@ fun VideoPlayerScreen(
     onRetryClick: () -> Unit = {},
     onUnlockClick: () -> Unit = {},
     onSkipSponsorClick: () -> Unit = {},
-    onDismissSponsorPillClick: () -> Unit = {},
     onUndoSponsorSkipClick: () -> Unit = {},
     onZoomOut: () -> Unit = {},
     onZoomIn: () -> Unit = {},
@@ -229,19 +228,13 @@ fun VideoPlayerScreen(
             onResumeClick = onResumeSavedClick,
         )
 
-        // SponsorBlock Skip / Jump-to-Highlight pill on the bottom-right:
-        // - Highlight (POI) only appears while player controls are visible (never camps on full-screen video).
-        // - Animates cleanly above the Chapter pill / seekbar so it never overlaps controls.
-        // - Includes a quick × button to dismiss for the rest of the video.
-        val showSponsorPill = state.skipSponsorLabel != null &&
-            !state.isLocked &&
-            (!state.skipSponsorIsJumpOnly || state.controlsVisible)
+        // Compact SponsorBlock Skip / Jump-to-Highlight pill on the right edge:
+        // - Sits steadily at 118 dp (never drops onto bottom edge/subtitles when controls hide)
+        //   and nudges cleanly to 156 dp only when the chapter pill is open so it never overlaps.
+        // - Highlight auto-fades out completely after 10 s when configured to AUTO_FADE_10S.
+        val showSponsorPill = state.skipSponsorLabel != null && !state.isLocked
         val sponsorPillBottomPadding by animateDpAsState(
-            targetValue = when {
-                state.controlsVisible && state.chapterBarVisible -> 160.dp
-                state.controlsVisible -> 118.dp
-                else -> 36.dp
-            },
+            targetValue = if (state.controlsVisible && state.chapterBarVisible) 156.dp else 118.dp,
             animationSpec = tween(durationMillis = 180),
             label = "sponsor_pill_bottom_padding",
         )
@@ -252,73 +245,47 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = sponsorPillBottomPadding),
+                .padding(end = 14.dp, bottom = sponsorPillBottomPadding),
         ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color(0xD9161422))
+                    .background(Color(0xCC121218))
                     .border(
                         1.dp,
-                        state.skipSponsorColorArgb?.let { Color(it).copy(alpha = 0.65f) } ?: Color(0x40FFFFFF),
+                        state.skipSponsorColorArgb?.let { Color(it).copy(alpha = 0.62f) } ?: Color(0x40FFFFFF),
                         CircleShape
-                    ),
+                    )
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        onSkipSponsorClick()
+                    }
+                    .padding(start = 11.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            onSkipSponsorClick()
-                        }
-                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    state.skipSponsorColorArgb?.let { dotArgb ->
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(dotArgb))
-                        )
-                        Spacer(Modifier.width(7.dp))
-                    }
-                    Text(
-                        text = state.skipSponsorLabel.orEmpty(),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                state.skipSponsorColorArgb?.let { dotArgb ->
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(dotArgb))
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Icon(
-                        painter = painterResource(R.drawable.ic_skip_next),
-                        contentDescription = state.skipSponsorLabel,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Spacer(Modifier.width(6.dp))
                 }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(16.dp)
-                        .background(Color(0x33FFFFFF))
+                Text(
+                    text = state.skipSponsorLabel.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
                 )
-                Box(
-                    modifier = Modifier
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            onDismissSponsorPillClick()
-                        }
-                        .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.baseline_close_24),
-                        contentDescription = stringResource(R.string.close),
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
+                Spacer(Modifier.width(5.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_skip_next),
+                    contentDescription = state.skipSponsorLabel,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
 

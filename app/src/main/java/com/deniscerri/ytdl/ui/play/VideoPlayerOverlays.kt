@@ -1148,6 +1148,7 @@ object VideoPlayerOverlays {
                             val currentMode = SponsorBlockPrefs.getConfiguredAction(context, category)
                             val options = if (category.isJumpOnly) {
                                 listOf(
+                                    SponsorBlockActionMode.AUTO_FADE_10S to "10s Fade",
                                     SponsorBlockActionMode.SHOW_SKIP_BUTTON to "Show Button",
                                     SponsorBlockActionMode.OFF to "Off"
                                 )
@@ -2018,6 +2019,8 @@ object VideoPlayerOverlays {
         onOpenSponsorBlock: () -> Unit,
         onImportSubtitle: (() -> Unit)? = null,
         onOpenInfo: (() -> Unit)? = null,
+        onOpenEqualizer: (() -> Unit)? = null,
+        equalizerSummary: String? = null,
         onSubtitlesOrAudioChanged: () -> Unit = {},
         showBackgroundPlay: Boolean = true,
         showSponsorBlock: Boolean = true,
@@ -2314,6 +2317,18 @@ object VideoPlayerOverlays {
                                 onSelectionChanged = onSubtitlesOrAudioChanged,
                             )
                             dialog.dismiss()
+                        }
+
+                        if (onOpenEqualizer != null) {
+                            SettingsNavRow(
+                                iconRes = R.drawable.ic_equalizer,
+                                title = "Equalizer",
+                                valueText = equalizerSummary ?: "Off",
+                            ) {
+                                onUserInteraction?.invoke()
+                                onOpenEqualizer()
+                                dialog.dismiss()
+                            }
                         }
 
                         if (showSponsorBlock) {

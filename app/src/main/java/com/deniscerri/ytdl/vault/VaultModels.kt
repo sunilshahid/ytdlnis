@@ -294,6 +294,25 @@ enum class VaultTheftSensitivity {
     OFF,
 }
 
+enum class VaultVideoEndBehavior(val label: String, val summary: String) {
+    EXIT_TO_VAULT(
+        label = "Exit to open Vault",
+        summary = "Close the player and return to your unlocked Vault gallery",
+    ),
+    PLAY_NEXT_THEN_EXIT(
+        label = "Play next, then exit",
+        summary = "Play the next Vault video, then exit after the last one",
+    ),
+    PLAY_NEXT_LOOP(
+        label = "Play next (loop playlist)",
+        summary = "Advance through Vault videos and loop back to the first",
+    ),
+    STAY_PAUSED(
+        label = "Stay paused",
+        summary = "Stay on the final frame without exiting or advancing",
+    ),
+}
+
 /** Tuning snapshot for the dedicated Vault download queue & yt-dlp fragment concurrency. */
 data class VaultDownloadTuning(
     val concurrentDownloads: Int = VaultSettings.DEFAULT_CONCURRENT_DOWNLOADS,
@@ -327,6 +346,12 @@ data class VaultSettings(
     val subtitleEnabled: Boolean = false,
     /** Encrypted Vault player preferred subtitle language (isolated from public SharedPreferences). */
     val subtitleLang: String = "",
+    /** Encrypted Vault player end-of-video action (defaults to returning to the open Vault gallery). */
+    val videoEndBehavior: VaultVideoEndBehavior = VaultVideoEndBehavior.EXIT_TO_VAULT,
+    /** Encrypted Vault player 3-second countdown pill toggle for both Exit and Play Next. */
+    val endCountdownEnabled: Boolean = true,
+    /** Encrypted Vault player private opt-in for applying the in-app 10-band Equalizer in RAM. */
+    val equalizerEnabled: Boolean = false,
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -362,6 +387,9 @@ data class VaultSettings(
         addProperty("showRemainingTime", showRemainingTime)
         addProperty("subtitleEnabled", subtitleEnabled)
         addProperty("subtitleLang", subtitleLang)
+        addProperty("videoEndBehavior", videoEndBehavior.name)
+        addProperty("endCountdownEnabled", endCountdownEnabled)
+        addProperty("equalizerEnabled", equalizerEnabled)
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -453,6 +481,11 @@ data class VaultSettings(
                 showRemainingTime = optBool("showRemainingTime", false),
                 subtitleEnabled = optBool("subtitleEnabled", false),
                 subtitleLang = optStr("subtitleLang", ""),
+                videoEndBehavior = runCatching {
+                    VaultVideoEndBehavior.valueOf(optStr("videoEndBehavior", VaultVideoEndBehavior.EXIT_TO_VAULT.name))
+                }.getOrDefault(VaultVideoEndBehavior.EXIT_TO_VAULT),
+                endCountdownEnabled = optBool("endCountdownEnabled", true),
+                equalizerEnabled = optBool("equalizerEnabled", false),
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),

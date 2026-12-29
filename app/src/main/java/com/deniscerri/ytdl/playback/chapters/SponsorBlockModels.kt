@@ -7,6 +7,7 @@ import java.util.Locale
 
 enum class SponsorBlockActionMode(val label: String) {
     AUTO_SKIP("Auto-Skip"),
+    AUTO_FADE_10S("10s Fade"),
     SHOW_SKIP_BUTTON("Show Skip Button"),
     OFF("Off");
 
@@ -90,7 +91,7 @@ enum class SponsorBlockCategory(
         displayName = "Highlight",
         colorArgb = 0xFFFF1684.toInt(),
         buttonLabel = "Jump to highlight",
-        defaultAction = SponsorBlockActionMode.SHOW_SKIP_BUTTON,
+        defaultAction = SponsorBlockActionMode.AUTO_FADE_10S,
         isJumpOnly = true,
     );
 
@@ -195,10 +196,10 @@ object SponsorBlockPrefs {
     fun getConfiguredAction(context: Context, category: SponsorBlockCategory): SponsorBlockActionMode {
         val raw = prefs(context).getString(KEY_ACTION_PREFIX + category.id, null)
         val parsed = SponsorBlockActionMode.fromStored(raw, category.defaultAction)
-        return if (category.isJumpOnly && parsed == SponsorBlockActionMode.AUTO_SKIP) {
-            SponsorBlockActionMode.SHOW_SKIP_BUTTON
-        } else {
-            parsed
+        return when {
+            category.isJumpOnly && parsed == SponsorBlockActionMode.AUTO_SKIP -> SponsorBlockActionMode.AUTO_FADE_10S
+            !category.isJumpOnly && parsed == SponsorBlockActionMode.AUTO_FADE_10S -> SponsorBlockActionMode.SHOW_SKIP_BUTTON
+            else -> parsed
         }
     }
 
@@ -209,10 +210,10 @@ object SponsorBlockPrefs {
     }
 
     fun setAction(context: Context, category: SponsorBlockCategory, mode: SponsorBlockActionMode) {
-        val safeMode = if (category.isJumpOnly && mode == SponsorBlockActionMode.AUTO_SKIP) {
-            SponsorBlockActionMode.SHOW_SKIP_BUTTON
-        } else {
-            mode
+        val safeMode = when {
+            category.isJumpOnly && mode == SponsorBlockActionMode.AUTO_SKIP -> SponsorBlockActionMode.AUTO_FADE_10S
+            !category.isJumpOnly && mode == SponsorBlockActionMode.AUTO_FADE_10S -> SponsorBlockActionMode.SHOW_SKIP_BUTTON
+            else -> mode
         }
         prefs(context).edit().putString(KEY_ACTION_PREFIX + category.id, safeMode.name).apply()
     }
