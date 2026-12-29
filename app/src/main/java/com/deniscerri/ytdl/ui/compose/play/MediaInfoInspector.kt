@@ -9,8 +9,22 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.DataReader
+import androidx.media3.common.Format
 import androidx.media3.common.Player
+import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackOutput
 import com.deniscerri.ytdl.database.DBManager
 import com.deniscerri.ytdl.lyrics.LyricsFormat
 import com.deniscerri.ytdl.lyrics.LyricsProviderRegistry
@@ -22,15 +36,19 @@ import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.search.MediaSearchIndexer
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
+import com.deniscerri.ytdl.util.Media3SeekMapFix
 import com.deniscerri.ytdl.vault.VaultItemMeta
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import com.deniscerri.ytdl.vault.crypto.VaultHeader
+import com.deniscerri.ytdl.vault.playback.VaultDataSource
 import com.deniscerri.ytdl.vault.playback.VaultMediaDataSource
 import com.deniscerri.ytdl.vault.playback.VaultStreamIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -89,6 +107,7 @@ internal object MediaInfoInspector {
         val frameRate: Float = -1f,
         val videoBitrateBps: Int = -1,
         val rotationDegrees: Int = 0,
+        val colorInfo: String? = null,
         val audioTracks: List<ExoAudioEntry> = emptyList(),
         val subtitleLabels: List<String> = emptyList(),
     )
@@ -106,7 +125,9 @@ internal object MediaInfoInspector {
     )
 
     private data class ExtractedTracks(
+        val containerMime: String? = null,
         val videoMime: String? = null,
+        val videoCodecs: String? = null,
         val width: Int = 0,
         val height: Int = 0,
         val rotation: Int = 0,
@@ -121,12 +142,14 @@ internal object MediaInfoInspector {
 
     private data class ExtractedAudioTrack(
         val mime: String? = null,
+        val codecs: String? = null,
         val bitrateBps: Int = -1,
         val sampleRateHz: Int = -1,
         val channelCount: Int = -1,
         val pcmEncoding: Int = C.ENCODING_INVALID,
         val aacProfile: Int = -1,
         val language: String? = null,
+        val label: String? = null,
     )
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -142,6 +165,7 @@ internal object MediaInfoInspector {
         var fps = -1f
         var videoBr = -1
         var rotation = 0
+        var colorInfo: String? = null
         val audioEntries = mutableListOf<ExoAudioEntry>()
         val subtitles = mutableListOf<String>()
 
@@ -160,6 +184,7 @@ internal object MediaInfoInspector {
                         val br = firstPositive(fmt.bitrate, fmt.averageBitrate, fmt.peakBitrate)
                         if (br > 0) videoBr = br
                         if (fmt.rotationDegrees != 0) rotation = fmt.rotationDegrees
+                        colorInfo = formatMedia3ColorInfo(fmt.colorInfo) ?: colorInfo
                         if (group.isTrackSelected(i)) break
                     }
                 }
@@ -202,6 +227,7 @@ internal object MediaInfoInspector {
             frameRate = fps,
             videoBitrateBps = videoBr,
             rotationDegrees = rotation,
+            colorInfo = colorInfo,
             audioTracks = audioEntries,
             subtitleLabels = subtitles,
         )
@@ -288,10 +314,12 @@ internal object MediaInfoInspector {
     }
 
     /**
-     * Strictly RAM-only forensic-safe inspector for an encrypted Private Vault item.
-     * Uses `MediaExtractor.setDataSource(VaultMediaDataSource)` — zero temporary files are
-     * written to disk and no internal UUIDs or `no_backup` filesystem paths are ever exposed.
+     * Strictly in-process, RAM-only forensic-safe inspector for an encrypted Private Vault item.
+     * Uses Media3's pure-JVM extractors over [VaultDataSource] — zero temporary files are written
+     * to disk, Android's OS `media.extractor` service is never invoked, all probe buffers are
+     * zeroed in `finally`, and no internal UUIDs or `no_backup` filesystem paths are ever exposed.
      */
+    @androidx.annotation.OptIn(UnstableApi::class)
     suspend fun inspectVaultItem(
         context: Context,
         meta: VaultItemMeta,
@@ -313,13 +341,32 @@ internal object MediaInfoInspector {
             var extracted = ExtractedTracks()
             var streamIndexDurationMs = 0L
 
+            // 1. Primary probe: Media3 pure-JVM demuxer over VaultDataSource (100% in-process RAM;
+            //    natively parses AV1, Opus-in-MP4, WebM, MKV, fMP4, HEVC, VP9, subtitles on API 26+).
+            if (VaultSessionManager.isGenerationActive(sessionGen)) {
+                val vaultUri = Uri.parse("vault://${meta.id}")
+                extracted = probeWithMedia3Extractors(
+                    uri = vaultUri,
+                    dataSourceFactory = {
+                        VaultDataSource(itemsDir) {
+                            if (VaultSessionManager.isGenerationActive(sessionGen)) {
+                                VaultSessionManager.getKeyCopyOrNull()
+                            } else null
+                        }
+                    },
+                    isActive = { VaultSessionManager.isGenerationActive(sessionGen) },
+                    wipeScratch = true,
+                )
+            }
+
+            // 2. Container header magic (64 bytes for EBML "webm" DocType) + fMP4 detection + fallback duration
             if (VaultSessionManager.isGenerationActive(sessionGen)) {
                 VaultMediaDataSource.openOrNull(itemsDir, meta.id) {
                     if (VaultSessionManager.isGenerationActive(sessionGen)) {
                         VaultSessionManager.getKeyCopyOrNull()
                     } else null
                 }?.use { ds ->
-                    val magic = ByteArray(16)
+                    val magic = ByteArray(64)
                     try {
                         val readCount = runCatching { ds.readAt(0L, magic, 0, magic.size) }.getOrDefault(0)
                         if (readCount >= 8) {
@@ -327,10 +374,6 @@ internal object MediaInfoInspector {
                         }
                     } finally {
                         magic.fill(0)
-                    }
-                    if (!VaultSessionManager.isGenerationActive(sessionGen)) return@use
-                    extracted = probeWithMediaExtractor { extractor ->
-                        extractor.setDataSource(ds)
                     }
                     if (!VaultSessionManager.isGenerationActive(sessionGen)) return@use
                     if (magicContainer == "MP4") {
@@ -363,7 +406,11 @@ internal object MediaInfoInspector {
             val containerLabel = when {
                 isFragmentedMp4 -> "MP4 (Fragmented)"
                 magicContainer != null -> magicContainer
-                else -> formatVideoContainerLabel(ext, exo?.videoContainerMime ?: meta.mimeType, isVideo = true)
+                else -> formatVideoContainerLabel(
+                    ext,
+                    extracted.containerMime ?: exo?.videoContainerMime ?: meta.mimeType,
+                    isVideo = true,
+                )
             }
             val durationMs = listOf(
                 exo?.durationMs ?: 0L,
@@ -374,15 +421,13 @@ internal object MediaInfoInspector {
 
             val width = firstPositive(exo?.width ?: 0, extracted.width, meta.width)
             val height = firstPositive(exo?.height ?: 0, extracted.height, meta.height)
-            val rotation = if ((exo?.rotationDegrees ?: 0) != 0) exo!!.rotationDegrees else extracted.rotation
-            val fpsValue = when {
-                (exo?.frameRate ?: -1f) > 0f -> exo!!.frameRate.toDouble()
-                extracted.frameRate != null && extracted.frameRate > 0.0 -> extracted.frameRate
-                else -> null
-            }
+            val rotation = exo?.rotationDegrees?.takeIf { it != 0 } ?: extracted.rotation
+            val fpsValue = exo?.frameRate?.takeIf { it > 0f }?.toDouble()
+                ?: extracted.frameRate?.takeIf { it > 0.0 }
 
             val videoMime = exo?.videoSampleMime ?: extracted.videoMime
-            val videoCodecLabel = formatVideoCodecLabel(videoMime, exo?.videoCodecs, extracted.videoProfile)
+            val videoCodecs = exo?.videoCodecs ?: extracted.videoCodecs
+            val videoCodecLabel = formatVideoCodecLabel(videoMime, videoCodecs, extracted.videoProfile)
             val overallBitrateBps = if (meta.filesizeBytes > 0L && durationMs > 1_000L) {
                 ((meta.filesizeBytes * 8_000L) / durationMs).toInt().takeIf { it > 0 } ?: -1
             } else -1
@@ -401,7 +446,7 @@ internal object MediaInfoInspector {
                     aspectRatioLabel = if (width > 0 && height > 0) formatAspectRatio(width, height) else null,
                     frameRateLabel = formatFrameRate(fpsValue),
                     bitrateLabel = videoBitrateLabel,
-                    colorInfoLabel = extracted.colorInfo,
+                    colorInfoLabel = exo?.colorInfo ?: extracted.colorInfo,
                     rotationLabel = if (rotation != 0) "${rotation}°" else null,
                     durationMs = durationMs,
                 )
@@ -411,8 +456,8 @@ internal object MediaInfoInspector {
             val subtitleTracks = mergeSubtitleLabels(exo?.subtitleLabels.orEmpty(), extracted.subtitleTracks)
 
             val primaryBadge = when {
+                magicContainer == "WebM" || extracted.containerMime?.contains("webm", true) == true -> "WEBM"
                 magicContainer?.startsWith("Matroska") == true -> "MKV"
-                magicContainer == "WebM" -> "WEBM"
                 magicContainer == "MP4" -> "MP4"
                 !ext.isNullOrBlank() -> ext.uppercase(Locale.ROOT)
                 else -> "VIDEO"
@@ -422,7 +467,7 @@ internal object MediaInfoInspector {
                 add(primaryBadge)
                 if (height > 0) add("${minOf(width.takeIf { it > 0 } ?: height, height)}p")
                 formatCompactFpsBadge(fpsValue)?.let { add(it) }
-                shortVideoCodecBadge(videoMime, exo?.videoCodecs)?.let { add(it) }
+                shortVideoCodecBadge(videoMime, videoCodecs)?.let { add(it) }
                 audioStreams.firstOrNull()?.codecLabel?.let { shortAudioCodecBadge(it) }?.let { add(it) }
                 sizeLabel?.let { add(it) }
             }.distinct()
@@ -453,7 +498,7 @@ internal object MediaInfoInspector {
                     add("Plaintext size" to if (precise != null) "$precise ($formattedBytes)" else formattedBytes)
                 }
                 meta.originalFileName.takeIf { it.isNotBlank() }?.let { add("Original name" to it) }
-                add("Inspection" to "In-RAM only · zero disk cache")
+                add("Inspection" to "In-process RAM · zero disk/OS IPC")
             }
 
             MediaInfoDetails(
@@ -490,14 +535,17 @@ internal object MediaInfoInspector {
             exo?.videoContainerMime ?: exo?.audioTracks?.firstOrNull()?.containerMime,
             isVideo = isVideo,
         )
-        val videoStream = if (isVideo && (videoCodec != null || (exo?.width ?: 0) > 0)) {
+        val exoW = exo?.width ?: 0
+        val exoH = exo?.height ?: 0
+        val videoStream = if (isVideo && (videoCodec != null || exoW > 0)) {
             VideoStreamInfo(
                 containerLabel = container,
                 codecLabel = videoCodec,
-                resolutionLabel = if ((exo?.width ?: 0) > 0 && (exo?.height ?: 0) > 0) "${exo!!.width} × ${exo.height}" else null,
-                aspectRatioLabel = if ((exo?.width ?: 0) > 0 && (exo?.height ?: 0) > 0) formatAspectRatio(exo!!.width, exo.height) else null,
+                resolutionLabel = if (exoW > 0 && exoH > 0) "$exoW × $exoH" else null,
+                aspectRatioLabel = if (exoW > 0 && exoH > 0) formatAspectRatio(exoW, exoH) else null,
                 frameRateLabel = formatFrameRate(exo?.frameRate?.takeIf { it > 0f }?.toDouble()),
                 bitrateLabel = exo?.videoBitrateBps?.takeIf { it > 0 }?.let { formatBitrateBps(it) },
+                colorInfoLabel = exo?.colorInfo,
                 durationMs = durationMs,
             )
         } else null
@@ -521,6 +569,7 @@ internal object MediaInfoInspector {
         )
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun inspectPublicSource(
         appCtx: Context,
         title: String,
@@ -577,13 +626,13 @@ internal object MediaInfoInspector {
             }
         }
 
-        // Magic bytes for accurate container detection on local files
+        // 64-byte magic probe for accurate container detection (covers EBML "webm" DocType at bytes 20..36)
         var magicContainer: String? = null
         var isFragmentedMp4 = false
         if (localFile != null) {
             runCatching {
                 localFile.inputStream().use { ins ->
-                    val magic = ByteArray(16)
+                    val magic = ByteArray(64)
                     val n = ins.read(magic)
                     if (n >= 8) magicContainer = detectContainerFromMagic(magic, n)
                 }
@@ -591,13 +640,41 @@ internal object MediaInfoInspector {
             if (magicContainer == "MP4") {
                 isFragmentedMp4 = detectFragmentedMp4InFile(localFile)
             }
+        } else if (contentUri != null) {
+            runCatching {
+                appCtx.contentResolver.openInputStream(contentUri)?.use { ins ->
+                    val magic = ByteArray(64)
+                    val n = ins.read(magic)
+                    if (n >= 8) magicContainer = detectContainerFromMagic(magic, n)
+                }
+            }
         }
 
-        // MediaExtractor track inspection (full multi-track Video / Audio / Subtitle specs)
-        val extracted = when {
-            localFile != null -> probeWithMediaExtractor { it.setDataSource(localFile.absolutePath) }
-            contentUri != null -> probeWithMediaExtractor { it.setDataSource(appCtx, contentUri, null) }
-            else -> ExtractedTracks()
+        // Primary track probe: Media3 1.11+ pure-JVM extractors (full AV1, Opus-in-MP4, WebM,
+        // MKV, fMP4, HEVC, VP9, FLAC, AC-3, subtitles on Android 8/9/10+ identically).
+        val probeUri = when {
+            localFile != null -> Uri.fromFile(localFile)
+            contentUri != null -> contentUri
+            else -> null
+        }
+        val media3Tracks = if (probeUri != null) {
+            probeWithMedia3Extractors(
+                uri = probeUri,
+                dataSourceFactory = { DefaultDataSource.Factory(appCtx).createDataSource() },
+                isActive = { true },
+                wipeScratch = false,
+            )
+        } else ExtractedTracks()
+
+        // Fallback to Android MediaExtractor only if Media3 found no video/audio tracks
+        val extracted = if (media3Tracks.videoMime != null || media3Tracks.audioTracks.isNotEmpty()) {
+            media3Tracks
+        } else {
+            when {
+                localFile != null -> probeWithPlatformMediaExtractor { it.setDataSource(localFile.absolutePath) }
+                contentUri != null -> probeWithPlatformMediaExtractor { it.setDataSource(appCtx, contentUri, null) }
+                else -> ExtractedTracks()
+            }
         }
 
         // MediaMetadataRetriever for rich ID3/MP4/FLAC tags, overall bitrate, dimensions, artwork
@@ -611,7 +688,7 @@ internal object MediaInfoInspector {
         var mmrDurationMs = 0L
         var mmrAlbum: String? = null
         var mmrAlbumArtist: String? = null
-        var mmrYear: String? = null
+        var mmrYearOrDateRaw: String? = null
         var mmrGenre: String? = null
         var mmrTrackNum: String? = null
         var mmrFrameRate: Double? = null
@@ -621,7 +698,7 @@ internal object MediaInfoInspector {
             val mmr = MediaMetadataRetriever()
             try {
                 if (localFile != null) mmr.setDataSource(localFile.absolutePath)
-                else mmr.setDataSource(appCtx, contentUri!!)
+                else if (contentUri != null) mmr.setDataSource(appCtx, contentUri)
 
                 mmrMime = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
                 mmrBitrateBps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: -1
@@ -631,8 +708,8 @@ internal object MediaInfoInspector {
                 mmrRotation = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                 mmrAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
                 mmrAlbumArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.takeIf { it.isNotBlank() }
-                mmrYear = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.takeIf { it.isNotBlank() }
-                    ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.take(4)?.takeIf { it.all(Char::isDigit) }
+                mmrYearOrDateRaw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.takeIf { it.isNotBlank() }
+                    ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.takeIf { it.isNotBlank() }
                 mmrGenre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.takeIf { it.isNotBlank() }
                 mmrTrackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.takeIf { it.isNotBlank() }
 
@@ -667,9 +744,9 @@ internal object MediaInfoInspector {
         val effectiveIsVideo = isVideo || extracted.videoMime != null || exo?.videoSampleMime != null || (mmrWidth > 0 && mmrHeight > 0)
         val durationMs = listOf(
             exo?.durationMs ?: 0L,
+            extracted.maxDurationMs,
             fallbackDurationMs,
             mmrDurationMs,
-            extracted.maxDurationMs,
         ).firstOrNull { it > 0L } ?: 0L
 
         val containerLabel = when {
@@ -677,7 +754,7 @@ internal object MediaInfoInspector {
             magicContainer != null -> magicContainer
             else -> formatVideoContainerLabel(
                 ext,
-                exo?.videoContainerMime ?: mmrMime ?: fallbackMimeType,
+                extracted.containerMime ?: exo?.videoContainerMime ?: mmrMime ?: fallbackMimeType,
                 isVideo = effectiveIsVideo,
             )
         }
@@ -698,7 +775,8 @@ internal object MediaInfoInspector {
         }
 
         val videoMime = exo?.videoSampleMime ?: extracted.videoMime
-        val videoCodecLabel = formatVideoCodecLabel(videoMime, exo?.videoCodecs, extracted.videoProfile)
+        val videoCodecs = exo?.videoCodecs ?: extracted.videoCodecs
+        val videoCodecLabel = formatVideoCodecLabel(videoMime, videoCodecs, extracted.videoProfile)
         val videoBrBps = firstPositive(exo?.videoBitrateBps ?: -1, extracted.videoBitrateBps)
         val videoBitrateLabel = when {
             videoBrBps > 0 -> formatBitrateBps(videoBrBps)
@@ -714,7 +792,7 @@ internal object MediaInfoInspector {
                 aspectRatioLabel = if (width > 0 && height > 0) formatAspectRatio(width, height) else null,
                 frameRateLabel = formatFrameRate(fpsValue),
                 bitrateLabel = videoBitrateLabel,
-                colorInfoLabel = extracted.colorInfo,
+                colorInfoLabel = exo?.colorInfo ?: extracted.colorInfo,
                 rotationLabel = if (rotation != 0) "${rotation}°" else null,
                 durationMs = durationMs,
             )
@@ -738,8 +816,8 @@ internal object MediaInfoInspector {
 
         val primaryBadge = ext?.uppercase(Locale.ROOT)
             ?: when {
+                magicContainer == "WebM" || extracted.containerMime?.contains("webm", true) == true -> "WEBM"
                 magicContainer?.startsWith("Matroska") == true -> if (effectiveIsVideo) "MKV" else "MKA"
-                magicContainer == "WebM" -> "WEBM"
                 magicContainer == "MP4" -> if (effectiveIsVideo) "MP4" else "M4A"
                 else -> if (effectiveIsVideo) "VIDEO" else "AUDIO"
             }
@@ -750,7 +828,7 @@ internal object MediaInfoInspector {
                 add(primaryBadge)
                 if (height > 0) add("${minOf(width.takeIf { it > 0 } ?: height, height)}p")
                 formatCompactFpsBadge(fpsValue)?.let { add(it) }
-                shortVideoCodecBadge(videoMime, exo?.videoCodecs)?.let { add(it) }
+                shortVideoCodecBadge(videoMime, videoCodecs)?.let { add(it) }
                 mergedAudio.firstOrNull()?.codecLabel?.let { shortAudioCodecBadge(it) }?.let { add(it) }
                 sizeLabel?.let { add(it) }
             }.distinct()
@@ -766,11 +844,12 @@ internal object MediaInfoInspector {
             }.distinct()
         }
 
+        val formattedDate = formatMetadataDateOrYear(mmrYearOrDateRaw)
         val metadataRows = buildList {
             if (!effectiveIsVideo) {
                 (fallbackAlbum?.takeIf { it.isNotBlank() } ?: mmrAlbum)?.let { add("Album" to it) }
                 mmrAlbumArtist?.takeIf { !it.equals(subtitle, ignoreCase = true) }?.let { add("Album artist" to it) }
-                mmrYear?.let { add("Year" to it) }
+                formattedDate?.let { (label, value) -> add(label to value) }
                 mmrGenre?.let { add("Genre" to it) }
                 mmrTrackNum?.let { add("Track" to it) }
                 artworkDimensions?.let { add("Artwork" to it) }
@@ -778,7 +857,7 @@ internal object MediaInfoInspector {
             } else {
                 subtitle?.let { add("Author" to it) }
                 mmrAlbum?.let { add("Album / Series" to it) }
-                mmrYear?.let { add("Year" to it) }
+                formattedDate?.let { (label, value) -> add(label to value) }
                 mmrGenre?.let { add("Genre" to it) }
             }
         }
@@ -814,7 +893,239 @@ internal object MediaInfoInspector {
         )
     }
 
-    private fun probeWithMediaExtractor(configure: (MediaExtractor) -> Unit): ExtractedTracks {
+    /**
+     * In-process Media3 demuxer probe supporting AV1, Opus-in-MP4, WebM, MKV, fMP4, VP9, HEVC,
+     * FLAC, AC-3, and embedded subtitles across all Android versions (API 26+) with zero disk
+     * writes and bounded RAM/read budgets.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun probeWithMedia3Extractors(
+        uri: Uri,
+        dataSourceFactory: () -> DataSource,
+        isActive: () -> Boolean,
+        wipeScratch: Boolean,
+    ): ExtractedTracks {
+        val scratch = ByteArray(4096)
+        var dataSource: DataSource? = null
+        var matchedExtractor: Extractor? = null
+        return try {
+            if (!isActive()) return ExtractedTracks()
+            val ds = dataSourceFactory()
+            dataSource = ds
+            val openLength = ds.open(DataSpec(uri))
+            val totalLength = if (openLength != C.LENGTH_UNSET.toLong()) openLength else C.LENGTH_UNSET.toLong()
+            var input = DefaultExtractorInput(ds, 0L, totalLength)
+
+            val factory = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(false)
+            val candidates = factory.createExtractors(uri, emptyMap())
+            for (candidate in candidates) {
+                if (!isActive()) return ExtractedTracks()
+                val sniffed = try {
+                    candidate.sniff(input)
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    input.resetPeekPosition()
+                }
+                if (sniffed) {
+                    matchedExtractor = candidate
+                    break
+                }
+            }
+            val extractor = matchedExtractor ?: return ExtractedTracks()
+
+            val formats = LinkedHashMap<Int, Pair<Int, Format?>>()
+            var primaryVideoTrackId = -1
+            val videoPts = LongArray(28)
+            var videoPtsCount = 0
+            var tracksEnded = false
+            var seekMap: SeekMap? = null
+            var bytesDrainedAfterHeaders = 0L
+
+            val output = object : ExtractorOutput {
+                override fun track(id: Int, type: Int): TrackOutput {
+                    if (!formats.containsKey(id)) {
+                        formats[id] = type to null
+                    }
+                    if (type == C.TRACK_TYPE_VIDEO && primaryVideoTrackId < 0) {
+                        primaryVideoTrackId = id
+                    }
+                    return object : TrackOutput {
+                        override fun format(format: Format) {
+                            formats[id] = type to format
+                            if (type == C.TRACK_TYPE_VIDEO && primaryVideoTrackId < 0) {
+                                primaryVideoTrackId = id
+                            }
+                        }
+
+                        override fun sampleData(
+                            inputReader: DataReader,
+                            length: Int,
+                            allowEndOfInput: Boolean,
+                            sampleDataPart: Int,
+                        ): Int {
+                            if (!isActive()) throw EOFException("Session inactive")
+                            val toRead = minOf(length, scratch.size)
+                            val read = inputReader.read(scratch, 0, toRead)
+                            if (read == C.RESULT_END_OF_INPUT) {
+                                if (allowEndOfInput) return C.RESULT_END_OF_INPUT
+                                throw EOFException()
+                            }
+                            if (tracksEnded) bytesDrainedAfterHeaders += read
+                            return read
+                        }
+
+                        override fun sampleData(
+                            data: ParsableByteArray,
+                            length: Int,
+                            sampleDataPart: Int,
+                        ) {
+                            data.skipBytes(length)
+                            if (tracksEnded) bytesDrainedAfterHeaders += length
+                        }
+
+                        override fun sampleMetadata(
+                            timeUs: Long,
+                            flags: Int,
+                            size: Int,
+                            offset: Int,
+                            cryptoData: TrackOutput.CryptoData?,
+                        ) {
+                            if (id == primaryVideoTrackId && timeUs >= 0L && videoPtsCount < videoPts.size) {
+                                videoPts[videoPtsCount++] = timeUs
+                            }
+                        }
+                    }
+                }
+
+                override fun endTracks() {
+                    tracksEnded = true
+                }
+
+                override fun seekMap(sm: SeekMap) {
+                    seekMap = sm
+                }
+            }
+
+            extractor.init(output)
+            val posHolder = PositionHolder()
+            var iterations = 0
+            var seeks = 0
+            val maxIterations = 640
+            val maxSampleBytes = 12L * 1024L * 1024L
+
+            while (iterations++ < maxIterations && isActive()) {
+                val primaryVideoFmt = if (primaryVideoTrackId >= 0) formats[primaryVideoTrackId]?.second else null
+                val hasDeclaredFps = (primaryVideoFmt?.frameRate ?: -1f) > 0f
+                val haveEnoughFpsSamples = primaryVideoTrackId < 0 || hasDeclaredFps || videoPtsCount >= 18
+                if (tracksEnded && seekMap != null && haveEnoughFpsSamples) break
+                if (tracksEnded && bytesDrainedAfterHeaders >= maxSampleBytes) break
+
+                val res = try {
+                    extractor.read(input, posHolder)
+                } catch (_: EOFException) {
+                    Extractor.RESULT_END_OF_INPUT
+                }
+                when (res) {
+                    Extractor.RESULT_END_OF_INPUT -> break
+                    Extractor.RESULT_SEEK -> {
+                        val seekPos = posHolder.position
+                        if (++seeks > 32 || seekPos < 0L || (totalLength > 0L && seekPos >= totalLength)) break
+                        ds.close()
+                        val rem = ds.open(DataSpec.Builder().setUri(uri).setPosition(seekPos).build())
+                        val newLen = if (rem != C.LENGTH_UNSET.toLong()) seekPos + rem else totalLength
+                        input = DefaultExtractorInput(ds, seekPos, newLen)
+                    }
+                }
+            }
+
+            var containerMime: String? = null
+            var videoMime: String? = null
+            var videoCodecs: String? = null
+            var width = 0
+            var height = 0
+            var rotation = 0
+            var declaredFps: Double? = null
+            var videoBitrate = -1
+            var colorInfo: String? = null
+            val audioTracks = mutableListOf<ExtractedAudioTrack>()
+            val subtitleTracks = mutableListOf<String>()
+
+            for ((_, pair) in formats) {
+                val (type, fmt) = pair
+                if (fmt == null) continue
+                if (containerMime == null && !fmt.containerMimeType.isNullOrBlank()) {
+                    containerMime = fmt.containerMimeType
+                }
+                when (type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        if (videoMime == null) {
+                            videoMime = fmt.sampleMimeType
+                            videoCodecs = fmt.codecs
+                            width = fmt.width.coerceAtLeast(0)
+                            height = fmt.height.coerceAtLeast(0)
+                            rotation = fmt.rotationDegrees
+                            declaredFps = fmt.frameRate.takeIf { it > 0f }?.toDouble()
+                            videoBitrate = firstPositive(fmt.bitrate, fmt.averageBitrate, fmt.peakBitrate)
+                            colorInfo = formatMedia3ColorInfo(fmt.colorInfo)
+                        }
+                    }
+                    C.TRACK_TYPE_AUDIO -> {
+                        audioTracks.add(
+                            ExtractedAudioTrack(
+                                mime = fmt.sampleMimeType,
+                                codecs = fmt.codecs,
+                                bitrateBps = firstPositive(fmt.bitrate, fmt.averageBitrate, fmt.peakBitrate),
+                                sampleRateHz = fmt.sampleRate,
+                                channelCount = fmt.channelCount,
+                                pcmEncoding = fmt.pcmEncoding,
+                                language = fmt.language,
+                                label = fmt.label,
+                            )
+                        )
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        val lang = formatLanguageCode(fmt.language) ?: fmt.label?.takeIf { it.isNotBlank() }
+                        val subCodec = formatSubtitleCodecLabel(fmt.sampleMimeType)
+                        val desc = listOfNotNull(lang, subCodec).joinToString(" · ")
+                            .ifBlank { "Track ${subtitleTracks.size + 1}" }
+                        if (desc !in subtitleTracks) subtitleTracks.add(desc)
+                    }
+                }
+            }
+
+            val finalFps = declaredFps ?: if (videoPtsCount >= 4) {
+                estimateFrameRateFromTimestampsUs(videoPts.copyOf(videoPtsCount))
+            } else null
+
+            val resolvedDurUs = seekMap?.let { Media3SeekMapFix.resolveDurationUs(it) } ?: 0L
+            val durMs = if (resolvedDurUs > 0L) resolvedDurUs / 1000L else 0L
+
+            ExtractedTracks(
+                containerMime = containerMime,
+                videoMime = videoMime,
+                videoCodecs = videoCodecs,
+                width = width,
+                height = height,
+                rotation = rotation,
+                frameRate = finalFps,
+                videoBitrateBps = videoBitrate,
+                videoProfile = -1,
+                colorInfo = colorInfo,
+                maxDurationMs = durMs,
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+            )
+        } catch (_: Throwable) {
+            ExtractedTracks()
+        } finally {
+            runCatching { matchedExtractor?.release() }
+            runCatching { dataSource?.close() }
+            if (wipeScratch) scratch.fill(0)
+        }
+    }
+
+    private fun probeWithPlatformMediaExtractor(configure: (MediaExtractor) -> Unit): ExtractedTracks {
         val extractor = MediaExtractor()
         return try {
             configure(extractor)
@@ -849,7 +1160,7 @@ internal object MediaInfoInspector {
                             declaredFps = fmt.optFloatOrInt(MediaFormat.KEY_FRAME_RATE)?.takeIf { it > 0.0 }
                             videoBitrate = fmt.optInt(MediaFormat.KEY_BIT_RATE)
                             videoProfile = fmt.optInt(MediaFormat.KEY_PROFILE)
-                            colorInfo = formatColorInfo(
+                            colorInfo = formatPlatformColorInfo(
                                 standard = fmt.optInt(MediaFormat.KEY_COLOR_STANDARD),
                                 transfer = fmt.optInt(MediaFormat.KEY_COLOR_TRANSFER),
                                 range = fmt.optInt(MediaFormat.KEY_COLOR_RANGE),
@@ -879,8 +1190,6 @@ internal object MediaInfoInspector {
                 }
             }
 
-            // For fragmented MP4 (+empty_moov) where KEY_FRAME_RATE is absent/0, sample the first
-            // 32 video frame timestamps purely in RAM to compute the true playback frame rate.
             val finalFps = declaredFps ?: if (videoTrackIdx >= 0) {
                 runCatching {
                     extractor.selectTrack(videoTrackIdx)
@@ -942,6 +1251,7 @@ internal object MediaInfoInspector {
             val exo = exoAudio.getOrNull(i)
             val ext = extractedAudio.getOrNull(i)
             val mime = exo?.sampleMime ?: ext?.mime ?: if (i == 0) fallbackMime else null
+            val codecs = exo?.codecs ?: ext?.codecs
             val brBps = firstPositive(exo?.bitrateBps ?: -1, ext?.bitrateBps ?: -1, if (i == 0) fallbackBitrateBps else -1)
             val srHz = firstPositive(exo?.sampleRateHz ?: -1, ext?.sampleRateHz ?: -1, if (i == 0) fallbackSampleRateHz else -1)
             val ch = firstPositive(exo?.channelCount ?: -1, ext?.channelCount ?: -1)
@@ -953,16 +1263,16 @@ internal object MediaInfoInspector {
                 else -> formatPcmBitDepth(pcmEnc)
             }
             val lang = formatLanguageCode(exo?.language ?: ext?.language)
-            val exoLabel = exo?.label?.takeIf { it.isNotBlank() }
+            val trackLabel = (exo?.label ?: ext?.label)?.takeIf { it.isNotBlank() }
             val title = when {
                 count == 1 -> "Audio Stream"
                 !lang.isNullOrBlank() -> "Audio Track ${i + 1} ($lang)"
-                exoLabel != null -> "Audio Track ${i + 1} ($exoLabel)"
+                trackLabel != null -> "Audio Track ${i + 1} ($trackLabel)"
                 else -> "Audio Track ${i + 1}"
             }
             AudioStreamInfo(
                 trackTitle = title,
-                codecLabel = formatAudioCodecLabel(mime, exo?.codecs, ext?.aacProfile ?: -1),
+                codecLabel = formatAudioCodecLabel(mime, codecs, ext?.aacProfile ?: -1),
                 bitrateLabel = brBps.takeIf { it > 0 }?.let { formatBitrateBps(it) },
                 sampleRateLabel = formatSampleRate(srHz),
                 channelsLabel = formatChannelLayout(ch),
@@ -1095,6 +1405,31 @@ internal object MediaInfoInspector {
         return if (rounded in 1..240) "$rounded fps" else null
     }
 
+    internal fun formatMetadataDateOrYear(raw: String?): Pair<String, String>? {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        // Match YYYYMMDD (e.g. YouTube/yt-dlp "20261015") or YYYY-MM-DD / YYYYMMDDTHHMMSSZ
+        val compact = Regex("""^(\d{4})(\d{2})(\d{2})(?:$|T|\s)""").find(clean)
+            ?: Regex("""^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)""").find(clean)
+        if (compact != null) {
+            val year = compact.groupValues[1].toIntOrNull()
+            val month = compact.groupValues[2].toIntOrNull()
+            val day = compact.groupValues[3].toIntOrNull()
+            if (year != null && year in 1900..2199 && month != null && month in 1..12 && day != null && day in 1..31) {
+                val cal = Calendar.getInstance(Locale.US).apply {
+                    isLenient = false
+                    set(year, month - 1, day, 0, 0, 0)
+                }
+                val formatted = runCatching {
+                    SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(cal.time)
+                }.getOrNull()
+                if (formatted != null) return "Date" to formatted
+            }
+        }
+        val yearOnly = Regex("""^(\d{4})\b""").find(clean)?.groupValues?.get(1)
+        if (yearOnly != null) return "Year" to yearOnly
+        return "Year" to clean
+    }
+
     internal fun detectContainerFromMagic(magic: ByteArray, length: Int): String? {
         if (length >= 4 &&
             magic[0] == 0x1A.toByte() && magic[1] == 0x45.toByte() &&
@@ -1193,18 +1528,48 @@ internal object MediaInfoInspector {
             !mime.isNullOrBlank() -> mime
             else -> null
         } ?: return null
+
         val profileTag = when {
-            m.contains("avc") -> when (profile) {
-                1 -> "Baseline"
-                2 -> "Main"
-                8 -> "High"
-                16 -> "High 10"
-                else -> null
+            m.contains("av01") || c.startsWith("av01") -> {
+                val parts = c.split('.')
+                val p = parts.getOrNull(1)?.toIntOrNull()
+                val bitDepth = parts.getOrNull(3)?.toIntOrNull()
+                val pName = when (p) {
+                    0 -> "Main"
+                    1 -> "High"
+                    2 -> "Professional"
+                    else -> null
+                }
+                val bd = bitDepth?.takeIf { it in listOf(8, 10, 12) }?.let { "$it-bit" }
+                listOfNotNull(pName, bd).joinToString(" · ").takeIf { it.isNotBlank() }
             }
-            m.contains("hevc") -> when (profile) {
-                1 -> "Main"
-                2 -> "Main 10"
-                else -> null
+            m.contains("avc") || c.startsWith("avc1.") || c.startsWith("avc3.") -> {
+                val fromInt = when (profile) {
+                    1 -> "Baseline"
+                    2 -> "Main"
+                    8 -> "High"
+                    16 -> "High 10"
+                    else -> null
+                }
+                fromInt ?: when {
+                    c.startsWith("avc1.42") || c.startsWith("avc3.42") -> "Baseline"
+                    c.startsWith("avc1.4d") || c.startsWith("avc3.4d") -> "Main"
+                    c.startsWith("avc1.64") || c.startsWith("avc3.64") -> "High"
+                    c.startsWith("avc1.6e") || c.startsWith("avc3.6e") -> "High 10"
+                    else -> null
+                }
+            }
+            m.contains("hevc") || c.startsWith("hvc1.") || c.startsWith("hev1.") -> {
+                val fromInt = when (profile) {
+                    1 -> "Main"
+                    2 -> "Main 10"
+                    else -> null
+                }
+                fromInt ?: when {
+                    c.startsWith("hvc1.1.") || c.startsWith("hev1.1.") -> "Main"
+                    c.startsWith("hvc1.2.") || c.startsWith("hev1.2.") -> "Main 10"
+                    else -> null
+                }
             }
             else -> null
         }
@@ -1267,11 +1632,11 @@ internal object MediaInfoInspector {
         val e = ext?.trim()?.lowercase(Locale.ROOT)
         val m = mime.orEmpty().lowercase(Locale.ROOT)
         return when {
+            e == "webm" || m.contains("webm") -> "WebM"
             e == "mp4" || e == "m4v" || (isVideo && m.contains("mp4")) -> "MP4"
             e == "m4a" || (!isVideo && m.contains("mp4")) -> "MP4 / M4A"
             e == "mkv" || (isVideo && m.contains("matroska")) -> "Matroska (MKV)"
             e == "mka" || (!isVideo && m.contains("matroska")) -> "Matroska (MKA)"
-            e == "webm" || m.contains("webm") -> "WebM"
             e == "opus" -> "Ogg / Opus"
             e == "ogg" || m.contains("ogg") -> "Ogg"
             e == "flac" || m.contains("flac") -> "FLAC"
@@ -1296,11 +1661,37 @@ internal object MediaInfoInspector {
             m.contains("cea-708") -> "CEA-708"
             m.contains("pgs") -> "PGS"
             m.contains("vobsub") -> "VobSub"
+            m.contains("tx3g") -> "Timed Text (tx3g)"
             else -> null
         }
     }
 
-    private fun formatColorInfo(standard: Int, transfer: Int, range: Int): String? {
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun formatMedia3ColorInfo(info: ColorInfo?): String? {
+        if (info == null) return null
+        val std = when (info.colorSpace) {
+            C.COLOR_SPACE_BT709 -> "BT.709"
+            C.COLOR_SPACE_BT2020 -> "BT.2020"
+            C.COLOR_SPACE_BT601 -> "BT.601"
+            else -> null
+        }
+        val tr = when (info.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> "HDR10 (PQ)"
+            C.COLOR_TRANSFER_HLG -> "HLG"
+            C.COLOR_TRANSFER_SDR -> "SDR"
+            C.COLOR_TRANSFER_SRGB -> "sRGB"
+            else -> null
+        }
+        val rng = when (info.colorRange) {
+            C.COLOR_RANGE_FULL -> "Full"
+            C.COLOR_RANGE_LIMITED -> "Limited"
+            else -> null
+        }
+        val depth = info.lumaBitdepth.takeIf { it in listOf(8, 10, 12) }?.let { "$it-bit" }
+        return listOfNotNull(std, tr, rng, depth).joinToString(" · ").takeIf { it.isNotBlank() }
+    }
+
+    private fun formatPlatformColorInfo(standard: Int, transfer: Int, range: Int): String? {
         val std = when (standard) {
             MediaFormat.COLOR_STANDARD_BT709 -> "BT.709"
             MediaFormat.COLOR_STANDARD_BT2020 -> "BT.2020"

@@ -74,6 +74,7 @@ fun VideoPlayerScreen(
     onRetryClick: () -> Unit = {},
     onUnlockClick: () -> Unit = {},
     onSkipSponsorClick: () -> Unit = {},
+    onDismissSponsorPillClick: () -> Unit = {},
     onUndoSponsorSkipClick: () -> Unit = {},
     onZoomOut: () -> Unit = {},
     onZoomIn: () -> Unit = {},
@@ -228,54 +229,96 @@ fun VideoPlayerScreen(
             onResumeClick = onResumeSavedClick,
         )
 
-        // Fixed-position ReVanced-style Skip / Jump pill on the bottom-right (stays stationary; never drops when controls hide)
+        // SponsorBlock Skip / Jump-to-Highlight pill on the bottom-right:
+        // - Highlight (POI) only appears while player controls are visible (never camps on full-screen video).
+        // - Animates cleanly above the Chapter pill / seekbar so it never overlaps controls.
+        // - Includes a quick × button to dismiss for the rest of the video.
+        val showSponsorPill = state.skipSponsorLabel != null &&
+            !state.isLocked &&
+            (!state.skipSponsorIsJumpOnly || state.controlsVisible)
+        val sponsorPillBottomPadding by animateDpAsState(
+            targetValue = when {
+                state.controlsVisible && state.chapterBarVisible -> 160.dp
+                state.controlsVisible -> 118.dp
+                else -> 36.dp
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "sponsor_pill_bottom_padding",
+        )
         AnimatedVisibility(
-            visible = state.skipSponsorLabel != null && !state.isLocked,
+            visible = showSponsorPill,
             enter = fadeIn() + slideInHorizontally { it / 2 },
             exit = fadeOut() + slideOutHorizontally { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 136.dp),
+                .padding(end = 16.dp, bottom = sponsorPillBottomPadding),
         ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color(0xCC161422))
+                    .background(Color(0xD9161422))
                     .border(
                         1.dp,
                         state.skipSponsorColorArgb?.let { Color(it).copy(alpha = 0.65f) } ?: Color(0x40FFFFFF),
                         CircleShape
-                    )
-                    .clickable {
-                        HapticUtil.performTabSelect(context, view)
-                        onSkipSponsorClick()
-                    }
-                    .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                state.skipSponsorColorArgb?.let { dotArgb ->
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(Color(dotArgb))
+                Row(
+                    modifier = Modifier
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onSkipSponsorClick()
+                        }
+                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.skipSponsorColorArgb?.let { dotArgb ->
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(dotArgb))
+                        )
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Text(
+                        text = state.skipSponsorLabel.orEmpty(),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_skip_next),
+                        contentDescription = state.skipSponsorLabel,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
-                Text(
-                    text = state.skipSponsorLabel.orEmpty(),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(16.dp)
+                        .background(Color(0x33FFFFFF))
                 )
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_next),
-                    contentDescription = state.skipSponsorLabel,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            onDismissSponsorPillClick()
+                        }
+                        .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.baseline_close_24),
+                        contentDescription = stringResource(R.string.close),
+                        tint = Color(0xCCFFFFFF),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
 

@@ -821,6 +821,7 @@ class VideoPlayerActivity : BaseActivity() {
                         onRetryClick = { retryPlayback() },
                         onUnlockClick = { setLocked(false) },
                         onSkipSponsorClick = { skipCurrentSponsorSegment() },
+                        onDismissSponsorPillClick = { dismissCurrentSponsorPill() },
                         onUndoSponsorSkipClick = { undoLastSponsorSkip() },
                         onZoomOut = {
                             zoomController.zoomByStep(-0.5f)
@@ -1462,7 +1463,11 @@ class VideoPlayerActivity : BaseActivity() {
         if (!::playerView.isInitialized) return
         val bar = playerView.findViewById<View>(R.id.video_chapter_bar) ?: return
         val hasChapters = effectiveChapters().isNotEmpty()
-        bar.visibility = if (hasChapters && controllerVisible && !locked) View.VISIBLE else View.GONE
+        val visible = hasChapters && controllerVisible && !locked
+        bar.visibility = if (visible) View.VISIBLE else View.GONE
+        if (uiState.chapterBarVisible != visible) {
+            uiState = uiState.copy(chapterBarVisible = visible)
+        }
     }
 
     // --- SponsorBlock auto-skip, Undo pill, & manual re-entry pill ---------------------------
@@ -1530,9 +1535,31 @@ class VideoPlayerActivity : BaseActivity() {
         activeManualSegment = targetSeg
         val label = targetSeg?.category?.buttonLabel
         val colorArgb = targetSeg?.category?.colorArgb
-        if (uiState.skipSponsorLabel != label || uiState.skipSponsorColorArgb != colorArgb) {
-            uiState = uiState.copy(skipSponsorLabel = label, skipSponsorColorArgb = colorArgb)
+        val isJumpOnly = targetSeg?.category?.isJumpOnly == true
+        if (uiState.skipSponsorLabel != label ||
+            uiState.skipSponsorColorArgb != colorArgb ||
+            uiState.skipSponsorIsJumpOnly != isJumpOnly
+        ) {
+            uiState = uiState.copy(
+                skipSponsorLabel = label,
+                skipSponsorColorArgb = colorArgb,
+                skipSponsorIsJumpOnly = isJumpOnly,
+            )
         }
+    }
+
+    private fun dismissCurrentSponsorPill() {
+        val segment = activeManualSegment
+            ?: attachedPlayer?.let { p -> activeSkipSegment(p.currentPosition) ?: nextHighlightSegment(p.currentPosition) }
+        if (segment != null) {
+            skippedSegmentIds.add(segment.id)
+        }
+        activeManualSegment = null
+        uiState = uiState.copy(
+            skipSponsorLabel = null,
+            skipSponsorColorArgb = null,
+            skipSponsorIsJumpOnly = false,
+        )
     }
 
     private fun skipCurrentSponsorSegment() {
@@ -1546,7 +1573,11 @@ class VideoPlayerActivity : BaseActivity() {
         val seekTarget = if (segment.category.isJumpOnly) segment.startTimeMs else segment.endTimeMs
         player.seekTo(seekTarget)
         activeManualSegment = null
-        uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null)
+        uiState = uiState.copy(
+            skipSponsorLabel = null,
+            skipSponsorColorArgb = null,
+            skipSponsorIsJumpOnly = false,
+        )
         HapticUtil.performTabSelect(this, playerView)
     }
 
@@ -1573,7 +1604,13 @@ class VideoPlayerActivity : BaseActivity() {
             lastAutoSkippedSegment = null
             activeManualSegment = null
             uiHandler.removeCallbacks(clearSponsorUndoRunnable)
-            uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null, sponsorUndoMessage = null)
+            uiState = uiState.copy(
+                skipSponsorLabel = null,
+                skipSponsorColorArgb = null,
+                skipSponsorIsJumpOnly = false,
+                sponsorUndoMessage = null,
+                chapterBarVisible = false,
+            )
             if (::chapterTimeBar.isInitialized) {
                 chapterTimeBar.setSponsorSegments(emptyList(), 0L)
             }
@@ -1596,7 +1633,12 @@ class VideoPlayerActivity : BaseActivity() {
         lastAutoSkippedSegment = null
         activeManualSegment = null
         uiHandler.removeCallbacks(clearSponsorUndoRunnable)
-        uiState = uiState.copy(skipSponsorLabel = null, skipSponsorColorArgb = null, sponsorUndoMessage = null)
+        uiState = uiState.copy(
+            skipSponsorLabel = null,
+            skipSponsorColorArgb = null,
+            skipSponsorIsJumpOnly = false,
+            sponsorUndoMessage = null,
+        )
 
         val (cleanFromState, extractedFromState) = ChapterRepository.splitChaptersAndSponsors(state.chapters)
         regularChaptersOverride = if (extractedFromState.isNotEmpty()) cleanFromState else null
@@ -1670,6 +1712,7 @@ class VideoPlayerActivity : BaseActivity() {
         uiState = uiState.copy(
             skipSponsorLabel = null,
             skipSponsorColorArgb = null,
+            skipSponsorIsJumpOnly = false,
             sponsorUndoMessage = "Skipped ${segment.category.displayName}"
         )
         uiHandler.postDelayed(clearSponsorUndoRunnable, SPONSOR_UNDO_TIMEOUT_MS)

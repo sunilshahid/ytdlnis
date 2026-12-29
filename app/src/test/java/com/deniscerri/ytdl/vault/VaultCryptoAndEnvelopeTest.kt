@@ -3766,15 +3766,35 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals("9:16", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(1080, 1920))
         assertEquals("4:3", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(1440, 1080))
 
-        // Container magic detection
+        // Container magic detection (including 64-byte WebM EBML header with DocType at bytes 24..28)
         val mkvMagic = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0, 0, 0, 0)
         assertEquals("Matroska (MKV)", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.detectContainerFromMagic(mkvMagic, 8))
+        val webmMagic = ByteArray(64).apply {
+            this[0] = 0x1A; this[1] = 0x45; this[2] = 0xDF.toByte(); this[3] = 0xA3.toByte()
+            this[24] = 'w'.code.toByte(); this[25] = 'e'.code.toByte()
+            this[26] = 'b'.code.toByte(); this[27] = 'm'.code.toByte()
+        }
+        assertEquals("WebM", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.detectContainerFromMagic(webmMagic, 64))
         val mp4Magic = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
         assertEquals("MP4", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.detectContainerFromMagic(mp4Magic, 8))
 
-        // Codec labels
+        // Codec labels (platform profile ints & RFC 6381 codec strings from Media3 extractors)
         assertEquals("H.264 (MPEG-4 AVC) · High", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/avc", null, 8))
+        assertEquals("H.264 (MPEG-4 AVC) · High", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/avc", "avc1.640028", -1))
+        assertEquals("H.265 (HEVC) · Main 10", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/hevc", "hvc1.2.4.L120", -1))
         assertEquals("AV1 (AOMedia)", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/av01", null, -1))
+        assertEquals("AV1 (AOMedia) · Main · 8-bit", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/av01", "av01.0.08M.08", -1))
+        assertEquals("AV1 (AOMedia) · Main · 10-bit", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/av01", "av01.0.08M.10", -1))
+
+        // Metadata date / year formatting (e.g., yt-dlp YYYYMMDD -> human-readable Date)
+        val parsedCompact = com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatMetadataDateOrYear("20261015")
+        assertEquals("Date", parsedCompact?.first)
+        assertTrue("Expected formatted 2026 date, got ${parsedCompact?.second}", parsedCompact?.second?.contains("2026") == true && parsedCompact.second.contains("15"))
+        val parsedIso = com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatMetadataDateOrYear("2026-10-15")
+        assertEquals("Date", parsedIso?.first)
+        assertEquals(parsedCompact?.second, parsedIso?.second)
+        assertEquals("Year" to "2026", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatMetadataDateOrYear("2026"))
+        assertNull(com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatMetadataDateOrYear("   "))
     }
 
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
