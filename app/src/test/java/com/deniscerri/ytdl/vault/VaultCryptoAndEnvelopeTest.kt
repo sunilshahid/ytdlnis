@@ -3797,6 +3797,133 @@ class VaultCryptoAndEnvelopeTest {
         assertNull(com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatMetadataDateOrYear("   "))
     }
 
+    @Test
+    fun equalizer_biquadResponseSoftLimiterBalanceAndSerialization() {
+        val flat = com.deniscerri.ytdl.playback.audio.EqualizerState(enabled = true)
+        for (hz in com.deniscerri.ytdl.playback.audio.EqualizerDefaults.BAND_FREQUENCIES_HZ) {
+            val db = com.deniscerri.ytdl.playback.audio.BiquadCoeffs.totalResponseDb(flat, hz.toDouble())
+            assertTrue("Expected ~0 dB flat response at $hz Hz, got $db", kotlin.math.abs(db) < 0.01)
+        }
+        val flatRms = com.deniscerri.ytdl.playback.audio.EqualizerDspChain.measureToneRms(flat, 1000.0, amplitude = 0.25)
+        val expectedSineRms = 0.25 / kotlin.math.sqrt(2.0)
+        assertTrue("Flat RMS $flatRms should match $expectedSineRms", kotlin.math.abs(flatRms - expectedSineRms) < 0.002)
+
+        // +6 dB boost at 62 Hz (band 1) should roughly double 62 Hz amplitude while leaving 8 kHz ~flat
+        val bassBoosted = flat.copy(
+            bandGainsDb = listOf(0f, 6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        )
+        val boosted62Rms = com.deniscerri.ytdl.playback.audio.EqualizerDspChain.measureToneRms(bassBoosted, 62.0, amplitude = 0.20)
+        val ref62Rms = 0.20 / kotlin.math.sqrt(2.0)
+        val ratio62 = boosted62Rms / ref62Rms
+        assertTrue("Expected ~2.0x (+6 dB) at 62 Hz, got $ratio62", ratio62 in 1.85..2.15)
+        val unaffected8kRms = com.deniscerri.ytdl.playback.audio.EqualizerDspChain.measureToneRms(bassBoosted, 8000.0, amplitude = 0.20)
+        assertTrue("Expected ~1.0x at 8 kHz, got ${unaffected8kRms / ref62Rms}", kotlin.math.abs((unaffected8kRms / ref62Rms) - 1.0) < 0.05)
+
+        // Soft limiter: transparent below 0.88, smoothly bounded < 1.0 on huge peaks, NaN-safe
+        assertEquals(0.5, com.deniscerri.ytdl.playback.audio.EqualizerDspChain.softLimit(0.5), 1e-9)
+        val clamped = com.deniscerri.ytdl.playback.audio.EqualizerDspChain.softLimit(5.0)
+        assertTrue("Expected soft-limited peak in (0.95, 1.0], got $clamped", clamped in 0.95..1.0)
+        val chain = com.deniscerri.ytdl.playback.audio.EqualizerDspChain(48_000, 2)
+        chain.updateParameters(flat.copy(balance = 1.0f))
+        assertEquals(0.0, chain.processSample(0.5, 0), 1e-9)
+        assertEquals(0.5, chain.processSample(0.5, 1), 1e-4)
+        assertEquals(0.0, chain.processSample(Double.NaN, 1), 1e-9)
+
+        // Serialization round-trip + custom presets + clamping
+        val customPreset = com.deniscerri.ytdl.playback.audio.EqualizerPreset(
+            id = "custom_iem",
+            name = "IEM Warm",
+            bandGainsDb = listOf(3f, 2f, 1f, 0f, -1f, 0f, 1f, 2f, 2.5f, 1.5f),
+            preampDb = -1.5f,
+            bassBoostDb = 2.0f,
+            trebleBoostDb = 1.0f,
+            isCustom = true,
+        )
+        val rich = com.deniscerri.ytdl.playback.audio.EqualizerState(
+            enabled = true,
+            presetId = customPreset.id,
+            bandGainsDb = customPreset.bandGainsDb,
+            preampDb = -1.5f,
+            bassBoostDb = 2.0f,
+            trebleBoostDb = 1.0f,
+            balance = -0.25f,
+            limiterEnabled = true,
+            applyToVideo = false,
+            customPresets = listOf(customPreset),
+        )
+        val roundTripped = com.deniscerri.ytdl.playback.audio.EqualizerState.fromJsonString(rich.toJsonString())
+        assertEquals(rich, roundTripped)
+        assertEquals("IEM Warm", roundTripped.summaryLabel())
+    }
+
+    @Test
+    fun vaultSettings_videoEndBehaviorCountdownAndEqualizerRoundTrip() {
+        val defaults = VaultSettings()
+        assertEquals(VaultVideoEndBehavior.EXIT_TO_VAULT, defaults.videoEndBehavior)
+        assertTrue(defaults.endCountdownEnabled)
+        assertFalse(defaults.equalizerEnabled)
+
+        val custom = defaults.copy(
+            videoEndBehavior = VaultVideoEndBehavior.PLAY_NEXT_THEN_EXIT,
+            endCountdownEnabled = false,
+            equalizerEnabled = true,
+            concurrentFragments = 6,
+        )
+        val parsed = VaultSettings.fromJsonString(custom.toJsonString())
+        assertEquals(VaultVideoEndBehavior.PLAY_NEXT_THEN_EXIT, parsed.videoEndBehavior)
+        assertFalse(parsed.endCountdownEnabled)
+        assertTrue(parsed.equalizerEnabled)
+        assertEquals(6, parsed.concurrentFragments)
+
+        // Legacy JSON missing new fields falls back cleanly to defaults
+        val legacy = VaultSettings.fromJsonString("""{"liveScrubPreview":true}""")
+        assertEquals(VaultVideoEndBehavior.EXIT_TO_VAULT, legacy.videoEndBehavior)
+        assertTrue(legacy.endCountdownEnabled)
+        assertFalse(legacy.equalizerEnabled)
+    }
+
+    @Test
+    fun sponsorBlock_highlightDefaultsToAutoFade10s() {
+        assertEquals(
+            com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode.AUTO_FADE_10S,
+            com.deniscerri.ytdl.playback.chapters.SponsorBlockCategory.POI_HIGHLIGHT.defaultAction,
+        )
+        assertEquals(
+            com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode.AUTO_FADE_10S,
+            com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode.fromStored(
+                "AUTO_FADE_10S",
+                com.deniscerri.ytdl.playback.chapters.SponsorBlockActionMode.OFF,
+            ),
+        )
+    }
+
+    @Test
+    fun vaultDownloadWorker_fragmentBudgetRespectsDeviceRamAndConcurrency() {
+        // 1 fragment -> direct FFmpegFD (0 RAM budget)
+        val single = com.deniscerri.ytdl.work.VaultDownloadWorker.computeVaultFragmentBudget(1, 1, 4.0)
+        assertEquals(1, single.workers)
+        assertEquals(0, single.maxRamBytes)
+
+        // 4 GB phone (LG V30): max 4 workers, 20 MiB for 1 job, 8 MiB per job for 3 concurrent jobs
+        val v30Single = com.deniscerri.ytdl.work.VaultDownloadWorker.computeVaultFragmentBudget(16, 1, 4.0)
+        assertEquals(4, v30Single.workers)
+        assertEquals(20 * 1024 * 1024, v30Single.maxRamBytes)
+
+        val v30Multi = com.deniscerri.ytdl.work.VaultDownloadWorker.computeVaultFragmentBudget(16, 3, 4.0)
+        assertEquals(4, v30Multi.workers)
+        assertEquals(8 * 1024 * 1024, v30Multi.maxRamBytes)
+
+        // 8 GB phone: max 6 workers, 32 MiB for 1 job
+        val mid = com.deniscerri.ytdl.work.VaultDownloadWorker.computeVaultFragmentBudget(16, 1, 8.0)
+        assertEquals(6, mid.workers)
+        assertEquals(32 * 1024 * 1024, mid.maxRamBytes)
+
+        // 12 GB phone: max 8 workers, 48 MiB for 1 job
+        val high = com.deniscerri.ytdl.work.VaultDownloadWorker.computeVaultFragmentBudget(16, 1, 12.0)
+        assertEquals(8, high.workers)
+        assertEquals(48 * 1024 * 1024, high.maxRamBytes)
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

@@ -305,7 +305,8 @@ class VaultDownloadWorker(
             if (noCheckCertificates) {
                 request.addOption("--no-check-certificates")
             }
-            if (sharedPreferences.getBoolean("force_ipv4", false)) {
+            val forceIpv4 = sharedPreferences.getBoolean("force_ipv4", false)
+            if (forceIpv4) {
                 request.addOption("-4")
             }
             if (sharedPreferences.getBoolean("use_header", false)) {
@@ -361,12 +362,37 @@ class VaultDownloadWorker(
             } else {
                 emptyMap()
             }
+            val tuning = VaultRepository.getVaultDownloadTuning(context)
+            val totalMemGb = deviceTotalMemGb()
+            val fragmentBudget = computeVaultFragmentBudget(
+                requestedFragments = tuning.concurrentFragments,
+                concurrentDownloads = tuning.concurrentDownloads,
+                totalMemGb = totalMemGb,
+            )
+            val fragmentRetriesRaw = sharedPreferences.getString("fragment_retries", "").orEmpty().trim()
+            val fragmentRetries = when {
+                fragmentRetriesRaw.equals("infinite", ignoreCase = true) -> 6
+                else -> (fragmentRetriesRaw.toIntOrNull() ?: 3).coerceIn(1, 6)
+            }
+            val socketTimeoutSec = socketTimeout.toDoubleOrNull()?.takeIf { it > 0.0 }?.coerceIn(5.0, 120.0) ?: 20.0
+            val ffmpegExe = runCatching {
+                if (RuntimeManager.ffmpegLocation.isAvailable) {
+                    RuntimeManager.ffmpegLocation.executable.absolutePath
+                } else ""
+            }.getOrDefault("")
             val extraPayload = mapOf<String, Any?>(
                 "want_mp4" to wantMp4,
                 "remove_audio" to prefs.removeAudio,
                 "no_check_certs" to noCheckCertificates,
                 "ca_file" to RuntimeManager.sslCertFilePath().orEmpty(),
-                "ffmpeg_threads" to recommendedFfmpegThreads(),
+                "ffmpeg_threads" to recommendedFfmpegThreads(totalMemGb),
+                "ffmpeg_exe" to ffmpegExe,
+                "concurrent_fragments" to fragmentBudget.workers,
+                "max_fragment_ram_bytes" to fragmentBudget.maxRamBytes,
+                "fragment_retries" to fragmentRetries,
+                "socket_timeout" to socketTimeoutSec,
+                "proxy" to proxy,
+                "force_ipv4" to forceIpv4,
                 "cb_http_headers" to cbHttpHeaders.takeIf { it.isNotEmpty() },
             )
             var lastUpdate = 0L
@@ -515,14 +541,15 @@ class VaultDownloadWorker(
         return com.deniscerri.ytdl.cb.CbOutsideCookieFilter.filterForUrl(combined, targetUrl)
     }
 
-    private fun recommendedFfmpegThreads(): Int {
+    private fun deviceTotalMemGb(): Double = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val info = android.app.ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+    }.getOrDefault(4.0)
+
+    private fun recommendedFfmpegThreads(totalMemGb: Double = deviceTotalMemGb()): Int {
         val halfCores = (Runtime.getRuntime().availableProcessors().coerceAtLeast(2) / 2).coerceAtLeast(1)
-        val totalMemGb = runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-            val info = android.app.ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(info)
-            info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
-        }.getOrDefault(4.0)
         val ramCap = when {
             totalMemGb <= 4.5 -> 2
             totalMemGb <= 8.5 -> 3
@@ -531,14 +558,62 @@ class VaultDownloadWorker(
         return minOf(halfCores, ramCap).coerceAtLeast(1)
     }
 
+    internal data class VaultFragmentBudget(
+        val workers: Int,
+        val maxRamBytes: Int,
+    )
+
     companion object {
-        // Resolve only. Calling FFmpegFD directly excludes native fragment downloaders,
-        // the normal merger and all file-based post-processors.
+        /**
+         * Computes RAM-safe per-job worker concurrency and total in-flight RAM sliding-window cap
+         * for Private Vault's RAM-only HLS fragment prefetcher.
+         */
+        internal fun computeVaultFragmentBudget(
+            requestedFragments: Int,
+            concurrentDownloads: Int,
+            totalMemGb: Double,
+        ): VaultFragmentBudget {
+            val req = requestedFragments.coerceIn(1, com.deniscerri.ytdl.vault.VaultSettings.MAX_CONCURRENT_FRAGMENTS)
+            if (req <= 1) return VaultFragmentBudget(workers = 1, maxRamBytes = 0)
+            val jobs = concurrentDownloads.coerceIn(1, com.deniscerri.ytdl.vault.VaultSettings.MAX_CONCURRENT_DOWNLOADS)
+            val mib = 1024 * 1024
+            val (workerCap, totalPoolMib, minJobMib, maxJobMib) = when {
+                totalMemGb <= 4.5 -> listOf(4, 24, 8, 20)
+                totalMemGb <= 8.5 -> listOf(6, 48, 12, 32)
+                else -> listOf(8, 64, 16, 48)
+            }
+            val perJobMib = (totalPoolMib / jobs).coerceIn(minJobMib, maxJobMib)
+            val workers = minOf(req, workerCap).coerceAtLeast(1)
+            return VaultFragmentBudget(
+                workers = workers,
+                maxRamBytes = perJobMib * mib,
+            )
+        }
+
+        // Resolve only. Calling FFmpegFD (or the hardened RAM-only HLS prefetcher feeding
+        // FFmpeg via anonymous os.pipe() FDs) excludes disk-writing native fragment downloaders,
+        // the normal merger, and all file-based post-processors.
         private val VAULT_PIPE = """
-            import io, json, re, struct, sys, urllib.parse
+            import io, json, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time, urllib.parse
             sys.path.insert(0, sys.argv[1])
             import yt_dlp
             from yt_dlp.downloader.external import FFmpegFD
+
+            _ZERO_64K = b'\x00' * 65536
+
+            def zero_bytearray(buf):
+                if not buf:
+                    return
+                mv = memoryview(buf)
+                try:
+                    n = len(mv)
+                    pos = 0
+                    while pos < n:
+                        step = 65536 if (n - pos) > 65536 else (n - pos)
+                        mv[pos:pos + step] = _ZERO_64K[:step]
+                        pos += step
+                finally:
+                    mv.release()
 
             def sanitize_err(msg):
                 clean = re.sub(r'\x1b\[[0-9;]*m', '', str(msg or ''))
@@ -571,6 +646,525 @@ class VaultDownloadWorker(
 
             def codec_prefix(val):
                 return (val or '').strip().lower().split('.')[0]
+
+            def _parse_byterange(spec, prev_end):
+                parts = spec.strip().split('@', 1)
+                length = int(parts[0])
+                if length <= 0:
+                    return None
+                if len(parts) == 2 and parts[1].strip():
+                    start = int(parts[1])
+                elif prev_end is not None:
+                    start = prev_end + 1
+                else:
+                    return None
+                if start < 0:
+                    return None
+                return (start, start + length - 1)
+
+            def parse_hls_vod_manifest(ydl, fmt, depth=0):
+                url = fmt.get('url') or ''
+                if not url.startswith(('http://', 'https://')) or depth > 1:
+                    return None
+                hdrs = dict(fmt.get('http_headers') or {})
+                try:
+                    req_cls = getattr(getattr(yt_dlp, 'networking', None), 'Request', None)
+                    req = req_cls(url, headers=hdrs) if req_cls is not None else url
+                    with ydl.urlopen(req) as resp:
+                        status = getattr(resp, 'status', 200)
+                        if status is not None and not (200 <= status < 300):
+                            return None
+                        raw = resp.read(4 * 1024 * 1024 + 1)
+                        if not raw or len(raw) > 4 * 1024 * 1024:
+                            return None
+                        final_url = getattr(resp, 'url', None) or url
+                except Exception:
+                    return None
+                if b'#EXTM3U' not in raw[:512]:
+                    return None
+                text = raw.decode('utf-8', 'ignore')
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+                # Master playlist check: only resolve unambiguous single-variant master playlists
+                if any(ln.startswith('#EXT-X-STREAM-INF') for ln in lines):
+                    variants = []
+                    expect_uri = False
+                    for ln in lines:
+                        if ln.startswith('#EXT-X-STREAM-INF'):
+                            expect_uri = True
+                        elif expect_uri and not ln.startswith('#'):
+                            v_url = urllib.parse.urljoin(final_url, ln)
+                            if v_url.startswith(('http://', 'https://')):
+                                variants.append(v_url)
+                            expect_uri = False
+                    if len(variants) == 1 and depth == 0:
+                        sub_fmt = dict(fmt)
+                        sub_fmt['url'] = variants[0]
+                        return parse_hls_vod_manifest(ydl, sub_fmt, depth=1)
+                    return None
+
+                if not any(ln == '#EXT-X-ENDLIST' or ln.startswith('#EXT-X-ENDLIST:') for ln in lines):
+                    return None
+
+                segments = []
+                map_count = 0
+                pending_br = None
+                prev_br_end = None
+                for ln in lines:
+                    if ln.startswith('#EXT-X-DISCONTINUITY'):
+                        return None
+                    if ln.startswith('#EXT-X-KEY:'):
+                        m_method = re.search(r'METHOD=([^,\s]+)', ln)
+                        method = (m_method.group(1) if m_method else '').strip().strip('"').upper()
+                        if method != 'NONE':
+                            return None
+                        continue
+                    if ln.startswith('#EXT-X-MAP:'):
+                        map_count += 1
+                        if map_count > 1:
+                            return None
+                        m_uri = re.search(r'URI="([^"]+)"', ln)
+                        if not m_uri:
+                            return None
+                        map_url = urllib.parse.urljoin(final_url, m_uri.group(1))
+                        if not map_url.startswith(('http://', 'https://')):
+                            return None
+                        m_br = re.search(r'BYTERANGE="([^"]+)"', ln)
+                        map_br = None
+                        if m_br:
+                            map_br = _parse_byterange(m_br.group(1), None)
+                            if map_br is None:
+                                return None
+                        segments.append((map_url, map_br))
+                        continue
+                    if ln.startswith('#EXT-X-BYTERANGE:'):
+                        br = _parse_byterange(ln.split(':', 1)[1], prev_br_end)
+                        if br is None:
+                            return None
+                        pending_br = br
+                        prev_br_end = br[1]
+                        continue
+                    if ln.startswith('#'):
+                        continue
+                    seg_url = urllib.parse.urljoin(final_url, ln)
+                    if not seg_url.startswith(('http://', 'https://')):
+                        return None
+                    segments.append((seg_url, pending_br))
+                    pending_br = None
+
+                if len(segments) < 2:
+                    return None
+                return segments
+
+            def run_concurrent_hls_pipeline(
+                ydl, opts, formats, info,
+                use_mp4, remove_audio, has_hls_aac_audio,
+                no_check_certs, ca_file, ff_threads,
+                ffmpeg_exe, workers, max_ram_bytes,
+                frag_retries, sock_timeout, proxy_url, force_ipv4,
+            ):
+                if workers <= 1 or max_ram_bytes <= 0:
+                    return False
+                if not ffmpeg_exe or not os.path.isfile(ffmpeg_exe):
+                    return False
+                if proxy_url and not proxy_url.lower().startswith(('http://', 'https://')):
+                    return False
+                try:
+                    import urllib3
+                    import urllib3.util.connection as u3_conn
+                except Exception:
+                    return False
+
+                # Pre-VST2 validation: parse every HLS stream BEFORE emitting VST2 so any
+                # unsupported/live/encrypted/discontinuity playlist falls back cleanly to FFmpegFD.
+                parsed_streams = {}
+                for idx, fmt in enumerate(formats):
+                    proto = fmt.get('protocol') or ''
+                    if proto in ('m3u8', 'm3u8_native'):
+                        segs = parse_hls_vod_manifest(ydl, fmt)
+                        if segs is None:
+                            return False
+                        parsed_streams[idx] = segs
+                if not parsed_streams:
+                    return False
+
+                if force_ipv4:
+                    u3_conn.allowed_gai_family = lambda: socket.AF_INET
+
+                if no_check_certs:
+                    ssl_ctx = ssl._create_unverified_context()
+                else:
+                    ssl_ctx = ssl.create_default_context(cafile=ca_file if ca_file else None)
+
+                # Compute per-stream independent budgets & worker counts (prevents dual-pipe deadlock)
+                piped_indices = sorted(parsed_streams.keys())
+                stream_configs = {}
+                if len(piped_indices) == 1:
+                    i0 = piped_indices[0]
+                    w0 = max(1, min(workers, len(parsed_streams[i0])))
+                    stream_configs[i0] = (w0, max_ram_bytes)
+                else:
+                    audio_idxs = [
+                        i for i in piped_indices
+                        if formats[i].get('vcodec') in ('none', '', None)
+                        and formats[i].get('acodec') not in ('none', '', None)
+                    ]
+                    if len(audio_idxs) == 1 and len(piped_indices) == 2:
+                        a_idx = audio_idxs[0]
+                        v_idx = [i for i in piped_indices if i != a_idx][0]
+                        a_budget = max(3 * 1024 * 1024, max_ram_bytes // 5)
+                        v_budget = max(5 * 1024 * 1024, max_ram_bytes - a_budget)
+                        stream_configs[v_idx] = (max(1, min(workers, len(parsed_streams[v_idx]))), v_budget)
+                        stream_configs[a_idx] = (max(1, min(2, workers, len(parsed_streams[a_idx]))), a_budget)
+                    else:
+                        each_budget = max(4 * 1024 * 1024, max_ram_bytes // len(piped_indices))
+                        each_w = max(1, min(workers, max(2, workers // len(piped_indices))))
+                        for i in piped_indices:
+                            stream_configs[i] = (max(1, min(each_w, len(parsed_streams[i]))), each_budget)
+
+                total_workers = sum(cfg[0] for cfg in stream_configs.values())
+                pool_timeout = urllib3.Timeout(connect=min(15.0, sock_timeout), read=sock_timeout)
+                pool_kwargs = dict(
+                    num_pools=8,
+                    maxsize=total_workers + 4,
+                    ssl_context=ssl_ctx,
+                    retries=False,
+                    timeout=pool_timeout,
+                )
+                http_pool = (
+                    urllib3.ProxyManager(proxy_url, **pool_kwargs)
+                    if proxy_url
+                    else urllib3.PoolManager(**pool_kwargs)
+                )
+
+                cookie_lock = threading.Lock()
+                def cookies_header_for(target_url):
+                    with cookie_lock:
+                        c_list = ydl.cookiejar.get_cookies_for_url(target_url)
+                        if not c_list:
+                            return ''
+                        return '; '.join(f'{c.name}={c.value}' for c in c_list)
+
+                def fetch_segment(seg_url, byte_range, base_headers, origin_host, abort_ev):
+                    last_err = None
+                    for attempt in range(frag_retries + 1):
+                        if abort_ev.is_set():
+                            return None
+                        cur_url = seg_url
+                        try:
+                            for _hop in range(10):
+                                if abort_ev.is_set():
+                                    return None
+                                if not cur_url.startswith(('http://', 'https://')):
+                                    raise RuntimeError('Disallowed redirect scheme')
+                                cur_host = (urllib.parse.urlparse(cur_url).hostname or '').lower()
+                                hdrs = {}
+                                for k, v in base_headers.items():
+                                    kl = k.lower()
+                                    if kl in ('cookie', 'authorization') and cur_host != origin_host:
+                                        continue
+                                    if kl == 'cookie':
+                                        continue
+                                    hdrs[k] = v
+                                cookie_str = cookies_header_for(cur_url)
+                                if cookie_str:
+                                    hdrs['Cookie'] = cookie_str
+                                elif cur_host == origin_host:
+                                    for k, v in base_headers.items():
+                                        if k.lower() == 'cookie' and v:
+                                            hdrs['Cookie'] = v
+                                            break
+                                if byte_range is not None:
+                                    hdrs['Range'] = f'bytes={byte_range[0]}-{byte_range[1]}'
+                                resp = http_pool.request(
+                                    'GET', cur_url,
+                                    headers=hdrs,
+                                    preload_content=False,
+                                    redirect=False,
+                                )
+                                try:
+                                    st = resp.status
+                                    if st in (301, 302, 303, 307, 308):
+                                        loc = resp.headers.get('Location')
+                                        if not loc:
+                                            raise RuntimeError(f'HTTP {st} without Location')
+                                        try:
+                                            resp.drain_conn()
+                                        except Exception:
+                                            pass
+                                        cur_url = urllib.parse.urljoin(cur_url, loc)
+                                        continue
+                                    if st in (401, 403, 404, 410):
+                                        sys.stderr.write(f'HTTP error {st} on HLS segment\n')
+                                        sys.stderr.flush()
+                                        return None
+                                    if not (200 <= st < 300):
+                                        raise RuntimeError(f'HTTP {st}')
+                                    buf = bytearray()
+                                    for chunk in resp.stream(65536, decode_content=False):
+                                        if abort_ev.is_set():
+                                            zero_bytearray(buf)
+                                            return None
+                                        if chunk:
+                                            buf.extend(chunk)
+                                    return buf
+                                finally:
+                                    try:
+                                        resp.release_conn()
+                                    except Exception:
+                                        pass
+                            raise RuntimeError('Too many redirects')
+                        except Exception as exc:
+                            last_err = exc
+                            if abort_ev.is_set() or attempt >= frag_retries:
+                                break
+                            time.sleep(min(2.0, 0.35 * (2 ** attempt)))
+                    if last_err is not None:
+                        sys.stderr.write(f'HLS segment error: {sanitize_err(last_err)}\n')
+                        sys.stderr.flush()
+                    return None
+
+                # Create anonymous kernel pipes for each HLS stream
+                pipes = {}
+                read_fds = []
+                try:
+                    for idx in piped_indices:
+                        r_fd, w_fd = os.pipe()
+                        pipes[idx] = (r_fd, w_fd)
+                        read_fds.append(r_fd)
+                except Exception:
+                    for r_fd, w_fd in pipes.values():
+                        for fd in (r_fd, w_fd):
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                    http_pool.clear()
+                    return False
+
+                # Build direct ffmpeg command (no extra ffmpeg -version fork, clean pipe:<fd> inputs)
+                cmd = [ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error']
+                ff_env = os.environ.copy()
+                if proxy_url:
+                    ff_env['HTTP_PROXY'] = proxy_url
+                    ff_env['http_proxy'] = proxy_url
+
+                for idx, fmt in enumerate(formats):
+                    if idx in pipes:
+                        r_fd, _ = pipes[idx]
+                        cmd.extend(['-i', f'pipe:{r_fd}'])
+                    else:
+                        f_url = fmt.get('url') or ''
+                        f_proto = fmt.get('protocol') or ''
+                        if f_url.startswith(('http://', 'https://')):
+                            c_list = ydl.cookiejar.get_cookies_for_url(f_url)
+                            if c_list:
+                                cmd.extend(['-cookies', ''.join(
+                                    f'{c.name}={c.value}; path={c.path}; domain={c.domain};\r\n'
+                                    for c in c_list
+                                )])
+                            hdrs = fmt.get('http_headers') or opts.get('http_headers')
+                            if hdrs:
+                                cmd.extend(['-headers', ''.join(f'{k}: {v}\r\n' for k, v in hdrs.items())])
+                            if f_url.startswith('https://'):
+                                if no_check_certs:
+                                    cmd.extend(['-tls_verify', '0'])
+                                elif ca_file:
+                                    cmd.extend(['-tls_verify', '1', '-ca_file', ca_file])
+                            if f_proto in ('http', 'https'):
+                                cmd.extend(['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'])
+                        cmd.extend(['-i', f_url])
+
+                cmd.extend(['-c', 'copy'])
+                if len(formats) > 1:
+                    for idx, fmt in enumerate(formats):
+                        if remove_audio and fmt.get('vcodec') in ('none', '', None):
+                            continue
+                        stream_num = fmt.get('manifest_stream_number', 0)
+                        cmd.extend(['-map', f'{idx}:{stream_num}'])
+                cmd.extend(['-xerror', '-avoid_negative_ts', 'make_zero'])
+                if ff_threads > 0:
+                    cmd.extend(['-threads', str(ff_threads)])
+                if remove_audio:
+                    cmd.append('-an')
+                elif has_hls_aac_audio and use_mp4:
+                    cmd.extend(['-bsf:a', 'aac_adtstoasc'])
+                if use_mp4:
+                    cmd.extend(['-f', 'mp4', '-movflags', '+empty_moov+frag_keyframe+default_base_moof'])
+                else:
+                    cmd.extend(['-f', 'matroska'])
+                cmd.append('pipe:1')
+
+                # Emit VST2 header ONLY after all manifests and pipes are ready
+                sys.stdout.buffer.write(struct.pack('>4sqB', b'VST2', int((info.get('duration') or 0) * 1000), 1 if use_mp4 else 0))
+                sys.stdout.buffer.flush()
+
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=1,
+                    stderr=2,
+                    pass_fds=tuple(read_fds),
+                    env=ff_env,
+                )
+                # CRITICAL: Close read ends in parent immediately so an early FFmpeg crash
+                # delivers instant BrokenPipeError instead of hanging writer threads forever.
+                for r_fd in read_fds:
+                    try:
+                        os.close(r_fd)
+                    except OSError:
+                        pass
+
+                abort_ev = threading.Event()
+                stream_failed = threading.Event()
+                stream_conds = {idx: threading.Condition() for idx in piped_indices}
+
+                def trigger_abort(is_failure=True):
+                    if is_failure:
+                        stream_failed.set()
+                    abort_ev.set()
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    for c in stream_conds.values():
+                        with c:
+                            c.notify_all()
+
+                def run_single_stream(idx, w_fd, segments, n_workers, budget_bytes, cond):
+                    fmt = formats[idx]
+                    base_hdrs = dict(opts.get('http_headers') or {})
+                    base_hdrs.update(fmt.get('http_headers') or {})
+                    origin_host = (urllib.parse.urlparse(fmt.get('url') or '').hostname or '').lower()
+                    state = {
+                        'next_fetch': 0,
+                        'next_write': 0,
+                        'buffered': 0,
+                        'in_flight': 0,
+                        'ready': {},
+                    }
+                    total = len(segments)
+
+                    def worker_loop():
+                        while True:
+                            with cond:
+                                while True:
+                                    if abort_ev.is_set():
+                                        return
+                                    seq = state['next_fetch']
+                                    if seq >= total:
+                                        return
+                                    # Always admit next_write unconditionally (deadlock-free),
+                                    # otherwise gate lookahead by per-stream RAM budget & window.
+                                    if (seq == state['next_write']) or (
+                                        state['buffered'] < budget_bytes
+                                        and (len(state['ready']) + state['in_flight']) < (n_workers * 2)
+                                    ):
+                                        state['next_fetch'] = seq + 1
+                                        state['in_flight'] += 1
+                                        break
+                                    cond.wait(timeout=0.5)
+                            seg_url, seg_br = segments[seq]
+                            buf = fetch_segment(seg_url, seg_br, base_hdrs, origin_host, abort_ev)
+                            with cond:
+                                state['in_flight'] -= 1
+                                if buf is None or abort_ev.is_set():
+                                    if buf is not None:
+                                        zero_bytearray(buf)
+                                    if not abort_ev.is_set():
+                                        trigger_abort(is_failure=True)
+                                    cond.notify_all()
+                                    return
+                                state['ready'][seq] = buf
+                                state['buffered'] += len(buf)
+                                cond.notify_all()
+
+                    w_threads = [
+                        threading.Thread(target=worker_loop, daemon=True)
+                        for _ in range(n_workers)
+                    ]
+                    for t in w_threads:
+                        t.start()
+
+                    try:
+                        while True:
+                            with cond:
+                                while True:
+                                    if abort_ev.is_set():
+                                        return
+                                    seq = state['next_write']
+                                    if seq >= total:
+                                        return
+                                    buf = state['ready'].pop(seq, None)
+                                    if buf is not None:
+                                        state['next_write'] = seq + 1
+                                        state['buffered'] -= len(buf)
+                                        cond.notify_all()
+                                        break
+                                    cond.wait(timeout=0.5)
+                            try:
+                                mv = memoryview(buf)
+                                try:
+                                    written = 0
+                                    total_len = len(mv)
+                                    while written < total_len:
+                                        if abort_ev.is_set():
+                                            return
+                                        n = os.write(w_fd, mv[written:written + 65536])
+                                        if n <= 0:
+                                            raise BrokenPipeError()
+                                        written += n
+                                finally:
+                                    mv.release()
+                            except OSError:
+                                trigger_abort(is_failure=True)
+                                return
+                            finally:
+                                zero_bytearray(buf)
+                    finally:
+                        try:
+                            os.close(w_fd)
+                        except OSError:
+                            pass
+                        for t in w_threads:
+                            t.join(timeout=5.0)
+                        with cond:
+                            for leftover in state['ready'].values():
+                                zero_bytearray(leftover)
+                            state['ready'].clear()
+                            state['buffered'] = 0
+
+                stream_threads = []
+                for idx in piped_indices:
+                    _, w_fd = pipes[idx]
+                    n_w, b_bytes = stream_configs[idx]
+                    t = threading.Thread(
+                        target=run_single_stream,
+                        args=(idx, w_fd, parsed_streams[idx], n_w, b_bytes, stream_conds[idx]),
+                        daemon=True,
+                    )
+                    stream_threads.append(t)
+                    t.start()
+
+                try:
+                    for t in stream_threads:
+                        t.join()
+                    retval = proc.wait()
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=2.0)
+                        except Exception:
+                            pass
+                    try:
+                        http_pool.clear()
+                    except Exception:
+                        pass
+
+                if stream_failed.is_set() or abort_ev.is_set() or retval != 0:
+                    raise SystemExit(5)
+                return True
 
             class VaultResolver(yt_dlp.YoutubeDL):
                 def _select_formats(self, formats, selector):
@@ -687,6 +1281,13 @@ class VaultDownloadWorker(
                 no_check_certs = bool(payload.get('no_check_certs'))
                 ca_file = payload.get('ca_file') or ''
                 ff_threads = int(payload.get('ffmpeg_threads') or 0)
+                ffmpeg_exe = payload.get('ffmpeg_exe') or opts.get('ffmpeg_location') or shutil.which('ffmpeg') or ''
+                conc_frags = int(payload.get('concurrent_fragments') or 1)
+                max_ram_bytes = int(payload.get('max_fragment_ram_bytes') or 0)
+                frag_retries = int(payload.get('fragment_retries') or 3)
+                sock_timeout = float(payload.get('socket_timeout') or 20.0)
+                proxy_url = (payload.get('proxy') or '').strip()
+                force_ipv4 = bool(payload.get('force_ipv4'))
 
                 # YouTube HLS audio (e.g. 233/234) and third-party single-stream HLS (.m3u8)
                 # deliver MPEG-TS segments carrying raw ADTS AAC without extradata:
@@ -716,6 +1317,22 @@ class VaultDownloadWorker(
                     for f in formats
                 )
                 use_mp4 = (has_hls_aac_audio or (is_hls and not remove_audio) or want_mp4) and not mp4_incompatible
+
+                # Fast path: RAM-only concurrent HLS prefetcher over anonymous os.pipe() FDs.
+                # Falls back transparently to FFmpegFD before VST2 if any playlist is ineligible.
+                if is_hls and conc_frags > 1 and max_ram_bytes > 0:
+                    handled = run_concurrent_hls_pipeline(
+                        ydl=ydl, opts=opts, formats=formats, info=info,
+                        use_mp4=use_mp4, remove_audio=remove_audio,
+                        has_hls_aac_audio=has_hls_aac_audio,
+                        no_check_certs=no_check_certs, ca_file=ca_file,
+                        ff_threads=ff_threads, ffmpeg_exe=ffmpeg_exe,
+                        workers=conc_frags, max_ram_bytes=max_ram_bytes,
+                        frag_retries=frag_retries, sock_timeout=sock_timeout,
+                        proxy_url=proxy_url, force_ipv4=force_ipv4,
+                    )
+                    if handled:
+                        raise SystemExit(0)
 
                 ext_args = dict(opts.get('external_downloader_args') or {})
                 for idx, fmt in enumerate(formats, 1):
