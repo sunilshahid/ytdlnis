@@ -152,4 +152,39 @@ object VideoPlayerUtil {
                 }
         }
     }
+
+    /**
+     * Returns whether `RESIZE_MODE_ZOOM` / `RESIZE_MODE_FILL` should be permitted for the given
+     * screen orientation and video dimensions.
+     *
+     * In portrait, horizontal (`width >= height`) videos look aggressively cropped or vertically
+     * distorted under Zoom/Fill, so only true vertical (`height > width`, e.g. 9:16) videos allow
+     * Zoom/Fill in portrait. Landscape always permits all resize modes.
+     */
+    internal fun canUseZoomOrFillInOrientation(
+        isPortrait: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+    ): Boolean {
+        if (!isPortrait) return true
+        if (videoWidth <= 0 || videoHeight <= 0) return false
+        return videoHeight > videoWidth
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun resolveEffectiveResizeMode(
+        requestedMode: Int,
+        isPortrait: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+    ): Int {
+        if (requestedMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+            return requestedMode
+        }
+        return if (canUseZoomOrFillInOrientation(isPortrait, videoWidth, videoHeight)) {
+            requestedMode
+        } else {
+            androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
 }

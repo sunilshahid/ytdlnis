@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -229,12 +232,16 @@ fun VideoPlayerScreen(
         )
 
         // Compact SponsorBlock Skip / Jump-to-Highlight pill on the right edge:
-        // - Sits steadily at 118 dp (never drops onto bottom edge/subtitles when controls hide)
-        //   and nudges cleanly to 156 dp only when the chapter pill is open so it never overlaps.
+        // - Sits steadily above bottom bar/subtitles and adapts clearance on compact landscape screens.
         // - Highlight auto-fades out completely after 10 s when configured to AUTO_FADE_10S.
+        val isCompactLandscape = LocalConfiguration.current.screenHeightDp < 500
         val showSponsorPill = state.skipSponsorLabel != null && !state.isLocked
         val sponsorPillBottomPadding by animateDpAsState(
-            targetValue = if (state.controlsVisible && state.chapterBarVisible) 156.dp else 118.dp,
+            targetValue = if (isCompactLandscape) {
+                if (state.controlsVisible && state.chapterBarVisible) 132.dp else 92.dp
+            } else {
+                if (state.controlsVisible && state.chapterBarVisible) 156.dp else 118.dp
+            },
             animationSpec = tween(durationMillis = 180),
             label = "sponsor_pill_bottom_padding",
         )
@@ -245,6 +252,7 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(end = 14.dp, bottom = sponsorPillBottomPadding),
         ) {
             Row(
@@ -337,6 +345,7 @@ fun VideoPlayerScreen(
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp),
                 shape = RoundedCornerShape(20.dp),

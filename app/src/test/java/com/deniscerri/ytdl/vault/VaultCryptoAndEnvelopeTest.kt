@@ -3924,6 +3924,166 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals(48 * 1024 * 1024, high.maxRamBytes)
     }
 
+    @Test
+    fun equalizer_autoPreampSmoothCurveCrossfeedFftAndDeviceProfiles() {
+        val boosted = com.deniscerri.ytdl.playback.audio.EqualizerState(
+            enabled = true,
+            bandGainsDb = listOf(0f, 6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            preampDb = 2.0f,
+            autoPreampEnabled = true,
+            bassBoostDb = 2.0f,
+        )
+        // Auto-preamp overrides manual +2 dB with -(6.0 + 2.0*0.65) = -7.3 -> snapped to -7.5 dB
+        assertEquals(-7.5f, boosted.effectivePreampDb(), 0.01f)
+        assertEquals(2.0f, boosted.copy(autoPreampEnabled = false).effectivePreampDb(), 0.01f)
+
+        // Smooth / linked curve dragging pulls ±1 (50%) and ±2 (18%) neighbors cleanly
+        val smoothed = com.deniscerri.ytdl.playback.audio.EqualizerDefaults.applySmoothCurve(
+            com.deniscerri.ytdl.playback.audio.EqualizerDefaults.FLAT_GAINS,
+            bandIndex = 5,
+            targetDb = 6.0f,
+        )
+        assertEquals(6.0f, smoothed[5], 0.01f)
+        assertEquals(3.0f, smoothed[4], 0.01f)
+        assertEquals(3.0f, smoothed[6], 0.01f)
+        assertEquals(1.0f, smoothed[3], 0.01f)
+        assertEquals(1.0f, smoothed[7], 0.01f)
+        assertEquals(0.0f, smoothed[0], 0.01f)
+        assertEquals(0.0f, smoothed[9], 0.01f)
+
+        // Headphone crossfeed blends low-passed Left signal subtly into Right without clipping
+        val cfChain = com.deniscerri.ytdl.playback.audio.EqualizerDspChain(48_000, 2)
+        cfChain.updateParameters(com.deniscerri.ytdl.playback.audio.EqualizerState(enabled = true, crossfeedEnabled = true))
+        var lastPair = 0.0 to 0.0
+        for (i in 0 until 200) {
+            lastPair = cfChain.processStereoFrame(0.6, 0.0)
+        }
+        assertTrue("Crossfeed left should stay dominant & finite: ${lastPair.first}", lastPair.first in 0.40..0.55)
+        assertTrue("Crossfeed right should receive subtle cross-bleed: ${lastPair.second}", lastPair.second in 0.08..0.18)
+
+        val dryChain = com.deniscerri.ytdl.playback.audio.EqualizerDspChain(48_000, 2)
+        dryChain.updateParameters(com.deniscerri.ytdl.playback.audio.EqualizerState(enabled = true, crossfeedEnabled = false))
+        val dryPair = dryChain.processStereoFrame(0.6, 0.0)
+        assertEquals(0.0, dryPair.second, 1e-9)
+
+        // Zero-permission 128-point Radix-2 FFT peaks at the injected 2 kHz tone
+        val sr = 48_000
+        val mono = FloatArray(com.deniscerri.ytdl.playback.audio.RealtimeSpectrumAnalyzer.FFT_SIZE) { n ->
+            (0.6 * kotlin.math.sin(2.0 * kotlin.math.PI * 2000.0 * n / sr.toDouble())).toFloat()
+        }
+        val bars = com.deniscerri.ytdl.playback.audio.RealtimeSpectrumAnalyzer(sr, 1).computeFromMonoSamples(mono)
+        assertEquals(com.deniscerri.ytdl.playback.audio.EqualizerDefaults.SPECTRUM_BAR_COUNT, bars.size)
+        val midPeak = bars.slice(12..18).maxOrNull() ?: 0f
+        val trebleEnd = bars.slice(21..23).maxOrNull() ?: 0f
+        assertTrue("Expected strong 2 kHz peak ($midPeak) above treble floor ($trebleEnd)", midPeak > 0.55f && midPeak > trebleEnd + 0.25f)
+
+        // Per-device route profiles round-trip cleanly
+        val btProfile = com.deniscerri.ytdl.playback.audio.EqualizerDeviceProfile(
+            enabled = true,
+            presetId = "rock",
+            bandGainsDb = listOf(4f, 3f, 1.5f, -1f, -1.5f, 0.5f, 2.5f, 3.5f, 4f, 4.5f),
+            preampDb = -1.5f,
+            autoPreampEnabled = true,
+            crossfeedEnabled = true,
+        )
+        val stateWithDevices = com.deniscerri.ytdl.playback.audio.EqualizerState(
+            enabled = true,
+            perDeviceProfilesEnabled = true,
+            smoothCurveEnabled = true,
+            crossfeedEnabled = true,
+            autoPreampEnabled = true,
+            deviceProfiles = mapOf(com.deniscerri.ytdl.playback.audio.AudioOutputRoute.BLUETOOTH.id to btProfile),
+        )
+        val decoded = com.deniscerri.ytdl.playback.audio.EqualizerState.fromJsonString(stateWithDevices.toJsonString())
+        assertEquals(stateWithDevices, decoded)
+    }
+
+    @Test
+    fun vaultSettings_isolatedVaultEqualizerRoundTripLegacyMigrationAnd4KiBCap() {
+        // Legacy vault JSON with only equalizerEnabled=true migrates cleanly
+        val migrated = VaultSettings.fromJsonString("""{"equalizerEnabled":true}""")
+        assertTrue(migrated.equalizerEnabled)
+        assertTrue(migrated.vaultEqualizerState.enabled)
+
+        // Custom Vault EQ state with > MAX_VAULT_EQ_PRESETS gets safely capped to fit inside 4096-byte cfg_*.bin
+        val manyPresets = (1..18).map { i ->
+            com.deniscerri.ytdl.playback.audio.EqualizerPreset(
+                id = "vault_p_$i",
+                name = "Vault Preset $i",
+                bandGainsDb = listOf(1f, 2f, 0f, -1f, 0f, 1f, 2f, 1f, 0f, -1f),
+                preampDb = -1f,
+                isCustom = true,
+            )
+        }
+        val vaultEq = com.deniscerri.ytdl.playback.audio.EqualizerState(
+            enabled = true,
+            presetId = "pop",
+            bandGainsDb = listOf(-1f, 1.5f, 3f, 3.5f, 2f, 0f, -0.5f, 1f, 2.5f, 3f),
+            autoPreampEnabled = true,
+            smoothCurveEnabled = true,
+            crossfeedEnabled = true,
+            perDeviceProfilesEnabled = true, // must be stripped for Vault isolation
+            deviceProfiles = mapOf("bluetooth" to com.deniscerri.ytdl.playback.audio.EqualizerDeviceProfile()),
+            customPresets = manyPresets,
+        )
+        val settings = VaultSettings(
+            equalizerEnabled = true,
+            vaultEqualizerState = vaultEq,
+        )
+        val serialized = settings.toJsonString()
+        assertTrue(
+            "Serialized VaultSettings (${serialized.toByteArray(Charsets.UTF_8).size}B) must fit inside 4096B opaque slot",
+            serialized.toByteArray(Charsets.UTF_8).size < com.deniscerri.ytdl.vault.crypto.VaultSidecarCrypto.TARGET_SETTINGS_BYTES - 128,
+        )
+        val restored = VaultSettings.fromJsonString(serialized)
+        assertTrue(restored.equalizerEnabled)
+        assertTrue(restored.vaultEqualizerState.enabled)
+        assertEquals("pop", restored.vaultEqualizerState.presetId)
+        assertTrue(restored.vaultEqualizerState.autoPreampEnabled)
+        assertTrue(restored.vaultEqualizerState.smoothCurveEnabled)
+        assertTrue(restored.vaultEqualizerState.crossfeedEnabled)
+        assertFalse("Vault EQ must never persist public per-device route profiles", restored.vaultEqualizerState.perDeviceProfilesEnabled)
+        assertTrue(restored.vaultEqualizerState.deviceProfiles.isEmpty())
+        assertEquals(VaultSettings.MAX_VAULT_EQ_PRESETS, restored.vaultEqualizerState.customPresets.size)
+
+        // RAM isolation check: updating Vault state never mutates public state, and clearVaultSessionState wipes it
+        val publicBefore = com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value
+        com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(restored.vaultEqualizerState)
+        assertEquals("pop", com.deniscerri.ytdl.playback.audio.EqualizerStore.vaultState.value.presetId)
+        assertEquals(publicBefore, com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value)
+        com.deniscerri.ytdl.playback.audio.EqualizerStore.clearVaultSessionState()
+        assertFalse(com.deniscerri.ytdl.playback.audio.EqualizerStore.vaultState.value.enabled)
+        assertEquals(
+            com.deniscerri.ytdl.playback.audio.EqualizerDefaults.PRESET_FLAT_ID,
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.vaultState.value.presetId,
+        )
+    }
+
+    @Test
+    fun videoPlayerUtil_adaptiveResizePortraitWidescreenSafeguard() {
+        val fit = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val zoom = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        val fill = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+
+        // Horizontal 16:9 and square 1:1 in portrait -> forced to FIT
+        assertFalse(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(true, 1920, 1080))
+        assertFalse(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(true, 1080, 1080))
+        assertFalse(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(true, 0, 0))
+        assertEquals(fit, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(zoom, true, 1920, 1080))
+        assertEquals(fit, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(fill, true, 1920, 1080))
+
+        // Vertical 9:16 video in portrait -> Zoom & Fill allowed
+        assertTrue(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(true, 1080, 1920))
+        assertEquals(zoom, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(zoom, true, 1080, 1920))
+        assertEquals(fill, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(fill, true, 1080, 1920))
+
+        // Landscape -> Zoom & Fill always allowed for every aspect ratio
+        assertTrue(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(false, 1920, 1080))
+        assertTrue(com.deniscerri.ytdl.util.VideoPlayerUtil.canUseZoomOrFillInOrientation(false, 1080, 1920))
+        assertEquals(zoom, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(zoom, false, 1920, 1080))
+        assertEquals(fill, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(fill, false, 1920, 1080))
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

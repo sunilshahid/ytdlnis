@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -172,9 +175,16 @@ fun LyricsSheetContent(
                 }
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .displayCutoutPadding()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Column(
                 modifier = Modifier
+                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
                     .zIndex(1f)
@@ -290,7 +300,10 @@ fun LyricsSheetContent(
                                 isHeaderVisible = false
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .widthIn(max = 640.dp)
+                            .fillMaxSize()
                     )
                 } else {
                     NoLyricsStage(
@@ -306,7 +319,10 @@ fun LyricsSheetContent(
                         showActionButtons = true,
                         onSearchClick = onSearchClick,
                         onImportClick = onImportClick,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .widthIn(max = 640.dp)
+                            .fillMaxSize()
                     )
                 }
             }
@@ -319,6 +335,7 @@ fun LyricsSheetContent(
             exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
             LyricsOffsetPill(

@@ -3,13 +3,13 @@ package com.deniscerri.ytdl.ui.compose.play.audio
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -38,12 +38,17 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,10 +56,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,7 +71,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -101,7 +108,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -112,7 +121,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -124,6 +135,7 @@ import com.deniscerri.ytdl.lyrics.LyricsTagReader
 import com.deniscerri.ytdl.lyrics.parse.LyricsParserRegistry
 import com.deniscerri.ytdl.playback.LikedStore
 import com.deniscerri.ytdl.playback.PlaybackController
+import com.deniscerri.ytdl.playback.audio.EqualizerStore
 import com.deniscerri.ytdl.playback.model.PlaybackAudioTrack
 import com.deniscerri.ytdl.playback.model.PlaybackItem
 import com.deniscerri.ytdl.playback.model.PlaybackSource
@@ -131,7 +143,7 @@ import com.deniscerri.ytdl.playback.model.PlaybackType
 import com.deniscerri.ytdl.search.MediaSearchIndexer
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
-import com.deniscerri.ytdl.ui.compose.play.PlayTrackRow
+import com.deniscerri.ytdl.ui.compose.play.PlayingEqualizerBars
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
@@ -244,9 +256,12 @@ fun AudioPlayerScreen(
         mutableStateOf(item?.let { LikedStore.isLiked(it.mediaId) } ?: false)
     }
 
-    var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioInfoSheet by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
+    val queueProgress = remember { Animatable(0f) }
+    val isQueueOpen by remember { derivedStateOf { queueProgress.value > 0.01f } }
+    EqualizerStore.init(context)
+    val eqState by EqualizerStore.state.collectAsStateWithLifecycle()
     var artPalette by remember { mutableStateOf<PlaybackColors.LyricsArtPalette?>(null) }
     var dominantColor by remember { mutableStateOf<Int?>(null) }
 
@@ -400,10 +415,35 @@ fun AudioPlayerScreen(
     } else Modifier
 
     val isMorphing = sharedTransitionScope?.isTransitionActive == true
+    val density = LocalDensity.current
 
-    Box(
+    fun openMorphQueue() {
+        coroutineScope.launch {
+            queueProgress.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 360f))
+        }
+    }
+
+    fun closeMorphQueue() {
+        coroutineScope.launch {
+            queueProgress.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f))
+        }
+    }
+
+    BackHandler(enabled = isQueueOpen) {
+        closeMorphQueue()
+    }
+
+    // Captured root-space bounds of the player's artwork & transport trio for seamless 0->1 morph
+    var rootTopLeftPx by remember { mutableStateOf(Offset.Zero) }
+    var artOriginPosPx by remember { mutableStateOf(Offset.Zero) }
+    var artOriginSizePx by remember { mutableFloatStateOf(0f) }
+    var trioOriginCenterPx by remember { mutableStateOf(Offset.Zero) }
+    var trioOriginWidthPx by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords -> rootTopLeftPx = coords.positionInRoot() }
             .graphicsLayer {
                 translationY = animatedDismissY.coerceAtLeast(0f)
                 val dismissFrac = (animatedDismissY / 900f).coerceIn(0f, 0.14f)
@@ -412,6 +452,13 @@ fun AudioPlayerScreen(
             }
             .background(screenBg)
     ) {
+        val screenMaxWidth = maxWidth
+        val screenMaxHeight = maxHeight
+        val isLandscape = screenMaxWidth > screenMaxHeight && screenMaxHeight < 540.dp
+        val qProg = queueProgress.value.coerceIn(0f, 1f)
+        val mainContentAlpha = (1f - qProg * 1.65f).coerceIn(0f, 1f)
+        val hideMorphSources = qProg > 0.002f
+
         // Sibling touch-blocker BEHIND all buttons/content inside AudioPlayerScreen so empty-space
         // touches never bleed through to the underlying shell tabs/MiniPlayer, while interactive
         // children above it receive completely untouched pointer events (no Final-pass click cancel).
@@ -443,132 +490,49 @@ fun AudioPlayerScreen(
                 )
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist (title area supports swipe-down to collapse)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Collapse button (isolated from vertical-drag gesture so taps never get stolen by slight thumb drift)
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, CircleShape)
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            onBackClick()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.baseline_expand_more_24),
-                        contentDescription = stringResource(R.string.back),
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-
-                Spacer(Modifier.width(14.dp))
-
-                // Track Title and Artist (tap to open rich audio info sheet; swipe down to collapse)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .pointerInput(onBackClick) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    if (dragDismissY > 140f) {
-                                        dragDismissY = 0f
-                                        onBackClick()
-                                    } else {
-                                        dragDismissY = 0f
-                                    }
-                                },
-                                onDragCancel = { dragDismissY = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    dragDismissY = (dragDismissY + dragAmount).coerceAtLeast(0f)
-                                }
-                            )
-                        }
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            showAudioInfoSheet = true
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = item?.artist?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_artist),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 14.sp
-                        ),
-                        color = Color(0xFFCAC4D0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // 2. Center Artwork with GlowView behind it (weight pushes lower controls cleanly down)
+        // Reusable Artwork + Glow Deck (bounded cleanly in both portrait and landscape)
+        @Composable
+        fun ArtworkDeckSection(modifier: Modifier = Modifier) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(vertical = 8.dp),
+                modifier = modifier,
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f),
+                        .fillMaxSize()
+                        .aspectRatio(1f, matchHeightConstraintsFirst = isLandscape),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Pure Compose dual-tone radial artwork bloom (zero View interop, pauses when covered/morphing)
                     AudioArtworkGlow(
                         primaryColor = glowPrimary,
                         secondaryColor = glowSecondary,
-                        active = state.playing && animationsActive && !isMorphing,
-                        modifier = Modifier.fillMaxSize()
+                        active = state.playing && animationsActive && !isMorphing && !hideMorphSources,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = mainContentAlpha }
                     )
 
-                    // Artwork deck with shared-element spring morph + natural directional swipe-to-skip
-                    // Right-to-left drag (< 0) -> Forward (Next); Left-to-right drag (> 0) -> Backward (Previous)
                     Box(
                         modifier = Modifier
-                            .fillMaxSize(0.92f)
+                            .fillMaxSize(if (isLandscape) 0.90f else 0.92f)
+                            .onGloballyPositioned { coords ->
+                                if (!hideMorphSources && coords.size.width > 0) {
+                                    artOriginPosPx = coords.positionInRoot() - rootTopLeftPx
+                                    artOriginSizePx = coords.size.width.toFloat()
+                                }
+                            }
                             .onSizeChanged { size ->
                                 if (size.width > 0) artContainerWidthPx = size.width.toFloat()
                             }
+                            .graphicsLayer { alpha = if (hideMorphSources) 0f else 1f }
                             .then(sharedArtModifier)
-                            .pointerInput(Unit) {
+                            .pointerInput(hideMorphSources) {
+                                if (hideMorphSources) return@pointerInput
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
                                         val currentOffset = dragAnim.value
                                         val threshold = (artContainerWidthPx * 0.22f).coerceIn(110f, 220f)
                                         when {
-                                            // Right-to-left swipe -> Forward (Next track)
                                             currentOffset < -threshold -> {
                                                 swipeDirection = 1
                                                 HapticUtil.performTabSelect(context, view)
@@ -599,7 +563,6 @@ fun AudioPlayerScreen(
                                                     }
                                                 }
                                             }
-                                            // Left-to-right swipe -> Backward (Previous track)
                                             currentOffset > threshold -> {
                                                 swipeDirection = -1
                                                 HapticUtil.performTabSelect(context, view)
@@ -737,26 +700,71 @@ fun AudioPlayerScreen(
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(6.dp))
+        @Composable
+        fun TitleArtistBlock(modifier: Modifier = Modifier) {
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .pointerInput(onBackClick) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragDismissY > 140f) {
+                                    dragDismissY = 0f
+                                    onBackClick()
+                                } else {
+                                    dragDismissY = 0f
+                                }
+                            },
+                            onDragCancel = { dragDismissY = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragDismissY = (dragDismissY + dragAmount).coerceAtLeast(0f)
+                            }
+                        )
+                    }
+                    .clickable {
+                        HapticUtil.performTabSelect(context, view)
+                        showAudioInfoSheet = true
+                    }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (isLandscape) 17.sp else 18.sp
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item?.artist?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_artist),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isLandscape) 13.sp else 14.sp
+                    ),
+                    color = Color(0xFFCAC4D0),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
-            // 3. Isolated 60 FPS Native Material 3 Wavy Scrubber (zero parent recompositions)
-            AudioPlayerScrubber(
-                accentColor = accentContainerColor,
-                animationsActive = animationsActive && !isMorphing,
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // 4. Action Row: [ Like ] [ Audio ] [ Lyrics ]
+        @Composable
+        fun ActionPillsRow(compact: Boolean) {
+            val hPad = if (compact) 14.dp else 18.dp
+            val vPad = if (compact) 8.dp else 10.dp
+            val gap = if (compact) 10.dp else 14.dp
+            val fontSize = if (compact) 13.sp else 14.sp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = if (compact) 2.dp else 4.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Like Pill
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
@@ -772,30 +780,29 @@ fun AudioPlayerScreen(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             painter = painterResource(if (isLiked) R.drawable.ic_favorite else R.drawable.ic_favorite_border),
                             contentDescription = stringResource(R.string.liked),
                             tint = if (isLiked) Color(0xFFFF5252) else Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (compact) 16.dp else 18.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = stringResource(if (isLiked) R.string.liked else R.string.like),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = fontSize
                             ),
                             color = Color.White
                         )
                     }
                 }
 
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(gap))
 
-                // Audio Pill
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
@@ -808,23 +815,22 @@ fun AudioPlayerScreen(
                         }
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = if (compact) 18.dp else 22.dp, vertical = vPad),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = stringResource(R.string.audio),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = fontSize
                             ),
                             color = Color.White
                         )
                     }
                 }
 
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(gap))
 
-                // Lyrics Pill
                 Surface(
                     shape = CircleShape,
                     color = controlButtonBg,
@@ -837,31 +843,36 @@ fun AudioPlayerScreen(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_lyrics),
                             contentDescription = stringResource(R.string.lyrics),
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (compact) 16.dp else 18.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = stringResource(R.string.lyrics),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = fontSize
                             ),
                             color = Color.White
                         )
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(16.dp))
-
-            // 5. Main Playback Controls: [ Shuffle ] [ Prev ] [ Play/Pause Hero ] [ Next ] [ Repeat ]
+        @Composable
+        fun TransportRow(compact: Boolean) {
+            val sideSize = if (compact) 46.dp else 56.dp
+            val sideCorner = if (compact) 18.dp else 22.dp
+            val heroW = if (compact) 64.dp else 78.dp
+            val heroH = if (compact) 70.dp else 88.dp
+            val heroCorner = if (compact) 24.dp else 30.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -872,10 +883,10 @@ fun AudioPlayerScreen(
                 // Shuffle
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(sideSize)
+                        .clip(RoundedCornerShape(sideCorner))
                         .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
                         .clickable {
                             HapticUtil.performToggle(context, view)
                             PlaybackController.toggleShuffle()
@@ -886,89 +897,104 @@ fun AudioPlayerScreen(
                         painter = painterResource(R.drawable.ic_shuffle),
                         contentDescription = stringResource(R.string.shuffle),
                         tint = if (state.shuffle) Color(0xFFD0BCFF) else Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(if (compact) 21.dp else 24.dp)
                     )
                 }
 
-                // Previous
-                Box(
+                // Morphable Trio: [ Prev ] [ Play/Pause Hero ] [ Next ]
+                Row(
                     modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            swipeDirection = -1
-                            PlaybackController.previous()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_skip_previous),
-                        contentDescription = stringResource(R.string.previous),
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-
-                // Hero Play / Pause
-                Box(
-                    modifier = Modifier
-                        .size(width = 78.dp, height = 88.dp)
-                        .clip(RoundedCornerShape(30.dp))
-                        .background(accentContainerColor)
-                        .clickable {
-                            HapticUtil.performToggle(context, view)
-                            val player = PlaybackController.player()
-                            if (player == null || player.mediaItemCount == 0) {
-                                PlaybackController.resume()
-                            } else {
-                                PlaybackController.togglePlayPause()
+                        .onGloballyPositioned { coords ->
+                            if (!hideMorphSources && coords.size.width > 0) {
+                                val pos = coords.positionInRoot() - rootTopLeftPx
+                                trioOriginCenterPx = Offset(
+                                    pos.x + coords.size.width * 0.5f,
+                                    pos.y + coords.size.height * 0.5f,
+                                )
+                                trioOriginWidthPx = coords.size.width.toFloat()
                             }
-                        },
-                    contentAlignment = Alignment.Center
+                        }
+                        .graphicsLayer { alpha = if (hideMorphSources) 0f else 1f },
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (state.playing) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
-                        ),
-                        contentDescription = stringResource(if (state.playing) R.string.pause else R.string.play),
-                        tint = heroContentColor,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
+                    Box(
+                        modifier = Modifier
+                            .size(sideSize)
+                            .clip(RoundedCornerShape(sideCorner))
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                swipeDirection = -1
+                                PlaybackController.previous()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_skip_previous),
+                            contentDescription = stringResource(R.string.previous),
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                        )
+                    }
 
-                // Next
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            swipeDirection = 1
-                            PlaybackController.next()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_skip_next),
-                        contentDescription = stringResource(R.string.next),
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = heroW, height = heroH)
+                            .clip(RoundedCornerShape(heroCorner))
+                            .background(accentContainerColor)
+                            .clickable {
+                                HapticUtil.performToggle(context, view)
+                                val player = PlaybackController.player()
+                                if (player == null || player.mediaItemCount == 0) {
+                                    PlaybackController.resume()
+                                } else {
+                                    PlaybackController.togglePlayPause()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (state.playing) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
+                            ),
+                            contentDescription = stringResource(if (state.playing) R.string.pause else R.string.play),
+                            tint = heroContentColor,
+                            modifier = Modifier.size(if (compact) 32.dp else 38.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(sideSize)
+                            .clip(RoundedCornerShape(sideCorner))
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                swipeDirection = 1
+                                PlaybackController.next()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_skip_next),
+                            contentDescription = stringResource(R.string.next),
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                        )
+                    }
                 }
 
                 // Repeat
                 val repeatMode = state.repeatMode
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(sideSize)
+                        .clip(RoundedCornerShape(sideCorner))
                         .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(22.dp))
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
                         .clickable {
                             HapticUtil.performToggle(context, view)
                             PlaybackController.cycleRepeatMode()
@@ -985,61 +1011,727 @@ fun AudioPlayerScreen(
                         ),
                         contentDescription = stringResource(R.string.repeat),
                         tint = if (repeatMode != Player.REPEAT_MODE_OFF) Color(0xFFD0BCFF) else Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(if (compact) 21.dp else 24.dp)
+                    )
+                }
+            }
+        }
+
+        // Option A: Balanced 3-Slot Compact-Icon Bottom Utility Row: [ EQ ]  [ 1x ]  [ Queue ]
+        @Composable
+        fun BottomUtilityRow(compact: Boolean) {
+            val iconBtnSize = if (compact) 38.dp else 42.dp
+            val currentSpeed = state.playbackSpeed
+            val speedDisplay = if (currentSpeed % 1.0f == 0f) "${currentSpeed.toInt()}x" else "${currentSpeed}x"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left: Compact Equalizer icon (glows with track accent tint when active)
+                Box(
+                    modifier = Modifier
+                        .size(iconBtnSize)
+                        .clip(CircleShape)
+                        .background(if (eqState.enabled) accentContainerColor.copy(alpha = 0.24f) else controlButtonBg)
+                        .border(
+                            1.dp,
+                            if (eqState.enabled) accentContainerColor.copy(alpha = 0.72f) else controlButtonBorder,
+                            CircleShape,
+                        )
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            showEqualizerSheet = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_equalizer),
+                        contentDescription = "Equalizer",
+                        tint = if (eqState.enabled) accentContainerColor else Color.White,
+                        modifier = Modifier.size(if (compact) 19.dp else 21.dp),
+                    )
+                }
+
+                // Center: Speed selector pill [ 1x ]
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(controlButtonBg)
+                        .border(1.dp, controlButtonBorder, CircleShape)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                            val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
+                            PlaybackController.setPlaybackSpeed(speeds[nextIdx])
+                        }
+                        .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = speedDisplay,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (compact) 13.sp else 14.sp
+                        ),
+                        color = Color.White
+                    )
+                }
+
+                // Right: Compact Queue icon (ONLY Queue trigger — tap or pull up!)
+                Box(
+                    modifier = Modifier
+                        .size(iconBtnSize)
+                        .clip(CircleShape)
+                        .background(controlButtonBg)
+                        .border(1.dp, controlButtonBorder, CircleShape)
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount < -8f) openMorphQueue()
+                                }
+                            )
+                        }
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            openMorphQueue()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chapter_list),
+                        contentDescription = stringResource(R.string.queue),
+                        tint = Color.White,
+                        modifier = Modifier.size(if (compact) 19.dp else 21.dp),
+                    )
+                }
+            }
+        }
+
+        // Main Adaptive Content (Portrait single-column vs Landscape two-pane)
+        if (isLandscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .graphicsLayer {
+                        alpha = mainContentAlpha
+                        val s = 1f - 0.03f * qProg
+                        scaleX = s
+                        scaleY = s
+                    },
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left Pane: Collapse button + Artwork card cleanly bounded by available height
+                Box(
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight(),
+                ) {
+                    ArtworkDeckSection(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxHeight(0.84f)
+                            .padding(top = 12.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, CircleShape)
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                onBackClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_expand_more_24),
+                            contentDescription = stringResource(R.string.back),
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                // Right Pane: Title/Artist + Scrubber + Actions + Transport + Option A Utility Bar
+                Column(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight()
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TitleArtistBlock(modifier = Modifier.fillMaxWidth())
+                    AudioPlayerScrubber(
+                        accentColor = accentContainerColor,
+                        animationsActive = animationsActive && !isMorphing && !isQueueOpen,
+                    )
+                    ActionPillsRow(compact = true)
+                    TransportRow(compact = true)
+                    BottomUtilityRow(compact = true)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .graphicsLayer {
+                        alpha = mainContentAlpha
+                        val s = 1f - 0.03f * qProg
+                        scaleX = s
+                        scaleY = s
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // 1. Top Bar: Collapse Button [ v ] + Track Title & Artist
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, CircleShape)
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                onBackClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.baseline_expand_more_24),
+                            contentDescription = stringResource(R.string.back),
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.width(14.dp))
+
+                    TitleArtistBlock(modifier = Modifier.weight(1f))
+                }
+
+                // 2. Center Artwork + Glow (weight pushes lower controls cleanly down)
+                ArtworkDeckSection(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(vertical = 8.dp),
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                // 3. Isolated 60 FPS Wavy Scrubber
+                AudioPlayerScrubber(
+                    accentColor = accentContainerColor,
+                    animationsActive = animationsActive && !isMorphing && !isQueueOpen,
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                // 4. Action Row: [ Like ] [ Audio ] [ Lyrics ]
+                ActionPillsRow(compact = false)
+
+                Spacer(Modifier.height(16.dp))
+
+                // 5. Main Playback Controls: [ Shuffle ] [ Prev ] [ Play/Pause ] [ Next ] [ Repeat ]
+                TransportRow(compact = false)
+
+                Spacer(Modifier.height(12.dp))
+
+                // 6. Option A Compact Icons Row: [ EQ ]  [ 1x ]  [ Queue ] (zero peeking lip!)
+                BottomUtilityRow(compact = false)
+
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+
+        // ── YouTube Music-Style Morphing Queue Layer (Zero peek when qProg == 0f) ─
+        if (qProg > 0.002f) {
+            val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+            val fullWpx = with(density) { screenMaxWidth.toPx() }
+            val fullHpx = with(density) { screenMaxHeight.toPx() }
+            val miniHeaderHpx = with(density) { 68.dp.toPx() }
+            val panelTopPx = statusTopPx + miniHeaderHpx
+            val panelHeightPx = (fullHpx - panelTopPx).coerceAtLeast(1f)
+
+            // Artwork morph endpoints: big artwork -> top-left 48dp thumbnail
+            val endArtSizePx = with(density) { 48.dp.toPx() }
+            val endArtXpx = with(density) { 16.dp.toPx() }
+            val endArtYpx = statusTopPx + with(density) { 10.dp.toPx() }
+            val startArtSizePx = if (artOriginSizePx > 0f) artOriginSizePx else with(density) { 260.dp.toPx() }
+            val startArtXpx = if (artOriginSizePx > 0f) artOriginPosPx.x else (fullWpx - startArtSizePx) * 0.5f
+            val startArtYpx = if (artOriginSizePx > 0f) artOriginPosPx.y else fullHpx * 0.22f
+
+            val curArtSizePx = startArtSizePx + (endArtSizePx - startArtSizePx) * qProg
+            val curArtXpx = startArtXpx + (endArtXpx - startArtXpx) * qProg
+            val curArtYpx = startArtYpx + (endArtYpx - startArtYpx) * qProg
+            val curArtCorner = lerp(28.dp, 10.dp, qProg)
+
+            // Transport trio morph endpoints: center transport trio -> top-right mini controls
+            val endTrioWpx = with(density) { 132.dp.toPx() }
+            val endTrioCenterXpx = fullWpx - with(density) { 12.dp.toPx() } - endTrioWpx * 0.5f
+            val endTrioCenterYpx = statusTopPx + with(density) { 34.dp.toPx() }
+            val startTrioCenterXpx = if (trioOriginWidthPx > 0f) trioOriginCenterPx.x else fullWpx * 0.5f
+            val startTrioCenterYpx = if (trioOriginWidthPx > 0f) trioOriginCenterPx.y else fullHpx * 0.78f
+            val curTrioCenterXpx = startTrioCenterXpx + (endTrioCenterXpx - startTrioCenterXpx) * qProg
+            val curTrioCenterYpx = startTrioCenterYpx + (endTrioCenterYpx - startTrioCenterYpx) * qProg
+            val curTrioScale = 1.24f - 0.24f * qProg
+
+            // Harmonious dark artwork-tinted sheet backdrop (zero harsh white flash)
+            val queueSheetTint = remember(glowPrimary) {
+                Color(
+                    red = (0.09f + glowPrimary.red * 0.14f).coerceIn(0f, 1f),
+                    green = (0.08f + glowPrimary.green * 0.14f).coerceIn(0f, 1f),
+                    blue = (0.11f + glowPrimary.blue * 0.14f).coerceIn(0f, 1f),
+                    alpha = 1f,
+                )
+            }
+
+            // Dimmed background scrim behind docked mini header + rising sheet
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF100E14).copy(alpha = (0.86f * qProg).coerceIn(0f, 0.86f)))
+            )
+
+            // Docked Top Mini-Player Title & Artist (tapping collapses Queue smoothly back to player)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, statusTopPx.roundToInt()) }
+                    .height(68.dp)
+                    .graphicsLayer { alpha = ((qProg - 0.22f) / 0.78f).coerceIn(0f, 1f) }
+                    .clickable(enabled = qProg > 0.5f) {
+                        HapticUtil.performTabSelect(context, view)
+                        closeMorphQueue()
+                    }
+                    .padding(start = 76.dp, end = 148.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = item?.title.orEmpty().ifEmpty { stringResource(R.string.now_playing) },
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item?.artist?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_artist),
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // 6. Speed Selector [ 1x ]
-            val currentSpeed = state.playbackSpeed
-            val speedDisplay = if (currentSpeed % 1.0f == 0f) "${currentSpeed.toInt()}x" else "${currentSpeed}x"
-            Box(
+            // Morphing Hero Artwork gliding from center -> top-left 48dp corner
+            val activeArtUrl = displayedItem?.artworkUri?.takeIf { it.isNotBlank() } ?: displayedItem?.localUri
+            Card(
+                shape = RoundedCornerShape(curArtCorner),
+                elevation = CardDefaults.cardElevation(defaultElevation = (8.dp * (1f - qProg) + 2.dp)),
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(controlButtonBg)
-                    .border(1.dp, controlButtonBorder, CircleShape)
-                    .clickable {
+                    .offset { IntOffset(curArtXpx.roundToInt(), curArtYpx.roundToInt()) }
+                    .size(with(density) { curArtSizePx.toDp() })
+                    .clickable(enabled = qProg > 0.5f) {
                         HapticUtil.performTabSelect(context, view)
-                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-                        val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
-                        PlaybackController.setPlaybackSpeed(speeds[nextIdx])
+                        closeMorphQueue()
                     }
-                    .padding(horizontal = 16.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
+                    .zIndex(3f),
             ) {
-                Text(
-                    text = speedDisplay,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    ),
-                    color = Color.White
-                )
+                if (activeArtUrl != null) {
+                    PicassoImage(
+                        url = activeArtUrl,
+                        contentDescription = displayedItem?.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        placeholderRes = R.drawable.ic_music_downloaded,
+                        fallbackUri = displayedItem?.localUri,
+                        fullQuality = true,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF23202C)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_music_downloaded),
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.5f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
             }
 
-            // Bottom queue handle indicator pill (matches old player bottom bar affordance)
-            Box(
+            // Morphing Transport Trio gliding smoothly from center controls -> top-right corner
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        HapticUtil.performTabSelect(context, view)
-                        showQueueSheet = true
+                    .offset {
+                        IntOffset(
+                            (curTrioCenterXpx - endTrioWpx * 0.5f).roundToInt(),
+                            (curTrioCenterYpx - with(density) { 22.dp.toPx() }).roundToInt(),
+                        )
                     }
-                    .padding(top = 6.dp, bottom = 4.dp),
-                contentAlignment = Alignment.Center
+                    .width(132.dp)
+                    .height(44.dp)
+                    .graphicsLayer {
+                        scaleX = curTrioScale
+                        scaleY = curTrioScale
+                    }
+                    .zIndex(3f),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 38.dp, height = 4.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f))
-                )
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            swipeDirection = -1
+                            PlaybackController.previous()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_skip_previous),
+                        contentDescription = stringResource(R.string.previous),
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(accentContainerColor.copy(alpha = (1f - qProg).coerceIn(0f, 1f)))
+                        .clickable {
+                            HapticUtil.performToggle(context, view)
+                            val player = PlaybackController.player()
+                            if (player == null || player.mediaItemCount == 0) PlaybackController.resume()
+                            else PlaybackController.togglePlayPause()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (state.playing) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
+                        ),
+                        contentDescription = stringResource(if (state.playing) R.string.pause else R.string.play),
+                        tint = if (qProg < 0.45f) heroContentColor else Color.White,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            HapticUtil.performTabSelect(context, view)
+                            swipeDirection = 1
+                            PlaybackController.next()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_skip_next),
+                        contentDescription = stringResource(R.string.next),
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            // Rising M3E Segmented Queue Sheet Panel (drag handle down to reverse morph smoothly!)
+            val queueListState = rememberLazyListState()
+            LaunchedEffect(isQueueOpen) {
+                if (isQueueOpen && state.currentIndex in state.queue.indices) {
+                    runCatching {
+                        queueListState.scrollToItem((state.currentIndex - 1).coerceAtLeast(0))
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = queueSheetTint,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .offset {
+                        val slideY = panelTopPx + (1f - qProg) * panelHeightPx
+                        IntOffset(0, slideY.roundToInt())
+                    }
+                    .zIndex(2f),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .displayCutoutPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Draggable handle + clean Queue header (NO YT Music mix/save/chips clutter!)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 620.dp)
+                            .pointerInput(panelHeightPx) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (queueProgress.value < 0.78f) closeMorphQueue()
+                                        else openMorphQueue()
+                                    },
+                                    onDragCancel = { openMorphQueue() },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val delta = -dragAmount / panelHeightPx
+                                        coroutineScope.launch {
+                                            queueProgress.snapTo((queueProgress.value + delta).coerceIn(0f, 1f))
+                                        }
+                                    },
+                                )
+                            }
+                            .padding(top = 10.dp, bottom = 10.dp, start = 18.dp, end = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 38.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.32f)),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.queue)} (${state.queue.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = stringResource(R.string.clear_queue),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFF8A80),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        HapticUtil.performTabSelect(context, view)
+                                        PlaybackController.clearQueue()
+                                        closeMorphQueue()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    // M3E Segmented Queue Cards with smooth Drag-to-Reorder (= handles)
+                    var draggedIndex by remember { mutableIntStateOf(-1) }
+                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                    val rowStridePx = with(density) { 70.dp.toPx() }
+
+                    LazyColumn(
+                        state = queueListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 620.dp)
+                            .weight(1f),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 92.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        itemsIndexed(
+                            items = state.queue,
+                            key = { idx, qItem -> "${qItem.mediaId}_$idx" },
+                        ) { index, queueItem ->
+                            val isCurrent = index == state.currentIndex
+                            val isDraggingThis = draggedIndex == index
+                            val cardShape = segmentedItemShape(index, state.queue.size)
+                            val cardBg = when {
+                                isDraggingThis -> accentContainerColor.copy(alpha = 0.28f)
+                                isCurrent -> accentContainerColor.copy(alpha = 0.18f)
+                                else -> Color.White.copy(alpha = 0.065f)
+                            }
+                            Surface(
+                                shape = cardShape,
+                                color = cardBg,
+                                border = if (isCurrent || isDraggingThis) {
+                                    BorderStroke(1.dp, accentContainerColor.copy(alpha = 0.50f))
+                                } else null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDraggingThis) 10f else 0f)
+                                    .graphicsLayer {
+                                        if (isDraggingThis) {
+                                            translationY = dragOffsetY
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                        }
+                                    }
+                                    .clip(cardShape)
+                                    .clickable {
+                                        HapticUtil.performTabSelect(context, view)
+                                        PlaybackController.playAt(index)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    // Thumbnail + animated playing bars overlay
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF24202D)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val rowArt = queueItem.artworkUri?.takeIf { it.isNotBlank() } ?: queueItem.localUri
+                                        if (rowArt != null) {
+                                            PicassoImage(
+                                                url = rowArt,
+                                                contentDescription = queueItem.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                                placeholderRes = R.drawable.ic_music_downloaded,
+                                                fallbackUri = queueItem.localUri,
+                                            )
+                                        } else {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_music_downloaded),
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.45f),
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        if (isCurrent) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                                contentAlignment = Alignment.BottomEnd,
+                                            ) {
+                                                Box(modifier = Modifier.padding(5.dp)) {
+                                                    PlayingEqualizerBars(
+                                                        color = accentContainerColor,
+                                                        isAnimating = state.playing,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Track title + artist · duration
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = queueItem.title,
+                                            color = if (isCurrent) accentContainerColor else Color.White,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontSize = 14.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        val subLine = buildList {
+                                            queueItem.artist?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                            queueItem.durationMs?.takeIf { it > 0L }?.let { add(it.toStringTimeStamp()) }
+                                        }.joinToString(" · ").ifBlank { stringResource(R.string.unknown_artist) }
+                                        Text(
+                                            text = subLine,
+                                            color = Color(0xB8FFFFFF),
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    // Two-line drag-to-reorder (=) handle
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .pointerInput(index, state.queue.size) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = {
+                                                        draggedIndex = index
+                                                        dragOffsetY = 0f
+                                                        HapticUtil.performTabSelect(context, view)
+                                                    },
+                                                    onDragEnd = {
+                                                        draggedIndex = -1
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragCancel = {
+                                                        draggedIndex = -1
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onVerticalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        val curIdx = draggedIndex
+                                                        if (curIdx < 0) return@detectVerticalDragGestures
+                                                        dragOffsetY += dragAmount
+                                                        val step = (dragOffsetY / rowStridePx).toInt()
+                                                        if (step != 0) {
+                                                            val targetIdx = (curIdx + step)
+                                                                .coerceIn(0, (state.queue.size - 1).coerceAtLeast(0))
+                                                            if (targetIdx != curIdx) {
+                                                                PlaybackController.moveInQueue(curIdx, targetIdx)
+                                                                draggedIndex = targetIdx
+                                                                dragOffsetY -= step * rowStridePx
+                                                                HapticUtil.performTabSelect(context, view)
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_drag_handle),
+                                            contentDescription = "Reorder track",
+                                            tint = Color.White.copy(alpha = if (isDraggingThis) 1f else 0.62f),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // 7. Rich Audio Details Bottom Sheet
+        // 7. Rich Audio Details Bottom Sheet (clean track/file metadata without duplicate EQ/Queue buttons)
         if (showAudioInfoSheet) {
             @Suppress("DEPRECATION")
             val infoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1049,7 +1741,6 @@ fun AudioPlayerScreen(
             var trackDetails by remember(item?.mediaId) { mutableStateOf<AudioTrackDetails?>(null) }
             LaunchedEffect(item?.mediaId, state.activeAudioTrackId) {
                 val curItem = item ?: return@LaunchedEffect
-                // Read ExoPlayer tracks strictly on main thread before jumping to Dispatchers.IO
                 val exoSnapshot = extractExoAudioFormatSnapshot(PlaybackController.player())
                 trackDetails = withContext(Dispatchers.IO) {
                     loadAudioTrackDetails(context, curItem, exoSnapshot)
@@ -1057,7 +1748,8 @@ fun AudioPlayerScreen(
             }
             ModalBottomSheet(
                 onDismissRequest = { showAudioInfoSheet = false },
-                sheetState = infoSheetState
+                sheetState = infoSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 AudioTrackInfoSheetContent(
                     item = item,
@@ -1071,15 +1763,6 @@ fun AudioPlayerScreen(
                             player = PlaybackController.player(),
                         )
                     },
-                    onOpenEqualizer = {
-                        HapticUtil.performTabSelect(context, view)
-                        showAudioInfoSheet = false
-                        showEqualizerSheet = true
-                    },
-                    onOpenQueue = {
-                        showAudioInfoSheet = false
-                        showQueueSheet = true
-                    },
                 )
             }
         }
@@ -1091,73 +1774,12 @@ fun AudioPlayerScreen(
             ModalBottomSheet(
                 onDismissRequest = { showEqualizerSheet = false },
                 sheetState = eqSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 com.deniscerri.ytdl.ui.compose.play.EqualizerSheetContent(
                     isVaultSession = false,
+                    sheetBackgroundColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 )
-            }
-        }
-
-        // 8. Queue Modal Bottom Sheet
-        if (showQueueSheet) {
-            @Suppress("DEPRECATION")
-            val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { showQueueSheet = false },
-                sheetState = queueSheetState
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${stringResource(R.string.queue)} (${state.queue.size})",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            text = stringResource(R.string.clear_queue),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.clickable {
-                                PlaybackController.clearQueue()
-                                showQueueSheet = false
-                            }
-                        )
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        itemsIndexed(state.queue) { index, queueItem ->
-                            val isCurrent = index == state.currentIndex
-                            PlayTrackRow(
-                                title = queueItem.title,
-                                subtitle = queueItem.artist,
-                                artworkUri = queueItem.artworkUri?.takeIf { it.isNotBlank() } ?: queueItem.localUri,
-                                durationText = queueItem.durationMs?.toStringTimeStamp(),
-                                isVideo = queueItem.type == PlaybackType.VIDEO,
-                                isPlaying = isCurrent && state.playing,
-                                shape = segmentedItemShape(index, state.queue.size),
-                                onClick = {
-                                    PlaybackController.playAt(index)
-                                }
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -1886,8 +2508,6 @@ private fun AudioTrackInfoSheetContent(
     details: AudioTrackDetails?,
     activeAudioLabel: String,
     onSelectAudioTrack: () -> Unit,
-    onOpenEqualizer: () -> Unit,
-    onOpenQueue: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -2176,34 +2796,6 @@ private fun AudioTrackInfoSheetContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-
-        // Equalizer & Queue quick action buttons
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            FilledTonalButton(
-                onClick = onOpenEqualizer,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_equalizer),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Equalizer")
-            }
-
-            FilledTonalButton(
-                onClick = onOpenQueue,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(stringResource(R.string.queue))
             }
         }
     }

@@ -1087,33 +1087,27 @@ object VideoPlayerOverlays {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
-                    var version by remember { mutableIntStateOf(0) }
-                    @Suppress("UNUSED_EXPRESSION")
-                    version
-                    var masterEnabled by remember { mutableStateOf(SponsorBlockPrefs.isPlayerEnabled(context)) }
-                    val cs = MaterialTheme.colorScheme
-                    val scrollState = rememberScrollState()
-                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
-                    LaunchedEffect(scrollState.canScrollBackward) {
-                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
-                    }
+                    com.deniscerri.ytdl.ui.compose.play.PlayerM3BottomSheetContainer {
+                        var version by remember { mutableIntStateOf(0) }
+                        @Suppress("UNUSED_EXPRESSION")
+                        version
+                        var masterEnabled by remember { mutableStateOf(SponsorBlockPrefs.isPlayerEnabled(context)) }
+                        val cs = MaterialTheme.colorScheme
+                        val scrollState = rememberScrollState()
+                        val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                        LaunchedEffect(scrollState.canScrollBackward) {
+                            dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                        }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .nestedScroll(nestedScrollInterop)
-                            .verticalScroll(scrollState)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .size(width = 36.dp, height = 4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
-                        )
+                                .fillMaxWidth()
+                                .nestedScroll(nestedScrollInterop)
+                                .verticalScroll(scrollState)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1261,10 +1255,12 @@ object VideoPlayerOverlays {
                             }
                         }
                     }
+                    }
                 }
             }
         }
         dialog.setContentView(composeView)
+        dialog.applyTransparentSheetBackground()
         dialog.show()
     }
 
@@ -1305,29 +1301,23 @@ object VideoPlayerOverlays {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
-                    val cs = MaterialTheme.colorScheme
-                    val view = androidx.compose.ui.platform.LocalView.current
-                    val scrollState = rememberScrollState()
-                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
-                    LaunchedEffect(scrollState.canScrollBackward) {
-                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .nestedScroll(nestedScrollInterop)
-                            .verticalScroll(scrollState)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
+                    com.deniscerri.ytdl.ui.compose.play.PlayerM3BottomSheetContainer {
+                        val cs = MaterialTheme.colorScheme
+                        val view = androidx.compose.ui.platform.LocalView.current
+                        val scrollState = rememberScrollState()
+                        val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                        LaunchedEffect(scrollState.canScrollBackward) {
+                            dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                        }
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .size(width = 36.dp, height = 4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
-                        )
+                                .fillMaxWidth()
+                                .nestedScroll(nestedScrollInterop)
+                                .verticalScroll(scrollState)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                         Column {
                             Text(
                                 text = context.getString(R.string.audio_track),
@@ -1544,10 +1534,12 @@ object VideoPlayerOverlays {
                             }
                         }
                     }
+                    }
                 }
             }
         }
         dialog.setContentView(composeView)
+        dialog.applyTransparentSheetBackground()
         onDialogCreated?.invoke(dialog)
         onDialogVisibilityChange?.invoke(true)
         dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
@@ -2012,6 +2004,7 @@ object VideoPlayerOverlays {
         playerView: PlayerView,
         subtitleViewOverride: SubtitleView? = null,
         currentResizeMode: Int,
+        allowZoomFill: Boolean = true,
         backgroundPlayEnabled: Boolean,
         onSpeedSelected: (Float) -> Unit,
         onResizeModeSelected: (Int) -> Unit,
@@ -2048,39 +2041,33 @@ object VideoPlayerOverlays {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 YtdlnisTheme {
-                    val cs = MaterialTheme.colorScheme
-                    val view = androidx.compose.ui.platform.LocalView.current
-                    var selectedSpeed by remember { androidx.compose.runtime.mutableFloatStateOf(initialSpeed) }
-                    var selectedResize by remember { mutableIntStateOf(currentResizeMode) }
-                    var bgEnabled by remember { mutableStateOf(backgroundPlayEnabled) }
+                    com.deniscerri.ytdl.ui.compose.play.PlayerM3BottomSheetContainer {
+                        val cs = MaterialTheme.colorScheme
+                        val view = androidx.compose.ui.platform.LocalView.current
+                        var selectedSpeed by remember { androidx.compose.runtime.mutableFloatStateOf(initialSpeed) }
+                        var selectedResize by remember { mutableIntStateOf(currentResizeMode) }
+                        var bgEnabled by remember { mutableStateOf(backgroundPlayEnabled) }
 
-                    val audioSummary = remember(player, useGlobalPlaybackState) {
-                        getActiveAudioTrackLabel(player, useGlobalPlaybackState)
-                    }
-                    val subtitleSummary = remember(player) { getActiveSubtitleLabel(player, context) }
-                    val sponsorEnabled = remember(context) { SponsorBlockPrefs.isPlayerEnabled(context) }
-                    val scrollState = rememberScrollState()
-                    val nestedScrollInterop = rememberNestedScrollInteropConnection()
-                    LaunchedEffect(scrollState.canScrollBackward) {
-                        dialog.behavior.isDraggable = !scrollState.canScrollBackward
-                    }
+                        val audioSummary = remember(player, useGlobalPlaybackState) {
+                            getActiveAudioTrackLabel(player, useGlobalPlaybackState)
+                        }
+                        val subtitleSummary = remember(player) { getActiveSubtitleLabel(player, context) }
+                        val sponsorEnabled = remember(context) { SponsorBlockPrefs.isPlayerEnabled(context) }
+                        val scrollState = rememberScrollState()
+                        val nestedScrollInterop = rememberNestedScrollInteropConnection()
+                        LaunchedEffect(scrollState.canScrollBackward) {
+                            dialog.behavior.isDraggable = !scrollState.canScrollBackward
+                        }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .nestedScroll(nestedScrollInterop)
-                            .verticalScroll(scrollState)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .size(width = 36.dp, height = 4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(cs.onSurfaceVariant.copy(alpha = 0.4f))
-                        )
+                                .fillMaxWidth()
+                                .nestedScroll(nestedScrollInterop)
+                                .verticalScroll(scrollState)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                         Text(
                             text = context.getString(R.string.settings),
                             style = MaterialTheme.typography.titleLarge,
@@ -2167,11 +2154,24 @@ object VideoPlayerOverlays {
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = context.getString(R.string.resize_mode),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = context.getString(R.string.resize_mode),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (!allowZoomFill) {
+                                        Text(
+                                            text = "Fit locked in portrait",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                                 val resizeChoices = listOf(
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT to context.getString(R.string.resize_fit),
                                     AspectRatioFrameLayout.RESIZE_MODE_ZOOM to context.getString(R.string.resize_zoom),
@@ -2182,6 +2182,7 @@ object VideoPlayerOverlays {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     resizeChoices.forEach { (mode, label) ->
+                                        val isAllowed = allowZoomFill || mode == AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         val isSelected = selectedResize == mode
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
@@ -2192,11 +2193,12 @@ object VideoPlayerOverlays {
                                             ),
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .alpha(if (isAllowed) 1f else 0.45f)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .clickable {
                                                     onUserInteraction?.invoke()
                                                     HapticUtil.performTabSelect(context, view)
-                                                    selectedResize = mode
+                                                    if (isAllowed) selectedResize = mode
                                                     onResizeModeSelected(mode)
                                                 },
                                         ) {
@@ -2407,14 +2409,28 @@ object VideoPlayerOverlays {
                             }
                         }
                     }
+                    }
                 }
             }
         }
         dialog.setContentView(composeView)
+        dialog.applyTransparentSheetBackground()
         onDialogCreated?.invoke(dialog)
         onDialogVisibilityChange?.invoke(true)
         dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }
         dialog.show()
+    }
+
+    private fun BottomSheetDialog.applyTransparentSheetBackground() {
+        setOnShowListener {
+            findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+                sheet.setBackgroundColor(Color.TRANSPARENT)
+                BottomSheetBehavior.from(sheet).apply {
+                    skipCollapsed = true
+                    state = BottomSheetBehavior.STATE_EXPANDED
+                }
+            }
+        }
     }
 
     private fun dp(context: Context, value: Int): Int {

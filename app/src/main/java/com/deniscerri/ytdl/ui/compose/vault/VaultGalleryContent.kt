@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -62,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
 import com.deniscerri.ytdl.vault.VaultLayoutMode
@@ -500,15 +503,16 @@ fun VaultGalleryContent(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items(items, key = { it.meta.id }) { item ->
+                        itemsIndexed(items, key = { _, it -> it.meta.id }) { index, item ->
                             val isSelected = item.meta.id in selectedIds
                             VaultItemListCard(
                                 item = item,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
                                 visibleFields = visibleFields,
+                                shape = segmentedItemShape(index, items.size),
                                 onClick = { onItemClick(item) },
                                 onLongClick = { onItemLongClick(item) },
                                 onInfo = { onItemInfo(item) },
@@ -783,6 +787,7 @@ fun VaultItemListCard(
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onMenuVisibilityChange: (Boolean) -> Unit = {},
+    shape: Shape = RoundedCornerShape(16.dp),
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -824,11 +829,11 @@ fun VaultItemListCard(
                     onLongPress = { latestOnLongClick() }
                 )
             },
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.dp else 0.dp)
     ) {
         Row(
             modifier = Modifier

@@ -606,7 +606,7 @@ fun VaultSettingsContent(
                     add { shape ->
                         VaultSegmentedSwitchRow(
                             title = "Equalizer in Vault",
-                            subtitle = "Apply the in-app 10-band Equalizer privately in RAM",
+                            subtitle = "Independent encrypted 10-band EQ privately in RAM",
                             checked = settings.equalizerEnabled,
                             iconRes = R.drawable.ic_equalizer,
                             shape = shape,

@@ -3,6 +3,7 @@ package com.deniscerri.ytdl.vault
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.playback.audio.EqualizerState
 import com.deniscerri.ytdl.ui.play.device.DeviceSort
 import com.deniscerri.ytdl.util.SortCategory
 import com.deniscerri.ytdl.util.SortOrderLabels
@@ -352,6 +353,11 @@ data class VaultSettings(
     val endCountdownEnabled: Boolean = true,
     /** Encrypted Vault player private opt-in for applying the in-app 10-band Equalizer in RAM. */
     val equalizerEnabled: Boolean = false,
+    /**
+     * Fully isolated 10-band Equalizer state stored strictly inside encrypted Vault settings
+     * (`cfg_0.bin` / `cfg_1.bin`). Never shares curves, presets, or toggles with public EQ.
+     */
+    val vaultEqualizerState: EqualizerState = EqualizerState(enabled = equalizerEnabled, applyToVideo = true),
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -389,7 +395,15 @@ data class VaultSettings(
         addProperty("subtitleLang", subtitleLang)
         addProperty("videoEndBehavior", videoEndBehavior.name)
         addProperty("endCountdownEnabled", endCountdownEnabled)
-        addProperty("equalizerEnabled", equalizerEnabled)
+        val sanitizedEq = vaultEqualizerState.copy(
+            enabled = equalizerEnabled,
+            applyToVideo = true,
+            perDeviceProfilesEnabled = false,
+            deviceProfiles = emptyMap(),
+            customPresets = vaultEqualizerState.customPresets.takeLast(MAX_VAULT_EQ_PRESETS),
+        )
+        addProperty("equalizerEnabled", sanitizedEq.enabled)
+        add("vaultEqualizerState", sanitizedEq.toJsonObject())
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -416,6 +430,8 @@ data class VaultSettings(
         const val DEFAULT_CONCURRENT_FRAGMENTS = 1
         const val MIN_CONCURRENT_FRAGMENTS = 1
         const val MAX_CONCURRENT_FRAGMENTS = 16
+        /** Keeps serialized encrypted settings comfortably inside the 4096-byte opaque `cfg_*.bin` slot. */
+        const val MAX_VAULT_EQ_PRESETS = 12
         val DEFAULT_VISIBLE_FIELDS: Set<VaultField> = setOf(
             VaultField.RESOLUTION,
             VaultField.SIZE
@@ -458,6 +474,20 @@ data class VaultSettings(
             } else {
                 DEFAULT_PICKER_VISIBLE_FIELDS
             }
+            val legacyEqEnabled = optBool("equalizerEnabled", false)
+            val parsedVaultEq = o.get("vaultEqualizerState")
+                ?.takeIf { it.isJsonObject }
+                ?.asJsonObject
+                ?.let { eqJson ->
+                    val parsed = EqualizerState.fromJsonObject(eqJson)
+                    parsed.copy(
+                        applyToVideo = true,
+                        perDeviceProfilesEnabled = false,
+                        deviceProfiles = emptyMap(),
+                        customPresets = parsed.customPresets.takeLast(MAX_VAULT_EQ_PRESETS),
+                    )
+                }
+                ?: EqualizerState(enabled = legacyEqEnabled, applyToVideo = true)
             return VaultSettings(
                 autoWipeThreshold = optInt("autoWipeThreshold", LEGACY_DEFAULT_AUTO_WIPE_THRESHOLD),
                 stealthMode = optBool("stealthMode", false),
@@ -485,7 +515,8 @@ data class VaultSettings(
                     VaultVideoEndBehavior.valueOf(optStr("videoEndBehavior", VaultVideoEndBehavior.EXIT_TO_VAULT.name))
                 }.getOrDefault(VaultVideoEndBehavior.EXIT_TO_VAULT),
                 endCountdownEnabled = optBool("endCountdownEnabled", true),
-                equalizerEnabled = optBool("equalizerEnabled", false),
+                equalizerEnabled = parsedVaultEq.enabled,
+                vaultEqualizerState = parsedVaultEq,
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),

@@ -116,7 +116,33 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var isMuted = false
     private var speedIndex = 1 // 1.0x in speeds
     private var originalPlaybackSpeed = 1.0f
-    private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    private var portraitResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    private var landscapeResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+
+    private fun isPortraitOrientation(config: Configuration = resources.configuration): Boolean =
+        config.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    private fun canUseZoomOrFill(config: Configuration = resources.configuration): Boolean {
+        val size = player?.videoSize
+        return VideoPlayerUtil.canUseZoomOrFillInOrientation(
+            isPortrait = isPortraitOrientation(config),
+            videoWidth = size?.width ?: 0,
+            videoHeight = size?.height ?: 0,
+        )
+    }
+
+    private fun effectiveResizeMode(config: Configuration = resources.configuration): Int {
+        val isPortrait = isPortraitOrientation(config)
+        val requested = if (isPortrait) portraitResizeMode else landscapeResizeMode
+        val size = player?.videoSize
+        return VideoPlayerUtil.resolveEffectiveResizeMode(
+            requestedMode = requested,
+            isPortrait = isPortrait,
+            videoWidth = size?.width ?: 0,
+            videoHeight = size?.height ?: 0,
+        )
+    }
+
     private var renderedFirstFrame = false
     private var showRemainingTime = false
     private var vaultLiveScrubPreview = true
@@ -162,7 +188,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         playerView.player = p
         needsSurfaceRebind = false
         playerView.onResume()
-        playerView.resizeMode = resizeMode
+        playerView.resizeMode = effectiveResizeMode()
         zoomController.syncAspectRatio(p.videoSize)
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
         scheduleVaultPausedFrameNudge()
@@ -493,9 +519,12 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             vaultVideoEndBehavior = vaultSettings?.videoEndBehavior
                 ?: com.deniscerri.ytdl.vault.VaultVideoEndBehavior.EXIT_TO_VAULT
             vaultEndCountdownEnabled = vaultSettings?.endCountdownEnabled ?: true
-            vaultEqualizerEnabled = vaultSettings?.equalizerEnabled ?: false
+            val loadedVaultEq = (vaultSettings?.vaultEqualizerState
+                ?: com.deniscerri.ytdl.playback.audio.EqualizerState())
+                .copy(enabled = vaultSettings?.equalizerEnabled ?: false, applyToVideo = true)
+            vaultEqualizerEnabled = loadedVaultEq.enabled
             com.deniscerri.ytdl.playback.audio.EqualizerStore.init(this@VaultVideoPlayerActivity)
-            com.deniscerri.ytdl.playback.audio.EqualizerStore.setVaultEqEnabledInMemory(vaultEqualizerEnabled)
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(loadedVaultEq)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 theftDetector.start(theftSensitivity)
                 // MED-07: Apply loaded inactivityLockSeconds to watchdog immediately when paused.
@@ -510,7 +539,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun initPlayerView(pv: PlayerView, title: String) {
         playerView = pv
         zoomController.attach(pv)
-        pv.resizeMode = resizeMode
+        pv.resizeMode = effectiveResizeMode()
         // Mount a viewport-bounded SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
         // so pinch-to-zoom never crops subtitles at the bottom or side edges.
         centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this, isVaultSession = true)
@@ -538,7 +567,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     playerView.player = p
                 }
                 playerView.onResume()
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 zoomController.syncAspectRatio(p.videoSize)
                 playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
                 if (pendingSurfaceMediaItem != null || pendingSurfaceRecoverPosMs != null) {
@@ -556,7 +585,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             if (playerView.isAttachedToWindow && playerView.player !== p) {
                 playerView.player = p
                 playerView.onResume()
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 zoomController.syncAspectRatio(p.videoSize)
                 playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
                 if (pendingSurfaceMediaItem != null || pendingSurfaceRecoverPosMs != null) {
@@ -770,7 +799,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 player = p,
                 playerView = playerView,
                 subtitleViewOverride = centeredSubtitleView,
-                currentResizeMode = resizeMode,
+                currentResizeMode = effectiveResizeMode(),
+                allowZoomFill = canUseZoomOrFill(),
                 backgroundPlayEnabled = false,
                 onSpeedSelected = { spd ->
                     originalPlaybackSpeed = spd
@@ -790,12 +820,15 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                         context = this,
                         isVaultSession = true,
                         secureWindow = secure,
-                        onVaultEqToggled = { enabled ->
-                            vaultEqualizerEnabled = enabled
+                        onVaultStatePersist = { nextEq ->
+                            vaultEqualizerEnabled = nextEq.enabled
                             lifecycleScope.launch(Dispatchers.IO) {
                                 runCatching {
                                     VaultRepository.updateEncryptedPlaybackPrefs(this@VaultVideoPlayerActivity) { cur ->
-                                        cur.copy(equalizerEnabled = enabled)
+                                        cur.copy(
+                                            equalizerEnabled = nextEq.enabled,
+                                            vaultEqualizerState = nextEq,
+                                        )
                                     }
                                 }
                             }
@@ -815,8 +848,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     )
                 },
                 equalizerSummary = run {
-                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value
-                    eq.summaryLabel(activeForCurrentPlayer = vaultEqualizerEnabled && eq.enabled)
+                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.vaultState.value
+                    eq.summaryLabel(activeForCurrentPlayer = eq.enabled)
                 },
                 onOpenInfo = {
                     val activeUuid = currentVaultUuid
@@ -1041,7 +1074,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         if (::playerView.isInitialized) {
             zoomController.reset()
             hideZoomPillImmediately()
-            playerView.resizeMode = resizeMode
+            playerView.resizeMode = effectiveResizeMode()
             playerView.findViewById<TextView>(R.id.vault_player_title)?.text = nextTitle
             updatePrevNextButtons()
         }
@@ -1175,7 +1208,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
         if (::playerView.isInitialized) {
             playerView.player = built
-            playerView.resizeMode = resizeMode
+            playerView.resizeMode = effectiveResizeMode()
             playerView.setShutterBackgroundColor(Color.TRANSPARENT)
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
         }
@@ -1219,7 +1252,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     renderedFirstFrame = true
                     uiState = uiState.copy(isLoading = false)
                     if (::playerView.isInitialized) {
-                        playerView.resizeMode = resizeMode
+                        playerView.resizeMode = effectiveResizeMode()
                         zoomController.syncAspectRatio(videoSize)
                         playerView.post { zoomController.reclamp() }
                     }
@@ -1243,7 +1276,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     uiState = uiState.copy(isLoading = false)
                     maybeApplyPendingVaultResume()
                     if (::playerView.isInitialized) {
-                        playerView.resizeMode = resizeMode
+                        playerView.resizeMode = effectiveResizeMode()
                         zoomController.syncAspectRatio(built.videoSize)
                         playerView.post { updateDurationDisplay() }
                     }
@@ -1379,13 +1412,26 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun setVideoResizeMode(mode: Int) {
-        if (resizeMode == mode && !zoomController.isZoomed) return
-        resizeMode = mode
+        if (mode != AspectRatioFrameLayout.RESIZE_MODE_FIT && !canUseZoomOrFill()) {
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            showUnifiedFeedback(R.drawable.ic_aspect_ratio, "Zoom & Fill available in landscape")
+            return
+        }
+        val isPortrait = isPortraitOrientation()
+        val currentStored = if (isPortrait) portraitResizeMode else landscapeResizeMode
+        if (currentStored == mode && playerView.resizeMode == mode && !zoomController.isZoomed) return
+        if (isPortrait) {
+            portraitResizeMode = mode
+        } else {
+            landscapeResizeMode = mode
+        }
         zoomController.reset()
         hideZoomPillImmediately()
-        playerView.resizeMode = resizeMode
+        playerView.resizeMode = mode
         zoomController.syncAspectRatio(player?.videoSize)
-        val label = when (resizeMode) {
+        val label = when (mode) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> R.string.resize_zoom
             AspectRatioFrameLayout.RESIZE_MODE_FILL -> R.string.resize_fill
             else -> R.string.resize_fit
@@ -1397,7 +1443,14 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun cycleResizeMode() {
-        val next = when (resizeMode) {
+        if (!canUseZoomOrFill()) {
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            showUnifiedFeedback(R.drawable.ic_aspect_ratio, "Zoom & Fill available in landscape")
+            return
+        }
+        val next = when (effectiveResizeMode()) {
             AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -2089,10 +2142,13 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             theftDetector.notifyOrientationChanged()
         }
         if (::playerView.isInitialized) {
-            playerView.resizeMode = resizeMode
+            val mode = effectiveResizeMode(newConfig)
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = mode
             zoomController.syncAspectRatio(player?.videoSize)
             playerView.post {
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 zoomController.syncAspectRatio(player?.videoSize)
                 zoomController.reclamp()
                 updateDurationDisplay()
@@ -2125,7 +2181,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
         needsSurfaceRebind = false
         playerView.onResume()
-        playerView.resizeMode = resizeMode
+        playerView.resizeMode = effectiveResizeMode()
         zoomController.syncAspectRatio(p.videoSize)
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
         scheduleVaultPausedFrameNudge()

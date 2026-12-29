@@ -153,37 +153,40 @@ fun showMediaInfoBottomSheetDialog(
                     dialog.behavior.isDraggable = !scrollState.canScrollBackward
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .nestedScroll(nestedScrollInterop)
-                        .verticalScroll(scrollState)
-                        .navigationBarsPadding(),
-                ) {
-                    Box(
+                PlayerM3BottomSheetContainer {
+                    Column(
                         modifier = Modifier
-                            .padding(top = 12.dp, bottom = 4.dp)
-                            .align(Alignment.CenterHorizontally)
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                    )
-                    MediaInfoSheetBody(
-                        titleHint = titleHint,
-                        isVideoHint = isVideoHint,
-                        isVault = isVault,
-                        vaultThumbnail = vaultThumbnail,
-                        details = details,
-                        isLoading = isLoading,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                            .fillMaxWidth()
+                            .nestedScroll(nestedScrollInterop)
+                            .verticalScroll(scrollState)
+                            .navigationBarsPadding(),
+                    ) {
+                        MediaInfoSheetBody(
+                            titleHint = titleHint,
+                            isVideoHint = isVideoHint,
+                            isVault = isVault,
+                            vaultThumbnail = vaultThumbnail,
+                            details = details,
+                            isLoading = isLoading,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
     }
 
     dialog.setContentView(composeView)
+    dialog.setOnShowListener {
+        dialog.findViewById<android.view.View>(com.google.android.material.R.id.design_bottom_sheet)
+            ?.let { sheet ->
+                sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                BottomSheetBehavior.from(sheet).apply {
+                    skipCollapsed = true
+                    state = BottomSheetBehavior.STATE_EXPANDED
+                }
+            }
+    }
     onDialogCreated?.invoke(dialog)
     onDialogVisibilityChange?.invoke(true)
     dialog.setOnDismissListener { onDialogVisibilityChange?.invoke(false) }

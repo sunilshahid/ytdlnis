@@ -474,8 +474,13 @@ class VaultActivity : AppCompatActivity() {
                         onSelectVideoEndBehavior = { mode -> persistQuickSettings(videoEndBehavior = mode) },
                         onToggleEndCountdown = { enabled -> persistQuickSettings(endCountdownEnabled = enabled) },
                         onToggleVaultEqualizer = { enabled ->
-                            com.deniscerri.ytdl.playback.audio.EqualizerStore.setVaultEqEnabledInMemory(enabled)
-                            persistQuickSettings(equalizerEnabled = enabled)
+                            val updatedEq = com.deniscerri.ytdl.playback.audio.EqualizerStore.updateVaultState {
+                                it.copy(enabled = enabled)
+                            }
+                            persistQuickSettings(
+                                equalizerEnabled = enabled,
+                                vaultEqualizerState = updatedEq,
+                            )
                         },
                         onToggleScreenshotProtection = { enable -> handleToggleScreenshotProtection(enable) },
                         onSelectInactivityLock = { promptSelectInactivityLock() },
@@ -1571,6 +1576,9 @@ class VaultActivity : AppCompatActivity() {
             }
             if (!VaultSessionManager.isUnlocked.value) return@launch
             vaultViewSettings = loadedSettings
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(
+                loadedSettings.vaultEqualizerState.copy(enabled = loadedSettings.equalizerEnabled)
+            )
             syncRuntimeProtections()
             allItems = loaded
             val validIds = loaded.mapTo(hashSetOf()) { it.meta.id }
@@ -2308,6 +2316,7 @@ class VaultActivity : AppCompatActivity() {
         videoEndBehavior: com.deniscerri.ytdl.vault.VaultVideoEndBehavior? = null,
         endCountdownEnabled: Boolean? = null,
         equalizerEnabled: Boolean? = null,
+        vaultEqualizerState: com.deniscerri.ytdl.playback.audio.EqualizerState? = null,
         onPersisted: (() -> Unit)? = null,
     ) {
         if (!VaultSessionManager.isUnlocked.value) return
@@ -2358,6 +2367,10 @@ class VaultActivity : AppCompatActivity() {
                         videoEndBehavior = videoEndBehavior ?: cur.videoEndBehavior,
                         endCountdownEnabled = endCountdownEnabled ?: cur.endCountdownEnabled,
                         equalizerEnabled = equalizerEnabled ?: cur.equalizerEnabled,
+                        vaultEqualizerState = (vaultEqualizerState ?: cur.vaultEqualizerState).copy(
+                            enabled = equalizerEnabled ?: cur.equalizerEnabled,
+                            applyToVideo = true,
+                        ),
                         biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
                         passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
                         resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled,
@@ -2392,6 +2405,11 @@ class VaultActivity : AppCompatActivity() {
         val decoy = VaultSessionManager.isDecoySession
         val currentSettings = VaultRepository.loadSettings(this@VaultActivity)
         vaultViewSettings = currentSettings
+        if (VaultSessionManager.isUnlocked.value) {
+            com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(
+                currentSettings.vaultEqualizerState.copy(enabled = currentSettings.equalizerEnabled)
+            )
+        }
         val rawEnv = VaultRepository.loadEnvelopeOrNull(this@VaultActivity)
         val env = if (decoy) null else rawEnv
         val kdfText = when {

@@ -230,7 +230,7 @@ class VideoPlayerActivity : BaseActivity() {
         needsSurfaceRebind = false
         wasStoppedSinceLastSurfaceBind = false
         playerView.onResume()
-        playerView.resizeMode = resizeMode
+        playerView.resizeMode = effectiveResizeMode()
         zoomController.syncAspectRatio(player.videoSize)
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
         if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
@@ -516,7 +516,33 @@ class VideoPlayerActivity : BaseActivity() {
         }
     }
 
-    private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    private var portraitResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    private var landscapeResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+
+    private fun isPortraitOrientation(config: Configuration = resources.configuration): Boolean =
+        config.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    private fun canUseZoomOrFill(config: Configuration = resources.configuration): Boolean {
+        val size = (attachedPlayer ?: resolveActivePlayer())?.videoSize
+        return VideoPlayerUtil.canUseZoomOrFillInOrientation(
+            isPortrait = isPortraitOrientation(config),
+            videoWidth = size?.width ?: 0,
+            videoHeight = size?.height ?: 0,
+        )
+    }
+
+    private fun effectiveResizeMode(config: Configuration = resources.configuration): Int {
+        val isPortrait = isPortraitOrientation(config)
+        val requested = if (isPortrait) portraitResizeMode else landscapeResizeMode
+        val size = (attachedPlayer ?: resolveActivePlayer())?.videoSize
+        return VideoPlayerUtil.resolveEffectiveResizeMode(
+            requestedMode = requested,
+            isPortrait = isPortrait,
+            videoWidth = size?.width ?: 0,
+            videoHeight = size?.height ?: 0,
+        )
+    }
+
     private var gestureMode = GestureMode.NONE
     private var renderedFirstFrame = false
     private var posterMediaId: String? = null
@@ -736,7 +762,7 @@ class VideoPlayerActivity : BaseActivity() {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 renderedFirstFrame = true
                 if (::playerView.isInitialized) {
-                    playerView.resizeMode = resizeMode
+                    playerView.resizeMode = effectiveResizeMode()
                     zoomController.syncAspectRatio(videoSize)
                     playerView.post { zoomController.reclamp() }
                 }
@@ -752,7 +778,7 @@ class VideoPlayerActivity : BaseActivity() {
             if (::playerView.isInitialized) {
                 zoomController.reset()
                 hideZoomPillImmediately()
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 playerView.post { updateDurationDisplay() }
             }
         }
@@ -780,7 +806,7 @@ class VideoPlayerActivity : BaseActivity() {
                 renderedFirstFrame = true
                 pipelineRecoveryInFlight = false
                 if (::playerView.isInitialized) {
-                    playerView.resizeMode = resizeMode
+                    playerView.resizeMode = effectiveResizeMode()
                     zoomController.syncAspectRatio(attachedPlayer?.videoSize)
                     playerView.post { updateDurationDisplay() }
                     if (attachedPlayer?.isPlaying == true &&
@@ -913,7 +939,7 @@ class VideoPlayerActivity : BaseActivity() {
         playerView = pv
         showRemainingTime = prefs().getBoolean(PREF_SHOW_REMAINING_TIME, false)
         zoomController.attach(pv)
-        pv.resizeMode = resizeMode
+        pv.resizeMode = effectiveResizeMode()
 
         // Mount a viewport-bounded, centered SubtitleView directly on PlayerView (outside AspectRatioFrameLayout)
         // so RESIZE_MODE_ZOOM never pushes subtitles off-screen or inflates their size, and YouTube VTT
@@ -1078,7 +1104,8 @@ class VideoPlayerActivity : BaseActivity() {
                 player = player,
                 playerView = playerView,
                 subtitleViewOverride = centeredSubtitleView,
-                currentResizeMode = resizeMode,
+                currentResizeMode = effectiveResizeMode(),
+                allowZoomFill = canUseZoomOrFill(),
                 backgroundPlayEnabled = backgroundPlayEnabled,
                 onSpeedSelected = { spd ->
                     player?.playbackParameters = PlaybackParameters(spd, 1.0f)
@@ -1925,7 +1952,7 @@ class VideoPlayerActivity : BaseActivity() {
                     needsSurfaceRebind = false
                     wasStoppedSinceLastSurfaceBind = false
                     playerView.onResume()
-                    playerView.resizeMode = resizeMode
+                    playerView.resizeMode = effectiveResizeMode()
                     zoomController.attach(playerView)
                     zoomController.syncAspectRatio(player.videoSize)
                     playerView.setShutterBackgroundColor(Color.TRANSPARENT)
@@ -1982,7 +2009,7 @@ class VideoPlayerActivity : BaseActivity() {
             needsSurfaceRebind = false
             wasStoppedSinceLastSurfaceBind = false
             playerView.onResume()
-            playerView.resizeMode = resizeMode
+            playerView.resizeMode = effectiveResizeMode()
             zoomController.syncAspectRatio(player.videoSize)
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
             if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
@@ -2002,10 +2029,13 @@ class VideoPlayerActivity : BaseActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (::playerView.isInitialized) {
-            playerView.resizeMode = resizeMode
+            val mode = effectiveResizeMode(newConfig)
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = mode
             zoomController.syncAspectRatio(attachedPlayer?.videoSize)
             playerView.post {
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 zoomController.syncAspectRatio(attachedPlayer?.videoSize)
                 zoomController.reclamp()
                 updateDurationDisplay()
@@ -2046,7 +2076,19 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private fun cycleResizeMode() {
-        val next = when (resizeMode) {
+        if (!canUseZoomOrFill()) {
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            showUnifiedFeedback(
+                iconRes = R.drawable.ic_aspect_ratio,
+                text = "Zoom & Fill available in landscape",
+                progress = null,
+                timeoutMs = 1500L
+            )
+            return
+        }
+        val next = when (effectiveResizeMode()) {
             AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -2055,13 +2097,31 @@ class VideoPlayerActivity : BaseActivity() {
     }
 
     private fun setVideoResizeMode(mode: Int) {
-        if (resizeMode == mode && !zoomController.isZoomed) return
-        resizeMode = mode
+        if (mode != AspectRatioFrameLayout.RESIZE_MODE_FIT && !canUseZoomOrFill()) {
+            zoomController.reset()
+            hideZoomPillImmediately()
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            showUnifiedFeedback(
+                iconRes = R.drawable.ic_aspect_ratio,
+                text = "Zoom & Fill available in landscape",
+                progress = null,
+                timeoutMs = 1500L
+            )
+            return
+        }
+        val isPortrait = isPortraitOrientation()
+        val currentStored = if (isPortrait) portraitResizeMode else landscapeResizeMode
+        if (currentStored == mode && playerView.resizeMode == mode && !zoomController.isZoomed) return
+        if (isPortrait) {
+            portraitResizeMode = mode
+        } else {
+            landscapeResizeMode = mode
+        }
         zoomController.reset()
         hideZoomPillImmediately()
-        playerView.resizeMode = resizeMode
+        playerView.resizeMode = mode
         zoomController.syncAspectRatio(attachedPlayer?.videoSize)
-        val label = when (resizeMode) {
+        val label = when (mode) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> R.string.resize_zoom
             AspectRatioFrameLayout.RESIZE_MODE_FILL -> R.string.resize_fill
             else -> R.string.resize_fit
@@ -2190,14 +2250,14 @@ class VideoPlayerActivity : BaseActivity() {
                 // mid-resize (doing player = null; player = player stalls Android 9 MediaCodec & hides bars).
                 needsSurfaceRebind = false
                 playerView.onResume()
-                playerView.resizeMode = resizeMode
+                playerView.resizeMode = effectiveResizeMode()
                 zoomController.syncAspectRatio(activePlayer.videoSize)
                 playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)?.visibility = View.GONE
                 playerView.requestLayout()
                 playerView.postDelayed({
                     if (!::playerView.isInitialized || this.isInPictureInPictureMode) return@postDelayed
                     ensureControllerBarsVisibleInsideRoot()
-                    playerView.resizeMode = resizeMode
+                    playerView.resizeMode = effectiveResizeMode()
                     zoomController.syncAspectRatio(attachedPlayer?.videoSize)
                     zoomController.reclamp()
                     updateDurationDisplay()

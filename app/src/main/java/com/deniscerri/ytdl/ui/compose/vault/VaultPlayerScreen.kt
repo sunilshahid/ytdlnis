@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -217,8 +218,13 @@ fun VaultPlayerScreen(
         )
 
         // 3-second End Countdown pill (Exit to open Vault / Up next / Replay)
+        val isCompactLandscape = LocalConfiguration.current.screenHeightDp < 500
         val endBannerBottomPadding by animateDpAsState(
-            targetValue = if (state.controlsVisible) 118.dp else 36.dp,
+            targetValue = if (isCompactLandscape) {
+                if (state.controlsVisible) 88.dp else 24.dp
+            } else {
+                if (state.controlsVisible) 118.dp else 36.dp
+            },
             animationSpec = tween(durationMillis = 180),
             label = "vault_end_countdown_bottom",
         )

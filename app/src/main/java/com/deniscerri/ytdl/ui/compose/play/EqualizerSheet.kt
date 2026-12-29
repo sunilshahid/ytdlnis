@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +70,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -91,33 +96,72 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
  * Material 3 Expressive 10-band Equalizer & DSP sheet shared across Audio Player,
- * Video Player settings, and Private Vault Video Player (with strict Vault privacy isolation).
+ * Video Player settings, and Private Vault Video Player.
+ *
+ * When [isVaultSession] is true, reads & mutates ONLY [EqualizerStore.vaultState] and notifies
+ * [onVaultStatePersist] so Vault EQ never shares presets or writes to public SharedPreferences.
  */
 @Composable
 fun EqualizerSheetContent(
     isVaultSession: Boolean = false,
-    onVaultEqToggled: ((Boolean) -> Unit)? = null,
+    onVaultStatePersist: ((EqualizerState) -> Unit)? = null,
     onUserInteraction: (() -> Unit)? = null,
+    sheetBackgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val cs = MaterialTheme.colorScheme
+    val config = LocalConfiguration.current
+    val isCompactHeight = config.screenHeightDp < 520
+
     EqualizerStore.init(context)
 
-    val eqState by EqualizerStore.state.collectAsStateWithLifecycle()
-    val vaultEqOn by EqualizerStore.vaultEqEnabled.collectAsStateWithLifecycle()
-    val effectiveActive = if (isVaultSession) vaultEqOn && eqState.enabled else eqState.enabled
+    // Activate zero-permission live FFT ONLY while this sheet is visible on screen (0% CPU when closed)
+    DisposableEffect(isVaultSession) {
+        EqualizerStore.acquireSpectrumObserver(isVaultSession)
+        onDispose {
+            EqualizerStore.releaseSpectrumObserver(isVaultSession)
+            EqualizerStore.setBypassHeld(false)
+        }
+    }
+
+    val eqState by (if (isVaultSession) EqualizerStore.vaultState else EqualizerStore.state)
+        .collectAsStateWithLifecycle()
+    val spectrumBars by (if (isVaultSession) EqualizerStore.vaultSpectrum else EqualizerStore.publicSpectrum)
+        .collectAsStateWithLifecycle()
+    val bypassHeld by EqualizerStore.bypassHeld.collectAsStateWithLifecycle()
+    val activeRoute by EqualizerStore.activeRoute.collectAsStateWithLifecycle()
+
+    val effectiveActive = eqState.enabled && !bypassHeld
     val contentAlpha by animateFloatAsState(
-        targetValue = if (effectiveActive) 1f else 0.52f,
-        animationSpec = tween(180),
+        targetValue = if (effectiveActive) 1f else 0.54f,
+        animationSpec = tween(160),
         label = "eq_content_alpha",
     )
+
+    fun mutateVault(transform: (EqualizerState) -> EqualizerState) {
+        val updated = EqualizerStore.updateVaultState(transform)
+        onVaultStatePersist?.invoke(updated)
+    }
+
+    fun setBand(index: Int, db: Float) {
+        if (isVaultSession) {
+            mutateVault { cur ->
+                val activeCur = if (!cur.enabled) cur.copy(enabled = true) else cur
+                EqualizerStore.transformBandGain(activeCur, index, db)
+            }
+        } else {
+            if (!eqState.enabled) EqualizerStore.setEnabled(true)
+            EqualizerStore.setBandGain(index, db)
+        }
+    }
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("") }
@@ -141,7 +185,7 @@ fun EqualizerSheetContent(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 10.dp else 12.dp),
     ) {
         // ── 1. Header ────────────────────────────────────────────────────────
         Row(
@@ -149,11 +193,11 @@ fun EqualizerSheetContent(
                 .fillMaxWidth()
                 .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (effectiveActive) cs.primaryContainer else cs.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
@@ -162,39 +206,78 @@ fun EqualizerSheetContent(
                     painter = painterResource(R.drawable.ic_equalizer),
                     contentDescription = null,
                     tint = if (effectiveActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Equalizer",
+                    text = if (isVaultSession) "Vault Equalizer" else "Equalizer",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = when {
-                        isVaultSession && !vaultEqOn -> "Disabled in Private Vault"
-                        !eqState.enabled -> "Off · 10-band in-app DSP"
+                        bypassHeld -> "Bypassed (Raw A/B)"
+                        !eqState.enabled -> if (isVaultSession) "Off · Private RAM DSP" else "Off · 10-band DSP"
+                        isVaultSession -> "${eqState.activePresetName()} · Private RAM DSP"
                         else -> "${eqState.activePresetName()} · 10-band DSP"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
+                    color = if (bypassHeld) cs.primary else cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            // Hold-to-Bypass A/B compare pill
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (bypassHeld) cs.primaryContainer else cs.surfaceContainerHigh,
+                border = BorderStroke(
+                    1.dp,
+                    if (bypassHeld) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                onUserInteraction?.invoke()
+                                HapticUtil.performTabSelect(context, view)
+                                EqualizerStore.setBypassHeld(true)
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    EqualizerStore.setBypassHeld(false)
+                                }
+                            },
+                        )
+                    },
+            ) {
+                Text(
+                    text = if (bypassHeld) "Raw" else "A/B",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (bypassHeld) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                )
+            }
+
             FilledTonalIconButton(
                 onClick = {
                     onUserInteraction?.invoke()
                     HapticUtil.performTabSelect(context, view)
-                    EqualizerStore.resetToFlat()
+                    if (isVaultSession) mutateVault { EqualizerStore.transformResetToFlat(it) }
+                    else EqualizerStore.resetToFlat()
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = cs.surfaceContainerHigh,
                     contentColor = cs.onSurfaceVariant,
                 ),
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_refresh_rounded),
@@ -203,95 +286,99 @@ fun EqualizerSheetContent(
                 )
             }
             YtdlSwitch(
-                checked = if (isVaultSession) effectiveActive else eqState.enabled,
+                checked = eqState.enabled,
                 onCheckedChange = { checked ->
                     onUserInteraction?.invoke()
                     HapticUtil.performTabSelect(context, view)
-                    if (isVaultSession) {
-                        onVaultEqToggled?.invoke(checked)
-                        EqualizerStore.setVaultEqEnabledInMemory(checked)
-                        if (checked && !eqState.enabled) {
-                            EqualizerStore.setEnabled(true)
-                        }
-                    } else {
-                        EqualizerStore.setEnabled(checked)
-                    }
+                    if (isVaultSession) mutateVault { it.copy(enabled = checked) }
+                    else EqualizerStore.setEnabled(checked)
                 },
             )
         }
 
-        // ── 2. Presets Strip ────────────────────────────────────────────────
+        // ── 2. Presets Strip with Soft Right-Edge Fading Gradient ───────────
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(end = 4.dp),
-            ) {
-                items(eqState.allPresets(), key = { it.id }) { preset ->
-                    val selected = eqState.presetId == preset.id && effectiveActive
-                    val chipBg by animateColorAsState(
-                        targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
-                        animationSpec = tween(150),
-                        label = "eq_preset_bg",
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = chipBg,
-                        border = BorderStroke(
-                            width = if (selected) 1.4.dp else 1.dp,
-                            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                onUserInteraction?.invoke()
-                                HapticUtil.performTabSelect(context, view)
-                                EqualizerStore.selectPreset(preset.id)
-                                if (isVaultSession && !vaultEqOn) {
-                                    onVaultEqToggled?.invoke(true)
-                                    EqualizerStore.setVaultEqEnabledInMemory(true)
-                                }
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(
-                                start = 12.dp,
-                                end = if (preset.isCustom) 8.dp else 12.dp,
-                                top = 8.dp,
-                                bottom = 8.dp,
+            Box(modifier = Modifier.weight(1f)) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(end = 26.dp),
+                ) {
+                    items(eqState.allPresets(), key = { it.id }) { preset ->
+                        val selected = eqState.presetId == preset.id && eqState.enabled
+                        val chipBg by animateColorAsState(
+                            targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                            animationSpec = tween(150),
+                            label = "eq_preset_bg",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = chipBg,
+                            border = BorderStroke(
+                                width = if (selected) 1.4.dp else 1.dp,
+                                color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
                             ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onUserInteraction?.invoke()
+                                    HapticUtil.performTabSelect(context, view)
+                                    if (isVaultSession) mutateVault { EqualizerStore.transformSelectPreset(it, preset.id) }
+                                    else EqualizerStore.selectPreset(preset.id)
+                                },
                         ) {
-                            Text(
-                                text = preset.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            if (preset.isCustom) {
-                                Icon(
-                                    painter = painterResource(R.drawable.baseline_close_24),
-                                    contentDescription = "Delete preset",
-                                    tint = if (selected) cs.onPrimaryContainer.copy(alpha = 0.78f) else cs.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            onUserInteraction?.invoke()
-                                            pendingDeletePreset = preset
-                                        },
+                            Row(
+                                modifier = Modifier.padding(
+                                    start = 12.dp,
+                                    end = if (preset.isCustom) 8.dp else 12.dp,
+                                    top = 8.dp,
+                                    bottom = 8.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = preset.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
+                                if (preset.isCustom) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.baseline_close_24),
+                                        contentDescription = "Delete preset",
+                                        tint = if (selected) cs.onPrimaryContainer.copy(alpha = 0.78f) else cs.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUserInteraction?.invoke()
+                                                pendingDeletePreset = preset
+                                            },
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                // Soft fading gradient edge before Save button (eliminates abrupt text cut-off)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(28.dp)
+                        .height(36.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, sheetBackgroundColor),
+                            )
+                        )
+                )
             }
 
             Surface(
@@ -327,7 +414,7 @@ fun EqualizerSheetContent(
             }
         }
 
-        // ── 3. Live Frequency Response Curve ────────────────────────────────
+        // ── 3. Interactive Frequency Response Curve + Live Zero-Permission FFT ─
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = cs.surfaceContainerHigh,
@@ -354,24 +441,47 @@ fun EqualizerSheetContent(
                         color = cs.onSurfaceVariant,
                     )
                     Text(
-                        text = "Double-tap any band to reset",
+                        text = "Drag curve or double-tap band",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant.copy(alpha = 0.78f),
                     )
                 }
-                FrequencyResponseGraph(
-                    state = eqState,
-                    lineColor = cs.primary,
-                    gridColor = cs.outlineVariant.copy(alpha = 0.45f),
-                    zeroLineColor = cs.outline.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(84.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Subtle +12 / 0 / -12 dB vertical axis labels
+                    Column(
+                        modifier = Modifier
+                            .height(if (isCompactHeight) 68.dp else 88.dp)
+                            .padding(end = 5.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Text("+12", fontSize = 8.5.sp, color = cs.onSurfaceVariant.copy(alpha = 0.72f))
+                        Text("0", fontSize = 8.5.sp, color = cs.onSurfaceVariant.copy(alpha = 0.85f), fontWeight = FontWeight.SemiBold)
+                        Text("-12", fontSize = 8.5.sp, color = cs.onSurfaceVariant.copy(alpha = 0.72f))
+                    }
+                    FrequencyResponseGraph(
+                        state = eqState,
+                        spectrumBars = spectrumBars,
+                        lineColor = cs.primary,
+                        spectrumColor = cs.primary.copy(alpha = 0.22f),
+                        gridColor = cs.outlineVariant.copy(alpha = 0.45f),
+                        zeroLineColor = cs.outline.copy(alpha = 0.55f),
+                        onGraphTouchBand = { bandIdx, targetDb ->
+                            onUserInteraction?.invoke()
+                            setBand(bandIdx, targetDb)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(if (isCompactHeight) 68.dp else 88.dp),
+                    )
+                }
             }
         }
 
-        // ── 4. 10-Band Vertical Slider Deck ─────────────────────────────────
+        // ── 4. 10-Band Vertical Slider Deck + Smooth Curve Toggle ───────────
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = cs.surfaceContainerHigh,
@@ -380,46 +490,98 @@ fun EqualizerSheetContent(
                 .fillMaxWidth()
                 .alpha(contentAlpha),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for (bandIdx in 0 until EqualizerDefaults.BAND_COUNT) {
-                    val gain = eqState.bandGainsDb.getOrNull(bandIdx) ?: 0f
-                    VerticalEqBandColumn(
-                        label = EqualizerDefaults.BAND_LABELS[bandIdx],
-                        gainDb = gain,
-                        accentColor = cs.primary,
-                        trackColor = cs.surfaceContainerHighest,
-                        textColor = cs.onSurface,
-                        mutedColor = cs.onSurfaceVariant,
-                        onGainChanged = { newGain ->
-                            onUserInteraction?.invoke()
-                            if (abs(newGain) < 0.01f && abs(gain) >= 0.4f) {
-                                HapticUtil.performTabSelect(context, view)
-                            }
-                            if (!eqState.enabled) EqualizerStore.setEnabled(true)
-                            if (isVaultSession && !vaultEqOn) {
-                                onVaultEqToggled?.invoke(true)
-                                EqualizerStore.setVaultEqEnabledInMemory(true)
-                            }
-                            EqualizerStore.setBandGain(bandIdx, newGain)
-                        },
-                        onResetBand = {
-                            onUserInteraction?.invoke()
-                            HapticUtil.performTabSelect(context, view)
-                            EqualizerStore.setBandGain(bandIdx, 0f)
-                        },
-                        modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "10-Band Graphic EQ",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
                     )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (eqState.smoothCurveEnabled) cs.primaryContainer else cs.surfaceContainerHighest,
+                        border = BorderStroke(
+                            1.dp,
+                            if (eqState.smoothCurveEnabled) cs.primary else cs.outlineVariant.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onUserInteraction?.invoke()
+                                HapticUtil.performTabSelect(context, view)
+                                val next = !eqState.smoothCurveEnabled
+                                if (isVaultSession) mutateVault { it.copy(smoothCurveEnabled = next) }
+                                else EqualizerStore.setSmoothCurveEnabled(next)
+                            },
+                    ) {
+                        Text(
+                            text = if (eqState.smoothCurveEnabled) "Smooth Curve · On" else "Smooth Curve",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (eqState.smoothCurveEnabled) FontWeight.Bold else FontWeight.Medium,
+                            color = if (eqState.smoothCurveEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (bandIdx in 0 until EqualizerDefaults.BAND_COUNT) {
+                        val gain = eqState.bandGainsDb.getOrNull(bandIdx) ?: 0f
+                        VerticalEqBandColumn(
+                            label = EqualizerDefaults.BAND_LABELS[bandIdx],
+                            gainDb = gain,
+                            sliderHeightDp = if (isCompactHeight) 114.dp else 146.dp,
+                            accentColor = cs.primary,
+                            trackColor = cs.surfaceContainerHighest,
+                            textColor = cs.onSurface,
+                            mutedColor = cs.onSurfaceVariant,
+                            onGainChanged = { newGain ->
+                                onUserInteraction?.invoke()
+                                if (abs(newGain) < 0.01f && abs(gain) >= 0.4f) {
+                                    HapticUtil.performTabSelect(context, view)
+                                }
+                                setBand(bandIdx, newGain)
+                            },
+                            onResetBand = {
+                                onUserInteraction?.invoke()
+                                HapticUtil.performTabSelect(context, view)
+                                if (isVaultSession) {
+                                    mutateVault { cur ->
+                                        val updated = cur.bandGainsDb.toMutableList()
+                                        updated[bandIdx] = 0f
+                                        cur.copy(bandGainsDb = updated, presetId = EqualizerDefaults.PRESET_CUSTOM_ID)
+                                    }
+                                } else {
+                                    val prevSmooth = eqState.smoothCurveEnabled
+                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(false)
+                                    EqualizerStore.setBandGain(bandIdx, 0f)
+                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(true)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
 
-        // ── 5. Preamp, Bass/Treble Shelves, Balance & Limiter ───────────────
+        // ── 5. Preamp (Auto + Manual), Bass/Treble, Balance, Crossfeed & Limiter ─
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = cs.surfaceContainerHigh,
@@ -434,19 +596,30 @@ fun EqualizerSheetContent(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val shownPreamp = eqState.effectivePreampDb()
                 EqLabeledSlider(
-                    title = "Preamp",
-                    valueText = formatDb(eqState.preampDb),
-                    value = eqState.preampDb,
+                    title = if (eqState.autoPreampEnabled) "Preamp (Auto)" else "Preamp",
+                    valueText = formatDb(shownPreamp),
+                    value = shownPreamp,
                     valueRange = EqualizerDefaults.MIN_GAIN_DB..EqualizerDefaults.MAX_GAIN_DB,
                     onReset = {
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        EqualizerStore.setPreamp(0f)
+                        if (isVaultSession) mutateVault { it.copy(autoPreampEnabled = false, preampDb = 0f) }
+                        else EqualizerStore.setPreamp(0f)
                     },
-                    onValueChange = {
+                    onValueChange = { v ->
                         onUserInteraction?.invoke()
-                        EqualizerStore.setPreamp(it)
+                        if (isVaultSession) {
+                            mutateVault {
+                                it.copy(
+                                    autoPreampEnabled = false,
+                                    preampDb = EqualizerState.snapHalfDb(v),
+                                )
+                            }
+                        } else {
+                            EqualizerStore.setPreamp(v)
+                        }
                     },
                 )
 
@@ -461,12 +634,22 @@ fun EqualizerSheetContent(
                         valueRange = 0f..EqualizerDefaults.MAX_SHELF_DB,
                         onReset = {
                             onUserInteraction?.invoke()
-                            EqualizerStore.setBassBoost(0f)
+                            if (isVaultSession) mutateVault { it.copy(bassBoostDb = 0f) }
+                            else EqualizerStore.setBassBoost(0f)
                         },
-                        onValueChange = {
+                        onValueChange = { v ->
                             onUserInteraction?.invoke()
-                            if (!eqState.enabled && it > 0f) EqualizerStore.setEnabled(true)
-                            EqualizerStore.setBassBoost(it)
+                            if (isVaultSession) {
+                                mutateVault { cur ->
+                                    cur.copy(
+                                        enabled = cur.enabled || v > 0f,
+                                        bassBoostDb = EqualizerState.snapHalfDb(v),
+                                    )
+                                }
+                            } else {
+                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true)
+                                EqualizerStore.setBassBoost(v)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -477,12 +660,22 @@ fun EqualizerSheetContent(
                         valueRange = 0f..EqualizerDefaults.MAX_SHELF_DB,
                         onReset = {
                             onUserInteraction?.invoke()
-                            EqualizerStore.setTrebleBoost(0f)
+                            if (isVaultSession) mutateVault { it.copy(trebleBoostDb = 0f) }
+                            else EqualizerStore.setTrebleBoost(0f)
                         },
-                        onValueChange = {
+                        onValueChange = { v ->
                             onUserInteraction?.invoke()
-                            if (!eqState.enabled && it > 0f) EqualizerStore.setEnabled(true)
-                            EqualizerStore.setTrebleBoost(it)
+                            if (isVaultSession) {
+                                mutateVault { cur ->
+                                    cur.copy(
+                                        enabled = cur.enabled || v > 0f,
+                                        trebleBoostDb = EqualizerState.snapHalfDb(v),
+                                    )
+                                }
+                            } else {
+                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true)
+                                EqualizerStore.setTrebleBoost(v)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -496,73 +689,86 @@ fun EqualizerSheetContent(
                     onReset = {
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        EqualizerStore.setBalance(0f)
+                        if (isVaultSession) mutateVault { it.copy(balance = 0f) }
+                        else EqualizerStore.setBalance(0f)
                     },
-                    onValueChange = {
+                    onValueChange = { v ->
                         onUserInteraction?.invoke()
-                        EqualizerStore.setBalance(it)
+                        if (isVaultSession) {
+                            val clamped = ((v * 20f).toInt() / 20f).coerceIn(-1f, 1f)
+                            mutateVault { it.copy(balance = clamped) }
+                        } else {
+                            EqualizerStore.setBalance(v)
+                        }
                     },
                 )
 
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Soft-Clip Limiter",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface,
-                        )
-                        Text(
-                            text = "Prevents distortion when boosting bass or gain",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                    YtdlSwitch(
-                        checked = eqState.limiterEnabled,
-                        onCheckedChange = {
-                            onUserInteraction?.invoke()
-                            HapticUtil.performTabSelect(context, view)
-                            EqualizerStore.setLimiterEnabled(it)
-                        },
-                    )
-                }
+                EqSwitchRow(
+                    title = "Auto-Preamp",
+                    subtitle = "Automatically lower gain to prevent clipping when boosting bands",
+                    checked = eqState.autoPreampEnabled,
+                    onCheckedChange = { checked ->
+                        onUserInteraction?.invoke()
+                        HapticUtil.performTabSelect(context, view)
+                        if (isVaultSession) mutateVault { it.copy(autoPreampEnabled = checked) }
+                        else EqualizerStore.setAutoPreampEnabled(checked)
+                    },
+                )
+
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+
+                EqSwitchRow(
+                    title = "Soft-Clip Limiter",
+                    subtitle = "Smoothly protects peaks against harsh digital distortion",
+                    checked = eqState.limiterEnabled,
+                    onCheckedChange = { checked ->
+                        onUserInteraction?.invoke()
+                        HapticUtil.performTabSelect(context, view)
+                        if (isVaultSession) mutateVault { it.copy(limiterEnabled = checked) }
+                        else EqualizerStore.setLimiterEnabled(checked)
+                    },
+                )
+
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+
+                EqSwitchRow(
+                    title = "Headphone Crossfeed",
+                    subtitle = "Subtle L/R acoustic blend for a natural soundstage on headphones",
+                    checked = eqState.crossfeedEnabled,
+                    onCheckedChange = { checked ->
+                        onUserInteraction?.invoke()
+                        HapticUtil.performTabSelect(context, view)
+                        if (isVaultSession) mutateVault { it.copy(crossfeedEnabled = checked) }
+                        else EqualizerStore.setCrossfeedEnabled(checked)
+                    },
+                )
 
                 if (!isVaultSession) {
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Apply to Video Player",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = cs.onSurface,
-                            )
-                            Text(
-                                text = "Use this equalizer for both Audio and Video playback",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                        YtdlSwitch(
-                            checked = eqState.applyToVideo,
-                            onCheckedChange = {
-                                onUserInteraction?.invoke()
-                                HapticUtil.performTabSelect(context, view)
-                                EqualizerStore.setApplyToVideo(it)
-                            },
-                        )
-                    }
+                    EqSwitchRow(
+                        title = "Per-Device Auto-Switch",
+                        subtitle = "Active route: ${activeRoute.label} · saves separate curve per output",
+                        checked = eqState.perDeviceProfilesEnabled,
+                        onCheckedChange = { checked ->
+                            onUserInteraction?.invoke()
+                            HapticUtil.performTabSelect(context, view)
+                            EqualizerStore.setPerDeviceProfilesEnabled(checked)
+                        },
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+                    EqSwitchRow(
+                        title = "Apply to Video Player",
+                        subtitle = "Use this equalizer for both Audio and Video playback",
+                        checked = eqState.applyToVideo,
+                        onCheckedChange = { checked ->
+                            onUserInteraction?.invoke()
+                            HapticUtil.performTabSelect(context, view)
+                            EqualizerStore.setApplyToVideo(checked)
+                        },
+                    )
                 }
             }
         }
@@ -635,7 +841,8 @@ fun EqualizerSheetContent(
                 Button(
                     enabled = presetNameInput.trim().isNotEmpty(),
                     onClick = {
-                        EqualizerStore.saveCustomPreset(presetNameInput)
+                        if (isVaultSession) mutateVault { EqualizerStore.transformSaveCustomPreset(it, presetNameInput) }
+                        else EqualizerStore.saveCustomPreset(presetNameInput)
                         showSaveDialog = false
                     },
                 ) {
@@ -658,7 +865,8 @@ fun EqualizerSheetContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        EqualizerStore.deleteCustomPreset(preset.id)
+                        if (isVaultSession) mutateVault { EqualizerStore.transformDeleteCustomPreset(it, preset.id) }
+                        else EqualizerStore.deleteCustomPreset(preset.id)
                         pendingDeletePreset = null
                     },
                 ) {
@@ -675,16 +883,54 @@ fun EqualizerSheetContent(
 }
 
 @Composable
+private fun EqSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+        YtdlSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
 private fun FrequencyResponseGraph(
     state: EqualizerState,
+    spectrumBars: FloatArray,
     lineColor: Color,
+    spectrumColor: Color,
     gridColor: Color,
     zeroLineColor: Color,
+    onGraphTouchBand: (bandIdx: Int, targetDb: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestOnTouch by rememberUpdatedState(onGraphTouchBand)
     val curveDb = remember(
         state.bandGainsDb,
         state.preampDb,
+        state.autoPreampEnabled,
         state.bassBoostDb,
         state.trebleBoostDb,
     ) {
@@ -693,22 +939,76 @@ private fun FrequencyResponseGraph(
         val maxLog = ln(20_000.0)
         FloatArray(sampleCount) { i ->
             val t = i.toDouble() / (sampleCount - 1).toDouble()
-            val freq = kotlin.math.exp(minLog + t * (maxLog - minLog))
+            val freq = exp(minLog + t * (maxLog - minLog))
             BiquadCoeffs.totalResponseDb(state, freq).toFloat().coerceIn(-15f, 15f)
         }
     }
 
-    Canvas(modifier = modifier) {
+    fun mapOffsetToBandAndDb(offset: Offset, width: Float, height: Float) {
+        if (width <= 1f || height <= 1f) return
+        val xFrac = (offset.x / width).coerceIn(0f, 1f)
+        val minLog = ln(20.0)
+        val maxLog = ln(20_000.0)
+        val freq = exp(minLog + xFrac * (maxLog - minLog))
+        var nearestIdx = 0
+        var bestDist = Double.MAX_VALUE
+        for (i in EqualizerDefaults.BAND_FREQUENCIES_HZ.indices) {
+            val d = abs(ln(freq) - ln(EqualizerDefaults.BAND_FREQUENCIES_HZ[i].toDouble()))
+            if (d < bestDist) {
+                bestDist = d
+                nearestIdx = i
+            }
+        }
+        val yFrac = (1f - (offset.y / height)).coerceIn(0f, 1f)
+        val targetDb = EqualizerDefaults.MIN_GAIN_DB +
+            yFrac * (EqualizerDefaults.MAX_GAIN_DB - EqualizerDefaults.MIN_GAIN_DB)
+        latestOnTouch(nearestIdx, targetDb)
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    mapOffsetToBandAndDb(offset, size.width.toFloat(), size.height.toFloat())
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    mapOffsetToBandAndDb(change.position, size.width.toFloat(), size.height.toFloat())
+                }
+            },
+    ) {
         val w = size.width
         val h = size.height
-        val padTop = 6.dp.toPx()
-        val padBottom = 6.dp.toPx()
+        val padTop = 5.dp.toPx()
+        val padBottom = 5.dp.toPx()
         val usableH = (h - padTop - padBottom).coerceAtLeast(1f)
         val zeroY = padTop + usableH * 0.5f
 
         fun dbToY(db: Float): Float {
             val norm = ((15f - db.coerceIn(-15f, 15f)) / 30f)
             return padTop + norm * usableH
+        }
+
+        // Subtle real-time zero-permission FFT spectrum bars behind the EQ curve
+        if (spectrumBars.isNotEmpty()) {
+            val barCount = spectrumBars.size
+            val slotW = w / barCount.toFloat()
+            val barW = (slotW * 0.62f).coerceAtLeast(2.dp.toPx())
+            val bottomY = h - padBottom
+            for (i in 0 until barCount) {
+                val lvl = spectrumBars[i].coerceIn(0f, 1f)
+                if (lvl <= 0.02f) continue
+                val barH = (lvl * usableH * 0.92f).coerceAtLeast(1.5.dp.toPx())
+                val left = i * slotW + (slotW - barW) * 0.5f
+                drawRoundRect(
+                    color = spectrumColor,
+                    topLeft = Offset(left, bottomY - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                )
+            }
         }
 
         // Gridlines: +12, +6, 0, -6, -12 dB
@@ -718,12 +1018,11 @@ private fun FrequencyResponseGraph(
         }
         drawLine(zeroLineColor, Offset(0f, zeroY), Offset(w, zeroY), strokeWidth = 1.2.dp.toPx())
 
-        // Vertical octave guide ticks
         val minLog = ln(20.0)
         val maxLog = ln(20_000.0)
         EqualizerDefaults.BAND_FREQUENCIES_HZ.forEach { hz ->
             val x = (((ln(hz.toDouble()) - minLog) / (maxLog - minLog)) * w).toFloat()
-            drawLine(gridColor.copy(alpha = 0.55f), Offset(x, padTop), Offset(x, h - padBottom), strokeWidth = 0.8.dp.toPx())
+            drawLine(gridColor.copy(alpha = 0.5f), Offset(x, padTop), Offset(x, h - padBottom), strokeWidth = 0.8.dp.toPx())
         }
 
         val strokePath = Path()
@@ -765,6 +1064,7 @@ private fun FrequencyResponseGraph(
 private fun VerticalEqBandColumn(
     label: String,
     gainDb: Float,
+    sliderHeightDp: androidx.compose.ui.unit.Dp,
     accentColor: Color,
     trackColor: Color,
     textColor: Color,
@@ -779,7 +1079,7 @@ private fun VerticalEqBandColumn(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = formatCompactDb(gainDb),
@@ -794,7 +1094,7 @@ private fun VerticalEqBandColumn(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .height(sliderHeightDp)
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = { latestOnReset() },
@@ -833,21 +1133,18 @@ private fun VerticalEqBandColumn(
                     (EqualizerDefaults.MAX_GAIN_DB - EqualizerDefaults.MIN_GAIN_DB)).coerceIn(0f, 1f)
                 val thumbY = (1f - frac) * h
 
-                // Background rail
                 drawRoundRect(
                     color = trackColor,
                     topLeft = Offset(cx - trackW / 2f, 0f),
                     size = Size(trackW, h),
                     cornerRadius = CornerRadius(trackW / 2f, trackW / 2f),
                 )
-                // Center 0 dB notch
                 drawLine(
                     color = mutedColor.copy(alpha = 0.45f),
                     start = Offset(cx - 5.dp.toPx(), zeroY),
                     end = Offset(cx + 5.dp.toPx(), zeroY),
                     strokeWidth = 1.dp.toPx(),
                 )
-                // Active bipolar fill from 0 dB to thumb
                 val topY = minOf(zeroY, thumbY)
                 val barH = abs(thumbY - zeroY)
                 if (barH > 0.5f) {
@@ -858,7 +1155,6 @@ private fun VerticalEqBandColumn(
                         cornerRadius = CornerRadius(trackW / 2f, trackW / 2f),
                     )
                 }
-                // Thumb pill
                 drawCircle(
                     color = accentColor,
                     radius = 7.dp.toPx(),
@@ -966,16 +1262,57 @@ private fun formatBalance(balance: Float): String {
 }
 
 /**
- * Presents [EqualizerSheetContent] inside a Material 3 [BottomSheetDialog] for Activity-based
- * video players ([com.deniscerri.ytdl.ui.play.VideoPlayerActivity] and
- * [com.deniscerri.ytdl.vault.ui.VaultVideoPlayerActivity]), preserving Vault window hardening
- * and overlay tracking callbacks.
+ * Shared solid M3E sheet chrome wrapper for Activity-hosted [BottomSheetDialog]s so Light and Dark
+ * themes always render a cohesive rounded-top `surfaceContainerLow` sheet (never transparent black
+ * or dark-gray Activity XML theme bleeding behind light Compose cards), centered nicely in landscape.
+ */
+@Composable
+fun PlayerM3BottomSheetContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable (sheetBg: Color) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetBg = cs.surfaceContainerLow
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .displayCutoutPadding(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            color = sheetBg,
+            contentColor = cs.onSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 6.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(cs.onSurfaceVariant.copy(alpha = 0.4f)),
+                )
+                content(sheetBg)
+            }
+        }
+    }
+}
+
+/**
+ * Presents [EqualizerSheetContent] inside a Material 3 [BottomSheetDialog] with solid M3E surface
+ * chrome, landscape max-width constraint, and strict Vault window/privacy hardening.
  */
 fun showEqualizerBottomSheetDialog(
     context: Context,
     isVaultSession: Boolean = false,
     secureWindow: Boolean = false,
-    onVaultEqToggled: ((Boolean) -> Unit)? = null,
+    onVaultStatePersist: ((EqualizerState) -> Unit)? = null,
     onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
     onDialogCreated: ((BottomSheetDialog) -> Unit)? = null,
     onUserInteraction: (() -> Unit)? = null,
@@ -991,11 +1328,14 @@ fun showEqualizerBottomSheetDialog(
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
             YtdlnisTheme {
-                EqualizerSheetContent(
-                    isVaultSession = isVaultSession,
-                    onVaultEqToggled = onVaultEqToggled,
-                    onUserInteraction = onUserInteraction,
-                )
+                PlayerM3BottomSheetContainer { sheetBg ->
+                    EqualizerSheetContent(
+                        isVaultSession = isVaultSession,
+                        onVaultStatePersist = onVaultStatePersist,
+                        onUserInteraction = onUserInteraction,
+                        sheetBackgroundColor = sheetBg,
+                    )
+                }
             }
         }
     }
