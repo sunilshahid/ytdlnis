@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
+import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
@@ -353,15 +357,16 @@ fun VaultPickerContent(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items(state.visibleVideos, key = { it.mediaId }) { media ->
+                        itemsIndexed(state.visibleVideos, key = { _, it -> it.mediaId }) { index, media ->
                             val isSelected = media.mediaId in state.selectedIds
                             PickerListCard(
                                 media = media,
                                 isSelected = isSelected,
                                 visibleFields = state.visibleFields,
                                 thumbnailLoader = thumbnailLoader,
+                                shape = segmentedItemShape(index, state.visibleVideos.size),
                                 onClick = { onToggleItem(media) }
                             )
                         }
@@ -535,6 +540,7 @@ private fun PickerListCard(
     visibleFields: Set<VaultPickerField>,
     thumbnailLoader: DeviceThumbnailLoader?,
     onClick: () -> Unit,
+    shape: Shape = RoundedCornerShape(16.dp),
     modifier: Modifier = Modifier,
 ) {
     var thumbnail by remember(media.mediaId) { mutableStateOf<Bitmap?>(null) }
@@ -547,23 +553,24 @@ private fun PickerListCard(
     }
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
+        targetValue = if (isPressed) 0.975f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.45f,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = 0.65f,
+            stiffness = 520f,
         ),
         label = "picker_list_scale"
     )
 
     val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
 
-    Card(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
+            .clip(shape)
             .pointerInput(media.mediaId) {
                 detectTapGestures(
                     onPress = {
@@ -574,24 +581,27 @@ private fun PickerListCard(
                     onTap = { latestOnClick() }
                 )
             },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp)
+        shape = shape,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Compact square 46dp thumbnail matching outside PlayTrackRow
             Box(
                 modifier = Modifier
-                    .width(120.dp)
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1E1E1E))
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
             ) {
                 if (thumbnail != null && !thumbnail!!.isRecycled) {
                     Image(
@@ -601,15 +611,29 @@ private fun PickerListCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_video),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                if (!isSelected) {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.72f)),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_video),
                             contentDescription = null,
-                            tint = Color(0x80FFFFFF),
-                            modifier = Modifier.size(28.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(9.dp),
                         )
                     }
                 }
@@ -618,53 +642,41 @@ private fun PickerListCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0x66000000)),
+                            .background(Color.Black.copy(alpha = 0.35f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_check),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                    }
-                }
-
-                val durationText = media.durationMs.takeIf { it > 0L }?.toStringTimeStamp().orEmpty()
-                if (durationText.isNotBlank()) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp),
-                        shape = RoundedCornerShape(4.dp),
-                        color = Color(0xCC000000)
-                    ) {
-                        Text(
-                            text = durationText,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
                     }
                 }
             }
 
             Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Text(
                     text = media.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 2,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.5.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -673,15 +685,27 @@ private fun PickerListCard(
                     buildPickerSubtitle(context, media, visibleFields)
                 }
                 if (subtitle.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            val durationText = media.durationMs.takeIf { it > 0L }?.toStringTimeStamp().orEmpty()
+            if (durationText.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = durationText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }

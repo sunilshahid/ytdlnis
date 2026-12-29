@@ -122,21 +122,25 @@ fun VaultScreen(
 ) {
     VaultNoPersonalizedLearningProvider {
     Box(modifier = modifier.fillMaxSize()) {
+        // Keep VaultGalleryContent alive underneath Settings/Picker overlays so pressing Back
+        // is a pure 60fps slide-out with zero gallery teardown/recomposition. On Vault lock
+        // (stage -> UNLOCK), baseStage flips immediately so overlays vanish in 0ms.
+        val baseStage = when (state.stage) {
+            VaultStage.SETTINGS, VaultStage.PICKER -> VaultStage.GALLERY
+            else -> state.stage
+        }
+
         AnimatedContent(
-            targetState = state.stage,
+            targetState = baseStage,
             transitionSpec = {
                 when {
-                    targetState == VaultStage.SETTINGS ||
-                        targetState == VaultStage.PICKER ||
-                        targetState == VaultStage.SETUP_KEYFILE ||
+                    targetState == VaultStage.SETUP_KEYFILE ||
                         targetState == VaultStage.SETUP_RECOVERY -> {
                         (slideInHorizontally { width -> width } + fadeIn()).togetherWith(
                             slideOutHorizontally { width -> -width } + fadeOut()
                         )
                     }
-                    initialState == VaultStage.SETTINGS ||
-                        initialState == VaultStage.PICKER ||
-                        initialState == VaultStage.SETUP_KEYFILE -> {
+                    initialState == VaultStage.SETUP_KEYFILE -> {
                         (slideInHorizontally { width -> -width } + fadeIn()).togetherWith(
                             slideOutHorizontally { width -> width } + fadeOut()
                         )
@@ -250,51 +254,65 @@ fun VaultScreen(
                     )
                 }
 
-                VaultStage.SETTINGS -> {
-                    VaultSettingsContent(
-                        settings = state.settingsData,
-                        onToggleBiometric = onToggleBiometric,
-                        onTogglePasswordManager = onTogglePasswordManager,
-                        onToggleStealth = onToggleStealth,
-                        onSaveStealthPin = onSaveStealthPin,
-                        onSetupDecoy = onSetupDecoy,
-                        onClearDecoy = onClearDecoy,
-                        onChangePassword = onChangePassword,
-                        onSelectAutoWipe = onSelectAutoWipe,
-                        onToggleResetCooldown = onToggleResetCooldown,
-                        onToggleKeepOpen = onToggleKeepOpen,
-                        onToggleLiveScrubPreview = onToggleLiveScrubPreview,
-                        onSelectVideoEndBehavior = onSelectVideoEndBehavior,
-                        onToggleEndCountdown = onToggleEndCountdown,
-                        onToggleVaultEqualizer = onToggleVaultEqualizer,
-                        onToggleScreenshotProtection = onToggleScreenshotProtection,
-                        onSelectInactivityLock = onSelectInactivityLock,
-                        onSelectTheftSensitivity = onSelectTheftSensitivity,
-                        onToggleDeviceBound = onToggleDeviceBound,
-                        onToggleKeyfile = onToggleKeyfile,
-                        onSetConcurrentDownloads = onSetConcurrentDownloads,
-                        onSetConcurrentFragments = onSetConcurrentFragments,
-                        onWipeVault = onWipeVault,
-                        onOverlayVisibilityChange = onInternalOverlayVisibilityChange,
-                        onBackClick = onCloseSettings
-                    )
-                }
+                VaultStage.SETTINGS, VaultStage.PICKER -> Unit
+            }
+        }
 
-                VaultStage.PICKER -> {
-                    VaultPickerContent(
-                        state = state.pickerState,
-                        thumbnailLoader = pickerThumbnailLoader,
-                        onToggleItem = onPickerToggleItem,
-                        onToggleSelectAll = onPickerToggleSelectAll,
-                        onImportSelected = onPickerImportSelected,
-                        onGrantPermission = onPickerGrantPermission,
-                        onSearchChange = onPickerSearchChange,
-                        onToggleLayout = onPickerToggleLayout,
-                        onOpenOptions = onPickerOpenOptions,
-                        onBrowseSystem = onPickerBrowseSystem,
-                        onBackClick = onClosePicker
-                    )
-                }
+        if (baseStage == VaultStage.GALLERY) {
+            AnimatedVisibility(
+                visible = state.stage == VaultStage.SETTINGS,
+                enter = slideInHorizontally { width -> width } + fadeIn(),
+                exit = slideOutHorizontally { width -> width } + fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                VaultSettingsContent(
+                    settings = state.settingsData,
+                    onToggleBiometric = onToggleBiometric,
+                    onTogglePasswordManager = onTogglePasswordManager,
+                    onToggleStealth = onToggleStealth,
+                    onSaveStealthPin = onSaveStealthPin,
+                    onSetupDecoy = onSetupDecoy,
+                    onClearDecoy = onClearDecoy,
+                    onChangePassword = onChangePassword,
+                    onSelectAutoWipe = onSelectAutoWipe,
+                    onToggleResetCooldown = onToggleResetCooldown,
+                    onToggleKeepOpen = onToggleKeepOpen,
+                    onToggleLiveScrubPreview = onToggleLiveScrubPreview,
+                    onSelectVideoEndBehavior = onSelectVideoEndBehavior,
+                    onToggleEndCountdown = onToggleEndCountdown,
+                    onToggleVaultEqualizer = onToggleVaultEqualizer,
+                    onToggleScreenshotProtection = onToggleScreenshotProtection,
+                    onSelectInactivityLock = onSelectInactivityLock,
+                    onSelectTheftSensitivity = onSelectTheftSensitivity,
+                    onToggleDeviceBound = onToggleDeviceBound,
+                    onToggleKeyfile = onToggleKeyfile,
+                    onSetConcurrentDownloads = onSetConcurrentDownloads,
+                    onSetConcurrentFragments = onSetConcurrentFragments,
+                    onWipeVault = onWipeVault,
+                    onOverlayVisibilityChange = onInternalOverlayVisibilityChange,
+                    onBackClick = onCloseSettings
+                )
+            }
+
+            AnimatedVisibility(
+                visible = state.stage == VaultStage.PICKER,
+                enter = slideInHorizontally { width -> width } + fadeIn(),
+                exit = slideOutHorizontally { width -> width } + fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                VaultPickerContent(
+                    state = state.pickerState,
+                    thumbnailLoader = pickerThumbnailLoader,
+                    onToggleItem = onPickerToggleItem,
+                    onToggleSelectAll = onPickerToggleSelectAll,
+                    onImportSelected = onPickerImportSelected,
+                    onGrantPermission = onPickerGrantPermission,
+                    onSearchChange = onPickerSearchChange,
+                    onToggleLayout = onPickerToggleLayout,
+                    onOpenOptions = onPickerOpenOptions,
+                    onBrowseSystem = onPickerBrowseSystem,
+                    onBackClick = onClosePicker
+                )
             }
         }
 

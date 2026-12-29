@@ -33,9 +33,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -868,25 +871,25 @@ fun AudioPlayerScreen(
 
         @Composable
         fun TransportRow(compact: Boolean) {
-            val sideSize = if (compact) 46.dp else 56.dp
-            val sideCorner = if (compact) 18.dp else 22.dp
-            val heroW = if (compact) 64.dp else 78.dp
-            val heroH = if (compact) 70.dp else 88.dp
-            val heroCorner = if (compact) 24.dp else 30.dp
+            val outerSize = if (compact) 38.dp else 46.dp
+            val outerCorner = if (compact) 14.dp else 16.dp
+            val skipSize = if (compact) 44.dp else 52.dp
+            val skipCorner = if (compact) 16.dp else 20.dp
+            val heroW = if (compact) 60.dp else 72.dp
+            val heroH = if (compact) 64.dp else 78.dp
+            val heroCorner = if (compact) 22.dp else 26.dp
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Shuffle
                 Box(
                     modifier = Modifier
-                        .size(sideSize)
-                        .clip(RoundedCornerShape(sideCorner))
+                        .size(outerSize)
+                        .clip(RoundedCornerShape(outerCorner))
                         .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(outerCorner))
                         .clickable {
                             HapticUtil.performToggle(context, view)
                             PlaybackController.toggleShuffle()
@@ -897,7 +900,7 @@ fun AudioPlayerScreen(
                         painter = painterResource(R.drawable.ic_shuffle),
                         contentDescription = stringResource(R.string.shuffle),
                         tint = if (state.shuffle) Color(0xFFD0BCFF) else Color.White,
-                        modifier = Modifier.size(if (compact) 21.dp else 24.dp)
+                        modifier = Modifier.size(if (compact) 19.dp else 21.dp)
                     )
                 }
 
@@ -915,15 +918,15 @@ fun AudioPlayerScreen(
                             }
                         }
                         .graphicsLayer { alpha = if (hideMorphSources) 0f else 1f },
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(sideSize)
-                            .clip(RoundedCornerShape(sideCorner))
+                            .size(skipSize)
+                            .clip(RoundedCornerShape(skipCorner))
                             .background(controlButtonBg)
-                            .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                            .border(1.dp, controlButtonBorder, RoundedCornerShape(skipCorner))
                             .clickable {
                                 HapticUtil.performTabSelect(context, view)
                                 swipeDirection = -1
@@ -935,7 +938,7 @@ fun AudioPlayerScreen(
                             painter = painterResource(R.drawable.ic_skip_previous),
                             contentDescription = stringResource(R.string.previous),
                             tint = Color.White,
-                            modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                            modifier = Modifier.size(if (compact) 21.dp else 24.dp)
                         )
                     }
 
@@ -961,16 +964,16 @@ fun AudioPlayerScreen(
                             ),
                             contentDescription = stringResource(if (state.playing) R.string.pause else R.string.play),
                             tint = heroContentColor,
-                            modifier = Modifier.size(if (compact) 32.dp else 38.dp)
+                            modifier = Modifier.size(if (compact) 30.dp else 36.dp)
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(sideSize)
-                            .clip(RoundedCornerShape(sideCorner))
+                            .size(skipSize)
+                            .clip(RoundedCornerShape(skipCorner))
                             .background(controlButtonBg)
-                            .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                            .border(1.dp, controlButtonBorder, RoundedCornerShape(skipCorner))
                             .clickable {
                                 HapticUtil.performTabSelect(context, view)
                                 swipeDirection = 1
@@ -982,7 +985,7 @@ fun AudioPlayerScreen(
                             painter = painterResource(R.drawable.ic_skip_next),
                             contentDescription = stringResource(R.string.next),
                             tint = Color.White,
-                            modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                            modifier = Modifier.size(if (compact) 21.dp else 24.dp)
                         )
                     }
                 }
@@ -991,10 +994,10 @@ fun AudioPlayerScreen(
                 val repeatMode = state.repeatMode
                 Box(
                     modifier = Modifier
-                        .size(sideSize)
-                        .clip(RoundedCornerShape(sideCorner))
+                        .size(outerSize)
+                        .clip(RoundedCornerShape(outerCorner))
                         .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, RoundedCornerShape(sideCorner))
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(outerCorner))
                         .clickable {
                             HapticUtil.performToggle(context, view)
                             PlaybackController.cycleRepeatMode()
@@ -1011,87 +1014,136 @@ fun AudioPlayerScreen(
                         ),
                         contentDescription = stringResource(R.string.repeat),
                         tint = if (repeatMode != Player.REPEAT_MODE_OFF) Color(0xFFD0BCFF) else Color.White,
-                        modifier = Modifier.size(if (compact) 21.dp else 24.dp)
+                        modifier = Modifier.size(if (compact) 19.dp else 21.dp)
                     )
                 }
             }
         }
 
         // Option A: Balanced 3-Slot Compact-Icon Bottom Utility Row: [ EQ ]  [ 1x ]  [ Queue ]
+        // plus a sleek pull-up handle right underneath [ 1x ] for smooth swipe-up Queue morphing.
         @Composable
         fun BottomUtilityRow(compact: Boolean) {
             val iconBtnSize = if (compact) 38.dp else 42.dp
             val currentSpeed = state.playbackSpeed
             val speedDisplay = if (currentSpeed % 1.0f == 0f) "${currentSpeed.toInt()}x" else "${currentSpeed}x"
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            val dragSpanPx = with(density) { (screenMaxHeight * 0.65f).toPx() }.coerceAtLeast(1f)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Left: Compact Equalizer icon (glows with track accent tint when active)
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(iconBtnSize)
-                        .clip(CircleShape)
-                        .background(if (eqState.enabled) accentContainerColor.copy(alpha = 0.24f) else controlButtonBg)
-                        .border(
-                            1.dp,
-                            if (eqState.enabled) accentContainerColor.copy(alpha = 0.72f) else controlButtonBorder,
-                            CircleShape,
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Left: Compact Equalizer icon (glows with track accent tint when active)
+                    Box(
+                        modifier = Modifier
+                            .size(iconBtnSize)
+                            .clip(CircleShape)
+                            .background(if (eqState.enabled) accentContainerColor.copy(alpha = 0.24f) else controlButtonBg)
+                            .border(
+                                1.dp,
+                                if (eqState.enabled) accentContainerColor.copy(alpha = 0.72f) else controlButtonBorder,
+                                CircleShape,
+                            )
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                showEqualizerSheet = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_equalizer),
+                            contentDescription = "Equalizer",
+                            tint = if (eqState.enabled) accentContainerColor else Color.White,
+                            modifier = Modifier.size(if (compact) 19.dp else 21.dp),
                         )
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            showEqualizerSheet = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_equalizer),
-                        contentDescription = "Equalizer",
-                        tint = if (eqState.enabled) accentContainerColor else Color.White,
-                        modifier = Modifier.size(if (compact) 19.dp else 21.dp),
-                    )
+                    }
+
+                    // Center: Speed selector pill [ 1x ]
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, CircleShape)
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                                val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
+                                PlaybackController.setPlaybackSpeed(speeds[nextIdx])
+                            }
+                            .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = speedDisplay,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (compact) 13.sp else 14.sp
+                            ),
+                            color = Color.White
+                        )
+                    }
+
+                    // Right: Compact Queue icon (tap or drag up smoothly)
+                    Box(
+                        modifier = Modifier
+                            .size(iconBtnSize)
+                            .clip(CircleShape)
+                            .background(controlButtonBg)
+                            .border(1.dp, controlButtonBorder, CircleShape)
+                            .pointerInput(dragSpanPx) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (queueProgress.value > 0.14f) openMorphQueue()
+                                        else closeMorphQueue()
+                                    },
+                                    onDragCancel = { closeMorphQueue() },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val delta = -dragAmount / dragSpanPx
+                                        coroutineScope.launch {
+                                            queueProgress.snapTo((queueProgress.value + delta).coerceIn(0f, 1f))
+                                        }
+                                    },
+                                )
+                            }
+                            .clickable {
+                                HapticUtil.performTabSelect(context, view)
+                                openMorphQueue()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chapter_list),
+                            contentDescription = stringResource(R.string.queue),
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 19.dp else 21.dp),
+                        )
+                    }
                 }
 
-                // Center: Speed selector pill [ 1x ]
+                // Sleek pull-up handle under [ 1x ] (zero peeking sheet; drag up or tap to morph Queue)
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, CircleShape)
-                        .clickable {
-                            HapticUtil.performTabSelect(context, view)
-                            val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-                            val nextIdx = ((speeds.indexOf(state.playbackSpeed) + 1) % speeds.size).coerceAtLeast(0)
-                            PlaybackController.setPlaybackSpeed(speeds[nextIdx])
-                        }
-                        .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = speedDisplay,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (compact) 13.sp else 14.sp
-                        ),
-                        color = Color.White
-                    )
-                }
-
-                // Right: Compact Queue icon (ONLY Queue trigger — tap or pull up!)
-                Box(
-                    modifier = Modifier
-                        .size(iconBtnSize)
-                        .clip(CircleShape)
-                        .background(controlButtonBg)
-                        .border(1.dp, controlButtonBorder, CircleShape)
-                        .pointerInput(Unit) {
+                        .padding(top = if (compact) 4.dp else 8.dp)
+                        .size(width = 120.dp, height = if (compact) 18.dp else 24.dp)
+                        .pointerInput(dragSpanPx) {
                             detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (queueProgress.value > 0.14f) openMorphQueue()
+                                    else closeMorphQueue()
+                                },
+                                onDragCancel = { closeMorphQueue() },
                                 onVerticalDrag = { _, dragAmount ->
-                                    if (dragAmount < -8f) openMorphQueue()
-                                }
+                                    val delta = -dragAmount / dragSpanPx
+                                    coroutineScope.launch {
+                                        queueProgress.snapTo((queueProgress.value + delta).coerceIn(0f, 1f))
+                                    }
+                                },
                             )
                         }
                         .clickable {
@@ -1100,11 +1152,11 @@ fun AudioPlayerScreen(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chapter_list),
-                        contentDescription = stringResource(R.string.queue),
-                        tint = Color.White,
-                        modifier = Modifier.size(if (compact) 19.dp else 21.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(width = 38.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.36f)),
                     )
                 }
             }
@@ -1285,15 +1337,17 @@ fun AudioPlayerScreen(
             val curArtYpx = startArtYpx + (endArtYpx - startArtYpx) * qProg
             val curArtCorner = lerp(28.dp, 10.dp, qProg)
 
-            // Transport trio morph endpoints: center transport trio -> top-right mini controls
-            val endTrioWpx = with(density) { 132.dp.toPx() }
-            val endTrioCenterXpx = fullWpx - with(density) { 12.dp.toPx() } - endTrioWpx * 0.5f
+            // Transport trio morph endpoints: center transport trio -> top-right squarish mini controls
+            val endTrioWpx = with(density) { 134.dp.toPx() }
+            val endTrioCenterXpx = fullWpx - with(density) { 14.dp.toPx() } - endTrioWpx * 0.5f
             val endTrioCenterYpx = statusTopPx + with(density) { 34.dp.toPx() }
             val startTrioCenterXpx = if (trioOriginWidthPx > 0f) trioOriginCenterPx.x else fullWpx * 0.5f
             val startTrioCenterYpx = if (trioOriginWidthPx > 0f) trioOriginCenterPx.y else fullHpx * 0.78f
             val curTrioCenterXpx = startTrioCenterXpx + (endTrioCenterXpx - startTrioCenterXpx) * qProg
             val curTrioCenterYpx = startTrioCenterYpx + (endTrioCenterYpx - startTrioCenterYpx) * qProg
             val curTrioScale = 1.24f - 0.24f * qProg
+            val miniSkipCorner = lerp(20.dp, 12.dp, qProg)
+            val miniHeroCorner = lerp(26.dp, 14.dp, qProg)
 
             // Harmonious dark artwork-tinted sheet backdrop (zero harsh white flash)
             val queueSheetTint = remember(glowPrimary) {
@@ -1323,7 +1377,7 @@ fun AudioPlayerScreen(
                         HapticUtil.performTabSelect(context, view)
                         closeMorphQueue()
                     }
-                    .padding(start = 76.dp, end = 148.dp),
+                    .padding(start = 76.dp, end = 156.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1387,7 +1441,7 @@ fun AudioPlayerScreen(
                 }
             }
 
-            // Morphing Transport Trio gliding smoothly from center controls -> top-right corner
+            // Morphing Transport Trio gliding smoothly from center controls -> top-right squarish controls
             Row(
                 modifier = Modifier
                     .offset {
@@ -1396,20 +1450,22 @@ fun AudioPlayerScreen(
                             (curTrioCenterYpx - with(density) { 22.dp.toPx() }).roundToInt(),
                         )
                     }
-                    .width(132.dp)
+                    .width(134.dp)
                     .height(44.dp)
                     .graphicsLayer {
                         scaleX = curTrioScale
                         scaleY = curTrioScale
                     }
                     .zIndex(3f),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(miniSkipCorner))
+                        .background(controlButtonBg)
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(miniSkipCorner))
                         .clickable {
                             HapticUtil.performTabSelect(context, view)
                             swipeDirection = -1
@@ -1421,14 +1477,14 @@ fun AudioPlayerScreen(
                         painter = painterResource(R.drawable.ic_skip_previous),
                         contentDescription = stringResource(R.string.previous),
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(accentContainerColor.copy(alpha = (1f - qProg).coerceIn(0f, 1f)))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(miniHeroCorner))
+                        .background(accentContainerColor)
                         .clickable {
                             HapticUtil.performToggle(context, view)
                             val player = PlaybackController.player()
@@ -1442,14 +1498,16 @@ fun AudioPlayerScreen(
                             if (state.playing) R.drawable.ic_lyrics_pause else R.drawable.ic_lyrics_play
                         ),
                         contentDescription = stringResource(if (state.playing) R.string.pause else R.string.play),
-                        tint = if (qProg < 0.45f) heroContentColor else Color.White,
-                        modifier = Modifier.size(28.dp),
+                        tint = heroContentColor,
+                        modifier = Modifier.size(24.dp),
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(miniSkipCorner))
+                        .background(controlButtonBg)
+                        .border(1.dp, controlButtonBorder, RoundedCornerShape(miniSkipCorner))
                         .clickable {
                             HapticUtil.performTabSelect(context, view)
                             swipeDirection = 1
@@ -1461,7 +1519,7 @@ fun AudioPlayerScreen(
                         painter = painterResource(R.drawable.ic_skip_next),
                         contentDescription = stringResource(R.string.next),
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -1553,23 +1611,129 @@ fun AudioPlayerScreen(
                         }
                     }
 
-                    // M3E Segmented Queue Cards with smooth Drag-to-Reorder (= handles)
+                    // M3E Segmented Queue Cards with smooth continuous Drag-to-Reorder (= handles)
+                    // + edge auto-scroll so any item can glide effortlessly across the entire playlist.
+                    val latestQueue by rememberUpdatedState(state.queue)
                     var draggedIndex by remember { mutableIntStateOf(-1) }
                     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-                    val rowStridePx = with(density) { 70.dp.toPx() }
+                    var activeDragPointerY by remember { mutableFloatStateOf(-1f) }
+                    var listViewportHeightPx by remember { mutableFloatStateOf(0f) }
+                    val defaultStridePx = with(density) { 68.dp.toPx() }
+                    val rowGapPx = with(density) { 2.dp.toPx() }
+                    val handleZoneWidthPx = with(density) { 64.dp.toPx() }
+
+                    fun performCrossedSwaps() {
+                        val queueSize = latestQueue.size
+                        if (draggedIndex !in 0 until queueSize) return
+                        val visible = queueListState.layoutInfo.visibleItemsInfo
+                        val curInfo = visible.firstOrNull { it.index == draggedIndex }
+                        val stride = ((curInfo?.size?.toFloat() ?: defaultStridePx) + rowGapPx).coerceAtLeast(1f)
+                        while (dragOffsetY > stride * 0.52f && draggedIndex < queueSize - 1) {
+                            val nextIdx = draggedIndex + 1
+                            PlaybackController.moveInQueue(draggedIndex, nextIdx)
+                            draggedIndex = nextIdx
+                            dragOffsetY -= stride
+                            HapticUtil.performStepTick(context, view)
+                        }
+                        while (dragOffsetY < -stride * 0.52f && draggedIndex > 0) {
+                            val prevIdx = draggedIndex - 1
+                            PlaybackController.moveInQueue(draggedIndex, prevIdx)
+                            draggedIndex = prevIdx
+                            dragOffsetY += stride
+                            HapticUtil.performStepTick(context, view)
+                        }
+                        if (draggedIndex == 0 && dragOffsetY < 0f) dragOffsetY = 0f
+                        if (draggedIndex == queueSize - 1 && dragOffsetY > 0f) dragOffsetY = 0f
+                    }
+
+                    // Smooth edge auto-scrolling when dragging near top or bottom of the Queue
+                    LaunchedEffect(draggedIndex >= 0) {
+                        if (draggedIndex < 0) return@LaunchedEffect
+                        val edgeZonePx = with(density) { 80.dp.toPx() }
+                        val maxSpeedPxPerFrame = with(density) { 18.dp.toPx() }
+                        while (draggedIndex >= 0) {
+                            val y = activeDragPointerY
+                            val h = listViewportHeightPx
+                            var scrollBy = 0f
+                            if (y >= 0f && h > edgeZonePx * 2f) {
+                                if (y < edgeZonePx) {
+                                    val t = ((edgeZonePx - y) / edgeZonePx).coerceIn(0f, 1f)
+                                    scrollBy = -maxSpeedPxPerFrame * t * t
+                                } else if (y > h - edgeZonePx) {
+                                    val t = ((y - (h - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
+                                    scrollBy = maxSpeedPxPerFrame * t * t
+                                }
+                            }
+                            if (scrollBy != 0f) {
+                                val consumed = queueListState.scrollBy(scrollBy)
+                                if (consumed != 0f) {
+                                    dragOffsetY += consumed
+                                    performCrossedSwaps()
+                                }
+                            }
+                            kotlinx.coroutines.delay(16L)
+                        }
+                    }
 
                     LazyColumn(
                         state = queueListState,
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 620.dp)
-                            .weight(1f),
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .onSizeChanged { sz -> listViewportHeightPx = sz.height.toFloat() }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial,
+                                    )
+                                    // Only capture drags starting inside the right-side (=) handle column
+                                    if (down.position.x < size.width - handleZoneWidthPx) {
+                                        return@awaitEachGesture
+                                    }
+                                    val hitItem = queueListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        down.position.y >= info.offset &&
+                                            down.position.y <= info.offset + info.size
+                                    } ?: return@awaitEachGesture
+                                    if (hitItem.index !in latestQueue.indices) return@awaitEachGesture
+
+                                    down.consume()
+                                    draggedIndex = hitItem.index
+                                    dragOffsetY = 0f
+                                    activeDragPointerY = down.position.y
+                                    HapticUtil.performTabSelect(context, view)
+
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                break
+                                            }
+                                            val dy = change.position.y - change.previousPosition.y
+                                            change.consume()
+                                            activeDragPointerY = change.position.y
+                                            if (dy != 0f) {
+                                                dragOffsetY += dy
+                                                performCrossedSwaps()
+                                            }
+                                        }
+                                    } finally {
+                                        draggedIndex = -1
+                                        dragOffsetY = 0f
+                                        activeDragPointerY = -1f
+                                    }
+                                }
+                            },
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         itemsIndexed(
                             items = state.queue,
-                            key = { idx, qItem -> "${qItem.mediaId}_$idx" },
                         ) { index, queueItem ->
                             val isCurrent = index == state.currentIndex
                             val isDraggingThis = draggedIndex == index
@@ -1675,45 +1839,11 @@ fun AudioPlayerScreen(
                                         )
                                     }
 
-                                    // Two-line drag-to-reorder (=) handle
+                                    // Two-line drag-to-reorder (=) visual handle (captured by parent LazyColumn)
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
-                                            .clip(CircleShape)
-                                            .pointerInput(index, state.queue.size) {
-                                                detectVerticalDragGestures(
-                                                    onDragStart = {
-                                                        draggedIndex = index
-                                                        dragOffsetY = 0f
-                                                        HapticUtil.performTabSelect(context, view)
-                                                    },
-                                                    onDragEnd = {
-                                                        draggedIndex = -1
-                                                        dragOffsetY = 0f
-                                                    },
-                                                    onDragCancel = {
-                                                        draggedIndex = -1
-                                                        dragOffsetY = 0f
-                                                    },
-                                                    onVerticalDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        val curIdx = draggedIndex
-                                                        if (curIdx < 0) return@detectVerticalDragGestures
-                                                        dragOffsetY += dragAmount
-                                                        val step = (dragOffsetY / rowStridePx).toInt()
-                                                        if (step != 0) {
-                                                            val targetIdx = (curIdx + step)
-                                                                .coerceIn(0, (state.queue.size - 1).coerceAtLeast(0))
-                                                            if (targetIdx != curIdx) {
-                                                                PlaybackController.moveInQueue(curIdx, targetIdx)
-                                                                draggedIndex = targetIdx
-                                                                dragOffsetY -= step * rowStridePx
-                                                                HapticUtil.performTabSelect(context, view)
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                            },
+                                            .clip(CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(

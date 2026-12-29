@@ -2453,7 +2453,9 @@ class VaultActivity : AppCompatActivity() {
 
     private fun closeVaultSettings() {
         uiState = uiState.copy(stage = VaultStage.GALLERY)
-        loadGallery()
+        if (allItems.isEmpty() && VaultSessionManager.isUnlocked.value) {
+            loadGallery()
+        }
     }
 
     private fun refreshSettingsState() {
