@@ -688,9 +688,12 @@ class VaultDownloadWorker(
                 ca_file = payload.get('ca_file') or ''
                 ff_threads = int(payload.get('ffmpeg_threads') or 0)
 
-                # YouTube HLS audio (e.g. 233/234) is raw ADTS AAC without extradata:
-                # Matroska rejects it even with aac_adtstoasc, whereas fMP4 + aac_adtstoasc succeeds.
-                # Avoid applying aac_adtstoasc to single-stream HLS whose acodec is absent/unknown.
+                # YouTube HLS audio (e.g. 233/234) and third-party single-stream HLS (.m3u8)
+                # deliver MPEG-TS segments carrying raw ADTS AAC without extradata:
+                # Matroska rejects or produces decoder-incompatible tracks without CodecPrivate,
+                # whereas fMP4 lets FFmpeg's movenc auto-apply aac_adtstoasc safely only when
+                # ADTS AAC is present (and we pass explicit -bsf:a aac_adtstoasc when known AAC).
+                is_hls = any(f.get('protocol') in ('m3u8', 'm3u8_native') for f in formats)
                 audio_formats = [
                     f for f in formats
                     if f.get('acodec') not in ('none', '') and (len(formats) == 1 or f.get('vcodec') in ('none', '', None))
@@ -712,7 +715,7 @@ class VaultDownloadWorker(
                     or ((not remove_audio) and codec_prefix(f.get('acodec')) in ('vorbis', 'opus', 'flac', 'pcm_s16le', 'pcm_s24le', 'wmav1', 'wmav2'))
                     for f in formats
                 )
-                use_mp4 = (has_hls_aac_audio or want_mp4) and not mp4_incompatible
+                use_mp4 = (has_hls_aac_audio or (is_hls and not remove_audio) or want_mp4) and not mp4_incompatible
 
                 ext_args = dict(opts.get('external_downloader_args') or {})
                 for idx, fmt in enumerate(formats, 1):

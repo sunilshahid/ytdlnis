@@ -100,6 +100,7 @@ fun VaultGalleryContent(
     visibleFields: Set<VaultField>,
     onItemClick: (VaultUiItem) -> Unit,
     onItemLongClick: (VaultUiItem) -> Unit,
+    onItemInfo: (VaultUiItem) -> Unit = {},
     onItemRename: (VaultUiItem) -> Unit,
     onItemExport: (VaultUiItem) -> Unit,
     onItemDelete: (VaultUiItem) -> Unit,
@@ -487,6 +488,7 @@ fun VaultGalleryContent(
                                 visibleFields = visibleFields,
                                 onClick = { onItemClick(item) },
                                 onLongClick = { onItemLongClick(item) },
+                                onInfo = { onItemInfo(item) },
                                 onRename = { onItemRename(item) },
                                 onExport = { onItemExport(item) },
                                 onDelete = { onItemDelete(item) },
@@ -509,6 +511,7 @@ fun VaultGalleryContent(
                                 visibleFields = visibleFields,
                                 onClick = { onItemClick(item) },
                                 onLongClick = { onItemLongClick(item) },
+                                onInfo = { onItemInfo(item) },
                                 onRename = { onItemRename(item) },
                                 onExport = { onItemExport(item) },
                                 onDelete = { onItemDelete(item) },
@@ -530,6 +533,7 @@ fun VaultItemGridCard(
     visibleFields: Set<VaultField>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onInfo: () -> Unit = {},
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -702,6 +706,16 @@ fun VaultItemGridCard(
                                 onDismissRequest = { menuExpanded = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.info)) },
+                                    leadingIcon = {
+                                        Icon(painterResource(R.drawable.ic_info), contentDescription = null)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onInfo()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.vault_rename)) },
                                     leadingIcon = {
                                         Icon(painterResource(R.drawable.ic_edit), contentDescription = null)
@@ -764,6 +778,7 @@ fun VaultItemListCard(
     visibleFields: Set<VaultField>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onInfo: () -> Unit = {},
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -943,6 +958,16 @@ fun VaultItemListCard(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.info)) },
+                            leadingIcon = {
+                                Icon(painterResource(R.drawable.ic_info), contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onInfo()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.vault_rename)) },
                             leadingIcon = {

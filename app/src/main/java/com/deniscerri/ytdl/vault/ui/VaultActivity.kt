@@ -160,7 +160,7 @@ class VaultActivity : AppCompatActivity() {
     private var pendingOnboardingAutoWipeThreshold: Int = VaultSettings.DEFAULT_AUTO_WIPE_THRESHOLD
     private var preserveClipboardOnce: Boolean = false
     private var activeBiometricCancellation: CancellationSignal? = null
-    private val activeDialogs = LinkedHashSet<AlertDialog>()
+    private val activeDialogs = LinkedHashSet<android.app.Dialog>()
     private var overlayTimeoutRunnable: Runnable? = null
 
     private data class PendingOsDelete(
@@ -426,6 +426,7 @@ class VaultActivity : AppCompatActivity() {
                             }
                         },
                         onItemLongClick = { item -> enterSelectionModeWith(item) },
+                        onItemInfo = { item -> showVaultItemInfo(item) },
                         onItemRename = { item -> showRenameDialog(item) },
                         onItemExport = { item -> runRestore(listOf(item.meta.id), deleteFromVaultAfter = false) },
                         onItemDelete = { item -> showDeleteConfirmDialog(listOf(item)) },
@@ -1926,6 +1927,44 @@ class VaultActivity : AppCompatActivity() {
         val targets = allItems.filter { it.meta.id in selectedIds }
         if (targets.isEmpty()) return
         showDeleteConfirmDialog(targets)
+    }
+
+    private fun showVaultItemInfo(item: VaultUiItem) {
+        if (!VaultSessionManager.isUnlocked.value) return
+        val decoy = VaultSessionManager.isDecoySession
+        val itemsDir = com.deniscerri.ytdl.vault.VaultStorage.itemsDir(this, decoy = decoy, createIfMissing = false)
+        val screenshotPref = if (decoy) {
+            vaultViewSettings.screenshotProtectionEnabled
+        } else {
+            VaultRepository.isScreenshotProtectionEnabled(this)
+        }
+        val protect = shouldForceSecureWindow() || screenshotPref
+        val cachedBmp = item.thumbnail?.takeIf { !it.isRecycled }
+            ?: com.deniscerri.ytdl.vault.VaultThumbnailCache.getCached(item.meta.id, VaultSessionManager.generation())
+        com.deniscerri.ytdl.ui.compose.play.showMediaInfoBottomSheetDialog(
+            context = this,
+            titleHint = item.meta.title,
+            isVideoHint = true,
+            isVault = true,
+            secureWindow = protect,
+            vaultThumbnail = cachedBmp,
+            loadDetails = {
+                com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.inspectVaultItem(
+                    context = this,
+                    meta = item.meta,
+                    itemsDir = itemsDir,
+                )
+            },
+            onDialogCreated = { d ->
+                activeDialogs.add(d)
+            },
+            onDialogVisibilityChange = { visible ->
+                if (!visible) {
+                    activeDialogs.removeAll { !it.isShowing }
+                }
+                onInternalOverlayChanged(visible)
+            },
+        )
     }
 
     private fun showRenameDialog(item: VaultUiItem) {

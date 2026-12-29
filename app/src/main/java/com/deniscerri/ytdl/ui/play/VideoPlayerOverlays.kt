@@ -2017,6 +2017,7 @@ object VideoPlayerOverlays {
         onBackgroundPlayToggled: (Boolean) -> Unit,
         onOpenSponsorBlock: () -> Unit,
         onImportSubtitle: (() -> Unit)? = null,
+        onOpenInfo: (() -> Unit)? = null,
         onSubtitlesOrAudioChanged: () -> Unit = {},
         showBackgroundPlay: Boolean = true,
         showSponsorBlock: Boolean = true,
@@ -2322,6 +2323,20 @@ object VideoPlayerOverlays {
                                 valueText = if (sponsorEnabled) "On" else "Off",
                             ) {
                                 onOpenSponsorBlock()
+                                dialog.dismiss()
+                            }
+                        }
+
+                        if (onOpenInfo != null) {
+                            SettingsNavRow(
+                                iconRes = R.drawable.ic_info,
+                                title = context.getString(R.string.info),
+                                valueText = "Details",
+                            ) {
+                                onUserInteraction?.invoke()
+                                // Open info sheet BEFORE dismissing parent so Vault's
+                                // internalOverlayCount stays > 0 without a blackout flicker.
+                                onOpenInfo()
                                 dialog.dismiss()
                             }
                         }

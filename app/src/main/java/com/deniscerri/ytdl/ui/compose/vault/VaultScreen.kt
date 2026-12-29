@@ -60,6 +60,7 @@ fun VaultScreen(
     // Gallery
     onItemClick: (VaultUiItem) -> Unit,
     onItemLongClick: (VaultUiItem) -> Unit,
+    onItemInfo: (VaultUiItem) -> Unit = {},
     onItemRename: (VaultUiItem) -> Unit,
     onItemExport: (VaultUiItem) -> Unit,
     onItemDelete: (VaultUiItem) -> Unit,
@@ -213,6 +214,7 @@ fun VaultScreen(
                         visibleFields = state.visibleFields,
                         onItemClick = onItemClick,
                         onItemLongClick = onItemLongClick,
+                        onItemInfo = onItemInfo,
                         onItemRename = onItemRename,
                         onItemExport = onItemExport,
                         onItemDelete = onItemDelete,

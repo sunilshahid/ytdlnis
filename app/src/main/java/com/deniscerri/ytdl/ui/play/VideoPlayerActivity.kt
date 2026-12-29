@@ -1096,6 +1096,25 @@ class VideoPlayerActivity : BaseActivity() {
                         )
                     )
                 },
+                onOpenInfo = {
+                    val item = PlaybackController.state.value.currentItem
+                    if (item != null) {
+                        com.deniscerri.ytdl.ui.compose.play.showMediaInfoBottomSheetDialog(
+                            context = this,
+                            titleHint = item.title,
+                            isVideoHint = true,
+                            isVault = item.isVault,
+                            secureWindow = isIncognito || item.isVault,
+                            loadDetails = {
+                                com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.inspectPlaybackItem(
+                                    context = this,
+                                    item = item,
+                                    player = player,
+                                )
+                            },
+                        )
+                    }
+                },
                 onSubtitlesOrAudioChanged = {
                     updateSubtitleButtonTint()
                 },

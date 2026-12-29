@@ -58,7 +58,12 @@ object VideoPlayerUtil {
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setUsePlatformDiagnostics(false)
-            .setMediaSourceFactory(mediaSourceFactory ?: DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                mediaSourceFactory ?: DefaultMediaSourceFactory(
+                    dataSourceFactory,
+                    Media3SeekMapFix.durationCompletingExtractorsFactory()
+                )
+            )
             .setTrackSelector(DefaultTrackSelector(context))
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)

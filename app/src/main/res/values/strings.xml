@@ -1171,7 +1171,12 @@
     <string name="vault_player_aspect">Aspect Ratio</string>
     <string name="vault_player_speed">Speed</string>
     <string name="vault_player_muted">Muted</string>
-    <string name="vault_player_error">Unable to decrypt or play vault video</string>
+    <string name="info">Info</string>
+    <string name="vault_locked">Vault is locked</string>
+    <string name="vault_player_error">Unable to play vault video</string>
+    <string name="vault_player_decrypt_error">Unable to decrypt vault video</string>
+    <string name="vault_player_codec_error">Unsupported video or audio codec — check Info for stream details</string>
+    <string name="vault_player_container_error">Video container could not be read — check Info or re-download</string>
     <string name="vault_forgot_password">Forgot password?</string>
     <string name="vault_reset_title">Reset Vault</string>
     <string name="vault_reset_summary">Wipe locked vault &amp; start fresh</string>

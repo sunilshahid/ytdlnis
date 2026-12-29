@@ -3680,11 +3680,101 @@ class VaultCryptoAndEnvelopeTest {
             )
             assertEquals(listOf(decoyUuid), decoyScan.items.map { it.meta.id })
             assertTrue("Decoy mode must NEVER expose unreadable Primary item counts", decoyScan.unreadableItems.isEmpty())
+
+            // Pending Flow-A `.wrap.enc` (not yet promoted to `.itemkey.enc`) must NEVER fall back
+            // to decrypting with `primaryDek` and falsely flagging `"Metadata could not be decrypted or read"`.
+            val pendingWrapUuid = java.util.UUID.randomUUID().toString()
+            val pendingSeed = VaultCryptoPrimitives.randomBytes(32)
+            try {
+                val pm = VaultItemMeta(pendingWrapUuid, "Pending Browser Video", "clip.mp4", 60_000L, 4096L, 1280, 720, "video/mp4", 20L)
+                VaultSidecarCrypto.writeEncryptedFile(
+                    VaultStorage.metaFile(galDir, pendingWrapUuid), pendingSeed, pendingWrapUuid,
+                    VaultSidecarCrypto.PURPOSE_META, pm.toJsonString().toByteArray()
+                )
+                VaultStorage.videoFile(galDir, pendingWrapUuid).writeBytes(ByteArray(128) { 0x33 })
+                VaultStorage.wrappedKeyFile(galDir, pendingWrapUuid).writeBytes(ByteArray(64) { 0x44 })
+            } finally {
+                pendingSeed.fill(0)
+            }
+            val scanWithPendingWrap = VaultRepository.scanGalleryMetadataInDir(
+                itemsDir = galDir, dek = primaryDek, isDecoy = false, decoyConfigured = true
+            )
+            assertFalse(
+                "Pending .wrap.enc item must not be flagged unreadable",
+                scanWithPendingWrap.unreadableItems.any { it.uuid == pendingWrapUuid }
+            )
         } finally {
             codec.testWrapKeyProvider = null
             primaryDek.fill(0)
             decoyDek.fill(0)
         }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun media3SeekMapFix_recoversMissingMfraDurationAndPreservesTrackAwareSeekMap() {
+        val mfraLike = object : androidx.media3.extractor.TrackAwareSeekMap {
+            private val times = longArrayOf(0L, 300_000_000L, 600_000_000L, 985_000_000L)
+            private val offsets = longArrayOf(1024L, 30_000_000L, 60_000_000L, 100_000_000L)
+            override fun isSeekable(): Boolean = true
+            override fun isSeekable(trackId: Int): Boolean = trackId == 1
+            override fun getDurationUs(): Long = androidx.media3.common.C.TIME_UNSET
+            override fun getSeekPoints(timeUs: Long): androidx.media3.extractor.SeekMap.SeekPoints =
+                getSeekPoints(timeUs, 1)
+            override fun getSeekPoints(timeUs: Long, trackId: Int): androidx.media3.extractor.SeekMap.SeekPoints {
+                val idx = times.indexOfLast { it <= timeUs }.coerceAtLeast(0)
+                return androidx.media3.extractor.SeekMap.SeekPoints(
+                    androidx.media3.extractor.SeekPoint(times[idx], offsets[idx])
+                )
+            }
+        }
+
+        // With Vault metadata duration (16m29s = 989s) > last fragment start (985s)
+        val wrappedWithMeta = com.deniscerri.ytdl.util.Media3SeekMapFix.fixSeekableDurationIfMissing(
+            mfraLike,
+            fallbackMetaDurationMs = 989_000L,
+        )
+        assertTrue(wrappedWithMeta is androidx.media3.extractor.TrackAwareSeekMap)
+        assertTrue(wrappedWithMeta.isSeekable)
+        assertEquals(989_000_000L, wrappedWithMeta.durationUs)
+        assertTrue((wrappedWithMeta as androidx.media3.extractor.TrackAwareSeekMap).isSeekable(1))
+        assertEquals(60_000_000L, wrappedWithMeta.getSeekPoints(650_000_000L, 1).first.position)
+
+        // Without metadata (e.g. exported fMP4 in external VideoPlayerActivity): recovers 985s from mfra
+        val wrappedNoMeta = com.deniscerri.ytdl.util.Media3SeekMapFix.fixSeekableDurationIfMissing(mfraLike)
+        assertEquals(985_000_000L, wrappedNoMeta.durationUs)
+
+        // Unseekable map stays untouched
+        val unseekable = androidx.media3.extractor.SeekMap.Unseekable(androidx.media3.common.C.TIME_UNSET)
+        assertEquals(unseekable, com.deniscerri.ytdl.util.Media3SeekMapFix.fixSeekableDurationIfMissing(unseekable))
+    }
+
+    @Test
+    fun mediaInfoInspector_pureFormattersAndBFrameFpsEstimation() {
+        // B-frame reordered 30 fps timestamps (microseconds)
+        val pts30 = longArrayOf(0L, 100_000L, 33_333L, 66_667L, 200_000L, 133_333L, 166_667L, 233_333L, 266_667L)
+        val est30 = com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.estimateFrameRateFromTimestampsUs(pts30)
+        assertTrue("Expected ~30 fps, got $est30", est30 != null && kotlin.math.abs(est30 - 30.0) < 0.2)
+        assertEquals("30 fps", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatFrameRate(est30))
+
+        // 23.976 fps
+        assertEquals("23.98 fps", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatFrameRate(23.976))
+
+        // Aspect ratios including 852x480 (16:9)
+        assertEquals("16:9", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(852, 480))
+        assertEquals("16:9", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(1920, 1080))
+        assertEquals("9:16", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(1080, 1920))
+        assertEquals("4:3", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatAspectRatio(1440, 1080))
+
+        // Container magic detection
+        val mkvMagic = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0, 0, 0, 0)
+        assertEquals("Matroska (MKV)", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.detectContainerFromMagic(mkvMagic, 8))
+        val mp4Magic = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        assertEquals("MP4", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.detectContainerFromMagic(mp4Magic, 8))
+
+        // Codec labels
+        assertEquals("H.264 (MPEG-4 AVC) · High", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/avc", null, 8))
+        assertEquals("AV1 (AOMedia)", com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.formatVideoCodecLabel("video/av01", null, -1))
     }
 
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {

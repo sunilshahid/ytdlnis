@@ -745,6 +745,57 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 onBackgroundPlayToggled = {},
                 onOpenSponsorBlock = {},
                 onImportSubtitle = null,
+                onOpenInfo = {
+                    val activeUuid = currentVaultUuid
+                    val itemsDir = vaultItemsDir
+                        ?: VaultStorage.itemsDir(this, VaultSessionManager.isDecoySession, createIfMissing = false)
+                    val fallbackTitle = playlistTitles.getOrNull(currentPlaylistIndex).orEmpty()
+                        .ifBlank { "Private Video" }
+                    if (!activeUuid.isNullOrBlank() && VaultSessionManager.isUnlocked.value) {
+                        val cachedBmp = com.deniscerri.ytdl.vault.VaultThumbnailCache.getCached(
+                            activeUuid,
+                            VaultSessionManager.generation()
+                        )
+                        com.deniscerri.ytdl.ui.compose.play.showMediaInfoBottomSheetDialog(
+                            context = this,
+                            titleHint = fallbackTitle,
+                            isVideoHint = true,
+                            isVault = true,
+                            secureWindow = secure,
+                            vaultThumbnail = cachedBmp,
+                            loadDetails = {
+                                val meta = VaultRepository.loadItemMeta(this, activeUuid)
+                                    ?: com.deniscerri.ytdl.vault.VaultItemMeta(
+                                        id = activeUuid,
+                                        title = fallbackTitle,
+                                        originalFileName = "",
+                                        durationMs = p.duration.coerceAtLeast(0L),
+                                        filesizeBytes = 0L,
+                                        width = p.videoSize.width,
+                                        height = p.videoSize.height,
+                                        mimeType = "video/mp4",
+                                        dateAddedMs = 0L,
+                                        sourceUrl = "",
+                                    )
+                                com.deniscerri.ytdl.ui.compose.play.MediaInfoInspector.inspectVaultItem(
+                                    context = this,
+                                    meta = meta,
+                                    itemsDir = itemsDir,
+                                    player = p,
+                                )
+                            },
+                            onDialogCreated = { d ->
+                                activeOverlayDialogs.add(d)
+                            },
+                            onDialogVisibilityChange = { visible ->
+                                if (!visible) {
+                                    activeOverlayDialogs.removeAll { !it.isShowing }
+                                }
+                                onInternalOverlayChanged(visible)
+                            },
+                        )
+                    }
+                },
                 onSubtitlesOrAudioChanged = {
                     syncVaultSubtitleVisibility()
                 },
@@ -1144,10 +1195,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     surfaceEpoch++
                     return
                 }
+                val toastMsg = classifyVaultPlaybackError(error)
                 Toast.makeText(
                     this@VaultVideoPlayerActivity,
-                    R.string.vault_player_error,
-                    Toast.LENGTH_SHORT
+                    toastMsg,
+                    Toast.LENGTH_LONG
                 ).show()
                 handleBackAction()
             }
@@ -1583,18 +1635,26 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private fun handleDoubleTap(x: Float) {
         val p = player ?: return
         val width = playerView.width.coerceAtLeast(1)
-        val duration = currentDuration().coerceAtLeast(1L)
+        val rawDuration = currentDuration()
         when {
             x < width * 0.35f -> {
                 val newPos = (p.currentPosition - SEEK_STEP_MS).coerceAtLeast(0L)
                 p.seekTo(newPos)
-                val pct = ((newPos.toFloat() / duration) * 100f).roundToInt().coerceIn(0, 100)
+                val pct = if (rawDuration > 0L) {
+                    ((newPos.toFloat() / rawDuration) * 100f).roundToInt().coerceIn(0, 100)
+                } else null
                 showUnifiedFeedback(R.drawable.ic_lyrics_rewind, "-10s", progress = pct)
             }
             x > width * 0.65f -> {
-                val newPos = (p.currentPosition + SEEK_STEP_MS).coerceAtMost(duration)
+                val newPos = if (rawDuration > 0L) {
+                    (p.currentPosition + SEEK_STEP_MS).coerceAtMost(rawDuration)
+                } else {
+                    (p.currentPosition + SEEK_STEP_MS).coerceAtLeast(0L)
+                }
                 p.seekTo(newPos)
-                val pct = ((newPos.toFloat() / duration) * 100f).roundToInt().coerceIn(0, 100)
+                val pct = if (rawDuration > 0L) {
+                    ((newPos.toFloat() / rawDuration) * 100f).roundToInt().coerceIn(0, 100)
+                } else null
                 showUnifiedFeedback(R.drawable.ic_lyrics_forward, "+10s", progress = pct)
             }
             else -> {
@@ -1751,6 +1811,48 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         playerView.findViewById<ImageButton>(R.id.vault_player_mute)?.setImageResource(
             if (isMuted) R.drawable.ic_volume_mute else R.drawable.ic_volume_up
         )
+    }
+
+    private fun classifyVaultPlaybackError(error: PlaybackException): String {
+        var cause: Throwable? = error
+        var isCryptoOrVaultIo = false
+        var isLocked = false
+        while (cause != null) {
+            if (cause is javax.crypto.AEADBadTagException || cause is SecurityException) {
+                isCryptoOrVaultIo = true
+                break
+            }
+            val msg = cause.message.orEmpty()
+            if (msg.contains("Vault is locked", ignoreCase = true) ||
+                msg.contains("Vault locked", ignoreCase = true)
+            ) {
+                isLocked = true
+            }
+            if (msg.contains("Vault chunk authentication failed", ignoreCase = true) ||
+                msg.contains("VaultHeader", ignoreCase = true) ||
+                msg.contains("Unsupported or unauthenticated vault", ignoreCase = true)
+            ) {
+                isCryptoOrVaultIo = true
+                break
+            }
+            cause = cause.cause
+        }
+        return when {
+            isLocked -> getString(R.string.vault_locked)
+            isCryptoOrVaultIo -> getString(R.string.vault_player_decrypt_error)
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
+                getString(R.string.vault_player_codec_error)
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+                getString(R.string.vault_player_container_error)
+            else -> getString(R.string.vault_player_error)
+        }
     }
 
     private fun currentDuration(): Long = (player?.duration ?: 0L).coerceAtLeast(0L)

@@ -11,6 +11,7 @@ import androidx.media3.extractor.ForwardingExtractor
 import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.IndexSeekMap
 import androidx.media3.extractor.SeekMap
+import com.deniscerri.ytdl.util.Media3SeekMapFix
 import com.deniscerri.ytdl.vault.VaultRepository
 import com.deniscerri.ytdl.vault.VaultSessionManager
 import java.io.File
@@ -35,9 +36,25 @@ internal class VaultExtractorsFactory(
                     super.init(object : ForwardingExtractorOutput(output) {
                         private var replacement: SeekMap? = null
                         override fun seekMap(seekMap: SeekMap) {
-                            if (seekMap.isSeekable) {
+                            if (seekMap.isSeekable && seekMap.durationUs > 0L) {
                                 super.seekMap(seekMap)
                                 return
+                            }
+                            // Media3 1.11+'s FragmentedMp4Extractor emits MfraSeekMap with
+                            // isSeekable=true and durationUs=C.TIME_UNSET for FFmpeg +empty_moov
+                            // fMP4 streams. Preserve its O(1) seek table while filling durationUs.
+                            if (seekMap.isSeekable) {
+                                val metaDurMs = if (VaultSessionManager.isGenerationActive(generation)) {
+                                    runCatching { VaultRepository.loadItemMetaSync(context, uuid)?.durationMs ?: 0L }
+                                        .getOrDefault(0L)
+                                } else {
+                                    0L
+                                }
+                                val resolvedUs = Media3SeekMapFix.resolveDurationUs(seekMap, metaDurMs)
+                                if (resolvedUs > 0L) {
+                                    super.seekMap(Media3SeekMapFix.wrapWithDuration(seekMap, resolvedUs))
+                                    return
+                                }
                             }
                             // Called on Media3's loader thread, never the UI thread.
                             if (replacement == null) replacement = buildIndex(uuid, seekMap.durationUs)

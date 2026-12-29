@@ -1885,6 +1885,14 @@ object VaultRepository {
             val metaFile = VaultStorage.metaFile(itemsDir, uuid)
             val videoFile = VaultStorage.videoFile(itemsDir, uuid)
             val wrapFile = VaultStorage.wrappedKeyFile(itemsDir, uuid)
+            val itemKeyFile = VaultStorage.itemKeyFile(itemsDir, uuid)
+
+            // Pending Flow-A download whose `.wrap.enc` is awaiting promotion to `.itemkey.enc`
+            // uses a random per-item seed (not the vault DEK); never fall back to decrypting its
+            // metadata with `dek` and falsely reporting it as unreadable/corrupted.
+            if (!itemKeyFile.exists() && wrapFile.exists()) {
+                continue
+            }
 
             val itemRoot = runCatching { resolveItemRootKey(itemsDir, uuid, dek) }.getOrNull()
             if (itemRoot == null) {
@@ -1993,7 +2001,7 @@ object VaultRepository {
             }
             if (!session.isActive()) return@withContext VaultGalleryLoadResult(emptyList())
             val effectiveDecoyConfigured = if (decoy) true else decoyConfigured
-            session.withActiveLease { dek ->
+            var scan = session.withActiveLease { dek ->
                 scanGalleryMetadataInDir(
                     itemsDir = itemsDir,
                     dek = dek,
@@ -2005,6 +2013,39 @@ object VaultRepository {
                     },
                 )
             }
+            // If a Flow-A download finished sealing `.wrap.enc` concurrently after the initial
+            // reconcile pass, reconcile once more so the new item appears immediately.
+            if (!decoy && session.isActive()) {
+                val hasPendingWrap = itemsDir.listFiles { _, name -> name.endsWith(".wrap.enc") }
+                    ?.any { wf ->
+                        val uid = wf.name.removeSuffix(".wrap.enc")
+                        VaultStorage.isValidUuid(uid) && !VaultStorage.isIngestActive(uid)
+                    } == true
+                if (hasPendingWrap) {
+                    loadEnvelopeOrNull(context)?.let { env ->
+                        runCatching {
+                            session.withActiveLease { dek ->
+                                reconcilePendingSealedItems(context, env, dek)
+                            }
+                        }
+                    }
+                    if (session.isActive()) {
+                        scan = session.withActiveLease { dek ->
+                            scanGalleryMetadataInDir(
+                                itemsDir = itemsDir,
+                                dek = dek,
+                                isDecoy = false,
+                                decoyConfigured = effectiveDecoyConfigured,
+                                isActive = { session.isActive() },
+                                cachedThumbnailProvider = { uuid ->
+                                    VaultThumbnailCache.getCached(uuid, session.generation)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            scan
         }
     }
 

@@ -167,6 +167,8 @@ fun PlayScreen(
     var selectionMenuExpanded by remember { mutableStateOf(false) }
     var pendingDeleteTracks by remember { mutableStateOf<List<PlaybackItem>>(emptyList()) }
     var pendingDeleteMedia by remember { mutableStateOf<List<DeviceMedia>>(emptyList()) }
+    var infoPlaybackItem by remember { mutableStateOf<PlaybackItem?>(null) }
+    var infoDeviceMedia by remember { mutableStateOf<DeviceMedia?>(null) }
 
     val visibleDeviceMedia = remember(deviceShowMode, selectedFolder, searchQuery, deviceFolders, deviceMedia) {
         if (deviceShowMode == DeviceShowMode.ALL_FOLDERS && selectedFolder == null && searchQuery.isBlank()) {
@@ -270,6 +272,7 @@ fun PlayScreen(
                         showMoveToVault = !vaultStealthEnabled,
                         onMoveMediaToVault = { media -> onMoveDeviceMediaToVault(listOf(media)) },
                         onRequestDeleteMedia = { media -> pendingDeleteMedia = listOf(media) },
+                        onShowMediaInfo = { media -> infoDeviceMedia = media },
                         onEnsureBottomBarVisible = onEnsureBottomBarVisible,
                     )
                 } else {
@@ -301,6 +304,7 @@ fun PlayScreen(
                                 onDeleteTracks(listOf(item))
                             }
                         },
+                        onShowTrackInfo = { item -> infoPlaybackItem = item },
                         onEnsureBottomBarVisible = onEnsureBottomBarVisible,
                     )
                 }
@@ -599,6 +603,26 @@ fun PlayScreen(
             }
         )
     }
+
+    infoPlaybackItem?.let { item ->
+        MediaInfoModalBottomSheet(
+            titleHint = item.title,
+            isVideoHint = item.type == PlaybackType.VIDEO,
+            isVault = item.isVault,
+            loadDetails = { MediaInfoInspector.inspectPlaybackItem(context, item) },
+            onDismiss = { infoPlaybackItem = null },
+        )
+    }
+
+    infoDeviceMedia?.let { media ->
+        MediaInfoModalBottomSheet(
+            titleHint = media.title,
+            isVideoHint = media.type == PlaybackType.VIDEO,
+            isVault = false,
+            loadDetails = { MediaInfoInspector.inspectDeviceMedia(context, media) },
+            onDismiss = { infoDeviceMedia = null },
+        )
+    }
 }
 
 @Composable
@@ -738,12 +762,21 @@ private fun ColumnScope.PlayItemOverflowMenu(
     isLiked: Boolean,
     canMoveToVault: Boolean,
     onDismiss: () -> Unit,
+    onInfo: () -> Unit,
     onToggleLike: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onMoveToVault: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.info)) },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_info), contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onInfo()
+        }
+    )
     DropdownMenuItem(
         text = { Text(stringResource(if (isLiked) R.string.remove_from_liked else R.string.add_to_liked)) },
         onClick = {
@@ -804,6 +837,7 @@ private fun LibraryContent(
     canMoveToVault: (PlaybackItem) -> Boolean,
     onMoveToVault: (PlaybackItem) -> Unit,
     onRequestDeleteTrack: (PlaybackItem) -> Unit,
+    onShowTrackInfo: (PlaybackItem) -> Unit,
     onEnsureBottomBarVisible: () -> Unit = {},
 ) {
     if (items.isEmpty()) {
@@ -886,6 +920,7 @@ private fun LibraryContent(
                             isLiked = item.mediaId in likedIds,
                             canMoveToVault = canMoveToVault(item),
                             onDismiss = onDismiss,
+                            onInfo = { onShowTrackInfo(item) },
                             onToggleLike = { onToggleLike(item) },
                             onPlayNext = { onPlayNext(item) },
                             onAddToQueue = { onAddToQueue(item) },
@@ -946,6 +981,7 @@ private fun LibraryContent(
                                 isLiked = item.mediaId in likedIds,
                                 canMoveToVault = canMoveToVault(item),
                                 onDismiss = onDismiss,
+                                onInfo = { onShowTrackInfo(item) },
                                 onToggleLike = { onToggleLike(item) },
                                 onPlayNext = { onPlayNext(item) },
                                 onAddToQueue = { onAddToQueue(item) },
@@ -991,6 +1027,7 @@ private fun LibraryContent(
                                 isLiked = item.mediaId in likedIds,
                                 canMoveToVault = false,
                                 onDismiss = onDismiss,
+                                onInfo = { onShowTrackInfo(item) },
                                 onToggleLike = { onToggleLike(item) },
                                 onPlayNext = { onPlayNext(item) },
                                 onAddToQueue = { onAddToQueue(item) },
@@ -1056,6 +1093,7 @@ private fun LibraryContent(
                             isLiked = item.mediaId in likedIds,
                             canMoveToVault = canMoveToVault(item),
                             onDismiss = onDismiss,
+                            onInfo = { onShowTrackInfo(item) },
                             onToggleLike = { onToggleLike(item) },
                             onPlayNext = { onPlayNext(item) },
                             onAddToQueue = { onAddToQueue(item) },
@@ -1130,6 +1168,7 @@ private fun DeviceContent(
     showMoveToVault: Boolean = true,
     onMoveMediaToVault: (DeviceMedia) -> Unit,
     onRequestDeleteMedia: (DeviceMedia) -> Unit,
+    onShowMediaInfo: (DeviceMedia) -> Unit,
     onEnsureBottomBarVisible: () -> Unit = {},
 ) {
     LaunchedEffect(media.size, folders.size, selectedFolder, hasPermission) {
@@ -1279,6 +1318,7 @@ private fun DeviceContent(
                                     isLiked = isMediaLiked(item),
                                     canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                                     onDismiss = onDismiss,
+                                    onInfo = { onShowMediaInfo(item) },
                                     onToggleLike = { onToggleDeviceLike(item) },
                                     onPlayNext = { onPlayDeviceNext(item) },
                                     onAddToQueue = { onAddDeviceToQueue(item) },
@@ -1319,6 +1359,7 @@ private fun DeviceContent(
                                     isLiked = isMediaLiked(item),
                                     canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                                     onDismiss = onDismiss,
+                                    onInfo = { onShowMediaInfo(item) },
                                     onToggleLike = { onToggleDeviceLike(item) },
                                     onPlayNext = { onPlayDeviceNext(item) },
                                     onAddToQueue = { onAddDeviceToQueue(item) },
@@ -1365,6 +1406,7 @@ private fun DeviceContent(
                             isLiked = isMediaLiked(item),
                             canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                             onDismiss = onDismiss,
+                            onInfo = { onShowMediaInfo(item) },
                             onToggleLike = { onToggleDeviceLike(item) },
                             onPlayNext = { onPlayDeviceNext(item) },
                             onAddToQueue = { onAddDeviceToQueue(item) },
@@ -1399,6 +1441,7 @@ private fun DeviceContent(
                             isLiked = isMediaLiked(item),
                             canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
                             onDismiss = onDismiss,
+                            onInfo = { onShowMediaInfo(item) },
                             onToggleLike = { onToggleDeviceLike(item) },
                             onPlayNext = { onPlayDeviceNext(item) },
                             onAddToQueue = { onAddDeviceToQueue(item) },
