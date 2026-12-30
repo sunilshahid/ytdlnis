@@ -127,14 +127,21 @@ class PlayFragment : ComposeFragment() {
             MediaViewOptionsSheet.REQUEST_PLAY,
             viewLifecycleOwner
         ) { _, _ ->
-            refreshPlayPreferences()
+            // Let the View Options bottom sheet clear before flipping List↔Grid so the morph plays visibly
+            viewLifecycleOwner.lifecycleScope.launch {
+                kotlinx.coroutines.delay(130L)
+                if (isAdded) refreshPlayPreferences()
+            }
         }
         parentFragmentManager.setFragmentResultListener(
             MediaViewOptionsSheet.REQUEST_DEVICE,
             viewLifecycleOwner
         ) { _, _ ->
-            if (refreshDevicePreferences()) {
-                loadDeviceMedia(force = true)
+            viewLifecycleOwner.lifecycleScope.launch {
+                kotlinx.coroutines.delay(130L)
+                if (isAdded && refreshDevicePreferences()) {
+                    loadDeviceMedia(force = true)
+                }
             }
         }
     }

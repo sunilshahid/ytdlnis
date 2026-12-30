@@ -49,11 +49,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -87,6 +90,7 @@ import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.audio.BiquadCoeffs
 import com.deniscerri.ytdl.playback.audio.EqualizerDefaults
 import com.deniscerri.ytdl.playback.audio.EqualizerPreset
+import com.deniscerri.ytdl.playback.audio.EqualizerScope
 import com.deniscerri.ytdl.playback.audio.EqualizerState
 import com.deniscerri.ytdl.playback.audio.EqualizerStore
 import com.deniscerri.ytdl.ui.compose.components.YtdlSwitch
@@ -102,19 +106,24 @@ import kotlin.math.roundToInt
 
 /**
  * Material 3 Expressive 10-band Equalizer & DSP sheet shared across Audio Player,
- * Video Player settings, and Private Vault Video Player.
+ * Video Player settings, and Private Vault Video Player — each with its own independent EQ state.
  *
- * When [isVaultSession] is true, reads & mutates ONLY [EqualizerStore.vaultState] and notifies
- * [onVaultStatePersist] so Vault EQ never shares presets or writes to public SharedPreferences.
+ * When [scope] is [EqualizerScope.VAULT] (or [isVaultSession] is true), reads & mutates ONLY
+ * [EqualizerStore.vaultState] and notifies [onVaultStatePersist] so Vault EQ never shares presets
+ * or writes to public SharedPreferences.
  */
 @Composable
 fun EqualizerSheetContent(
     isVaultSession: Boolean = false,
+    scope: EqualizerScope = if (isVaultSession) EqualizerScope.VAULT else EqualizerScope.AUDIO,
     onVaultStatePersist: ((EqualizerState) -> Unit)? = null,
     onUserInteraction: (() -> Unit)? = null,
     sheetBackgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     modifier: Modifier = Modifier,
 ) {
+    val effectiveScope = if (isVaultSession) EqualizerScope.VAULT else scope
+    val isVault = effectiveScope == EqualizerScope.VAULT
+    val isVideo = effectiveScope == EqualizerScope.VIDEO
     val context = LocalContext.current
     val view = LocalView.current
     val cs = MaterialTheme.colorScheme
@@ -124,17 +133,17 @@ fun EqualizerSheetContent(
     EqualizerStore.init(context)
 
     // Activate zero-permission live FFT ONLY while this sheet is visible on screen (0% CPU when closed)
-    DisposableEffect(isVaultSession) {
-        EqualizerStore.acquireSpectrumObserver(isVaultSession)
+    DisposableEffect(isVault) {
+        EqualizerStore.acquireSpectrumObserver(isVault)
         onDispose {
-            EqualizerStore.releaseSpectrumObserver(isVaultSession)
+            EqualizerStore.releaseSpectrumObserver(isVault)
             EqualizerStore.setBypassHeld(false)
         }
     }
 
-    val eqState by (if (isVaultSession) EqualizerStore.vaultState else EqualizerStore.state)
+    val eqState by EqualizerStore.stateFlowFor(effectiveScope)
         .collectAsStateWithLifecycle()
-    val spectrumBars by (if (isVaultSession) EqualizerStore.vaultSpectrum else EqualizerStore.publicSpectrum)
+    val spectrumBars by (if (isVault) EqualizerStore.vaultSpectrum else EqualizerStore.publicSpectrum)
         .collectAsStateWithLifecycle()
     val bypassHeld by EqualizerStore.bypassHeld.collectAsStateWithLifecycle()
     val activeRoute by EqualizerStore.activeRoute.collectAsStateWithLifecycle()
@@ -152,14 +161,14 @@ fun EqualizerSheetContent(
     }
 
     fun setBand(index: Int, db: Float) {
-        if (isVaultSession) {
+        if (isVault) {
             mutateVault { cur ->
                 val activeCur = if (!cur.enabled) cur.copy(enabled = true) else cur
                 EqualizerStore.transformBandGain(activeCur, index, db)
             }
         } else {
-            if (!eqState.enabled) EqualizerStore.setEnabled(true)
-            EqualizerStore.setBandGain(index, db)
+            if (!eqState.enabled) EqualizerStore.setEnabled(true, effectiveScope)
+            EqualizerStore.setBandGain(index, db, effectiveScope)
         }
     }
 
@@ -167,8 +176,8 @@ fun EqualizerSheetContent(
     var presetNameInput by remember { mutableStateOf("") }
     var pendingDeletePreset by remember { mutableStateOf<EqualizerPreset?>(null) }
 
-    val systemEqIntent = remember(isVaultSession) {
-        if (isVaultSession) null
+    val systemEqIntent = remember(isVault) {
+        if (isVault) null
         else Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
             putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
             putExtra(AudioEffect.EXTRA_AUDIO_SESSION, PlaybackController.audioSessionId.value)
@@ -211,19 +220,27 @@ fun EqualizerSheetContent(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isVaultSession) "Vault Equalizer" else "Equalizer",
+                    text = when (effectiveScope) {
+                        EqualizerScope.VAULT -> "Vault Equalizer"
+                        EqualizerScope.VIDEO -> "Video Equalizer"
+                        EqualizerScope.AUDIO -> "Audio Equalizer"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val scopeTag = when (effectiveScope) {
+                    EqualizerScope.VAULT -> "Private RAM DSP"
+                    EqualizerScope.VIDEO -> "Video · 10-band DSP"
+                    EqualizerScope.AUDIO -> "Audio · 10-band DSP"
+                }
                 Text(
                     text = when {
                         bypassHeld -> "Bypassed (Raw A/B)"
-                        !eqState.enabled -> if (isVaultSession) "Off · Private RAM DSP" else "Off · 10-band DSP"
-                        isVaultSession -> "${eqState.activePresetName()} · Private RAM DSP"
-                        else -> "${eqState.activePresetName()} · 10-band DSP"
+                        !eqState.enabled -> "Off · $scopeTag"
+                        else -> "${eqState.activePresetName()} · $scopeTag"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (bypassHeld) cs.primary else cs.onSurfaceVariant,
@@ -270,8 +287,8 @@ fun EqualizerSheetContent(
                 onClick = {
                     onUserInteraction?.invoke()
                     HapticUtil.performTabSelect(context, view)
-                    if (isVaultSession) mutateVault { EqualizerStore.transformResetToFlat(it) }
-                    else EqualizerStore.resetToFlat()
+                    if (isVault) mutateVault { EqualizerStore.transformResetToFlat(it) }
+                    else EqualizerStore.resetToFlat(effectiveScope)
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = cs.surfaceContainerHigh,
@@ -290,8 +307,8 @@ fun EqualizerSheetContent(
                 onCheckedChange = { checked ->
                     onUserInteraction?.invoke()
                     HapticUtil.performTabSelect(context, view)
-                    if (isVaultSession) mutateVault { it.copy(enabled = checked) }
-                    else EqualizerStore.setEnabled(checked)
+                    if (isVault) mutateVault { it.copy(enabled = checked) }
+                    else EqualizerStore.setEnabled(checked, effectiveScope)
                 },
             )
         }
@@ -327,8 +344,8 @@ fun EqualizerSheetContent(
                                 .clickable {
                                     onUserInteraction?.invoke()
                                     HapticUtil.performTabSelect(context, view)
-                                    if (isVaultSession) mutateVault { EqualizerStore.transformSelectPreset(it, preset.id) }
-                                    else EqualizerStore.selectPreset(preset.id)
+                                    if (isVault) mutateVault { EqualizerStore.transformSelectPreset(it, preset.id) }
+                                    else EqualizerStore.selectPreset(preset.id, effectiveScope)
                                 },
                         ) {
                             Row(
@@ -522,8 +539,8 @@ fun EqualizerSheetContent(
                                 onUserInteraction?.invoke()
                                 HapticUtil.performTabSelect(context, view)
                                 val next = !eqState.smoothCurveEnabled
-                                if (isVaultSession) mutateVault { it.copy(smoothCurveEnabled = next) }
-                                else EqualizerStore.setSmoothCurveEnabled(next)
+                                if (isVault) mutateVault { it.copy(smoothCurveEnabled = next) }
+                                else EqualizerStore.setSmoothCurveEnabled(next, effectiveScope)
                             },
                     ) {
                         Text(
@@ -561,7 +578,7 @@ fun EqualizerSheetContent(
                             onResetBand = {
                                 onUserInteraction?.invoke()
                                 HapticUtil.performTabSelect(context, view)
-                                if (isVaultSession) {
+                                if (isVault) {
                                     mutateVault { cur ->
                                         val updated = cur.bandGainsDb.toMutableList()
                                         updated[bandIdx] = 0f
@@ -569,9 +586,9 @@ fun EqualizerSheetContent(
                                     }
                                 } else {
                                     val prevSmooth = eqState.smoothCurveEnabled
-                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(false)
-                                    EqualizerStore.setBandGain(bandIdx, 0f)
-                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(true)
+                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(false, effectiveScope)
+                                    EqualizerStore.setBandGain(bandIdx, 0f, effectiveScope)
+                                    if (prevSmooth) EqualizerStore.setSmoothCurveEnabled(true, effectiveScope)
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -605,12 +622,12 @@ fun EqualizerSheetContent(
                     onReset = {
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        if (isVaultSession) mutateVault { it.copy(autoPreampEnabled = false, preampDb = 0f) }
-                        else EqualizerStore.setPreamp(0f)
+                        if (isVault) mutateVault { it.copy(autoPreampEnabled = false, preampDb = 0f) }
+                        else EqualizerStore.setPreamp(0f, effectiveScope)
                     },
                     onValueChange = { v ->
                         onUserInteraction?.invoke()
-                        if (isVaultSession) {
+                        if (isVault) {
                             mutateVault {
                                 it.copy(
                                     autoPreampEnabled = false,
@@ -618,7 +635,7 @@ fun EqualizerSheetContent(
                                 )
                             }
                         } else {
-                            EqualizerStore.setPreamp(v)
+                            EqualizerStore.setPreamp(v, effectiveScope)
                         }
                     },
                 )
@@ -634,12 +651,12 @@ fun EqualizerSheetContent(
                         valueRange = 0f..EqualizerDefaults.MAX_SHELF_DB,
                         onReset = {
                             onUserInteraction?.invoke()
-                            if (isVaultSession) mutateVault { it.copy(bassBoostDb = 0f) }
-                            else EqualizerStore.setBassBoost(0f)
+                            if (isVault) mutateVault { it.copy(bassBoostDb = 0f) }
+                            else EqualizerStore.setBassBoost(0f, effectiveScope)
                         },
                         onValueChange = { v ->
                             onUserInteraction?.invoke()
-                            if (isVaultSession) {
+                            if (isVault) {
                                 mutateVault { cur ->
                                     cur.copy(
                                         enabled = cur.enabled || v > 0f,
@@ -647,8 +664,8 @@ fun EqualizerSheetContent(
                                     )
                                 }
                             } else {
-                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true)
-                                EqualizerStore.setBassBoost(v)
+                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true, effectiveScope)
+                                EqualizerStore.setBassBoost(v, effectiveScope)
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -660,12 +677,12 @@ fun EqualizerSheetContent(
                         valueRange = 0f..EqualizerDefaults.MAX_SHELF_DB,
                         onReset = {
                             onUserInteraction?.invoke()
-                            if (isVaultSession) mutateVault { it.copy(trebleBoostDb = 0f) }
-                            else EqualizerStore.setTrebleBoost(0f)
+                            if (isVault) mutateVault { it.copy(trebleBoostDb = 0f) }
+                            else EqualizerStore.setTrebleBoost(0f, effectiveScope)
                         },
                         onValueChange = { v ->
                             onUserInteraction?.invoke()
-                            if (isVaultSession) {
+                            if (isVault) {
                                 mutateVault { cur ->
                                     cur.copy(
                                         enabled = cur.enabled || v > 0f,
@@ -673,8 +690,8 @@ fun EqualizerSheetContent(
                                     )
                                 }
                             } else {
-                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true)
-                                EqualizerStore.setTrebleBoost(v)
+                                if (!eqState.enabled && v > 0f) EqualizerStore.setEnabled(true, effectiveScope)
+                                EqualizerStore.setTrebleBoost(v, effectiveScope)
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -689,16 +706,16 @@ fun EqualizerSheetContent(
                     onReset = {
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        if (isVaultSession) mutateVault { it.copy(balance = 0f) }
-                        else EqualizerStore.setBalance(0f)
+                        if (isVault) mutateVault { it.copy(balance = 0f) }
+                        else EqualizerStore.setBalance(0f, effectiveScope)
                     },
                     onValueChange = { v ->
                         onUserInteraction?.invoke()
-                        if (isVaultSession) {
+                        if (isVault) {
                             val clamped = ((v * 20f).toInt() / 20f).coerceIn(-1f, 1f)
                             mutateVault { it.copy(balance = clamped) }
                         } else {
-                            EqualizerStore.setBalance(v)
+                            EqualizerStore.setBalance(v, effectiveScope)
                         }
                     },
                 )
@@ -712,8 +729,8 @@ fun EqualizerSheetContent(
                     onCheckedChange = { checked ->
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        if (isVaultSession) mutateVault { it.copy(autoPreampEnabled = checked) }
-                        else EqualizerStore.setAutoPreampEnabled(checked)
+                        if (isVault) mutateVault { it.copy(autoPreampEnabled = checked) }
+                        else EqualizerStore.setAutoPreampEnabled(checked, effectiveScope)
                     },
                 )
 
@@ -726,8 +743,8 @@ fun EqualizerSheetContent(
                     onCheckedChange = { checked ->
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        if (isVaultSession) mutateVault { it.copy(limiterEnabled = checked) }
-                        else EqualizerStore.setLimiterEnabled(checked)
+                        if (isVault) mutateVault { it.copy(limiterEnabled = checked) }
+                        else EqualizerStore.setLimiterEnabled(checked, effectiveScope)
                     },
                 )
 
@@ -740,33 +757,21 @@ fun EqualizerSheetContent(
                     onCheckedChange = { checked ->
                         onUserInteraction?.invoke()
                         HapticUtil.performTabSelect(context, view)
-                        if (isVaultSession) mutateVault { it.copy(crossfeedEnabled = checked) }
-                        else EqualizerStore.setCrossfeedEnabled(checked)
+                        if (isVault) mutateVault { it.copy(crossfeedEnabled = checked) }
+                        else EqualizerStore.setCrossfeedEnabled(checked, effectiveScope)
                     },
                 )
 
-                if (!isVaultSession) {
+                if (!isVault) {
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
                     EqSwitchRow(
                         title = "Per-Device Auto-Switch",
-                        subtitle = "Active route: ${activeRoute.label} · saves separate curve per output",
+                        subtitle = "Active route: ${activeRoute.label} · saves separate ${if (isVideo) "video" else "audio"} curve per output",
                         checked = eqState.perDeviceProfilesEnabled,
                         onCheckedChange = { checked ->
                             onUserInteraction?.invoke()
                             HapticUtil.performTabSelect(context, view)
-                            EqualizerStore.setPerDeviceProfilesEnabled(checked)
-                        },
-                    )
-
-                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
-                    EqSwitchRow(
-                        title = "Apply to Video Player",
-                        subtitle = "Use this equalizer for both Audio and Video playback",
-                        checked = eqState.applyToVideo,
-                        onCheckedChange = { checked ->
-                            onUserInteraction?.invoke()
-                            HapticUtil.performTabSelect(context, view)
-                            EqualizerStore.setApplyToVideo(checked)
+                            EqualizerStore.setPerDeviceProfilesEnabled(checked, effectiveScope)
                         },
                     )
                 }
@@ -841,8 +846,8 @@ fun EqualizerSheetContent(
                 Button(
                     enabled = presetNameInput.trim().isNotEmpty(),
                     onClick = {
-                        if (isVaultSession) mutateVault { EqualizerStore.transformSaveCustomPreset(it, presetNameInput) }
-                        else EqualizerStore.saveCustomPreset(presetNameInput)
+                        if (isVault) mutateVault { EqualizerStore.transformSaveCustomPreset(it, presetNameInput) }
+                        else EqualizerStore.saveCustomPreset(presetNameInput, effectiveScope)
                         showSaveDialog = false
                     },
                 ) {
@@ -865,8 +870,8 @@ fun EqualizerSheetContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (isVaultSession) mutateVault { EqualizerStore.transformDeleteCustomPreset(it, preset.id) }
-                        else EqualizerStore.deleteCustomPreset(preset.id)
+                        if (isVault) mutateVault { EqualizerStore.transformDeleteCustomPreset(it, preset.id) }
+                        else EqualizerStore.deleteCustomPreset(preset.id, effectiveScope)
                         pendingDeletePreset = null
                     },
                 ) {
@@ -927,6 +932,46 @@ private fun FrequencyResponseGraph(
     modifier: Modifier = Modifier,
 ) {
     val latestOnTouch by rememberUpdatedState(onGraphTouchBand)
+    val latestTargets by rememberUpdatedState(spectrumBars)
+    val displayedBars = remember { FloatArray(EqualizerDefaults.SPECTRUM_BAR_COUNT) }
+    var spectrumFrameTick by remember { mutableIntStateOf(0) }
+
+    // 60 fps display-synced chase loop for liquid-smooth bar rise and gentle gravity decay
+    LaunchedEffect(Unit) {
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { nowNs ->
+                val dt = if (lastNs == 0L) {
+                    1f / 60f
+                } else {
+                    ((nowNs - lastNs) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+                }
+                lastNs = nowNs
+                val attack = 1f - exp((-dt * 24f).toDouble()).toFloat()
+                val release = 1f - exp((-dt * 8.5f).toDouble()).toFloat()
+                val targets = latestTargets
+                var changed = false
+                for (i in displayedBars.indices) {
+                    val target = targets.getOrNull(i)?.coerceIn(0f, 1f) ?: 0f
+                    val cur = displayedBars[i]
+                    val next = if (target > cur) {
+                        cur + (target - cur) * attack
+                    } else {
+                        cur + (target - cur) * release
+                    }
+                    val clamped = if (next < 0.004f && target < 0.004f) 0f else next
+                    if (abs(clamped - cur) > 0.001f) {
+                        displayedBars[i] = clamped
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    spectrumFrameTick++
+                }
+            }
+        }
+    }
+
     val curveDb = remember(
         state.bandGainsDb,
         state.preampDb,
@@ -991,20 +1036,29 @@ private fun FrequencyResponseGraph(
             return padTop + norm * usableH
         }
 
-        // Subtle real-time zero-permission FFT spectrum bars behind the EQ curve
-        if (spectrumBars.isNotEmpty()) {
-            val barCount = spectrumBars.size
+        // Liquid-smooth 60 fps zero-permission FFT spectrum bars behind the EQ curve
+        val tickRead = spectrumFrameTick
+        if (tickRead >= 0 && displayedBars.isNotEmpty()) {
+            val barCount = displayedBars.size
             val slotW = w / barCount.toFloat()
-            val barW = (slotW * 0.62f).coerceAtLeast(2.dp.toPx())
+            val barW = (slotW * 0.64f).coerceAtLeast(2.dp.toPx())
             val bottomY = h - padBottom
             for (i in 0 until barCount) {
-                val lvl = spectrumBars[i].coerceIn(0f, 1f)
-                if (lvl <= 0.02f) continue
+                val lvl = displayedBars[i].coerceIn(0f, 1f)
+                if (lvl <= 0.008f) continue
                 val barH = (lvl * usableH * 0.92f).coerceAtLeast(1.5.dp.toPx())
                 val left = i * slotW + (slotW - barW) * 0.5f
+                val topY = bottomY - barH
                 drawRoundRect(
-                    color = spectrumColor,
-                    topLeft = Offset(left, bottomY - barH),
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            spectrumColor.copy(alpha = (spectrumColor.alpha * 1.45f).coerceAtMost(0.45f)),
+                            spectrumColor.copy(alpha = (spectrumColor.alpha * 0.25f).coerceAtLeast(0.03f)),
+                        ),
+                        startY = topY,
+                        endY = bottomY,
+                    ),
+                    topLeft = Offset(left, topY),
                     size = Size(barW, barH),
                     cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                 )
@@ -1284,8 +1338,8 @@ fun PlayerM3BottomSheetContainer(
             contentColor = cs.onSurface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp),
+                .widthIn(max = 560.dp)
+                .fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1311,12 +1365,14 @@ fun PlayerM3BottomSheetContainer(
 fun showEqualizerBottomSheetDialog(
     context: Context,
     isVaultSession: Boolean = false,
+    scope: EqualizerScope = if (isVaultSession) EqualizerScope.VAULT else EqualizerScope.AUDIO,
     secureWindow: Boolean = false,
     onVaultStatePersist: ((EqualizerState) -> Unit)? = null,
     onDialogVisibilityChange: ((Boolean) -> Unit)? = null,
     onDialogCreated: ((BottomSheetDialog) -> Unit)? = null,
     onUserInteraction: (() -> Unit)? = null,
 ): BottomSheetDialog {
+    val effectiveScope = if (isVaultSession) EqualizerScope.VAULT else scope
     val dialog = BottomSheetDialog(context)
     if (isVaultSession || secureWindow) {
         com.deniscerri.ytdl.vault.VaultRuntimeGuard.hardenWindow(
@@ -1331,6 +1387,7 @@ fun showEqualizerBottomSheetDialog(
                 PlayerM3BottomSheetContainer { sheetBg ->
                     EqualizerSheetContent(
                         isVaultSession = isVaultSession,
+                        scope = effectiveScope,
                         onVaultStatePersist = onVaultStatePersist,
                         onUserInteraction = onUserInteraction,
                         sheetBackgroundColor = sheetBg,

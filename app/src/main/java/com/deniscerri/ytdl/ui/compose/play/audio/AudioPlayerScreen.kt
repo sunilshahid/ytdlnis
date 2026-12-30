@@ -38,7 +38,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -95,6 +94,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1539,7 +1539,8 @@ fun AudioPlayerScreen(
                 color = queueSheetTint,
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(with(density) { panelHeightPx.toDp() })
                     .offset {
                         val slideY = panelTopPx + (1f - qProg) * panelHeightPx
                         IntOffset(0, slideY.roundToInt())
@@ -1611,67 +1612,116 @@ fun AudioPlayerScreen(
                         }
                     }
 
-                    // M3E Segmented Queue Cards with smooth continuous Drag-to-Reorder (= handles)
-                    // + edge auto-scroll so any item can glide effortlessly across the entire playlist.
-                    val latestQueue by rememberUpdatedState(state.queue)
+                    // M3E Segmented Queue Cards with smooth local in-memory Drag-to-Reorder (= handles),
+                    // shrinking focus neighbors, feather-light micro-haptics, and true-viewport vsync
+                    // edge auto-scrolling (commits once to PlaybackController on finger release).
+                    val syncedQueueEntries = remember(state.queue) {
+                        val seenCounts = HashMap<String, Int>()
+                        state.queue.map { qItem ->
+                            val occ = (seenCounts[qItem.mediaId] ?: 0) + 1
+                            seenCounts[qItem.mediaId] = occ
+                            "${qItem.mediaId}#$occ" to qItem
+                        }
+                    }
+                    var localDragEntries by remember {
+                        mutableStateOf<List<Pair<String, com.deniscerri.ytdl.playback.model.PlaybackItem>>?>(null)
+                    }
+                    var dragStartIndex by remember { mutableIntStateOf(-1) }
                     var draggedIndex by remember { mutableIntStateOf(-1) }
                     var dragOffsetY by remember { mutableFloatStateOf(0f) }
                     var activeDragPointerY by remember { mutableFloatStateOf(-1f) }
                     var listViewportHeightPx by remember { mutableFloatStateOf(0f) }
+                    val displayedEntries = localDragEntries ?: syncedQueueEntries
+                    val latestDisplayedEntries by rememberUpdatedState(displayedEntries)
+                    val latestSyncedEntries by rememberUpdatedState(syncedQueueEntries)
                     val defaultStridePx = with(density) { 68.dp.toPx() }
                     val rowGapPx = with(density) { 2.dp.toPx() }
                     val handleZoneWidthPx = with(density) { 64.dp.toPx() }
 
+                    val effectiveCurrentIndex = remember(state.currentIndex, dragStartIndex, draggedIndex) {
+                        val baseCur = state.currentIndex
+                        val from = dragStartIndex
+                        val to = draggedIndex
+                        when {
+                            from < 0 || to < 0 || from == to -> baseCur
+                            baseCur == from -> to
+                            from < baseCur && to >= baseCur -> baseCur - 1
+                            from > baseCur && to <= baseCur -> baseCur + 1
+                            else -> baseCur
+                        }
+                    }
+
+                    fun swapLocalEntries(from: Int, to: Int) {
+                        val curList = (localDragEntries ?: latestSyncedEntries).toMutableList()
+                        if (from !in curList.indices || to !in curList.indices || from == to) return
+                        val moved = curList.removeAt(from)
+                        curList.add(to, moved)
+                        localDragEntries = curList
+                    }
+
                     fun performCrossedSwaps() {
-                        val queueSize = latestQueue.size
+                        val queueSize = latestDisplayedEntries.size
                         if (draggedIndex !in 0 until queueSize) return
                         val visible = queueListState.layoutInfo.visibleItemsInfo
                         val curInfo = visible.firstOrNull { it.index == draggedIndex }
                         val stride = ((curInfo?.size?.toFloat() ?: defaultStridePx) + rowGapPx).coerceAtLeast(1f)
-                        while (dragOffsetY > stride * 0.52f && draggedIndex < queueSize - 1) {
+                        while (dragOffsetY > stride * 0.50f && draggedIndex < queueSize - 1) {
                             val nextIdx = draggedIndex + 1
-                            PlaybackController.moveInQueue(draggedIndex, nextIdx)
+                            swapLocalEntries(draggedIndex, nextIdx)
                             draggedIndex = nextIdx
                             dragOffsetY -= stride
-                            HapticUtil.performStepTick(context, view)
+                            HapticUtil.performSubtleDragTick(context, view)
                         }
-                        while (dragOffsetY < -stride * 0.52f && draggedIndex > 0) {
+                        while (dragOffsetY < -stride * 0.50f && draggedIndex > 0) {
                             val prevIdx = draggedIndex - 1
-                            PlaybackController.moveInQueue(draggedIndex, prevIdx)
+                            swapLocalEntries(draggedIndex, prevIdx)
                             draggedIndex = prevIdx
                             dragOffsetY += stride
-                            HapticUtil.performStepTick(context, view)
+                            HapticUtil.performSubtleDragTick(context, view)
                         }
                         if (draggedIndex == 0 && dragOffsetY < 0f) dragOffsetY = 0f
                         if (draggedIndex == queueSize - 1 && dragOffsetY > 0f) dragOffsetY = 0f
                     }
 
-                    // Smooth edge auto-scrolling when dragging near top or bottom of the Queue
-                    LaunchedEffect(draggedIndex >= 0) {
-                        if (draggedIndex < 0) return@LaunchedEffect
-                        val edgeZonePx = with(density) { 80.dp.toPx() }
-                        val maxSpeedPxPerFrame = with(density) { 18.dp.toPx() }
+                    // Vsync-paced smooth edge auto-scrolling when dragging near top or bottom of visible viewport
+                    val isDraggingQueue = draggedIndex >= 0
+                    LaunchedEffect(isDraggingQueue) {
+                        if (!isDraggingQueue) return@LaunchedEffect
+                        val edgeZonePx = with(density) { 108.dp.toPx() }
+                        val minSpeedPxPerSec = with(density) { 150.dp.toPx() }
+                        val maxSpeedPxPerSec = with(density) { 980.dp.toPx() }
+                        var lastNs = 0L
                         while (draggedIndex >= 0) {
-                            val y = activeDragPointerY
-                            val h = listViewportHeightPx
-                            var scrollBy = 0f
-                            if (y >= 0f && h > edgeZonePx * 2f) {
-                                if (y < edgeZonePx) {
-                                    val t = ((edgeZonePx - y) / edgeZonePx).coerceIn(0f, 1f)
-                                    scrollBy = -maxSpeedPxPerFrame * t * t
-                                } else if (y > h - edgeZonePx) {
-                                    val t = ((y - (h - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
-                                    scrollBy = maxSpeedPxPerFrame * t * t
+                            withFrameNanos { nowNs ->
+                                val dt = if (lastNs == 0L) {
+                                    1f / 60f
+                                } else {
+                                    ((nowNs - lastNs) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+                                }
+                                lastNs = nowNs
+                                val y = activeDragPointerY
+                                val h = listViewportHeightPx
+                                var scrollBy = 0f
+                                if (y >= 0f && h > 40f) {
+                                    val effectiveEdge = edgeZonePx.coerceAtMost(h * 0.34f)
+                                    if (y < effectiveEdge) {
+                                        val t = ((effectiveEdge - y) / effectiveEdge).coerceIn(0f, 1f)
+                                        val speed = minSpeedPxPerSec + (maxSpeedPxPerSec - minSpeedPxPerSec) * t * t
+                                        scrollBy = -speed * dt
+                                    } else if (y > h - effectiveEdge) {
+                                        val t = ((y - (h - effectiveEdge)) / effectiveEdge).coerceIn(0f, 1f)
+                                        val speed = minSpeedPxPerSec + (maxSpeedPxPerSec - minSpeedPxPerSec) * t * t
+                                        scrollBy = speed * dt
+                                    }
+                                }
+                                if (scrollBy != 0f) {
+                                    val consumed = queueListState.dispatchRawDelta(scrollBy)
+                                    if (consumed != 0f) {
+                                        dragOffsetY += consumed
+                                        performCrossedSwaps()
+                                    }
                                 }
                             }
-                            if (scrollBy != 0f) {
-                                val consumed = queueListState.scrollBy(scrollBy)
-                                if (consumed != 0f) {
-                                    dragOffsetY += consumed
-                                    performCrossedSwaps()
-                                }
-                            }
-                            kotlinx.coroutines.delay(16L)
                         }
                     }
 
@@ -1696,13 +1746,16 @@ fun AudioPlayerScreen(
                                         down.position.y >= info.offset &&
                                             down.position.y <= info.offset + info.size
                                     } ?: return@awaitEachGesture
-                                    if (hitItem.index !in latestQueue.indices) return@awaitEachGesture
+                                    val initialEntries = latestSyncedEntries
+                                    if (hitItem.index !in initialEntries.indices) return@awaitEachGesture
 
                                     down.consume()
+                                    localDragEntries = initialEntries
+                                    dragStartIndex = hitItem.index
                                     draggedIndex = hitItem.index
                                     dragOffsetY = 0f
                                     activeDragPointerY = down.position.y
-                                    HapticUtil.performTabSelect(context, view)
+                                    HapticUtil.performSubtleDragPickup(context, view)
 
                                     try {
                                         while (true) {
@@ -1723,41 +1776,75 @@ fun AudioPlayerScreen(
                                             }
                                         }
                                     } finally {
+                                        val commitFrom = dragStartIndex
+                                        val commitTo = draggedIndex
+                                        localDragEntries = null
+                                        dragStartIndex = -1
                                         draggedIndex = -1
                                         dragOffsetY = 0f
                                         activeDragPointerY = -1f
+                                        if (commitFrom >= 0 && commitTo >= 0 && commitFrom != commitTo) {
+                                            PlaybackController.moveInQueue(commitFrom, commitTo)
+                                        }
                                     }
                                 }
                             },
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         itemsIndexed(
-                            items = state.queue,
-                        ) { index, queueItem ->
-                            val isCurrent = index == state.currentIndex
+                            items = displayedEntries,
+                            key = { _, entry -> entry.first },
+                        ) { index, (_, queueItem) ->
+                            val isCurrent = index == effectiveCurrentIndex
                             val isDraggingThis = draggedIndex == index
-                            val cardShape = segmentedItemShape(index, state.queue.size)
+                            val cardShape = segmentedItemShape(index, displayedEntries.size)
                             val cardBg = when {
-                                isDraggingThis -> accentContainerColor.copy(alpha = 0.28f)
+                                isDraggingThis -> accentContainerColor.copy(alpha = 0.30f)
                                 isCurrent -> accentContainerColor.copy(alpha = 0.18f)
                                 else -> Color.White.copy(alpha = 0.065f)
                             }
+                            val rowScale by animateFloatAsState(
+                                targetValue = when {
+                                    isDraggingThis -> 1.03f
+                                    isDraggingQueue -> 0.955f
+                                    else -> 1f
+                                },
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                                label = "queue_row_scale",
+                            )
+                            val rowAlpha by animateFloatAsState(
+                                targetValue = if (isDraggingQueue && !isDraggingThis) 0.74f else 1f,
+                                animationSpec = tween(140),
+                                label = "queue_row_alpha",
+                            )
                             Surface(
                                 shape = cardShape,
                                 color = cardBg,
+                                shadowElevation = if (isDraggingThis) 10.dp else 0.dp,
                                 border = if (isCurrent || isDraggingThis) {
-                                    BorderStroke(1.dp, accentContainerColor.copy(alpha = 0.50f))
+                                    BorderStroke(
+                                        width = if (isDraggingThis) 1.5.dp else 1.dp,
+                                        color = accentContainerColor.copy(alpha = if (isDraggingThis) 0.85f else 0.50f),
+                                    )
                                 } else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (!isDraggingThis) {
+                                            Modifier.animateItem(
+                                                placementSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .zIndex(if (isDraggingThis) 10f else 0f)
                                     .graphicsLayer {
-                                        if (isDraggingThis) {
-                                            translationY = dragOffsetY
-                                            scaleX = 1.02f
-                                            scaleY = 1.02f
-                                        }
+                                        translationY = if (isDraggingThis) dragOffsetY else 0f
+                                        scaleX = rowScale
+                                        scaleY = rowScale
+                                        alpha = rowAlpha
                                     }
                                     .clip(cardShape)
                                     .clickable {

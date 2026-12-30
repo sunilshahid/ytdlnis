@@ -17,23 +17,45 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Process-wide reactive store for the 10-band Media3 Equalizer with **strict Private Vault isolation**:
+ * Independent equalizer target profiles:
+ * - [AUDIO]: public Music / Audio Player EQ (with optional Per-Device Auto-Switch).
+ * - [VIDEO]: public Video Player EQ (independent ON/OFF & curve; defaults to Off until enabled).
+ * - [VAULT]: Private Vault EQ (strictly RAM-only while unlocked, encrypted in VaultSettings, zeroed on lock).
+ */
+enum class EqualizerScope {
+    AUDIO,
+    VIDEO,
+    VAULT,
+}
+
+/**
+ * Process-wide reactive store for the 10-band Media3 Equalizer with **strict Private Vault isolation**
+ * and independent **Audio** vs **Video** EQ profiles:
  *
- * - **Public Audio/Video (`state`)** is stored in app SharedPreferences (`ytdlnis_equalizer_state_v1`)
- *   and supports optional Per-Device Auto-Switching across Speaker / 3.5mm Wired / USB DAC / Bluetooth.
+ * - **Public Audio (`state`)** is stored in `ytdlnis_equalizer_state_v1`.
+ * - **Public Video (`videoState`)** is stored independently in `ytdlnis_equalizer_video_state_v1`
+ *   (defaults to Off/Flat until explicitly enabled in Video Player). Saved custom preset templates
+ *   are shared between Audio and Video for convenience, while ON/OFF, active preset, bands, preamp,
+ *   shelves, balance, crossfeed, and per-device profiles remain completely independent.
  * - **Private Vault (`vaultState`)** lives **strictly in RAM** while a Vault session is unlocked,
  *   is persisted ONLY inside encrypted `VaultSettings` (`cfg_0.bin` / `cfg_1.bin`), NEVER reads or
  *   writes public SharedPreferences, and is immediately zeroed back to Flat/Off on Vault lock.
  */
 object EqualizerStore {
-    private const val PREF_KEY = "ytdlnis_equalizer_state_v1"
+    private const val PREF_KEY_AUDIO = "ytdlnis_equalizer_state_v1"
+    private const val PREF_KEY_VIDEO = "ytdlnis_equalizer_video_state_v1"
 
     private val initLock = Any()
     @Volatile
     private var appPrefs: SharedPreferences? = null
 
     private val _state = MutableStateFlow(EqualizerState())
+    /** Public Audio Player equalizer state. */
     val state: StateFlow<EqualizerState> = _state.asStateFlow()
+
+    private val _videoState = MutableStateFlow(EqualizerState())
+    /** Independent public Video Player equalizer state (defaults to Off until explicitly enabled). */
+    val videoState: StateFlow<EqualizerState> = _videoState.asStateFlow()
 
     /** Strictly isolated RAM-only EqualizerState for the active unlocked Private Vault session. */
     private val _vaultState = MutableStateFlow(EqualizerState())
@@ -60,8 +82,25 @@ object EqualizerStore {
     private val versionCounter = AtomicLong(1L)
     val version: Long get() = versionCounter.get()
 
+    private val videoVersionCounter = AtomicLong(1L)
+    val videoVersion: Long get() = videoVersionCounter.get()
+
     private val vaultVersionCounter = AtomicLong(1L)
     val vaultVersion: Long get() = vaultVersionCounter.get()
+
+    fun stateFlowFor(scope: EqualizerScope): StateFlow<EqualizerState> = when (scope) {
+        EqualizerScope.AUDIO -> state
+        EqualizerScope.VIDEO -> videoState
+        EqualizerScope.VAULT -> vaultState
+    }
+
+    fun currentState(scope: EqualizerScope): EqualizerState = stateFlowFor(scope).value
+
+    fun versionFor(scope: EqualizerScope): Long = when (scope) {
+        EqualizerScope.AUDIO -> version
+        EqualizerScope.VIDEO -> videoVersion
+        EqualizerScope.VAULT -> vaultVersion
+    }
 
     fun init(context: Context) {
         if (appPrefs != null) return
@@ -70,11 +109,25 @@ object EqualizerStore {
             val appCtx = context.applicationContext
             val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
             appPrefs = prefs
-            val loaded = EqualizerState.fromJsonString(prefs.getString(PREF_KEY, null))
-            _state.value = loaded
+            val loadedAudio = EqualizerState.fromJsonString(prefs.getString(PREF_KEY_AUDIO, null))
+            val loadedVideo = EqualizerState.fromJsonString(prefs.getString(PREF_KEY_VIDEO, null))
+            val mergedPublicPresets = mergeCustomPresets(loadedAudio.customPresets, loadedVideo.customPresets)
+            _state.value = loadedAudio.copy(customPresets = mergedPublicPresets).normalized()
+            _videoState.value = loadedVideo.copy(customPresets = mergedPublicPresets).normalized()
             versionCounter.incrementAndGet()
+            videoVersionCounter.incrementAndGet()
             registerAudioRouteMonitor(appCtx)
         }
+    }
+
+    private fun mergeCustomPresets(
+        first: List<EqualizerPreset>,
+        second: List<EqualizerPreset>,
+    ): List<EqualizerPreset> {
+        val byId = LinkedHashMap<String, EqualizerPreset>()
+        for (p in first) byId[p.id] = p
+        for (p in second) byId.putIfAbsent(p.id, p)
+        return byId.values.toList().takeLast(EqualizerDefaults.MAX_CUSTOM_PRESETS)
     }
 
     // ── Vault-isolated RAM state (zero public SharedPreferences touch) ───────
@@ -217,93 +270,154 @@ object EqualizerStore {
         )
     }
 
-    // ── Public Audio/Video Mutators ──────────────────────────────────────────
+    // ── Public Audio & Video Mutators (Independent curves; shared saved custom presets) ──
 
-    fun setEnabled(enabled: Boolean) = updatePublic { it.copy(enabled = enabled) }
+    fun setEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { it.copy(enabled = enabled) }
 
-    fun setApplyToVideo(apply: Boolean) = updatePublic(recordRouteProfile = false) { it.copy(applyToVideo = apply) }
+    fun setLimiterEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope, recordRouteProfile = false) { it.copy(limiterEnabled = enabled) }
 
-    fun setLimiterEnabled(enabled: Boolean) = updatePublic(recordRouteProfile = false) { it.copy(limiterEnabled = enabled) }
+    fun setAutoPreampEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { it.copy(autoPreampEnabled = enabled) }
 
-    fun setAutoPreampEnabled(enabled: Boolean) = updatePublic { it.copy(autoPreampEnabled = enabled) }
+    fun setSmoothCurveEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope, recordRouteProfile = false) { it.copy(smoothCurveEnabled = enabled) }
 
-    fun setSmoothCurveEnabled(enabled: Boolean) = updatePublic(recordRouteProfile = false) { it.copy(smoothCurveEnabled = enabled) }
+    fun setCrossfeedEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { it.copy(crossfeedEnabled = enabled) }
 
-    fun setCrossfeedEnabled(enabled: Boolean) = updatePublic { it.copy(crossfeedEnabled = enabled) }
-
-    fun setPerDeviceProfilesEnabled(enabled: Boolean) = updatePublic(recordRouteProfile = false) { cur ->
-        val nextProfiles = if (enabled) {
-            cur.deviceProfiles + (_activeRoute.value.id to cur.toDeviceProfile())
-        } else {
-            cur.deviceProfiles
+    fun setPerDeviceProfilesEnabled(enabled: Boolean, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope, recordRouteProfile = false) { cur ->
+            val nextProfiles = if (enabled) {
+                cur.deviceProfiles + (_activeRoute.value.id to cur.toDeviceProfile())
+            } else {
+                cur.deviceProfiles
+            }
+            cur.copy(
+                perDeviceProfilesEnabled = enabled,
+                deviceProfiles = nextProfiles,
+            )
         }
-        cur.copy(
-            perDeviceProfilesEnabled = enabled,
-            deviceProfiles = nextProfiles,
-        )
+
+    fun setBandGain(index: Int, gainDb: Float, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            transformBandGain(cur, index, gainDb)
+        }
+
+    fun setPreamp(preampDb: Float, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            cur.copy(
+                autoPreampEnabled = false,
+                preampDb = EqualizerState.snapHalfDb(preampDb)
+                    .coerceIn(EqualizerDefaults.MIN_GAIN_DB, EqualizerDefaults.MAX_GAIN_DB),
+            )
+        }
+
+    fun setBassBoost(bassDb: Float, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            cur.copy(
+                bassBoostDb = EqualizerState.snapHalfDb(bassDb).coerceIn(0f, EqualizerDefaults.MAX_SHELF_DB)
+            )
+        }
+
+    fun setTrebleBoost(trebleDb: Float, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            cur.copy(
+                trebleBoostDb = EqualizerState.snapHalfDb(trebleDb).coerceIn(0f, EqualizerDefaults.MAX_SHELF_DB)
+            )
+        }
+
+    fun setBalance(balance: Float, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            val clamped = ((balance * 20f).toInt() / 20f).coerceIn(-1f, 1f)
+            cur.copy(balance = clamped)
+        }
+
+    fun selectPreset(presetId: String, scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            transformSelectPreset(cur, presetId)
+        }
+
+    fun resetToFlat(scope: EqualizerScope = EqualizerScope.AUDIO) =
+        updatePublicScope(scope) { cur ->
+            transformResetToFlat(cur)
+        }
+
+    fun saveCustomPreset(rawName: String, scope: EqualizerScope = EqualizerScope.AUDIO) {
+        if (scope == EqualizerScope.VAULT) return
+        val (nextAudio, nextVideo) = synchronized(initLock) {
+            val targetFlow = if (scope == EqualizerScope.VIDEO) _videoState else _state
+            val updatedTarget = transformSaveCustomPreset(targetFlow.value, rawName).normalized()
+            val sharedPresets = updatedTarget.customPresets
+            val newAudio = if (scope == EqualizerScope.AUDIO) {
+                updatedTarget
+            } else {
+                _state.value.copy(customPresets = sharedPresets).normalized()
+            }
+            val newVideo = if (scope == EqualizerScope.VIDEO) {
+                updatedTarget
+            } else {
+                _videoState.value.copy(customPresets = sharedPresets).normalized()
+            }
+            _state.value = newAudio
+            _videoState.value = newVideo
+            versionCounter.incrementAndGet()
+            videoVersionCounter.incrementAndGet()
+            newAudio to newVideo
+        }
+        appPrefs?.edit()
+            ?.putString(PREF_KEY_AUDIO, nextAudio.toJsonString())
+            ?.putString(PREF_KEY_VIDEO, nextVideo.toJsonString())
+            ?.apply()
     }
 
-    fun setBandGain(index: Int, gainDb: Float) = updatePublic { cur ->
-        transformBandGain(cur, index, gainDb)
+    fun deleteCustomPreset(presetId: String, scope: EqualizerScope = EqualizerScope.AUDIO) {
+        if (scope == EqualizerScope.VAULT) return
+        val (nextAudio, nextVideo) = synchronized(initLock) {
+            val newAudio = transformDeleteCustomPreset(_state.value, presetId).normalized()
+            val newVideo = transformDeleteCustomPreset(_videoState.value, presetId).normalized()
+            _state.value = newAudio
+            _videoState.value = newVideo
+            versionCounter.incrementAndGet()
+            videoVersionCounter.incrementAndGet()
+            newAudio to newVideo
+        }
+        appPrefs?.edit()
+            ?.putString(PREF_KEY_AUDIO, nextAudio.toJsonString())
+            ?.putString(PREF_KEY_VIDEO, nextVideo.toJsonString())
+            ?.apply()
     }
 
-    fun setPreamp(preampDb: Float) = updatePublic { cur ->
-        cur.copy(
-            autoPreampEnabled = false,
-            preampDb = EqualizerState.snapHalfDb(preampDb)
-                .coerceIn(EqualizerDefaults.MIN_GAIN_DB, EqualizerDefaults.MAX_GAIN_DB),
-        )
+    internal fun resetPublicStatesForTest() {
+        synchronized(initLock) {
+            _state.value = EqualizerState()
+            _videoState.value = EqualizerState()
+            versionCounter.incrementAndGet()
+            videoVersionCounter.incrementAndGet()
+        }
     }
 
-    fun setBassBoost(bassDb: Float) = updatePublic { cur ->
-        cur.copy(
-            bassBoostDb = EqualizerState.snapHalfDb(bassDb).coerceIn(0f, EqualizerDefaults.MAX_SHELF_DB)
-        )
-    }
-
-    fun setTrebleBoost(trebleDb: Float) = updatePublic { cur ->
-        cur.copy(
-            trebleBoostDb = EqualizerState.snapHalfDb(trebleDb).coerceIn(0f, EqualizerDefaults.MAX_SHELF_DB)
-        )
-    }
-
-    fun setBalance(balance: Float) = updatePublic { cur ->
-        val clamped = ((balance * 20f).toInt() / 20f).coerceIn(-1f, 1f)
-        cur.copy(balance = clamped)
-    }
-
-    fun selectPreset(presetId: String) = updatePublic { cur ->
-        transformSelectPreset(cur, presetId)
-    }
-
-    fun resetToFlat() = updatePublic { cur ->
-        transformResetToFlat(cur)
-    }
-
-    fun saveCustomPreset(rawName: String) = updatePublic { cur ->
-        transformSaveCustomPreset(cur, rawName)
-    }
-
-    fun deleteCustomPreset(presetId: String) = updatePublic { cur ->
-        transformDeleteCustomPreset(cur, presetId)
-    }
-
-    private fun updatePublic(
+    private fun updatePublicScope(
+        scope: EqualizerScope,
         recordRouteProfile: Boolean = true,
         transform: (EqualizerState) -> EqualizerState,
     ) {
+        if (scope == EqualizerScope.VAULT) return
+        val isVideo = scope == EqualizerScope.VIDEO
         val next = synchronized(initLock) {
-            val base = transform(_state.value).normalized()
+            val flow = if (isVideo) _videoState else _state
+            val base = transform(flow.value).normalized()
             val updated = if (recordRouteProfile && base.perDeviceProfilesEnabled) {
                 base.copy(deviceProfiles = base.deviceProfiles + (_activeRoute.value.id to base.toDeviceProfile()))
             } else {
                 base
             }
-            _state.value = updated
-            versionCounter.incrementAndGet()
+            flow.value = updated
+            if (isVideo) videoVersionCounter.incrementAndGet() else versionCounter.incrementAndGet()
             updated
         }
-        appPrefs?.edit()?.putString(PREF_KEY, next.toJsonString())?.apply()
+        appPrefs?.edit()?.putString(if (isVideo) PREF_KEY_VIDEO else PREF_KEY_AUDIO, next.toJsonString())?.apply()
     }
 
     // ── Public Audio Device Route Monitoring (API 23+) ───────────────────────
@@ -328,16 +442,34 @@ object EqualizerStore {
         val prev = _activeRoute.value
         _activeRoute.value = route
         if (!applyProfile || route == prev) return
-        val next = synchronized(initLock) {
-            val cur = _state.value
-            if (!cur.perDeviceProfilesEnabled) return
-            val saved = cur.deviceProfiles[route.id] ?: return
-            val switched = cur.withDeviceProfile(saved)
-            _state.value = switched
-            versionCounter.incrementAndGet()
-            switched
+        var newAudio: EqualizerState? = null
+        var newVideo: EqualizerState? = null
+        synchronized(initLock) {
+            val curAudio = _state.value
+            if (curAudio.perDeviceProfilesEnabled) {
+                curAudio.deviceProfiles[route.id]?.let { saved ->
+                    val switched = curAudio.withDeviceProfile(saved)
+                    _state.value = switched
+                    versionCounter.incrementAndGet()
+                    newAudio = switched
+                }
+            }
+            val curVideo = _videoState.value
+            if (curVideo.perDeviceProfilesEnabled) {
+                curVideo.deviceProfiles[route.id]?.let { saved ->
+                    val switched = curVideo.withDeviceProfile(saved)
+                    _videoState.value = switched
+                    videoVersionCounter.incrementAndGet()
+                    newVideo = switched
+                }
+            }
         }
-        appPrefs?.edit()?.putString(PREF_KEY, next.toJsonString())?.apply()
+        if (newAudio != null || newVideo != null) {
+            appPrefs?.edit()?.apply {
+                newAudio?.let { putString(PREF_KEY_AUDIO, it.toJsonString()) }
+                newVideo?.let { putString(PREF_KEY_VIDEO, it.toJsonString()) }
+            }?.apply()
+        }
     }
 
     private fun detectCurrentRoute(am: AudioManager): AudioOutputRoute {

@@ -4084,6 +4084,52 @@ class VaultCryptoAndEnvelopeTest {
         assertEquals(fill, com.deniscerri.ytdl.util.VideoPlayerUtil.resolveEffectiveResizeMode(fill, false, 1920, 1080))
     }
 
+    @Test
+    fun equalizerStore_audioVideoVaultScopesAreIndependentWhilePublicPresetsShare() {
+        val store = com.deniscerri.ytdl.playback.audio.EqualizerStore
+        val audioScope = com.deniscerri.ytdl.playback.audio.EqualizerScope.AUDIO
+        val videoScope = com.deniscerri.ytdl.playback.audio.EqualizerScope.VIDEO
+        store.resetPublicStatesForTest()
+        store.clearVaultSessionState()
+
+        try {
+            // Turning on Audio EQ + selecting Pop leaves Video EQ OFF and Flat
+            store.selectPreset("pop", audioScope)
+            assertTrue(store.state.value.enabled)
+            assertEquals("pop", store.state.value.presetId)
+            assertFalse("Video EQ must stay Off until explicitly enabled", store.videoState.value.enabled)
+            assertEquals(com.deniscerri.ytdl.playback.audio.EqualizerDefaults.PRESET_FLAT_ID, store.videoState.value.presetId)
+
+            // Tuning Video EQ independently (Rock) never overwrites Audio EQ (Pop)
+            store.selectPreset("rock", videoScope)
+            assertTrue(store.videoState.value.enabled)
+            assertEquals("rock", store.videoState.value.presetId)
+            assertEquals("pop", store.state.value.presetId)
+
+            // Saving a custom preset in Audio makes it available in Video too, NEVER in Private Vault!
+            store.setBandGain(0, 6.0f, audioScope)
+            store.saveCustomPreset("Night IEM", audioScope)
+            assertTrue(store.state.value.customPresets.any { it.name == "Night IEM" })
+            assertTrue("Saved Audio custom preset should appear in Video preset list", store.videoState.value.customPresets.any { it.name == "Night IEM" })
+            assertTrue("Private Vault must NEVER receive public custom presets", store.vaultState.value.customPresets.isEmpty())
+            assertEquals("rock", store.videoState.value.presetId)
+
+            // 512-point FFT analyzer distinguishes low-bass 120 Hz from high treble cleanly
+            assertEquals(512, com.deniscerri.ytdl.playback.audio.RealtimeSpectrumAnalyzer.FFT_SIZE)
+            val sr = 48_000
+            val bassMono = FloatArray(com.deniscerri.ytdl.playback.audio.RealtimeSpectrumAnalyzer.FFT_SIZE) { n ->
+                (0.7 * kotlin.math.sin(2.0 * kotlin.math.PI * 180.0 * n / sr.toDouble())).toFloat()
+            }
+            val bars = com.deniscerri.ytdl.playback.audio.RealtimeSpectrumAnalyzer(sr, 1).computeFromMonoSamples(bassMono)
+            val bassPeak = bars.slice(0..7).maxOrNull() ?: 0f
+            val trebleFloor = bars.slice(18..23).maxOrNull() ?: 0f
+            assertTrue("512-pt FFT should peak strongly on 180 Hz bass ($bassPeak vs treble $trebleFloor)", bassPeak > 0.55f && bassPeak > trebleFloor + 0.30f)
+        } finally {
+            store.resetPublicStatesForTest()
+            store.clearVaultSessionState()
+        }
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

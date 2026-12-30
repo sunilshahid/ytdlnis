@@ -1,11 +1,19 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -90,7 +98,7 @@ import com.deniscerri.ytdl.vault.download.VaultDownloadJob
 import com.deniscerri.ytdl.vault.download.VaultDownloadStatus
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun VaultGalleryContent(
     items: List<VaultUiItem>,
@@ -474,53 +482,75 @@ fun VaultGalleryContent(
                     }
                 }
             } else {
-                if (layoutMode == VaultLayoutMode.GRID) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 160.dp),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(items, key = { it.meta.id }) { item ->
-                            val isSelected = item.meta.id in selectedIds
-                            VaultItemGridCard(
-                                item = item,
-                                isSelected = isSelected,
-                                isSelectionMode = isSelectionMode,
-                                visibleFields = visibleFields,
-                                onClick = { onItemClick(item) },
-                                onLongClick = { onItemLongClick(item) },
-                                onInfo = { onItemInfo(item) },
-                                onRename = { onItemRename(item) },
-                                onExport = { onItemExport(item) },
-                                onDelete = { onItemDelete(item) },
-                                onMenuVisibilityChange = onMenuVisibilityChange,
-                            )
-                        }
+                val layoutBoundsTransform = remember {
+                    BoundsTransform { _, _ ->
+                        spring(dampingRatio = 0.84f, stiffness = 360f)
                     }
-                } else {
-                    LazyColumn(
+                }
+                SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+                    AnimatedContent(
+                        targetState = layoutMode,
+                        transitionSpec = {
+                            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                        },
+                        label = "vault_gallery_layout_morph",
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        itemsIndexed(items, key = { _, it -> it.meta.id }) { index, item ->
-                            val isSelected = item.meta.id in selectedIds
-                            VaultItemListCard(
-                                item = item,
-                                isSelected = isSelected,
-                                isSelectionMode = isSelectionMode,
-                                visibleFields = visibleFields,
-                                shape = segmentedItemShape(index, items.size),
-                                onClick = { onItemClick(item) },
-                                onLongClick = { onItemLongClick(item) },
-                                onInfo = { onItemInfo(item) },
-                                onRename = { onItemRename(item) },
-                                onExport = { onItemExport(item) },
-                                onDelete = { onItemDelete(item) },
-                                onMenuVisibilityChange = onMenuVisibilityChange,
-                            )
+                    ) { targetMode ->
+                        if (targetMode == VaultLayoutMode.GRID) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 160.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(items, key = { it.meta.id }) { item ->
+                                    val isSelected = item.meta.id in selectedIds
+                                    VaultItemGridCard(
+                                        item = item,
+                                        isSelected = isSelected,
+                                        isSelectionMode = isSelectionMode,
+                                        visibleFields = visibleFields,
+                                        onClick = { onItemClick(item) },
+                                        onLongClick = { onItemLongClick(item) },
+                                        onInfo = { onItemInfo(item) },
+                                        onRename = { onItemRename(item) },
+                                        onExport = { onItemExport(item) },
+                                        onDelete = { onItemDelete(item) },
+                                        onMenuVisibilityChange = onMenuVisibilityChange,
+                                        sharedTransitionScope = this@SharedTransitionLayout,
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                        boundsTransform = layoutBoundsTransform,
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                itemsIndexed(items, key = { _, it -> it.meta.id }) { index, item ->
+                                    val isSelected = item.meta.id in selectedIds
+                                    VaultItemListCard(
+                                        item = item,
+                                        isSelected = isSelected,
+                                        isSelectionMode = isSelectionMode,
+                                        visibleFields = visibleFields,
+                                        shape = segmentedItemShape(index, items.size),
+                                        onClick = { onItemClick(item) },
+                                        onLongClick = { onItemLongClick(item) },
+                                        onInfo = { onItemInfo(item) },
+                                        onRename = { onItemRename(item) },
+                                        onExport = { onItemExport(item) },
+                                        onDelete = { onItemDelete(item) },
+                                        onMenuVisibilityChange = onMenuVisibilityChange,
+                                        sharedTransitionScope = this@SharedTransitionLayout,
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                        boundsTransform = layoutBoundsTransform,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -529,6 +559,7 @@ fun VaultGalleryContent(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun VaultItemGridCard(
     item: VaultUiItem,
@@ -542,6 +573,9 @@ fun VaultItemGridCard(
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onMenuVisibilityChange: (Boolean) -> Unit = {},
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    boundsTransform: BoundsTransform? = null,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -565,8 +599,48 @@ fun VaultItemGridCard(
     val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
     val latestOnLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
 
+    val gridCardShape = RoundedCornerShape(16.dp)
+    val sharedCardMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_card_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(gridCardShape),
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_card_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(gridCardShape),
+                )
+            }
+        }
+    } else Modifier
+    val sharedThumbMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            val thumbShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_thumb_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_thumb_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
+                )
+            }
+        }
+    } else Modifier
+
     Card(
         modifier = modifier
+            .then(sharedCardMod)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -583,7 +657,7 @@ fun VaultItemGridCard(
                     onLongPress = { latestOnLongClick() }
                 )
             },
-        shape = RoundedCornerShape(16.dp),
+        shape = gridCardShape,
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
         ),
@@ -592,13 +666,17 @@ fun VaultItemGridCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
+                    .then(sharedThumbMod)
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
                 val context = LocalContext.current
                 var displayBitmap by remember(item.meta.id, item.thumbnail) {
-                    mutableStateOf(item.thumbnail?.takeIf { !it.isRecycled })
+                    mutableStateOf(
+                        item.thumbnail?.takeIf { !it.isRecycled }
+                            ?: VaultThumbnailCache.getCached(item.meta.id)
+                    )
                 }
                 LaunchedEffect(item.meta.id) {
                     val cur = displayBitmap
@@ -774,6 +852,7 @@ fun VaultItemGridCard(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun VaultItemListCard(
     item: VaultUiItem,
@@ -788,6 +867,9 @@ fun VaultItemListCard(
     onDelete: () -> Unit,
     onMenuVisibilityChange: (Boolean) -> Unit = {},
     shape: Shape = RoundedCornerShape(16.dp),
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    boundsTransform: BoundsTransform? = null,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -811,8 +893,47 @@ fun VaultItemListCard(
     val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
     val latestOnLongClick by androidx.compose.runtime.rememberUpdatedState(onLongClick)
 
+    val sharedCardMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_card_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(shape),
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_card_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(shape),
+                )
+            }
+        }
+    } else Modifier
+    val thumbShape = RoundedCornerShape(12.dp)
+    val sharedThumbMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            if (boundsTransform != null) {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_thumb_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = boundsTransform,
+                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
+                )
+            } else {
+                Modifier.sharedBounds(
+                    sharedContentState = rememberSharedContentState(key = "vault_thumb_${item.meta.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
+                )
+            }
+        }
+    } else Modifier
+
     Surface(
         modifier = modifier
+            .then(sharedCardMod)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -847,14 +968,18 @@ fun VaultItemListCard(
             // Compact square 46dp thumbnail matching outside PlayTrackRow
             Box(
                 modifier = Modifier
+                    .then(sharedThumbMod)
                     .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(thumbShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
                 val context = LocalContext.current
                 var displayBitmap by remember(item.meta.id, item.thumbnail) {
-                    mutableStateOf(item.thumbnail?.takeIf { !it.isRecycled })
+                    mutableStateOf(
+                        item.thumbnail?.takeIf { !it.isRecycled }
+                            ?: VaultThumbnailCache.getCached(item.meta.id)
+                    )
                 }
                 LaunchedEffect(item.meta.id) {
                     val cur = displayBitmap

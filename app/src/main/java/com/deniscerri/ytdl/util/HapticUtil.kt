@@ -81,6 +81,56 @@ object HapticUtil {
         }
     }
 
+    /**
+     * Gentle low-amplitude tactile cue when grabbing a draggable list handle.
+     */
+    fun performSubtleDragPickup(context: Context, view: View? = null) {
+        if (!isHapticsEnabled(context)) return
+        if (vibrateSoftAmplitude(context, durationMs = 10L, amplitude = 62)) return
+        @Suppress("DEPRECATION")
+        view?.performHapticFeedback(
+            HapticFeedbackConstants.CLOCK_TICK,
+            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+        )
+    }
+
+    /**
+     * Feather-light micro-vibration when a dragged queue row crosses another slot (avoids harsh
+     * keyboard-tap feel during rapid playlist glides).
+     */
+    fun performSubtleDragTick(context: Context, view: View? = null) {
+        if (!isHapticsEnabled(context)) return
+        if (vibrateSoftAmplitude(context, durationMs = 6L, amplitude = 42)) return
+        @Suppress("DEPRECATION")
+        view?.performHapticFeedback(
+            HapticFeedbackConstants.CLOCK_TICK,
+            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+        )
+    }
+
+    private fun vibrateSoftAmplitude(context: Context, durationMs: Long, amplitude: Int): Boolean {
+        return try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()) {
+                    vibrator.vibrate(
+                        VibrationEffect.createOneShot(durationMs, amplitude.coerceIn(1, 255))
+                    )
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun vibratePulse(context: Context, durationMs: Long) {
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

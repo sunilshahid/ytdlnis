@@ -1141,13 +1141,14 @@ class VideoPlayerActivity : BaseActivity() {
                     com.deniscerri.ytdl.ui.compose.play.showEqualizerBottomSheetDialog(
                         context = this,
                         isVaultSession = false,
+                        scope = com.deniscerri.ytdl.playback.audio.EqualizerScope.VIDEO,
                         secureWindow = isIncognito,
                     )
                 },
                 equalizerSummary = run {
                     com.deniscerri.ytdl.playback.audio.EqualizerStore.init(this)
-                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.state.value
-                    eq.summaryLabel(activeForCurrentPlayer = eq.enabled && eq.applyToVideo)
+                    val eq = com.deniscerri.ytdl.playback.audio.EqualizerStore.videoState.value
+                    eq.summaryLabel(activeForCurrentPlayer = eq.enabled)
                 },
                 onOpenInfo = {
                     val item = PlaybackController.state.value.currentItem

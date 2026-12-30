@@ -79,8 +79,13 @@ class EqualizerAudioProcessor(
         if (remaining <= 0) return
 
         val chain = dspChain
-        val state = if (isVaultPlayer) EqualizerStore.vaultState.value else EqualizerStore.state.value
-        val active = shouldProcess(state) && !EqualizerStore.bypassHeld.value
+        val scope = when {
+            isVaultPlayer -> EqualizerScope.VAULT
+            isVideoPlayback() -> EqualizerScope.VIDEO
+            else -> EqualizerScope.AUDIO
+        }
+        val state = EqualizerStore.currentState(scope)
+        val active = state.enabled && !EqualizerStore.bypassHeld.value
         val observeSpectrum = EqualizerStore.isSpectrumObserved(isVaultPlayer)
 
         if (!active || chain == null) {
@@ -97,10 +102,10 @@ class EqualizerAudioProcessor(
             return
         }
 
-        val currentVer = if (isVaultPlayer) EqualizerStore.vaultVersion else EqualizerStore.version
-        if (appliedVersion != currentVer) {
+        val scopedVersion = (scope.ordinal.toLong() shl 48) xor (EqualizerStore.versionFor(scope) and 0x0000_FFFF_FFFF_FFFFL)
+        if (appliedVersion != scopedVersion) {
             chain.updateParameters(state)
-            appliedVersion = currentVer
+            appliedVersion = scopedVersion
         }
 
         val out = replaceOutputBuffer(remaining)
@@ -127,12 +132,6 @@ class EqualizerAudioProcessor(
         if (bars != null) {
             EqualizerStore.publishSpectrum(isVaultPlayer, bars)
         }
-    }
-
-    private fun shouldProcess(state: EqualizerState): Boolean {
-        if (!state.enabled) return false
-        if (!isVaultPlayer && isVideoPlayback() && !state.applyToVideo) return false
-        return true
     }
 }
 
@@ -434,9 +433,9 @@ internal class EqualizerDspChain(
 }
 
 /**
- * Lightweight zero-permission 128-point Radix-2 Cooley-Tukey FFT spectrum analyzer mapped onto
- * 24 log-spaced bars (31 Hz .. 16 kHz) for real-time rendering behind the EQ curve.
- * Only fed while an Equalizer sheet is visible on screen.
+ * Lightweight zero-permission 512-point Radix-2 Cooley-Tukey FFT spectrum analyzer mapped onto
+ * 24 log-spaced bars (31 Hz .. 16 kHz) with 3-tap spatial wave smoothing for fluid rendering
+ * behind the EQ curve. Only fed while an Equalizer sheet is visible on screen.
  */
 internal class RealtimeSpectrumAnalyzer(
     private val sampleRateHz: Int,
@@ -445,10 +444,11 @@ internal class RealtimeSpectrumAnalyzer(
     private val ring = FloatArray(FFT_SIZE)
     private var writePos = 0
     private var samplesSincePublish = 0
-    private val publishStrideSamples = (sampleRateHz / 28).coerceAtLeast(FFT_SIZE)
+    private val publishStrideSamples = (sampleRateHz / 45).coerceAtLeast(FFT_SIZE / 2)
 
     private val re = DoubleArray(FFT_SIZE)
     private val im = DoubleArray(FFT_SIZE)
+    private val rawBars = FloatArray(EqualizerDefaults.SPECTRUM_BAR_COUNT)
     private val smoothed = FloatArray(EqualizerDefaults.SPECTRUM_BAR_COUNT)
     private val window = DoubleArray(FFT_SIZE) { i ->
         0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1).toDouble()))
@@ -524,9 +524,8 @@ internal class RealtimeSpectrumAnalyzer(
         }
         fftInPlace(re, im)
 
-        val out = FloatArray(EqualizerDefaults.SPECTRUM_BAR_COUNT)
         val normScale = 2.0 / FFT_SIZE.toDouble()
-        for (b in out.indices) {
+        for (b in rawBars.indices) {
             val range = barBinRanges[b]
             var peakMag = 0.0
             for (bin in range) {
@@ -535,10 +534,23 @@ internal class RealtimeSpectrumAnalyzer(
             }
             val db = 20.0 * log10(peakMag.coerceAtLeast(1e-5))
             // Map -58 dB .. -4 dB cleanly onto 0f .. 1f
-            val level = ((db + 58.0) / 54.0).toFloat().coerceIn(0f, 1f)
+            rawBars[b] = ((db + 58.0) / 54.0).toFloat().coerceIn(0f, 1f)
+        }
+
+        // 3-tap spatial smoothing so adjacent bars form a fluid wave instead of jagged spikes
+        val out = FloatArray(EqualizerDefaults.SPECTRUM_BAR_COUNT)
+        for (b in out.indices) {
+            val level = if (applyTemporalSmoothing) {
+                val left = rawBars[(b - 1).coerceAtLeast(0)]
+                val center = rawBars[b]
+                val right = rawBars[(b + 1).coerceAtMost(rawBars.lastIndex)]
+                (0.20f * left + 0.60f * center + 0.20f * right).coerceIn(0f, 1f)
+            } else {
+                rawBars[b]
+            }
             if (applyTemporalSmoothing) {
                 val prev = smoothed[b]
-                smoothed[b] = if (level > prev) prev + (level - prev) * 0.58f else prev * 0.78f
+                smoothed[b] = if (level > prev) prev + (level - prev) * 0.42f else prev * 0.86f
                 out[b] = smoothed[b]
             } else {
                 out[b] = level
@@ -548,7 +560,7 @@ internal class RealtimeSpectrumAnalyzer(
     }
 
     companion object {
-        const val FFT_SIZE = 128
+        const val FFT_SIZE = 512
 
         private fun buildBarRanges(sampleRateHz: Int): Array<IntRange> {
             val sr = sampleRateHz.coerceAtLeast(8_000).toDouble()

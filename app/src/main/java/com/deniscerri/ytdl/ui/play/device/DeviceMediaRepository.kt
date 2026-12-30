@@ -638,6 +638,10 @@ class DeviceThumbnailLoader(context: Context) {
     private val cache = object : LruCache<String, Bitmap>(maxCacheSize) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
+
+    /** Synchronous RAM-only lookup so recompositions and List↔Grid morphs paint on Frame 0 with zero blink. */
+    fun getCached(media: DeviceMedia): Bitmap? =
+        cache.get(media.mediaId)?.takeIf { !it.isRecycled }
     private val loading = mutableSetOf<String>()
     private val viewJobs = Collections.synchronizedMap(WeakHashMap<ImageView, Job>())
 

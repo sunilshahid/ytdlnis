@@ -1810,6 +1810,7 @@ class VaultActivity : AppCompatActivity() {
             ?.toSet()
             ?: VaultSettings.DEFAULT_VISIBLE_FIELDS
 
+        val layoutChanged = uiState.layoutMode != layout
         val optimistic = vaultViewSettings.copy(
             layoutMode = layout,
             sortBy = sort,
@@ -1818,12 +1819,21 @@ class VaultActivity : AppCompatActivity() {
         )
         vaultViewSettings = optimistic
         uiState = uiState.copy(
-            layoutMode = layout,
+            layoutMode = if (layoutChanged) uiState.layoutMode else layout,
             sortBy = sort,
             sortDescending = descending,
             visibleFields = fields
         )
         filterGallery(uiState.searchQuery)
+        if (layoutChanged) {
+            // Brief settle beat so the View Options sheet clears before the List↔Grid morph plays
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(130L)
+                if (!isFinishing && !isDestroyed && VaultSessionManager.isUnlocked.value) {
+                    uiState = uiState.copy(layoutMode = layout)
+                }
+            }
+        }
 
         if (VaultSessionManager.isUnlocked.value) {
             lastSettingsJob = lifecycleScope.launch {
@@ -1862,6 +1872,8 @@ class VaultActivity : AppCompatActivity() {
             ?.toSet()
             ?: VaultSettings.DEFAULT_PICKER_VISIBLE_FIELDS
 
+        val targetGrid = layout == VaultLayoutMode.GRID
+        val layoutChanged = uiState.pickerState.isGridMode != targetGrid
         val optimistic = vaultViewSettings.copy(
             pickerLayoutMode = layout,
             pickerSortBy = sort,
@@ -1871,11 +1883,21 @@ class VaultActivity : AppCompatActivity() {
         vaultViewSettings = optimistic
         uiState = uiState.copy(
             pickerState = uiState.pickerState.copy(
-                isGridMode = layout == VaultLayoutMode.GRID,
+                isGridMode = if (layoutChanged) uiState.pickerState.isGridMode else targetGrid,
                 visibleFields = fields
             )
         )
         filterPickerVideos(uiState.pickerState.searchQuery)
+        if (layoutChanged) {
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(130L)
+                if (!isFinishing && !isDestroyed && VaultSessionManager.isUnlocked.value) {
+                    uiState = uiState.copy(
+                        pickerState = uiState.pickerState.copy(isGridMode = targetGrid)
+                    )
+                }
+            }
+        }
 
         if (VaultSessionManager.isUnlocked.value) {
             lastSettingsJob = lifecycleScope.launch {
