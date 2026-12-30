@@ -202,12 +202,12 @@ fun EqualizerSheetContent(
                 .fillMaxWidth()
                 .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(13.dp))
                     .background(if (effectiveActive) cs.primaryContainer else cs.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
@@ -215,36 +215,34 @@ fun EqualizerSheetContent(
                     painter = painterResource(R.drawable.ic_equalizer),
                     contentDescription = null,
                     tint = if (effectiveActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (effectiveScope) {
-                        EqualizerScope.VAULT -> "Vault Equalizer"
-                        EqualizerScope.VIDEO -> "Video Equalizer"
-                        EqualizerScope.AUDIO -> "Audio Equalizer"
+                        EqualizerScope.VAULT -> "Vault EQ"
+                        EqualizerScope.VIDEO -> "Video EQ"
+                        EqualizerScope.AUDIO -> "Audio EQ"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val scopeTag = when (effectiveScope) {
-                    EqualizerScope.VAULT -> "Private RAM DSP"
-                    EqualizerScope.VIDEO -> "Video · 10-band DSP"
-                    EqualizerScope.AUDIO -> "Audio · 10-band DSP"
-                }
+                val dspTag = if (effectiveScope == EqualizerScope.VAULT) "Private RAM" else "10-band"
                 Text(
                     text = when {
-                        bypassHeld -> "Bypassed (Raw A/B)"
-                        !eqState.enabled -> "Off · $scopeTag"
-                        else -> "${eqState.activePresetName()} · $scopeTag"
+                        bypassHeld -> "Bypassed (Raw)"
+                        !eqState.enabled -> "Off · $dspTag"
+                        else -> "${eqState.activePresetName()} · $dspTag"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (bypassHeld) cs.primary else cs.onSurfaceVariant,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -279,7 +277,7 @@ fun EqualizerSheetContent(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (bypassHeld) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
                 )
             }
 
@@ -456,11 +454,19 @@ fun EqualizerSheetContent(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Drag curve or double-tap band",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "Drag · 2× tap reset",
+                        fontSize = 10.5.sp,
                         color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 Row(

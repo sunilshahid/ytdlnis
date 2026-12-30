@@ -104,7 +104,7 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <androidx.media3.ui.DefaultTimeBar
+            <com.deniscerri.ytdl.ui.play.ChapterTimeBar
                 android:id="@id/exo_progress"
                 android:layout_width="0dp"
                 android:layout_height="34dp"

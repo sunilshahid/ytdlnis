@@ -733,6 +733,9 @@ class VideoPlayerActivity : BaseActivity() {
             // The preview pauses playback on purpose; do not flip the button or drop the
             // screen-on flag while the user is still dragging.
             val heldForPreview = isScrubbingSeekBar && resumeAfterScrub
+            if (::chapterTimeBar.isInitialized) {
+                chapterTimeBar.setPlaybackActive(isPlaying && !heldForPreview)
+            }
             if (::playerView.isInitialized) {
                 playerView.keepScreenOn = isPlaying || heldForPreview
                 if (!heldForPreview) {
@@ -911,6 +914,17 @@ class VideoPlayerActivity : BaseActivity() {
                 handleExit()
             }
         })
+
+        com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.init(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.collect { style ->
+                    if (::chapterTimeBar.isInitialized) {
+                        chapterTimeBar.setSeekbarStyle(style)
+                    }
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -954,6 +968,9 @@ class VideoPlayerActivity : BaseActivity() {
         scrubPreviewChapter = playerView.findViewById(R.id.video_scrub_chapter)
         scrubPreviewFull = playerView.findViewById(R.id.video_scrub_full)
         chapterTimeBar = playerView.findViewById(R.id.exo_progress)
+        com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.init(this)
+        chapterTimeBar.setSeekbarStyle(com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.value)
+        chapterTimeBar.setPlaybackActive(attachedPlayer?.isPlaying == true)
         if (!::scrubFrameLoader.isInitialized) {
             scrubFrameLoader = ScrubFrameLoader(this)
         }

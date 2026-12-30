@@ -509,6 +509,7 @@ object VaultSessionManager {
         runCatching { PoTokenCoordinator.clearPlayerTokenCache() }
         runCatching { com.deniscerri.ytdl.util.CrashListener.clearBreadcrumbs() }
         runCatching { com.deniscerri.ytdl.playback.audio.EqualizerStore.clearVaultSessionState() }
+        runCatching { com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.clearVaultStyle() }
         for (listener in onLockListeners) {
             runCatching { listener() }
         }

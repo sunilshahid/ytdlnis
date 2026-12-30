@@ -4,17 +4,16 @@ import android.graphics.Bitmap
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -89,7 +88,7 @@ import com.deniscerri.ytdl.vault.VaultPickerField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultPickerContent(
     state: VaultPickerState,
@@ -341,62 +340,53 @@ fun VaultPickerContent(
                 }
 
                 else -> {
-                    val pickerBoundsTransform = remember {
-                        BoundsTransform { _, _ ->
-                            spring(dampingRatio = 0.84f, stiffness = 360f)
-                        }
-                    }
-                    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-                        AnimatedContent(
-                            targetState = state.isGridMode,
-                            transitionSpec = {
-                                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-                            },
-                            label = "vault_picker_layout_morph",
-                            modifier = Modifier.fillMaxSize(),
-                        ) { targetIsGrid ->
-                            if (targetIsGrid) {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 160.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(state.visibleVideos, key = { it.mediaId }) { media ->
-                                        val isSelected = media.mediaId in state.selectedIds
-                                        PickerGridCard(
-                                            media = media,
-                                            isSelected = isSelected,
-                                            visibleFields = state.visibleFields,
-                                            thumbnailLoader = thumbnailLoader,
-                                            onClick = { onToggleItem(media) },
-                                            sharedTransitionScope = this@SharedTransitionLayout,
-                                            animatedVisibilityScope = this@AnimatedContent,
-                                            boundsTransform = pickerBoundsTransform,
-                                        )
-                                    }
+                    AnimatedContent(
+                        targetState = state.isGridMode,
+                        transitionSpec = {
+                            (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                                scaleIn(initialScale = 0.94f, animationSpec = tween(220, easing = FastOutSlowInEasing))) togetherWith
+                                (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                                    scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = FastOutSlowInEasing))) using
+                                SizeTransform(clip = false)
+                        },
+                        label = "vault_picker_layout_transition",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { targetIsGrid ->
+                        if (targetIsGrid) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 160.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(state.visibleVideos, key = { it.mediaId }) { media ->
+                                    val isSelected = media.mediaId in state.selectedIds
+                                    PickerGridCard(
+                                        media = media,
+                                        isSelected = isSelected,
+                                        visibleFields = state.visibleFields,
+                                        thumbnailLoader = thumbnailLoader,
+                                        onClick = { onToggleItem(media) },
+                                    )
                                 }
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    itemsIndexed(state.visibleVideos, key = { _, it -> it.mediaId }) { index, media ->
-                                        val isSelected = media.mediaId in state.selectedIds
-                                        PickerListCard(
-                                            media = media,
-                                            isSelected = isSelected,
-                                            visibleFields = state.visibleFields,
-                                            thumbnailLoader = thumbnailLoader,
-                                            shape = segmentedItemShape(index, state.visibleVideos.size),
-                                            onClick = { onToggleItem(media) },
-                                            sharedTransitionScope = this@SharedTransitionLayout,
-                                            animatedVisibilityScope = this@AnimatedContent,
-                                            boundsTransform = pickerBoundsTransform,
-                                        )
-                                    }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                itemsIndexed(state.visibleVideos, key = { _, it -> it.mediaId }) { index, media ->
+                                    val isSelected = media.mediaId in state.selectedIds
+                                    PickerListCard(
+                                        media = media,
+                                        isSelected = isSelected,
+                                        visibleFields = state.visibleFields,
+                                        thumbnailLoader = thumbnailLoader,
+                                        shape = segmentedItemShape(index, state.visibleVideos.size),
+                                        onClick = { onToggleItem(media) },
+                                    )
                                 }
                             }
                         }
@@ -407,7 +397,6 @@ fun VaultPickerContent(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun PickerGridCard(
     media: DeviceMedia,
@@ -415,9 +404,6 @@ private fun PickerGridCard(
     visibleFields: Set<VaultPickerField>,
     thumbnailLoader: DeviceThumbnailLoader?,
     onClick: () -> Unit,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    boundsTransform: BoundsTransform? = null,
     modifier: Modifier = Modifier,
 ) {
     var thumbnail by remember(media.mediaId) {
@@ -441,49 +427,10 @@ private fun PickerGridCard(
     )
 
     val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
-
     val gridShape = RoundedCornerShape(16.dp)
-    val sharedCardMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_card_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                    clipInOverlayDuringTransition = OverlayClip(gridShape),
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_card_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    clipInOverlayDuringTransition = OverlayClip(gridShape),
-                )
-            }
-        }
-    } else Modifier
-    val sharedThumbMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            val thumbShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_thumb_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_thumb_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
-                )
-            }
-        }
-    } else Modifier
 
     Card(
         modifier = modifier
-            .then(sharedCardMod)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -508,7 +455,6 @@ private fun PickerGridCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .then(sharedThumbMod)
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .background(Color(0xFF1E1E1E))
@@ -610,7 +556,6 @@ private fun PickerGridCard(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun PickerListCard(
     media: DeviceMedia,
@@ -619,9 +564,6 @@ private fun PickerListCard(
     thumbnailLoader: DeviceThumbnailLoader?,
     onClick: () -> Unit,
     shape: Shape = RoundedCornerShape(16.dp),
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    boundsTransform: BoundsTransform? = null,
     modifier: Modifier = Modifier,
 ) {
     var thumbnail by remember(media.mediaId) {
@@ -645,48 +587,10 @@ private fun PickerListCard(
     )
 
     val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
-
-    val sharedCardMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_card_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                    clipInOverlayDuringTransition = OverlayClip(shape),
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_card_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    clipInOverlayDuringTransition = OverlayClip(shape),
-                )
-            }
-        }
-    } else Modifier
     val thumbShape = RoundedCornerShape(12.dp)
-    val sharedThumbMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_thumb_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = "picker_thumb_${media.mediaId}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    clipInOverlayDuringTransition = OverlayClip(thumbShape),
-                )
-            }
-        }
-    } else Modifier
 
     Surface(
         modifier = modifier
-            .then(sharedCardMod)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -720,7 +624,6 @@ private fun PickerListCard(
             // Compact square 46dp thumbnail matching outside PlayTrackRow
             Box(
                 modifier = Modifier
-                    .then(sharedThumbMod)
                     .size(46.dp)
                     .clip(thumbShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),

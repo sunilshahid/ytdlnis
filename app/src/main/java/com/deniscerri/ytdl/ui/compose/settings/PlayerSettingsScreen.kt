@@ -9,8 +9,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore
+import com.deniscerri.ytdl.ui.play.SeekbarStyleDialogFragment
 import com.deniscerri.ytdl.ui.play.device.DeviceFilesPrefs
 
 @Composable
@@ -21,6 +24,12 @@ fun PlayerSettingsScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
+    remember(context) {
+        SeekbarStyleStore.init(context)
+        true
+    }
+    val audioSeekbarStyle by SeekbarStyleStore.audioStyle.collectAsStateWithLifecycle()
+    val videoSeekbarStyle by SeekbarStyleStore.videoStyle.collectAsStateWithLifecycle()
 
     var resumeVideoPlayback by remember {
         mutableStateOf(prefs.getBoolean("resume_video_playback", true))
@@ -85,6 +94,18 @@ fun PlayerSettingsScreen(
                 defaultValue = false,
                 showDivider = true,
                 iconRes = R.drawable.ic_video,
+            )
+
+            SettingsPreference(
+                title = "Seekbar Style",
+                summary = "Audio: ${audioSeekbarStyle.trackStyle.label} · Video: ${videoSeekbarStyle.trackStyle.label}",
+                iconRes = R.drawable.ic_tune,
+                showChevron = true,
+                showDivider = true,
+                onClick = {
+                    val activity = context as? androidx.fragment.app.FragmentActivity ?: return@SettingsPreference
+                    SeekbarStyleDialogFragment.showSafely(fragmentManager = activity.supportFragmentManager)
+                }
             )
 
             SettingsPreference(
@@ -212,6 +233,9 @@ fun PlayerSettingsScreen(
         }
 
         // Reset
-        ResetPreferencesPreference(onReset = onReset)
+        ResetPreferencesPreference(onReset = {
+            SeekbarStyleStore.resetPublicDefaults()
+            onReset()
+        })
     }
 }

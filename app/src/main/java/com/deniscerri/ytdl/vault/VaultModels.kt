@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.playback.audio.EqualizerState
+import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig
 import com.deniscerri.ytdl.ui.play.device.DeviceSort
 import com.deniscerri.ytdl.util.SortCategory
 import com.deniscerri.ytdl.util.SortOrderLabels
@@ -358,6 +359,11 @@ data class VaultSettings(
      * (`cfg_0.bin` / `cfg_1.bin`). Never shares curves, presets, or toggles with public EQ.
      */
     val vaultEqualizerState: EqualizerState = EqualizerState(enabled = equalizerEnabled, applyToVideo = true),
+    /**
+     * Fully isolated Vault Video Player Seekbar Style stored strictly inside encrypted Vault
+     * settings (`cfg_0.bin` / `cfg_1.bin`). Never reads from or writes to public preferences.
+     */
+    val seekbarStyle: SeekbarStyleConfig = SeekbarStyleConfig.DEFAULT_VAULT,
     val layoutMode: VaultLayoutMode = VaultLayoutMode.GRID,
     val sortBy: VaultSortBy = VaultSortBy.DATE,
     val sortDescending: Boolean = true,
@@ -404,6 +410,7 @@ data class VaultSettings(
         )
         addProperty("equalizerEnabled", sanitizedEq.enabled)
         add("vaultEqualizerState", sanitizedEq.toJsonObject())
+        add("seekbarStyle", seekbarStyle.toJsonObject())
         addProperty("layoutMode", layoutMode.name)
         addProperty("sortBy", sortBy.name)
         addProperty("sortDescending", sortDescending)
@@ -517,6 +524,10 @@ data class VaultSettings(
                 endCountdownEnabled = optBool("endCountdownEnabled", true),
                 equalizerEnabled = parsedVaultEq.enabled,
                 vaultEqualizerState = parsedVaultEq,
+                seekbarStyle = SeekbarStyleConfig.fromJsonObject(
+                    o.get("seekbarStyle")?.takeIf { it.isJsonObject }?.asJsonObject,
+                    SeekbarStyleConfig.DEFAULT_VAULT,
+                ),
                 layoutMode = runCatching {
                     VaultLayoutMode.valueOf(optStr("layoutMode", VaultLayoutMode.GRID.name))
                 }.getOrDefault(VaultLayoutMode.GRID),

@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig
+import com.deniscerri.ytdl.ui.compose.play.seekbar.SeekbarStyleScreen
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.ui.play.device.DeviceThumbnailLoader
 import com.deniscerri.ytdl.vault.VaultFailedDownload
@@ -99,6 +101,9 @@ fun VaultScreen(
     onSelectVideoEndBehavior: (com.deniscerri.ytdl.vault.VaultVideoEndBehavior) -> Unit = {},
     onToggleEndCountdown: (Boolean) -> Unit = {},
     onToggleVaultEqualizer: (Boolean) -> Unit = {},
+    onOpenSeekbarStyle: () -> Unit = {},
+    onCloseSeekbarStyle: () -> Unit = {},
+    onSelectVaultSeekbarStyle: (SeekbarStyleConfig) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -126,7 +131,7 @@ fun VaultScreen(
         // is a pure 60fps slide-out with zero gallery teardown/recomposition. On Vault lock
         // (stage -> UNLOCK), baseStage flips immediately so overlays vanish in 0ms.
         val baseStage = when (state.stage) {
-            VaultStage.SETTINGS, VaultStage.PICKER -> VaultStage.GALLERY
+            VaultStage.SETTINGS, VaultStage.SEEKBAR_STYLE, VaultStage.PICKER -> VaultStage.GALLERY
             else -> state.stage
         }
 
@@ -254,13 +259,13 @@ fun VaultScreen(
                     )
                 }
 
-                VaultStage.SETTINGS, VaultStage.PICKER -> Unit
+                VaultStage.SETTINGS, VaultStage.SEEKBAR_STYLE, VaultStage.PICKER -> Unit
             }
         }
 
         if (baseStage == VaultStage.GALLERY) {
             AnimatedVisibility(
-                visible = state.stage == VaultStage.SETTINGS,
+                visible = state.stage == VaultStage.SETTINGS || state.stage == VaultStage.SEEKBAR_STYLE,
                 enter = slideInHorizontally { width -> width } + fadeIn(),
                 exit = slideOutHorizontally { width -> width } + fadeOut(),
                 modifier = Modifier.fillMaxSize(),
@@ -281,6 +286,7 @@ fun VaultScreen(
                     onSelectVideoEndBehavior = onSelectVideoEndBehavior,
                     onToggleEndCountdown = onToggleEndCountdown,
                     onToggleVaultEqualizer = onToggleVaultEqualizer,
+                    onOpenSeekbarStyle = onOpenSeekbarStyle,
                     onToggleScreenshotProtection = onToggleScreenshotProtection,
                     onSelectInactivityLock = onSelectInactivityLock,
                     onSelectTheftSensitivity = onSelectTheftSensitivity,
@@ -291,6 +297,20 @@ fun VaultScreen(
                     onWipeVault = onWipeVault,
                     onOverlayVisibilityChange = onInternalOverlayVisibilityChange,
                     onBackClick = onCloseSettings
+                )
+            }
+
+            AnimatedVisibility(
+                visible = state.stage == VaultStage.SEEKBAR_STYLE,
+                enter = slideInHorizontally { width -> width } + fadeIn(),
+                exit = slideOutHorizontally { width -> width } + fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                SeekbarStyleScreen(
+                    isVault = true,
+                    vaultStyle = state.settingsData.seekbarStyle,
+                    onVaultStyleChange = onSelectVaultSeekbarStyle,
+                    onBackClick = onCloseSeekbarStyle,
                 )
             }
 

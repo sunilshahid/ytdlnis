@@ -75,12 +75,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,9 +93,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore
+import com.deniscerri.ytdl.ui.compose.play.seekbar.ExpressiveSeekbarCanvas
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -2080,6 +2079,12 @@ private fun AudioPlayerScrubber(
     val view = LocalView.current
     val density = LocalDensity.current
 
+    remember(context) {
+        SeekbarStyleStore.init(context)
+        true
+    }
+    val seekbarStyle by SeekbarStyleStore.audioStyle.collectAsStateWithLifecycle()
+
     val scrubberFlow = remember {
         PlaybackController.state
             .map {
@@ -2112,7 +2117,8 @@ private fun AudioPlayerScrubber(
     var showRemainingTime by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
-    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+    val scrubVelocityState = remember { mutableFloatStateOf(0f) }
+    val animTimeSec = remember { mutableFloatStateOf(0f) }
 
     val duration = scrubber.durationMs.coerceAtLeast(0L)
     val smoothPosState = remember { mutableLongStateOf(scrubber.positionMs) }
@@ -2138,15 +2144,40 @@ private fun AudioPlayerScrubber(
         }
     }
 
-    val waveStroke = remember(density) {
-        Stroke(width = with(density) { 4.dp.toPx() }, cap = StrokeCap.Round)
-    }
-    val maxPadPx = remember(density) { with(density) { 9.dp.toPx() } }
-    val dotSize by animateDpAsState(
-        targetValue = if (isScrubbing) 18.dp else 13.dp,
-        label = "dotThumbSize"
+    val waveActive = scrubber.playing && animationsActive
+    val playBlend by animateFloatAsState(
+        targetValue = if (waveActive) 1f else 0f,
+        animationSpec = tween(220),
+        label = "audio_seekbar_play_blend",
     )
-    val dotSizePx = with(density) { dotSize.toPx() }
+    val scrubBlend by animateFloatAsState(
+        targetValue = if (isScrubbing) 1f else 0f,
+        animationSpec = tween(140),
+        label = "audio_seekbar_scrub_blend",
+    )
+
+    // 60 fps animation clock runs strictly while playing/scrubbing & screen active (0% idle CPU)
+    LaunchedEffect(waveActive, isScrubbing) {
+        if (!waveActive && !isScrubbing) {
+            scrubVelocityState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    animTimeSec.floatValue += dt
+                    if (!isScrubbing) {
+                        scrubVelocityState.floatValue *= 0.84f
+                    }
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+
+    val maxPadPx = remember(density) { with(density) { 10.dp.toPx() } }
 
     val elapsedSecond by remember(duration) {
         derivedStateOf {
@@ -2164,8 +2195,6 @@ private fun AudioPlayerScrubber(
         if (duration <= 0L) return 0f
         return (smoothPosState.longValue.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     }
-
-    val waveActive = scrubber.playing && animationsActive
 
     Row(
         modifier = Modifier
@@ -2193,9 +2222,8 @@ private fun AudioPlayerScrubber(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .height(36.dp)
+                .height(38.dp)
                 .padding(horizontal = 6.dp)
-                .onSizeChanged { trackWidthPx = it.width.toFloat() }
                 .pointerInput(duration) {
                     fun fractionAt(x: Float): Float {
                         val span = (size.width - maxPadPx * 2f).coerceAtLeast(1f)
@@ -2222,10 +2250,11 @@ private fun AudioPlayerScrubber(
                             lastStep = (fraction * 25f).roundToInt()
                             HapticUtil.performStepTick(context, view)
                         },
-                        onHorizontalDrag = { change, _ ->
+                        onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             val fraction = fractionAt(change.position.x)
                             scrubProgress = fraction
+                            scrubVelocityState.floatValue = (dragAmount / 18f).coerceIn(-1f, 1f)
                             val step = (fraction * 25f).roundToInt()
                             if (step != lastStep) {
                                 lastStep = step
@@ -2235,40 +2264,32 @@ private fun AudioPlayerScrubber(
                         onDragEnd = {
                             val targetMs = (scrubProgress * duration).toLong()
                             isScrubbing = false
+                            scrubVelocityState.floatValue = 0f
                             PlaybackController.seekTo(targetMs)
                         },
                         onDragCancel = {
                             isScrubbing = false
+                            scrubVelocityState.floatValue = 0f
                         }
                     )
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            LinearWavyProgressIndicator(
-                progress = { currentFraction() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 9.dp),
-                color = accentColor,
-                trackColor = Color(0xFF383445),
-                stroke = waveStroke,
-                trackStroke = waveStroke,
-                gapSize = 0.dp,
-                stopSize = 0.dp,
-                wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
-                waveSpeed = 24.dp,
-                amplitude = { _ -> if (waveActive) 1f else 0f },
-            )
-
-            Box(
-                modifier = Modifier
-                    .offset {
-                        val span = (trackWidthPx - maxPadPx * 2f).coerceAtLeast(0f)
-                        val x = (maxPadPx + span * currentFraction() - dotSizePx * 0.5f).roundToInt()
-                        IntOffset(x, 0)
-                    }
-                    .size(dotSize)
-                    .background(accentColor, CircleShape)
+            ExpressiveSeekbarCanvas(
+                config = seekbarStyle,
+                progressProvider = { currentFraction() },
+                timeSecProvider = { animTimeSec.floatValue },
+                playBlendProvider = { playBlend },
+                scrubBlendProvider = { scrubBlend },
+                scrubVelocityProvider = { scrubVelocityState.floatValue },
+                playedColor = accentColor,
+                unplayedColor = Color(0xFF383445),
+                bufferedColor = Color(0xFF4C465C),
+                headColor = accentColor,
+                barHeight = 4.dp,
+                baseHeadRadius = 6.5.dp,
+                horizontalInset = 10.dp,
+                modifier = Modifier.fillMaxSize(),
             )
         }
 

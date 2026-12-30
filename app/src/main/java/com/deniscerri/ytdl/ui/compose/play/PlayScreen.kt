@@ -4,15 +4,15 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -882,15 +882,16 @@ private fun LibraryContent(
         return
     }
 
-    val playLayoutBoundsTransform = remember {
-        BoundsTransform { _, _ -> spring(dampingRatio = 0.84f, stiffness = 360f) }
-    }
-    @OptIn(ExperimentalSharedTransitionApi::class)
-    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
     AnimatedContent(
         targetState = isGrid,
-        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-        label = "play_library_layout_morph",
+        transitionSpec = {
+            (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(220, easing = FastOutSlowInEasing))) togetherWith
+                (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = FastOutSlowInEasing))) using
+                SizeTransform(clip = false)
+        },
+        label = "play_library_layout_transition",
         modifier = Modifier.fillMaxSize(),
     ) { targetGrid ->
     if (targetGrid) {
@@ -916,17 +917,8 @@ private fun LibraryContent(
         ) {
             items(uniqueItems.size, key = { index -> uniqueItems[index].mediaId }) { index ->
                 val item = uniqueItems[index]
-                val cardMod = with(this@SharedTransitionLayout) {
-                    Modifier.sharedBounds(
-                        sharedContentState = rememberSharedContentState(key = "play_lib_card_${item.mediaId}"),
-                        animatedVisibilityScope = this@AnimatedContent,
-                        boundsTransform = playLayoutBoundsTransform,
-                        clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(16.dp)),
-                    )
-                }
                 PlayTrackGridItem(
                     title = item.title,
-                    modifier = cardMod,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                     lyricSnippet = itemLyricSnippets[item.mediaId],
                     artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
@@ -985,17 +977,8 @@ private fun LibraryContent(
                 }
                 itemsIndexed(videoItems, key = { _, item -> "video_${item.mediaId}" }) { index, item ->
                     val rowShape = segmentedItemShape(index, videoItems.size)
-                    val cardMod = with(this@SharedTransitionLayout) {
-                        Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = "play_lib_card_${item.mediaId}"),
-                            animatedVisibilityScope = this@AnimatedContent,
-                            boundsTransform = playLayoutBoundsTransform,
-                            clipInOverlayDuringTransition = OverlayClip(rowShape),
-                        )
-                    }
                     PlayTrackRow(
                         title = item.title,
-                        modifier = cardMod,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                         lyricSnippet = itemLyricSnippets[item.mediaId],
                         artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
@@ -1041,17 +1024,8 @@ private fun LibraryContent(
                 }
                 itemsIndexed(audioItems, key = { _, item -> "audio_${item.mediaId}" }) { index, item ->
                     val rowShape = segmentedItemShape(index, audioItems.size)
-                    val cardMod = with(this@SharedTransitionLayout) {
-                        Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = "play_lib_card_${item.mediaId}"),
-                            animatedVisibilityScope = this@AnimatedContent,
-                            boundsTransform = playLayoutBoundsTransform,
-                            clipInOverlayDuringTransition = OverlayClip(rowShape),
-                        )
-                    }
                     PlayTrackRow(
                         title = item.title,
-                        modifier = cardMod,
                         subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                         lyricSnippet = itemLyricSnippets[item.mediaId],
                         artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
@@ -1117,17 +1091,8 @@ private fun LibraryContent(
 
             itemsIndexed(uniqueItems, key = { _, item -> item.mediaId }) { index, item ->
                 val rowShape = segmentedItemShape(index, uniqueItems.size)
-                val cardMod = with(this@SharedTransitionLayout) {
-                    Modifier.sharedBounds(
-                        sharedContentState = rememberSharedContentState(key = "play_lib_card_${item.mediaId}"),
-                        animatedVisibilityScope = this@AnimatedContent,
-                        boundsTransform = playLayoutBoundsTransform,
-                        clipInOverlayDuringTransition = OverlayClip(rowShape),
-                    )
-                }
                 PlayTrackRow(
                     title = item.title,
-                    modifier = cardMod,
                     subtitle = itemSubtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
                     lyricSnippet = itemLyricSnippets[item.mediaId],
                     artworkUri = item.artworkUri?.takeIf { it.isNotBlank() } ?: item.localUri,
@@ -1157,7 +1122,6 @@ private fun LibraryContent(
                 )
             }
         }
-    }
     }
     }
 }
@@ -1296,41 +1260,56 @@ private fun DeviceContent(
     if (showingFolderList) {
         if (folders.isEmpty()) {
             DeviceEmptyBox(topContentPadding)
-        } else if (isGrid) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                addGridCarouselIfVisible()
-                items(folders, key = { it.path }) { folder ->
-                    DeviceFolderGridCard(
-                        title = folder.label(context),
-                        detail = folder.detail(context),
-                        onClick = { onSelectFolder(folder.path) }
-                    )
-                }
-            }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                addCarouselIfVisible()
-                item(key = "device_folders_header") {
-                    PlaySectionHeader(
-                        title = stringResource(R.string.device_show_folders),
-                        count = folders.size
-                    )
-                }
-                itemsIndexed(folders, key = { _, folder -> folder.path }) { index, folder ->
-                    DeviceFolderRow(
-                        title = folder.label(context),
-                        detail = folder.detail(context),
-                        shape = segmentedItemShape(index, folders.size),
-                        onClick = { onSelectFolder(folder.path) }
-                    )
+            AnimatedContent(
+                targetState = isGrid,
+                transitionSpec = {
+                    (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(220, easing = FastOutSlowInEasing))) togetherWith
+                        (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                            scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = FastOutSlowInEasing))) using
+                        SizeTransform(clip = false)
+                },
+                label = "device_folders_layout_transition",
+                modifier = Modifier.fillMaxSize(),
+            ) { targetGrid ->
+                if (targetGrid) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 156.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        addGridCarouselIfVisible()
+                        items(folders, key = { it.path }) { folder ->
+                            DeviceFolderGridCard(
+                                title = folder.label(context),
+                                detail = folder.detail(context),
+                                onClick = { onSelectFolder(folder.path) }
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        addCarouselIfVisible()
+                        item(key = "device_folders_header") {
+                            PlaySectionHeader(
+                                title = stringResource(R.string.device_show_folders),
+                                count = folders.size
+                            )
+                        }
+                        itemsIndexed(folders, key = { _, folder -> folder.path }) { index, folder ->
+                            DeviceFolderRow(
+                                title = folder.label(context),
+                                detail = folder.detail(context),
+                                shape = segmentedItemShape(index, folders.size),
+                                onClick = { onSelectFolder(folder.path) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1344,21 +1323,137 @@ private fun DeviceContent(
     if (showingGroupedFolders) {
         if (folders.isEmpty()) {
             DeviceEmptyBox(topContentPadding)
-        } else if (isGrid) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                addGridCarouselIfVisible()
-                folders.forEach { folder ->
-                    item(key = "grid_hdr_${folder.path}", span = { GridItemSpan(maxLineSpan) }) {
-                        PlaySectionHeader(title = folder.label(context), count = folder.items.size)
+        } else {
+            AnimatedContent(
+                targetState = isGrid,
+                transitionSpec = {
+                    (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(220, easing = FastOutSlowInEasing))) togetherWith
+                        (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                            scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = FastOutSlowInEasing))) using
+                        SizeTransform(clip = false)
+                },
+                label = "device_grouped_layout_transition",
+                modifier = Modifier.fillMaxSize(),
+            ) { targetGrid ->
+                if (targetGrid) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 150.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        addGridCarouselIfVisible()
+                        folders.forEach { folder ->
+                            item(key = "grid_hdr_${folder.path}", span = { GridItemSpan(maxLineSpan) }) {
+                                PlaySectionHeader(title = folder.label(context), count = folder.items.size)
+                            }
+                            items(folder.items, key = { "grid_${folder.path}_${it.mediaId}" }) { item ->
+                                PlayTrackGridItem(
+                                    title = item.title,
+                                    subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                                    artworkUri = item.filePath ?: item.contentUri.toString(),
+                                    fallbackArtworkUri = item.albumArtUri?.toString(),
+                                    durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
+                                    isVideo = item.type == PlaybackType.VIDEO,
+                                    isPlaying = currentPlayingId == item.mediaId && isPlaying,
+                                    isSelected = item.mediaId in selectedIds,
+                                    isSelectionMode = isSelectionMode,
+                                    onClick = { onMediaClick(item) },
+                                    onLongClick = { onMediaLongClick(item) },
+                                    menuContent = { onDismiss ->
+                                        PlayItemOverflowMenu(
+                                            isLiked = isMediaLiked(item),
+                                            canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
+                                            onDismiss = onDismiss,
+                                            onInfo = { onShowMediaInfo(item) },
+                                            onToggleLike = { onToggleDeviceLike(item) },
+                                            onPlayNext = { onPlayDeviceNext(item) },
+                                            onAddToQueue = { onAddDeviceToQueue(item) },
+                                            onMoveToVault = { onMoveMediaToVault(item) },
+                                            onDelete = { onRequestDeleteMedia(item) },
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
-                    items(folder.items, key = { "grid_${folder.path}_${it.mediaId}" }) { item ->
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        addCarouselIfVisible()
+                        folders.forEachIndexed { folderIdx, folder ->
+                            item(key = "hdr_${folder.path}") {
+                                if (folderIdx > 0) Spacer(Modifier.height(10.dp))
+                                PlaySectionHeader(title = folder.label(context), count = folder.items.size)
+                            }
+                            val uniqueFolderItems = folder.items.distinctBy { it.mediaId }
+                            itemsIndexed(uniqueFolderItems, key = { _, item -> "all_${folder.path}_${item.mediaId}" }) { idx, item ->
+                                DeviceMediaRowItem(
+                                    item = item,
+                                    subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
+                                    lyricSnippet = lyricSnippets[item.mediaId],
+                                    isPlaying = currentPlayingId == item.mediaId && isPlaying,
+                                    isSelected = item.mediaId in selectedIds,
+                                    isSelectionMode = isSelectionMode,
+                                    shape = segmentedItemShape(idx, uniqueFolderItems.size),
+                                    onClick = { onMediaClick(item) },
+                                    onLongClick = { onMediaLongClick(item) },
+                                    menuContent = { onDismiss ->
+                                        PlayItemOverflowMenu(
+                                            isLiked = isMediaLiked(item),
+                                            canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
+                                            onDismiss = onDismiss,
+                                            onInfo = { onShowMediaInfo(item) },
+                                            onToggleLike = { onToggleDeviceLike(item) },
+                                            onPlayNext = { onPlayDeviceNext(item) },
+                                            onAddToQueue = { onAddDeviceToQueue(item) },
+                                            onMoveToVault = { onMoveMediaToVault(item) },
+                                            onDelete = { onRequestDeleteMedia(item) },
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Scoped subfolder view OR FILES mode OR active search
+    if (media.isEmpty()) {
+        DeviceEmptyBox(topContentPadding)
+    } else {
+        val uniqueMedia = remember(media) { media.distinctBy { it.mediaId } }
+        AnimatedContent(
+            targetState = isGrid,
+            transitionSpec = {
+                (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.94f, animationSpec = tween(220, easing = FastOutSlowInEasing))) togetherWith
+                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = FastOutSlowInEasing))) using
+                    SizeTransform(clip = false)
+            },
+            label = "device_files_layout_transition",
+            modifier = Modifier.fillMaxSize(),
+        ) { targetGrid ->
+            if (targetGrid) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 150.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    addGridCarouselIfVisible()
+                    items(uniqueMedia.size, key = { index -> uniqueMedia[index].mediaId }) { index ->
+                        val item = uniqueMedia[index]
                         PlayTrackGridItem(
                             title = item.title,
                             subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
+                            lyricSnippet = lyricSnippets[item.mediaId],
                             artworkUri = item.filePath ?: item.contentUri.toString(),
                             fallbackArtworkUri = item.albumArtUri?.toString(),
                             durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
@@ -1384,21 +1479,15 @@ private fun DeviceContent(
                         )
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                addCarouselIfVisible()
-                folders.forEachIndexed { folderIdx, folder ->
-                    item(key = "hdr_${folder.path}") {
-                        if (folderIdx > 0) Spacer(Modifier.height(10.dp))
-                        PlaySectionHeader(title = folder.label(context), count = folder.items.size)
-                    }
-                    val uniqueFolderItems = folder.items.distinctBy { it.mediaId }
-                    itemsIndexed(uniqueFolderItems, key = { _, item -> "all_${folder.path}_${item.mediaId}" }) { idx, item ->
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    addCarouselIfVisible()
+                    itemsIndexed(uniqueMedia, key = { _, item -> item.mediaId }) { index, item ->
+                        val rowShape = segmentedItemShape(index, uniqueMedia.size)
                         DeviceMediaRowItem(
                             item = item,
                             subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
@@ -1406,7 +1495,7 @@ private fun DeviceContent(
                             isPlaying = currentPlayingId == item.mediaId && isPlaying,
                             isSelected = item.mediaId in selectedIds,
                             isSelectionMode = isSelectionMode,
-                            shape = segmentedItemShape(idx, uniqueFolderItems.size),
+                            shape = rowShape,
                             onClick = { onMediaClick(item) },
                             onLongClick = { onMediaLongClick(item) },
                             menuContent = { onDismiss ->
@@ -1423,119 +1512,6 @@ private fun DeviceContent(
                                 )
                             }
                         )
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    // Scoped subfolder view OR FILES mode OR active search
-    if (media.isEmpty()) {
-        DeviceEmptyBox(topContentPadding)
-    } else {
-        val uniqueMedia = remember(media) { media.distinctBy { it.mediaId } }
-        val deviceBoundsTransform = remember {
-            BoundsTransform { _, _ -> spring(dampingRatio = 0.84f, stiffness = 360f) }
-        }
-        @OptIn(ExperimentalSharedTransitionApi::class)
-        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = isGrid,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "device_files_layout_morph",
-                modifier = Modifier.fillMaxSize(),
-            ) { targetGrid ->
-                if (targetGrid) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 150.dp),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topContentPadding, bottom = 96.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        addGridCarouselIfVisible()
-                        items(uniqueMedia.size, key = { index -> uniqueMedia[index].mediaId }) { index ->
-                            val item = uniqueMedia[index]
-                            val cardMod = with(this@SharedTransitionLayout) {
-                                Modifier.sharedBounds(
-                                    sharedContentState = rememberSharedContentState(key = "device_card_${item.mediaId}"),
-                                    animatedVisibilityScope = this@AnimatedContent,
-                                    boundsTransform = deviceBoundsTransform,
-                                    clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(16.dp)),
-                                )
-                            }
-                            PlayTrackGridItem(
-                                title = item.title,
-                                modifier = cardMod,
-                                subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist,
-                                lyricSnippet = lyricSnippets[item.mediaId],
-                                artworkUri = item.filePath ?: item.contentUri.toString(),
-                                fallbackArtworkUri = item.albumArtUri?.toString(),
-                                durationText = item.durationMs.takeIf { it > 0L }?.toStringTimeStamp(),
-                                isVideo = item.type == PlaybackType.VIDEO,
-                                isPlaying = currentPlayingId == item.mediaId && isPlaying,
-                                isSelected = item.mediaId in selectedIds,
-                                isSelectionMode = isSelectionMode,
-                                onClick = { onMediaClick(item) },
-                                onLongClick = { onMediaLongClick(item) },
-                                menuContent = { onDismiss ->
-                                    PlayItemOverflowMenu(
-                                        isLiked = isMediaLiked(item),
-                                        canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
-                                        onDismiss = onDismiss,
-                                        onInfo = { onShowMediaInfo(item) },
-                                        onToggleLike = { onToggleDeviceLike(item) },
-                                        onPlayNext = { onPlayDeviceNext(item) },
-                                        onAddToQueue = { onAddDeviceToQueue(item) },
-                                        onMoveToVault = { onMoveMediaToVault(item) },
-                                        onDelete = { onRequestDeleteMedia(item) },
-                                    )
-                                }
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        addCarouselIfVisible()
-                        itemsIndexed(uniqueMedia, key = { _, item -> item.mediaId }) { index, item ->
-                            val rowShape = segmentedItemShape(index, uniqueMedia.size)
-                            val cardMod = with(this@SharedTransitionLayout) {
-                                Modifier.sharedBounds(
-                                    sharedContentState = rememberSharedContentState(key = "device_card_${item.mediaId}"),
-                                    animatedVisibilityScope = this@AnimatedContent,
-                                    boundsTransform = deviceBoundsTransform,
-                                    clipInOverlayDuringTransition = OverlayClip(rowShape),
-                                )
-                            }
-                            DeviceMediaRowItem(
-                                item = item,
-                                modifier = cardMod,
-                                subtitle = subtitles[item.mediaId]?.takeIf { it.isNotBlank() } ?: item.artist ?: item.album,
-                                lyricSnippet = lyricSnippets[item.mediaId],
-                                isPlaying = currentPlayingId == item.mediaId && isPlaying,
-                                isSelected = item.mediaId in selectedIds,
-                                isSelectionMode = isSelectionMode,
-                                shape = rowShape,
-                                onClick = { onMediaClick(item) },
-                                onLongClick = { onMediaLongClick(item) },
-                                menuContent = { onDismiss ->
-                                    PlayItemOverflowMenu(
-                                        isLiked = isMediaLiked(item),
-                                        canMoveToVault = showMoveToVault && item.type == PlaybackType.VIDEO,
-                                        onDismiss = onDismiss,
-                                        onInfo = { onShowMediaInfo(item) },
-                                        onToggleLike = { onToggleDeviceLike(item) },
-                                        onPlayNext = { onPlayDeviceNext(item) },
-                                        onAddToQueue = { onAddDeviceToQueue(item) },
-                                        onMoveToVault = { onMoveMediaToVault(item) },
-                                        onDelete = { onRequestDeleteMedia(item) },
-                                    )
-                                }
-                            )
-                        }
                     }
                 }
             }

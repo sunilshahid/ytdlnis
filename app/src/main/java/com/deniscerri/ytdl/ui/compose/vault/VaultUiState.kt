@@ -1,5 +1,6 @@
 package com.deniscerri.ytdl.ui.compose.vault
 
+import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig
 import com.deniscerri.ytdl.ui.play.device.DeviceMedia
 import com.deniscerri.ytdl.vault.VaultFailedDownload
 import com.deniscerri.ytdl.vault.VaultField
@@ -20,6 +21,7 @@ enum class VaultStage {
     UNLOCK,
     GALLERY,
     SETTINGS,
+    SEEKBAR_STYLE,
     PICKER
 }
 
@@ -37,6 +39,7 @@ data class VaultSettingsData(
     val videoEndBehavior: VaultVideoEndBehavior = VaultVideoEndBehavior.EXIT_TO_VAULT,
     val endCountdownEnabled: Boolean = true,
     val equalizerEnabled: Boolean = false,
+    val seekbarStyle: SeekbarStyleConfig = SeekbarStyleConfig.DEFAULT_VAULT,
     val resetCooldownEnabled: Boolean = true,
     val screenshotProtectionEnabled: Boolean = true,
     val inactivityLockSeconds: Int = VaultSettings.DEFAULT_INACTIVITY_LOCK_SEC,

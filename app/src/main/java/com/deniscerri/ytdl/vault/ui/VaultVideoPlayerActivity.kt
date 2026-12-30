@@ -60,7 +60,6 @@ import androidx.media3.exoplayer.upstream.Allocation
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.TimeBar
@@ -151,6 +150,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     private var vaultVideoEndBehavior = com.deniscerri.ytdl.vault.VaultVideoEndBehavior.EXIT_TO_VAULT
     private var vaultEndCountdownEnabled = true
     private var vaultEqualizerEnabled = false
+    private var vaultSeekbarStyle = com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig.DEFAULT_VAULT
     private var pendingEndAction: PendingEndAction? = null
     private var endCountdownRemainingSec = 0
     private var cachedScreenshotProtectionEnabled = true
@@ -170,7 +170,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     // Seekbar scrubbing state (live in-video preview toggleable in Vault Settings)
     private var scrubPreview: View? = null
     private var scrubPreviewTime: TextView? = null
-    private var vaultTimeBar: DefaultTimeBar? = null
+    private var vaultTimeBar: com.deniscerri.ytdl.ui.play.ChapterTimeBar? = null
     private var isScrubbingSeekBar = false
     private var resumeAfterScrub = false
     private var pendingPreviewFraction = 0.5f
@@ -525,6 +525,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             vaultEqualizerEnabled = loadedVaultEq.enabled
             com.deniscerri.ytdl.playback.audio.EqualizerStore.init(this@VaultVideoPlayerActivity)
             com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(loadedVaultEq)
+            val loadedVaultSeekbarStyle = vaultSettings?.seekbarStyle
+                ?: com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig.DEFAULT_VAULT
+            vaultSeekbarStyle = loadedVaultSeekbarStyle
+            com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.loadVaultStyle(loadedVaultSeekbarStyle)
+            vaultTimeBar?.setSeekbarStyle(loadedVaultSeekbarStyle)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 theftDetector.start(theftSensitivity)
                 // MED-07: Apply loaded inactivityLockSeconds to watchdog immediately when paused.
@@ -545,9 +550,11 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this, isVaultSession = true)
         // The vault controller is the PlayerView's real controller (player_view_host_vault.xml),
         // so there is exactly one control set and no leftover main-player controls.
-        val timeBar = playerView.findViewById<DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+        val timeBar = playerView.findViewById<com.deniscerri.ytdl.ui.play.ChapterTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
             setPlayedColor(VAULT_SEEKBAR_COLOR)
             setScrubberColor(VAULT_SEEKBAR_COLOR)
+            setSeekbarStyle(vaultSeekbarStyle)
+            setPlaybackActive(player?.isPlaying == true)
         }
         vaultTimeBar = timeBar
         scrubPreview = playerView.findViewById(R.id.video_scrub_preview)
@@ -654,6 +661,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     pendingLiveSeekPosMs = position
                     player?.seekTo(position.coerceAtLeast(0L))
                 }
+                vaultTimeBar?.setScrubState(true, position, player?.duration?.takeIf { it > 0L } ?: 0L)
                 showScrubPreview(position)
             }
 
@@ -664,6 +672,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                     lastControllerPingElapsedMs = now
                     playerView.showController()
                 }
+                vaultTimeBar?.setScrubState(true, position, player?.duration?.takeIf { it > 0L } ?: 0L)
                 showScrubPreview(position)
                 if (vaultLiveScrubPreview) {
                     scheduleLiveSeek(position, now)
@@ -672,6 +681,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbingSeekBar = false
+                vaultTimeBar?.setScrubState(false, position, player?.duration?.takeIf { it > 0L } ?: 0L)
                 handler.removeCallbacks(liveSeekRunnable)
                 player?.setSeekParameters(SeekParameters.EXACT)
                 if (!canceled && !panicLocked && !smoothExitInFlight) {
@@ -1230,6 +1240,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val heldForPreview = isScrubbingSeekBar && resumeAfterScrub
+                vaultTimeBar?.setPlaybackActive(isPlaying && !heldForPreview)
                 if (::playerView.isInitialized) {
                     playerView.keepScreenOn = isPlaying || heldForPreview
                     if (!heldForPreview) {

@@ -101,6 +101,7 @@ fun VaultSettingsContent(
     onSelectVideoEndBehavior: (VaultVideoEndBehavior) -> Unit = {},
     onToggleEndCountdown: (Boolean) -> Unit = {},
     onToggleVaultEqualizer: (Boolean) -> Unit = {},
+    onOpenSeekbarStyle: () -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onSelectInactivityLock: () -> Unit,
     onSelectTheftSensitivity: (VaultTheftSensitivity) -> Unit,
@@ -611,6 +612,15 @@ fun VaultSettingsContent(
                             iconRes = R.drawable.ic_equalizer,
                             shape = shape,
                             onCheckedChange = onToggleVaultEqualizer,
+                        )
+                    }
+                    add { shape ->
+                        VaultSegmentedActionRow(
+                            title = "Seekbar Style",
+                            subtitle = settings.seekbarStyle.summaryLabel(),
+                            iconRes = R.drawable.ic_tune,
+                            shape = shape,
+                            onClick = onOpenSeekbarStyle,
                         )
                     }
                     add { shape ->

@@ -482,6 +482,12 @@ class VaultActivity : AppCompatActivity() {
                                 vaultEqualizerState = updatedEq,
                             )
                         },
+                        onOpenSeekbarStyle = { openVaultSeekbarStyle() },
+                        onCloseSeekbarStyle = { closeVaultSeekbarStyle() },
+                        onSelectVaultSeekbarStyle = { style ->
+                            com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.loadVaultStyle(style)
+                            persistQuickSettings(seekbarStyle = style)
+                        },
                         onToggleScreenshotProtection = { enable -> handleToggleScreenshotProtection(enable) },
                         onSelectInactivityLock = { promptSelectInactivityLock() },
                         onSelectTheftSensitivity = { mode -> handleSelectTheftSensitivity(mode) },
@@ -1579,6 +1585,9 @@ class VaultActivity : AppCompatActivity() {
             com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(
                 loadedSettings.vaultEqualizerState.copy(enabled = loadedSettings.equalizerEnabled)
             )
+            com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.loadVaultStyle(
+                loadedSettings.seekbarStyle
+            )
             syncRuntimeProtections()
             allItems = loaded
             val validIds = loaded.mapTo(hashSetOf()) { it.meta.id }
@@ -2339,6 +2348,7 @@ class VaultActivity : AppCompatActivity() {
         endCountdownEnabled: Boolean? = null,
         equalizerEnabled: Boolean? = null,
         vaultEqualizerState: com.deniscerri.ytdl.playback.audio.EqualizerState? = null,
+        seekbarStyle: com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig? = null,
         onPersisted: (() -> Unit)? = null,
     ) {
         if (!VaultSessionManager.isUnlocked.value) return
@@ -2361,6 +2371,7 @@ class VaultActivity : AppCompatActivity() {
                 videoEndBehavior = videoEndBehavior ?: curUi.videoEndBehavior,
                 endCountdownEnabled = endCountdownEnabled ?: curUi.endCountdownEnabled,
                 equalizerEnabled = equalizerEnabled ?: curUi.equalizerEnabled,
+                seekbarStyle = seekbarStyle ?: curUi.seekbarStyle,
                 biometricEnabled = biometricsEnabled ?: curUi.biometricEnabled,
                 passwordManagerEnabled = passwordManagerEnabled ?: curUi.passwordManagerEnabled,
                 resetCooldownEnabled = resetCooldownEnabled ?: curUi.resetCooldownEnabled,
@@ -2393,6 +2404,7 @@ class VaultActivity : AppCompatActivity() {
                             enabled = equalizerEnabled ?: cur.equalizerEnabled,
                             applyToVideo = true,
                         ),
+                        seekbarStyle = seekbarStyle ?: cur.seekbarStyle,
                         biometricsEnabled = biometricsEnabled ?: (env?.biometricEnabled ?: cur.biometricsEnabled),
                         passwordManagerEnabled = passwordManagerEnabled ?: cur.passwordManagerEnabled,
                         resetCooldownEnabled = resetCooldownEnabled ?: cur.resetCooldownEnabled,
@@ -2431,6 +2443,9 @@ class VaultActivity : AppCompatActivity() {
             com.deniscerri.ytdl.playback.audio.EqualizerStore.loadVaultState(
                 currentSettings.vaultEqualizerState.copy(enabled = currentSettings.equalizerEnabled)
             )
+            com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.loadVaultStyle(
+                currentSettings.seekbarStyle
+            )
         }
         val rawEnv = VaultRepository.loadEnvelopeOrNull(this@VaultActivity)
         val env = if (decoy) null else rawEnv
@@ -2454,6 +2469,7 @@ class VaultActivity : AppCompatActivity() {
             videoEndBehavior = currentSettings.videoEndBehavior,
             endCountdownEnabled = currentSettings.endCountdownEnabled,
             equalizerEnabled = currentSettings.equalizerEnabled,
+            seekbarStyle = currentSettings.seekbarStyle,
             resetCooldownEnabled = env?.resetCooldownEnabled ?: currentSettings.resetCooldownEnabled,
             screenshotProtectionEnabled = env?.screenshotProtectionEnabled ?: currentSettings.screenshotProtectionEnabled,
             inactivityLockSeconds = currentSettings.inactivityLockSeconds,
@@ -2478,6 +2494,16 @@ class VaultActivity : AppCompatActivity() {
         if (allItems.isEmpty() && VaultSessionManager.isUnlocked.value) {
             loadGallery()
         }
+    }
+
+    private fun openVaultSeekbarStyle() {
+        if (!VaultSessionManager.isUnlocked.value) return
+        uiState = uiState.copy(stage = VaultStage.SEEKBAR_STYLE)
+    }
+
+    private fun closeVaultSeekbarStyle() {
+        if (!VaultSessionManager.isUnlocked.value) return
+        uiState = uiState.copy(stage = VaultStage.SETTINGS)
     }
 
     private fun refreshSettingsState() {
@@ -3497,6 +3523,7 @@ class VaultActivity : AppCompatActivity() {
                 showVaultDialog(warn, forceSecure = true)
             }
             VaultStage.PICKER -> closeInAppVideoPicker()
+            VaultStage.SEEKBAR_STYLE -> closeVaultSeekbarStyle()
             VaultStage.SETTINGS -> closeVaultSettings()
             VaultStage.GALLERY -> {
                 if (uiState.isSelectionMode) {
