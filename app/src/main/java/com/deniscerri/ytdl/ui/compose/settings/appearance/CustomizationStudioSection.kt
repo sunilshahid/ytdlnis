@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -48,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -472,47 +475,70 @@ fun CustomizationStudioSection() {
                 fontWeight = FontWeight.SemiBold,
                 color = cs.onSurface,
             )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(BackArrowStyle.entries, key = { it.id }) { arrow ->
-                    val selected = uiStyle.backArrowStyle == arrow
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                HapticUtil.performTabSelect(context, view)
-                                ThemeController.updateUiStyle { it.copy(backArrowStyle = arrow) }
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            val arrowListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                LazyRow(
+                    state = arrowListState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(end = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(BackArrowStyle.entries, key = { it.id }) { arrow ->
+                        val selected = uiStyle.backArrowStyle == arrow
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    HapticUtil.performTabSelect(context, view)
+                                    ThemeController.updateUiStyle { it.copy(backArrowStyle = arrow) }
+                                },
                         ) {
-                            Icon(
-                                painter = painterResource(arrow.iconRes),
-                                contentDescription = arrow.label,
-                                tint = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = arrow.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(arrow.iconRes),
+                                    contentDescription = arrow.label,
+                                    tint = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = arrow.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
+                }
+                if (arrowListState.canScrollBackward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(20.dp)
+                            .height(36.dp)
+                            .background(Brush.horizontalGradient(listOf(cs.surfaceContainer, Color.Transparent)))
+                    )
+                }
+                if (arrowListState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(36.dp)
+                            .background(Brush.horizontalGradient(listOf(Color.Transparent, cs.surfaceContainer)))
+                    )
                 }
             }
         }
@@ -790,33 +816,56 @@ private fun <T> StudioChipGroupCard(
                 fontWeight = FontWeight.SemiBold,
                 color = cs.onSurface,
             )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(entries) { item ->
-                    val isSelected = item == selected
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSelect(item) },
-                    ) {
-                        Text(
-                            text = labelOf(item),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                        )
+            val chipListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                LazyRow(
+                    state = chipListState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(end = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(entries) { item ->
+                        val isSelected = item == selected
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelect(item) },
+                        ) {
+                            Text(
+                                text = labelOf(item),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                            )
+                        }
                     }
+                }
+                if (chipListState.canScrollBackward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(20.dp)
+                            .height(36.dp)
+                            .background(Brush.horizontalGradient(listOf(cs.surfaceContainer, Color.Transparent)))
+                    )
+                }
+                if (chipListState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(36.dp)
+                            .background(Brush.horizontalGradient(listOf(Color.Transparent, cs.surfaceContainer)))
+                    )
                 }
             }
         }

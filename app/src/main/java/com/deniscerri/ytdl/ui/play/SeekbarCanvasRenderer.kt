@@ -124,7 +124,7 @@ class SeekbarCanvasRenderer {
 
         when (style) {
             SeekbarTrackStyle.SQUIGGLY_WAVE -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH, bufferedColor)
                 }
@@ -166,7 +166,7 @@ class SeekbarCanvasRenderer {
             SeekbarTrackStyle.SLEEK_CAPSULE -> {
                 val breathe = 1f + 0.08f * playBlend * (0.5f + 0.5f * sin(timeSec * 3.1f)) + 0.34f * scrubBlend
                 val activeHalfH = halfH * breathe
-                drawBaseCapsule(canvas, left, right, centerY, halfH, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH, bufferedColor)
                 }
@@ -176,7 +176,7 @@ class SeekbarCanvasRenderer {
             }
 
             SeekbarTrackStyle.LIQUID_GLOW -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH, bufferedColor)
                 }
@@ -254,7 +254,7 @@ class SeekbarCanvasRenderer {
             }
 
             SeekbarTrackStyle.ELASTIC_SPRING -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH * 0.85f, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH * 0.85f, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH * 0.85f, bufferedColor)
                 }
@@ -300,7 +300,7 @@ class SeekbarCanvasRenderer {
             }
 
             SeekbarTrackStyle.HEARTBEAT_PULSE -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH, bufferedColor)
                 }
@@ -388,7 +388,7 @@ class SeekbarCanvasRenderer {
             }
 
             SeekbarTrackStyle.COMET_TRAIL -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH * 0.82f, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH * 0.82f, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH * 0.82f, bufferedColor)
                 }
@@ -441,7 +441,7 @@ class SeekbarCanvasRenderer {
             }
 
             SeekbarTrackStyle.TWIN_RIBBON -> {
-                drawBaseCapsule(canvas, left, right, centerY, halfH * 0.8f, unplayedColor)
+                drawBaseCapsule(canvas, headX, right, centerY, halfH * 0.8f, unplayedColor)
                 if (bufferedX > headX + 1f) {
                     drawBaseCapsule(canvas, headX, bufferedX, centerY, halfH * 0.8f, bufferedColor)
                 }

@@ -107,11 +107,13 @@ class MainActivity : BaseActivity() {
     }
     private lateinit var navHostFragment: NavHostFragment
     private lateinit var navController: NavController
+    private lateinit var rootFragmentHost: FrameLayout
     private lateinit var tabContainerView: FragmentContainerView
     private lateinit var navContainerView: FragmentContainerView
     private var initialSavedStateForNav: Bundle? = null
     private var navHostInitializing = false
     private var initialShellTabSynced = false
+    private var pendingTabAddTag: String? = null
 
     private var miniPlayerAllowed by mutableStateOf(true)
     var showBottomBar by mutableStateOf(true)
@@ -238,6 +240,54 @@ class MainActivity : BaseActivity() {
         updateShellTabs()
         onBackPressedDispatcher.addCallback(this, backToStartCallback)
 
+        // Own a single persistent Fragment host directly on MainActivity so Compose recomposition
+        // or portrait <-> landscape layout switches (crossing 600dp) can NEVER orphan active tab
+        // fragments inside a discarded FragmentContainerView.
+        rootFragmentHost = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            val tabContainer = FragmentContainerView(this@MainActivity).apply {
+                id = R.id.tab_container
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            tabContainerView = tabContainer
+            addView(tabContainer)
+
+            val subNavContainer = FragmentContainerView(this@MainActivity).apply {
+                id = R.id.frame_layout
+                visibility = View.GONE
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            navContainerView = subNavContainer
+            addView(subNavContainer)
+
+            tabContainer.doOnAttach {
+                if (isDestroyed || isFinishing) return@doOnAttach
+                if (!initialShellTabSynced) {
+                    initialShellTabSynced = true
+                    syncRestoredShellTabs(savedInstanceState)
+                } else {
+                    tabContainer.post { ensureActiveShellTabVisible() }
+                }
+            }
+
+            subNavContainer.doOnAttach {
+                subNavContainer.post {
+                    if (isDestroyed || isFinishing) return@post
+                    ensureNavHostInitialized(savedInstanceState)
+                }
+            }
+        }
+
         setContent {
             YtdlnisTheme {
                 val controller = rememberMainNavDockController()
@@ -269,49 +319,10 @@ class MainActivity : BaseActivity() {
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            FrameLayout(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-
-                                val tabContainer = FragmentContainerView(ctx).apply {
-                                    id = R.id.tab_container
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                }
-                                tabContainerView = tabContainer
-                                addView(tabContainer)
-
-                                val subNavContainer = FragmentContainerView(ctx).apply {
-                                    id = R.id.frame_layout
-                                    visibility = View.GONE
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                }
-                                navContainerView = subNavContainer
-                                addView(subNavContainer)
-
-                                tabContainer.doOnAttach {
-                                    if (!isDestroyed && !isFinishing && !initialShellTabSynced) {
-                                        initialShellTabSynced = true
-                                        syncRestoredShellTabs(savedInstanceState)
-                                    }
-                                }
-
-                                subNavContainer.doOnAttach {
-                                    post {
-                                        if (isDestroyed || isFinishing) return@post
-                                        ensureNavHostInitialized(savedInstanceState)
-                                    }
-                                }
-                            }
-                        }
+                        factory = {
+                            (rootFragmentHost.parent as? ViewGroup)?.removeView(rootFragmentHost)
+                            rootFragmentHost
+                        },
                     )
                 }
             }
@@ -351,7 +362,8 @@ class MainActivity : BaseActivity() {
         if (!::navContainerView.isInitialized || !navContainerView.isAttachedToWindow) return
         navHostInitializing = true
         try {
-            val existing = supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment
+            val existing = (supportFragmentManager.findFragmentById(R.id.frame_layout) as? NavHostFragment)
+                ?.takeIf { it.view?.parent === navContainerView }
             val host = existing ?: try {
                 NavHostFragment.create(0).also { fragment ->
                     supportFragmentManager.beginTransaction()
@@ -418,9 +430,12 @@ class MainActivity : BaseActivity() {
 
         navController.addOnDestinationChangedListener { _, destination, _ ->
             Handler(Looper.getMainLooper()).post {
+                if (isDestroyed || isFinishing) return@post
                 if (destination is FloatingWindow) return@post
-                val subScreenActive = destination.id != R.id.shellTabPlaceholderFragment &&
-                    destination.id != navController.graph.id
+                val current = navController.currentDestination ?: destination
+                if (current is FloatingWindow) return@post
+                val subScreenActive = current.id != R.id.shellTabPlaceholderFragment &&
+                    current.id != navController.graph.id
                 inSubScreen = subScreenActive
                 if (::navContainerView.isInitialized && ::tabContainerView.isInitialized) {
                     navContainerView.visibility = if (subScreenActive) View.VISIBLE else View.GONE
@@ -431,6 +446,7 @@ class MainActivity : BaseActivity() {
                     hideBottomNavigation()
                 } else {
                     showBottomNavigation()
+                    ensureActiveShellTabVisible()
                 }
                 updateBackToStartEnabled()
             }
@@ -443,35 +459,89 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    private fun isFragmentHealthyInTabContainer(frag: Fragment?): Boolean {
+        if (frag == null || !frag.isAdded || frag.isDetached || frag.isRemoving) return false
+        val v = frag.view ?: return false
+        return ::tabContainerView.isInitialized && v.parent === tabContainerView
+    }
+
+    private fun resetTabViewVisuals(frag: Fragment?) {
+        frag?.view?.let { v ->
+            v.clearAnimation()
+            v.alpha = 1f
+            v.scaleX = 1f
+            v.scaleY = 1f
+            v.translationX = 0f
+            v.translationY = 0f
+            v.visibility = View.VISIBLE
+        }
+    }
+
+    private fun ensureActiveShellTabVisible() {
+        if (isDestroyed || isFinishing || inSubScreen || !::tabContainerView.isInitialized) return
+        if (!tabContainerView.isAttachedToWindow) return
+        tabContainerView.visibility = View.VISIBLE
+        if (::navContainerView.isInitialized) {
+            navContainerView.visibility = View.GONE
+        }
+        val activeId = currentDestinationId.takeIf { it != 0 } ?: resolvedStartTabId()
+        val activeTag = "tab_$activeId"
+        if (pendingTabAddTag == activeTag) return
+        val activeFrag = supportFragmentManager.findFragmentByTag(activeTag)
+        if (!isFragmentHealthyInTabContainer(activeFrag) || activeFrag?.isHidden == true) {
+            openShellTabWithArgs(activeId, args = null)
+        } else {
+            resetTabViewVisuals(activeFrag)
+        }
+    }
+
     private fun syncRestoredShellTabs(savedInstanceState: Bundle?) {
         val targetTabId = savedInstanceState?.getInt("shell_tab_id")?.takeIf { it != 0 }
             ?: currentDestinationId.takeIf { it != 0 }
             ?: resolvedStartTabId()
         currentDestinationId = targetTabId
 
+        if (::tabContainerView.isInitialized && !inSubScreen) {
+            tabContainerView.visibility = View.VISIBLE
+        }
+        if (::navContainerView.isInitialized && !inSubScreen) {
+            navContainerView.visibility = View.GONE
+        }
+
         val existingTabs = supportFragmentManager.fragments.filter { it.tag?.startsWith("tab_") == true }
         val activeTag = "tab_$targetTabId"
+        pendingTabAddTag = activeTag
         supportFragmentManager.commit(allowStateLoss = true) {
             setReorderingAllowed(true)
-            var foundTarget = false
+            var foundHealthyTarget = false
             existingTabs.forEach { frag ->
-                if (::navController.isInitialized) {
-                    frag.view?.let { Navigation.setViewNavController(it, navController) }
-                }
-                if (frag.tag == activeTag) {
-                    show(frag)
-                    setMaxLifecycle(frag, Lifecycle.State.RESUMED)
-                    foundTarget = true
+                val healthy = isFragmentHealthyInTabContainer(frag)
+                if (!healthy) {
+                    // Restored fragment was orphaned from a destroyed/pre-layout container — drop it cleanly.
+                    remove(frag)
                 } else {
-                    hide(frag)
-                    setMaxLifecycle(frag, Lifecycle.State.STARTED)
+                    if (::navController.isInitialized) {
+                        frag.view?.let { Navigation.setViewNavController(it, navController) }
+                    }
+                    if (frag.tag == activeTag) {
+                        show(frag)
+                        setMaxLifecycle(frag, Lifecycle.State.RESUMED)
+                        foundHealthyTarget = true
+                    } else {
+                        hide(frag)
+                        setMaxLifecycle(frag, Lifecycle.State.STARTED)
+                    }
                 }
             }
-            if (!foundTarget) {
+            if (!foundHealthyTarget) {
                 createShellTabFragment(targetTabId)?.let { fresh ->
                     add(R.id.tab_container, fresh, activeTag)
                     setMaxLifecycle(fresh, Lifecycle.State.RESUMED)
                 }
+            }
+            runOnCommit {
+                if (pendingTabAddTag == activeTag) pendingTabAddTag = null
+                resetTabViewVisuals(supportFragmentManager.findFragmentByTag(activeTag))
             }
         }
         updateBackToStartEnabled()
@@ -507,6 +577,14 @@ class MainActivity : BaseActivity() {
                 return
             }
             dockController?.showImmediately()
+            inSubScreen = false
+            if (::navContainerView.isInitialized && ::tabContainerView.isInitialized) {
+                navContainerView.visibility = View.GONE
+                tabContainerView.visibility = View.VISIBLE
+            }
+            miniPlayerAllowed = true
+            showBottomBar = true
+
             if (::navController.isInitialized &&
                 navController.currentDestination?.id != R.id.shellTabPlaceholderFragment
             ) {
@@ -514,22 +592,31 @@ class MainActivity : BaseActivity() {
             }
             val oldId = currentDestinationId
             val targetTag = "tab_$tabId"
-            val oldFrag = supportFragmentManager.findFragmentByTag("tab_$oldId")
             val existingTarget = supportFragmentManager.findFragmentByTag(targetTag)
+            val targetHealthy = args == null && isFragmentHealthyInTabContainer(existingTarget)
 
-            if (oldId == tabId && existingTarget != null && args == null) {
+            if (oldId == tabId && targetHealthy && existingTarget?.isHidden == false) {
+                resetTabViewVisuals(existingTarget)
                 updateBackToStartEnabled()
                 return
             }
 
+            pendingTabAddTag = targetTag
+            val allTabFragments = supportFragmentManager.fragments.filter { it.tag?.startsWith("tab_") == true }
             supportFragmentManager.commit(allowStateLoss = true) {
                 setReorderingAllowed(true)
-                if (oldFrag != null && oldFrag != existingTarget) {
-                    setCustomAnimations(R.anim.nav_tab_enter, R.anim.nav_tab_exit)
-                    hide(oldFrag)
-                    setMaxLifecycle(oldFrag, Lifecycle.State.STARTED)
+                // Hide every other live tab fragment (and remove any orphaned ones) so no stale
+                // tab view can block touches or remain half-faded after rapid switches.
+                allTabFragments.forEach { frag ->
+                    if (frag.tag == targetTag) return@forEach
+                    if (!isFragmentHealthyInTabContainer(frag)) {
+                        remove(frag)
+                    } else {
+                        hide(frag)
+                        setMaxLifecycle(frag, Lifecycle.State.STARTED)
+                    }
                 }
-                if (existingTarget != null && args == null) {
+                if (targetHealthy && existingTarget != null) {
                     show(existingTarget)
                     setMaxLifecycle(existingTarget, Lifecycle.State.RESUMED)
                 } else {
@@ -540,6 +627,14 @@ class MainActivity : BaseActivity() {
                         add(R.id.tab_container, fresh, targetTag)
                         setMaxLifecycle(fresh, Lifecycle.State.RESUMED)
                     }
+                }
+                runOnCommit {
+                    if (pendingTabAddTag == targetTag) pendingTabAddTag = null
+                    val live = supportFragmentManager.findFragmentByTag(targetTag)
+                    if (::navController.isInitialized) {
+                        live?.view?.let { Navigation.setViewNavController(it, navController) }
+                    }
+                    resetTabViewVisuals(live)
                 }
             }
             currentDestinationId = tabId
@@ -553,6 +648,7 @@ class MainActivity : BaseActivity() {
     }
 
     private fun onReselectTab(tabId: Int) {
+        ensureActiveShellTabVisible()
         if (!::navController.isInitialized) return
         dockController?.showImmediately()
         val tabFrag = supportFragmentManager.findFragmentByTag("tab_$tabId")
@@ -656,6 +752,13 @@ class MainActivity : BaseActivity() {
         if (!inSubScreen) {
             showBottomNavigation()
             miniPlayerAllowed = true
+            if (::tabContainerView.isInitialized) {
+                tabContainerView.visibility = View.VISIBLE
+                if (::navContainerView.isInitialized) {
+                    navContainerView.visibility = View.GONE
+                }
+                tabContainerView.post { ensureActiveShellTabVisible() }
+            }
         }
         updateBackToStartEnabled()
     }
