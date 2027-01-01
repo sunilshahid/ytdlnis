@@ -427,6 +427,7 @@ class VaultActivity : AppCompatActivity() {
                         },
                         onItemLongClick = { item -> enterSelectionModeWith(item) },
                         onItemInfo = { item -> showVaultItemInfo(item) },
+                        onItemRepair = { item -> confirmRepairVaultVideo(item) },
                         onItemRename = { item -> showRenameDialog(item) },
                         onItemExport = { item -> runRestore(listOf(item.meta.id), deleteFromVaultAfter = false) },
                         onItemDelete = { item -> showDeleteConfirmDialog(listOf(item)) },
@@ -2010,6 +2011,77 @@ class VaultActivity : AppCompatActivity() {
                 onInternalOverlayChanged(visible)
             },
         )
+    }
+
+    private fun confirmRepairVaultVideo(item: VaultUiItem) {
+        if (!VaultSessionManager.isUnlocked.value) return
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.vault_repair_video)
+            .setMessage(R.string.vault_repair_confirm_message)
+            .setPositiveButton(R.string.vault_repair_video) { _, _ ->
+                runRepairVaultVideo(item)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        showVaultDialog(dialog)
+    }
+
+    private fun runRepairVaultVideo(item: VaultUiItem) {
+        if (!VaultSessionManager.isUnlocked.value) return
+        showBusy(getString(R.string.vault_repairing_progress))
+        lifecycleScope.launch {
+            try {
+                val result = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.repairVaultVideo(
+                    context = this@VaultActivity,
+                    uuid = item.meta.id,
+                    onProgress = { pct, stageLabel ->
+                        inactivityWatchdog.poke()
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && uiState.isBusy) {
+                                uiState = uiState.copy(
+                                    busyLabel = if (pct in 1..99) "$stageLabel ($pct%)" else stageLabel
+                                )
+                            }
+                        }
+                    }
+                )
+                hideBusy()
+                if (!VaultSessionManager.isUnlocked.value) return@launch
+                when (result) {
+                    is com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RepairResult.Repaired -> {
+                        loadGallery()
+                        Toast.makeText(
+                            this@VaultActivity,
+                            getString(R.string.vault_repair_success),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    is com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RepairResult.Failed -> {
+                        if (!result.lockedDuringRepair) {
+                            Toast.makeText(
+                                this@VaultActivity,
+                                "${getString(R.string.vault_repair_failed)}: ${result.reason}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                hideBusy()
+                throw ce
+            } catch (err: Throwable) {
+                hideBusy()
+                if (VaultSessionManager.isUnlocked.value) {
+                    val detail = com.deniscerri.ytdl.util.VideoPlayerUtil.sanitizeTechnicalErrorText(err.message)
+                    val msg = if (detail != null) {
+                        "${getString(R.string.vault_repair_failed)}: $detail"
+                    } else {
+                        getString(R.string.vault_repair_failed)
+                    }
+                    Toast.makeText(this@VaultActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun showRenameDialog(item: VaultUiItem) {

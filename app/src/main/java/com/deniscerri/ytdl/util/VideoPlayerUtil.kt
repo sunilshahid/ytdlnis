@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -187,4 +188,63 @@ object VideoPlayerUtil {
             androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
     }
+
+    private val SENSITIVE_URI_REGEX = Regex("""\b(?:https?|file|content|vault|rtmps?|ftp)://\S+""", RegexOption.IGNORE_CASE)
+    private val SENSITIVE_PATH_REGEX = Regex("""(?:/(?:storage|data|sdcard|mnt|proc|vendor|system|emulated|user)/[^\s,;:)"']+)""", RegexOption.IGNORE_CASE)
+    private val SENSITIVE_UUID_REGEX = Regex("""\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b""")
+    private val TRAILING_BRACKET_META_REGEX = Regex("""\s*\{[^}]*\}\s*$""")
+
+    internal fun sanitizeTechnicalErrorText(raw: String?): String? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleaned = text
+            .replace(SENSITIVE_URI_REGEX, "[uri]")
+            .replace(SENSITIVE_PATH_REGEX, "[path]")
+            .replace(SENSITIVE_UUID_REGEX, "[id]")
+            .replace(TRAILING_BRACKET_META_REGEX, "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', ':', '-', ';', ',')
+        if (cleaned.isEmpty()) return null
+        return if (cleaned.length > 120) cleaned.take(117).trimEnd() + "…" else cleaned
+    }
+
+    internal fun extractSanitizedPlaybackErrorDetail(cause: Throwable?): String? {
+        val genericBase = setOf("source error", "playback error", "unexpected runtime error")
+        var best: String? = null
+        var cur: Throwable? = cause
+        var depth = 0
+        while (cur != null && depth < 8) {
+            val candidate = sanitizeTechnicalErrorText(cur.message)
+            if (candidate != null && candidate.lowercase() !in genericBase) {
+                best = candidate
+            } else if (best == null && cur !is RuntimeException) {
+                best = cur.javaClass.simpleName.takeIf { it.isNotBlank() }
+            }
+            cur = cur.cause
+            depth++
+        }
+        return best
+    }
+
+    internal fun extractSanitizedPlaybackErrorDetail(error: PlaybackException): String? =
+        extractSanitizedPlaybackErrorDetail(error.cause)
+
+    internal fun formatPlaybackErrorMessage(
+        message: String?,
+        errorCodeName: String?,
+        cause: Throwable?,
+    ): String {
+        val base = sanitizeTechnicalErrorText(message) ?: "Playback error"
+        val detail = extractSanitizedPlaybackErrorDetail(cause)
+        val codeName = errorCodeName?.trim().orEmpty()
+        return when {
+            detail != null && !base.contains(detail, ignoreCase = true) -> "$base — $detail"
+            detail == null && codeName.isNotBlank() &&
+                !base.contains(codeName, ignoreCase = true) ->
+                "$base ($codeName)"
+            else -> base
+        }
+    }
+
+    internal fun formatPlaybackErrorMessage(error: PlaybackException): String =
+        formatPlaybackErrorMessage(error.message, error.errorCodeName, error.cause)
 }

@@ -17,6 +17,70 @@ const AD_OR_TRACKER_HINTS = [
 
 let port = null;
 const seenMediaByTab = new Map();
+const recentMediaContextByUrl = new Map();
+const MAX_TRACKED_MEDIA_CONTEXTS = 64;
+
+const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+  "com.au", "net.au", "org.au", "edu.au", "gov.au",
+  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "com.br", "net.br", "org.br", "gov.br",
+  "com.pk", "net.pk", "org.pk", "edu.pk", "gov.pk",
+  "co.in", "net.in", "org.in", "ac.in", "gov.in",
+  "com.cn", "net.cn", "org.cn", "com.tw", "com.hk", "com.sg",
+  "com.mx", "com.tr", "co.kr", "co.nz", "co.za", "co.il",
+  "com.ar", "com.ua", "com.pl", "com.es", "co.id", "com.my",
+  "com.ph", "com.vn", "com.th", "com.eg", "com.sa", "com.ng",
+  "com.co", "com.pe", "com.ve", "com.ec", "com.uy", "com.bd", "com.np"
+]);
+
+function computeTopLevelSite(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch (_) {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  const host = (parsed.hostname || "").toLowerCase().replace(/\.+$/, "");
+  if (!host) return "";
+  // IPv6 literal, IPv4 address, or single-label host (e.g. localhost)
+  if (host.includes(":") || /^[0-9.]+$/.test(host) || !host.includes(".")) {
+    return parsed.protocol + "//" + host;
+  }
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length <= 2) {
+    return parsed.protocol + "//" + labels.join(".");
+  }
+  const lastTwo = labels.slice(-2).join(".");
+  const siteLabels = MULTI_LABEL_PUBLIC_SUFFIXES.has(lastTwo)
+    ? labels.slice(-3)
+    : labels.slice(-2);
+  return parsed.protocol + "//" + siteLabels.join(".");
+}
+
+async function resolvePrivateStoreIdForContext(targetUrl, preferredStoreId) {
+  const storeIds = await getPrivateStoreIds();
+  if (preferredStoreId && storeIds.includes(preferredStoreId)) {
+    return preferredStoreId;
+  }
+  const ctx = recentMediaContextByUrl.get(targetUrl);
+  if (ctx && ctx.cookieStoreId && storeIds.includes(ctx.cookieStoreId)) {
+    return ctx.cookieStoreId;
+  }
+  try {
+    if (browser.tabs && typeof browser.tabs.query === "function") {
+      const activeTabs = await browser.tabs.query({ active: true });
+      for (const tab of activeTabs) {
+        if (tab && tab.cookieStoreId && storeIds.includes(tab.cookieStoreId)) {
+          return tab.cookieStoreId;
+        }
+      }
+    }
+  } catch (_) {}
+  return storeIds[0] || "firefox-private";
+}
 
 function connectNativePort() {
   try {
@@ -173,40 +237,70 @@ function sanitizeNetscapeField(raw) {
   return String(raw || "").replace(/[\r\n\t]+/g, "");
 }
 
-async function getCookieHeaderForUrl(targetUrl) {
-  if (!targetUrl) return { cookieHeader: "", netscapeCookies: "" };
-  const storeIds = await getPrivateStoreIds();
-  const pairs = [];
-  const netscapeLines = ["# Netscape HTTP Cookie File"];
-  const seenHeader = new Set();
-  const seenNetscape = new Set();
-  for (const storeId of storeIds) {
+async function getCookieHeaderForUrl(targetUrl, topLevelUrl, preferredStoreId) {
+  const targetSite = computeTopLevelSite(targetUrl);
+  if (!targetUrl || !targetSite) return { cookieHeader: "", netscapeCookies: "" };
+
+  const mediaCtx = recentMediaContextByUrl.get(targetUrl);
+  const pageSite =
+    computeTopLevelSite(topLevelUrl) ||
+    computeTopLevelSite(mediaCtx && mediaCtx.documentUrl ? mediaCtx.documentUrl : "") ||
+    targetSite;
+  const storeId = await resolvePrivateStoreIdForContext(targetUrl, preferredStoreId);
+  const isSameSite = targetSite === pageSite;
+
+  // Enforce Firefox Total Cookie Protection (dFPI) partition isolation:
+  // Never pass `partitionKey: {}`, which merges cookies from unrelated top-level sites.
+  // - Same-site context: unpartitioned first-party cookies + cookies partitioned under `pageSite`.
+  // - Cross-site context (embedded CDN/iframe): strictly cookies partitioned under `pageSite` ONLY.
+  const queries = isSameSite
+    ? [
+        { url: targetUrl, storeId },
+        { url: targetUrl, storeId, partitionKey: { topLevelSite: pageSite } }
+      ]
+    : [
+        { url: targetUrl, storeId, partitionKey: { topLevelSite: pageSite } }
+      ];
+
+  const byKey = new Map();
+  for (const query of queries) {
     try {
-      const list = await browser.cookies.getAll({ url: targetUrl, storeId, partitionKey: {} });
+      const list = await browser.cookies.getAll(query);
       for (const c of list) {
         const cleanName = sanitizeNetscapeField(c.name);
-        if (!cleanName) continue;
-        const cleanVal = sanitizeNetscapeField(c.value);
-        const hKey = cleanName + "=" + cleanVal;
-        if (!seenHeader.has(hKey)) {
-          seenHeader.add(hKey);
-          pairs.push(hKey);
-        }
         const dom = sanitizeNetscapeField(c.domain);
-        const includeSub = dom.startsWith(".") ? "TRUE" : "FALSE";
+        if (!cleanName || !dom) continue;
         const path = sanitizeNetscapeField(c.path && c.path.startsWith("/") ? c.path : "/");
-        const secure = c.secure ? "TRUE" : "FALSE";
-        const exp = typeof c.expirationDate === "number" && c.expirationDate > 0
-          ? String(Math.floor(c.expirationDate))
-          : "0";
-        const nLine = [dom, includeSub, path, secure, exp, cleanName, cleanVal].join("\t");
-        if (dom && !seenNetscape.has(nLine)) {
-          seenNetscape.add(nLine);
-          netscapeLines.push(nLine);
-        }
+        const dedupKey = dom.toLowerCase() + "\t" + path + "\t" + cleanName;
+        byKey.set(dedupKey, {
+          name: cleanName,
+          value: sanitizeNetscapeField(c.value),
+          domain: dom,
+          path,
+          secure: !!c.secure,
+          expirationDate: c.expirationDate
+        });
       }
     } catch (_) {}
   }
+
+  const ordered = Array.from(byKey.values()).sort((a, b) => b.path.length - a.path.length);
+  const pairs = [];
+  const netscapeLines = ["# Netscape HTTP Cookie File"];
+  const seenHeaderNames = new Set();
+  for (const c of ordered) {
+    if (!seenHeaderNames.has(c.name)) {
+      seenHeaderNames.add(c.name);
+      pairs.push(c.name + "=" + c.value);
+    }
+    const includeSub = c.domain.startsWith(".") ? "TRUE" : "FALSE";
+    const secure = c.secure ? "TRUE" : "FALSE";
+    const exp = typeof c.expirationDate === "number" && c.expirationDate > 0
+      ? String(Math.floor(c.expirationDate))
+      : "0";
+    netscapeLines.push([c.domain, includeSub, c.path, secure, exp, c.name, c.value].join("\t"));
+  }
+
   return {
     cookieHeader: pairs.join("; "),
     netscapeCookies: netscapeLines.length > 1 ? netscapeLines.join("\n") + "\n" : ""
@@ -234,7 +328,11 @@ async function handleNativeMessage(msg) {
         break;
       }
       case "get_cookies_for_url": {
-        const res = await getCookieHeaderForUrl(msg.url || "");
+        const res = await getCookieHeaderForUrl(
+          msg.url || "",
+          msg.topLevelUrl || "",
+          msg.cookieStoreId || ""
+        );
         port.postMessage({
           type: "response",
           reqId,
@@ -246,6 +344,7 @@ async function handleNativeMessage(msg) {
       }
       case "reset_media_cache": {
         seenMediaByTab.clear();
+        recentMediaContextByUrl.clear();
         port.postMessage({ type: "response", reqId, ok: true });
         break;
       }
@@ -337,6 +436,17 @@ browser.webRequest.onHeadersReceived.addListener(
       if (oldest) tabSet.delete(oldest);
     }
     tabSet.add(details.url);
+
+    if (recentMediaContextByUrl.size >= MAX_TRACKED_MEDIA_CONTEXTS) {
+      const oldestUrl = recentMediaContextByUrl.keys().next().value;
+      if (oldestUrl) recentMediaContextByUrl.delete(oldestUrl);
+    }
+    recentMediaContextByUrl.set(details.url, {
+      cookieStoreId: (details.cookieStoreId && details.cookieStoreId.includes("private"))
+        ? details.cookieStoreId
+        : "",
+      documentUrl: details.documentUrl || details.originUrl || ""
+    });
 
     try {
       port.postMessage({

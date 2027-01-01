@@ -1276,7 +1276,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         val gen = CbSessionManager.generation()
         downloadFetchJob = lifecycleScope.launch {
             val cookieBundle = if (effectiveSource == CbCookieSource.TAB_COOKIES) {
-                geckoController?.getCookiesForUrl(url)
+                geckoController?.getCookiesForUrl(targetUrl = url, topLevelUrl = url)
             } else {
                 null
             }
@@ -1444,7 +1444,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         geckoController?.pauseAllMedia()
         lifecycleScope.launch {
             val cookieBundle = if (effectiveSource == CbCookieSource.TAB_COOKIES) {
-                geckoController?.getCookiesForUrl(submission.targetUrl)
+                geckoController?.getCookiesForUrl(
+                    targetUrl = submission.targetUrl,
+                    topLevelUrl = submission.pageUrl,
+                )
             } else null
 
             val dispatchResult = withContext(Dispatchers.IO) {

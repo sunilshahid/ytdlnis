@@ -1088,6 +1088,11 @@
     <string name="vault_settings">Vault Settings</string>
     <string name="vault_add_video">Cut &amp; Move Video from Device</string>
     <string name="vault_rename">Rename</string>
+    <string name="vault_repair_video">Repair / Remux video</string>
+    <string name="vault_repair_confirm_message">Rebuilds this video container strictly in RAM (zero temporary files on disk) to fix playback errors without changing video quality.</string>
+    <string name="vault_repairing_progress">Repairing video in RAM…</string>
+    <string name="vault_repair_success">Video repaired cleanly</string>
+    <string name="vault_repair_failed">Unable to repair video</string>
     <string name="vault_decrypt">Decrypt</string>
     <string name="vault_decrypt_copy">Decrypt a Copy</string>
     <string name="vault_export">Export Decrypted Copy</string>

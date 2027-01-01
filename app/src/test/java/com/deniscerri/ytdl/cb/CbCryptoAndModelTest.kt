@@ -578,4 +578,38 @@ class CbCryptoAndModelTest {
         assertTrue(forVideoSub.contains("video_ok_secret"))
         assertFalse("admin.company.com cookie must NEVER leak to video.company.com", forVideoSub.contains("admin_only_secret"))
     }
+
+    @Test
+    fun cbBackgroundJs_enforcesTopLevelSitePartitionIsolationOnCookieExportForUrl() {
+        val candidates = listOf(
+            java.io.File("src/main/assets/cb_extension/background.js"),
+            java.io.File("app/src/main/assets/cb_extension/background.js"),
+        )
+        val bgFile = candidates.firstOrNull { it.isFile }
+        assertTrue("background.js asset must exist", bgFile != null)
+        val src = bgFile!!.readText(StandardCharsets.UTF_8)
+
+        val fnStart = src.indexOf("async function getCookieHeaderForUrl(")
+        val fnEnd = src.indexOf("async function handleNativeMessage(", fnStart)
+        assertTrue("getCookieHeaderForUrl function must be present", fnStart >= 0 && fnEnd > fnStart)
+        val fnBody = src.substring(fnStart, fnEnd)
+        val fnBodyNoComments = fnBody.replace(Regex("""//[^\n]*"""), "")
+
+        assertFalse(
+            "getCookieHeaderForUrl must NEVER query partitionKey: {} across unrelated top-level sites",
+            fnBodyNoComments.contains("partitionKey: {}"),
+        )
+        assertTrue(
+            "getCookieHeaderForUrl must scope partitioned queries to { topLevelSite: pageSite }",
+            fnBody.contains("partitionKey: { topLevelSite: pageSite }"),
+        )
+        assertTrue(
+            "getCookieHeaderForUrl must distinguish same-site from cross-site CDN requests",
+            fnBody.contains("const isSameSite = targetSite === pageSite;"),
+        )
+        assertTrue(
+            "handleNativeMessage get_cookies_for_url must forward msg.topLevelUrl",
+            src.contains("msg.topLevelUrl"),
+        )
+    }
 }

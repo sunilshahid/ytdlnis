@@ -4130,6 +4130,96 @@ class VaultCryptoAndEnvelopeTest {
         }
     }
 
+    @Test
+    fun vaultDownloadWorker_hlsFmp4UsesDelayMoovAndSkipsExtXMapInRawPipe() {
+        val script = com.deniscerri.ytdl.work.VaultDownloadWorker.VAULT_PIPE
+        // Both concurrent HLS pipeline and FFmpegFD fallback MUST pass +delay_moov so esds
+        // AudioSpecificConfig is written after packet #1 (after aac_adtstoasc runs).
+        val delayMoovMatches = Regex("""\+empty_moov\+delay_moov\+frag_keyframe\+default_base_moof""")
+            .findAll(script)
+            .count()
+        assertEquals("Expected +delay_moov on both concurrent HLS and FFmpegFD fMP4 paths", 2, delayMoovMatches)
+        assertFalse(
+            "Must not emit +empty_moov+frag_keyframe without +delay_moov",
+            script.contains("+empty_moov+frag_keyframe"),
+        )
+        // Raw pipe:<fd> HLS prefetcher must reject #EXT-X-MAP (fMP4 .m4s segments) and fall back to FFmpegFD
+        val extMapBlock = script.substringAfter("if ln.startswith('#EXT-X-MAP:'):").substringBefore("if ln.startswith('#EXT-X-KEY:'):")
+        assertTrue(
+            "#EXT-X-MAP playlists must immediately return None to fall back cleanly to FFmpegFD",
+            extMapBlock.contains("return None"),
+        )
+    }
+
+    @Test
+    fun vaultVideoRepairer_buildsRamOnlyPipeCommandsAndDetectsMissingAacConfig() {
+        val repairer = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer
+        val losslessMp4 = repairer.buildFfmpegRepairCommand(
+            ffmpegExe = "/bin/ffmpeg",
+            mode = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RemuxMode.LOSSLESS_MP4,
+            threads = 2,
+        )
+        assertTrue(losslessMp4.contains("pipe:0"))
+        assertTrue(losslessMp4.contains("pipe:1"))
+        assertTrue(losslessMp4.contains("+empty_moov+delay_moov+frag_keyframe+default_base_moof"))
+        assertTrue(losslessMp4.contains("copy"))
+        assertTrue(losslessMp4.contains("1024"))
+
+        val rebuildAac = repairer.buildFfmpegRepairCommand(
+            ffmpegExe = "/bin/ffmpeg",
+            mode = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RemuxMode.REBUILD_AAC_MP4,
+            threads = 2,
+        )
+        assertTrue(rebuildAac.contains("-c:v"))
+        assertTrue(rebuildAac.contains("-c:a"))
+        assertTrue(rebuildAac.contains("aac"))
+        assertTrue(rebuildAac.contains("192k"))
+        assertTrue(rebuildAac.contains("+empty_moov+delay_moov+frag_keyframe+default_base_moof"))
+
+        val mkv = repairer.buildFfmpegRepairCommand(
+            ffmpegExe = "/bin/ffmpeg",
+            mode = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RemuxMode.LOSSLESS_MATROSKA,
+            threads = 2,
+        )
+        assertTrue(mkv.contains("matroska"))
+        assertTrue(mkv.contains("pipe:0"))
+        assertTrue(mkv.contains("pipe:1"))
+
+        val brokenAacProbe = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.ContainerProbe(
+            sniffed = true,
+            hasVideo = true,
+            videoMime = androidx.media3.common.MimeTypes.VIDEO_H264,
+            videoSamplesRead = 2,
+            audioMime = androidx.media3.common.MimeTypes.AUDIO_AAC,
+            audioHasInitData = false,
+            audioSamplesRead = 2,
+        )
+        assertTrue("Missing AAC AudioSpecificConfig must trigger rebuild", brokenAacProbe.needsAacConfigRebuild)
+        assertFalse("Broken AAC header must not pass MP4 verification", brokenAacProbe.isPlayableMp4Candidate)
+
+        val fixedAacProbe = brokenAacProbe.copy(audioHasInitData = true)
+        assertFalse(fixedAacProbe.needsAacConfigRebuild)
+        assertTrue(fixedAacProbe.isPlayableMp4Candidate)
+    }
+
+    @Test
+    fun videoPlayerUtil_sanitizesPathsUrisAndFormatsPlaybackRootCause() {
+        val raw = "Invalid NAL length in /storage/emulated/0/Download/secret_clip.mp4 (vault://12345678-1234-1234-1234-123456789abc) https://private.example/token=abc"
+        val sanitized = com.deniscerri.ytdl.util.VideoPlayerUtil.sanitizeTechnicalErrorText(raw)!!
+        assertTrue(sanitized.contains("Invalid NAL length"))
+        assertFalse("Must never leak storage file path", sanitized.contains("secret_clip"))
+        assertFalse("Must never leak vault UUID", sanitized.contains("12345678-1234"))
+        assertFalse("Must never leak URL or token", sanitized.contains("token=abc"))
+
+        val rootCause = java.io.IOException("Offset to end of mdat was negative")
+        val formatted = com.deniscerri.ytdl.util.VideoPlayerUtil.formatPlaybackErrorMessage(
+            message = "Source error",
+            errorCodeName = "ERROR_CODE_PARSING_CONTAINER_MALFORMED",
+            cause = rootCause,
+        )
+        assertTrue("Formatted error should preserve root cause detail: $formatted", formatted.contains("Offset to end of mdat was negative"))
+    }
+
     private fun <T : Throwable> assertThrows(expectedClass: Class<T>, block: () -> Unit) {
         try {
             block()

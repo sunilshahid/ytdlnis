@@ -39,6 +39,102 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
+internal object PlaybackQueueRemovalHelper {
+    data class QueueRemovalPlan(
+        val remaining: List<PlaybackItem>,
+        val removedIds: Set<String>,
+        val removedCurrent: Boolean,
+        val newCurrentIndex: Int,
+    )
+
+    fun buildNormalizedRemovalPaths(pathsOrUris: Set<String>): Set<String> {
+        if (pathsOrUris.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(pathsOrUris.size * 2)
+        for (raw in pathsOrUris) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            out.add(trimmed)
+            if (trimmed.startsWith("file://")) {
+                val stripped = trimmed.removePrefix("file://")
+                if (stripped.isNotEmpty()) out.add(stripped)
+                runCatching { android.net.Uri.parse(trimmed).path }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { out.add(it) }
+            } else if (!trimmed.contains("://")) {
+                out.add("file://$trimmed")
+                runCatching { android.net.Uri.fromFile(java.io.File(trimmed)).toString() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { out.add(it) }
+            }
+        }
+        return out
+    }
+
+    fun matchesRemovedTarget(
+        mediaId: String,
+        localUri: String?,
+        extraFilePath: String?,
+        mediaIds: Set<String>,
+        normalizedPaths: Set<String>,
+    ): Boolean {
+        if (mediaId in mediaIds) return true
+        if (normalizedPaths.isEmpty()) return false
+        val uri = localUri?.trim()
+        if (!uri.isNullOrEmpty()) {
+            if (uri in normalizedPaths) return true
+            if (uri.startsWith("file://") && uri.removePrefix("file://") in normalizedPaths) return true
+        }
+        val extra = extraFilePath?.trim()
+        if (!extra.isNullOrEmpty() && extra in normalizedPaths) return true
+        return false
+    }
+
+    fun computeQueueRemoval(
+        queue: List<PlaybackItem>,
+        currentIndex: Int,
+        mediaIds: Set<String>,
+        pathsOrUris: Set<String>,
+    ): QueueRemovalPlan {
+        if (queue.isEmpty() || (mediaIds.isEmpty() && pathsOrUris.isEmpty())) {
+            return QueueRemovalPlan(queue, emptySet(), removedCurrent = false, newCurrentIndex = currentIndex)
+        }
+        val normalizedPaths = buildNormalizedRemovalPaths(pathsOrUris)
+        val remaining = ArrayList<PlaybackItem>(queue.size)
+        val removedIds = LinkedHashSet<String>()
+        var removedCurrent = false
+        var removedBeforeCurrent = 0
+
+        queue.forEachIndexed { idx, item ->
+            val extraPath = item.extras["filePath"]
+            val matched = matchesRemovedTarget(item.mediaId, item.localUri, extraPath, mediaIds, normalizedPaths)
+            if (matched) {
+                removedIds.add(item.mediaId)
+                if (idx == currentIndex) {
+                    removedCurrent = true
+                } else if (idx < currentIndex) {
+                    removedBeforeCurrent++
+                }
+            } else {
+                remaining.add(item)
+            }
+        }
+
+        val newIdx = when {
+            remaining.isEmpty() -> -1
+            currentIndex < 0 -> -1
+            else -> (currentIndex - removedBeforeCurrent).coerceIn(remaining.indices)
+        }
+        return QueueRemovalPlan(
+            remaining = remaining,
+            removedIds = removedIds,
+            removedCurrent = removedCurrent,
+            newCurrentIndex = newIdx,
+        )
+    }
+}
+
 /**
  * App-wide playback façade over a [MediaController].
  *
@@ -275,7 +371,7 @@ object PlaybackController {
 
             _state.update {
                 it.copy(
-                    error = error.message ?: "Playback error",
+                    error = com.deniscerri.ytdl.util.VideoPlayerUtil.formatPlaybackErrorMessage(error),
                     buffering = false
                 )
             }
@@ -557,24 +653,63 @@ object PlaybackController {
         val state = _state.value
         if (index !in state.queue.indices) return
         if (index == state.currentIndex) {
-            // Removing the playing item: move to the following item, or stop when none remain.
+            val removedItem = state.queue[index]
             val mutable = state.queue.toMutableList()
             mutable.removeAt(index)
             if (mutable.isEmpty()) {
                 clearQueue()
                 return
             }
-            _state.update { it.copy(currentIndex = -1) }
-            playNow(mutable, index.coerceAtMost(mutable.lastIndex))
+            val nextIdx = index.coerceAtMost(mutable.lastIndex)
+            val wasPlaying = controller?.isPlaying == true || state.playing
+            val wasVideo = removedItem.type == com.deniscerri.ytdl.playback.model.PlaybackType.VIDEO
+            if (wasPlaying && !wasVideo) {
+                _state.update { it.copy(currentIndex = -1) }
+                playNow(mutable, nextIdx)
+            } else {
+                stopActiveItemAndUpdateQueue(mutable, nextIdx, setOf(removedItem.mediaId))
+            }
             return
         }
         val mutable = state.queue.toMutableList()
-        mutable.removeAt(index)
+        val removed = mutable.removeAt(index)
+        resolvedItems.remove(removed.mediaId)
         val newCurrent = if (index < state.currentIndex) state.currentIndex - 1 else state.currentIndex
         _state.update { it.copy(queue = mutable, currentIndex = newCurrent) }
         persistQueueItems()
         trimLookahead()
         preResolveNext()
+    }
+
+    private fun stopActiveItemAndUpdateQueue(
+        remaining: List<PlaybackItem>,
+        newCurrentIndex: Int,
+        removedIds: Set<String>,
+    ) {
+        sessionEpoch++
+        videoBackgroundPlayEnabled = false
+        currentResolveJob?.cancel()
+        nextResolveJob?.cancel()
+        pendingStart = null
+        retriedMediaId = null
+        _videoResumeEvent.value = null
+        controller?.stop()
+        controller?.clearMediaItems()
+        playerMediaIds.clear()
+        removedIds.forEach { resolvedItems.remove(it) }
+        _state.update {
+            it.copy(
+                queue = remaining,
+                currentIndex = newCurrentIndex,
+                playing = false,
+                buffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                error = null,
+            )
+        }
+        persistQueueItems()
+        persistStateSnapshot(positionMs = 0L)
     }
 
     fun removeByMediaIdsOrPaths(mediaIds: Set<String>, pathsOrUris: Set<String>) {
@@ -585,34 +720,56 @@ object PlaybackController {
             handler.post { removeByMediaIdsOrPaths(idsCopy, pathsCopy) }
             return
         }
-        val currentQueue = _state.value.queue
+        val state = _state.value
+        val currentQueue = state.queue
         if (currentQueue.isNotEmpty()) {
-            for (i in currentQueue.indices.reversed()) {
-                val q = currentQueue[i]
-                if (q.mediaId in mediaIds || (!q.localUri.isNullOrBlank() && q.localUri in pathsOrUris)) {
-                    removeFromQueue(i)
-                }
+            val plan = PlaybackQueueRemovalHelper.computeQueueRemoval(currentQueue, state.currentIndex, mediaIds, pathsOrUris)
+            if (plan.removedIds.isEmpty()) return
+            if (plan.remaining.isEmpty()) {
+                clearQueue()
+                return
+            }
+            if (plan.removedCurrent) {
+                // Never auto-start another video/track when the active file is deleted from disk.
+                stopActiveItemAndUpdateQueue(plan.remaining, plan.newCurrentIndex, plan.removedIds)
+            } else {
+                plan.removedIds.forEach { resolvedItems.remove(it) }
+                _state.update { it.copy(queue = plan.remaining, currentIndex = plan.newCurrentIndex) }
+                persistQueueItems()
+                trimLookahead()
+                preResolveNext()
             }
             return
         }
         val ctx = appContext ?: return
+        val normalizedPaths = PlaybackQueueRemovalHelper.buildNormalizedRemovalPaths(pathsOrUris)
         scope.launch(Dispatchers.IO) {
             val db = DBManager.getInstance(ctx)
             val savedItems = db.playbackQueueDao.getItems()
-            val remaining = savedItems.filterNot { item ->
-                item.mediaId in mediaIds || (!item.localUri.isNullOrBlank() && item.localUri in pathsOrUris)
+            val oldState = db.playbackQueueDao.getState()
+            val oldIdx = oldState?.currentIndex ?: 0
+            var removedCurrent = false
+            var removedBeforeCurrent = 0
+            val remaining = ArrayList<com.deniscerri.ytdl.database.models.PlaybackQueueItem>(savedItems.size)
+            savedItems.forEachIndexed { idx, item ->
+                val matched = PlaybackQueueRemovalHelper.matchesRemovedTarget(item.mediaId, item.localUri, null, mediaIds, normalizedPaths)
+                if (matched) {
+                    if (idx == oldIdx) removedCurrent = true
+                    else if (idx < oldIdx) removedBeforeCurrent++
+                } else {
+                    remaining.add(item)
+                }
             }
             if (remaining.size != savedItems.size) {
                 if (remaining.isEmpty()) {
                     db.playbackQueueDao.clear()
                 } else {
-                    val oldState = db.playbackQueueDao.getState()
                     val reindexed = remaining.mapIndexed { idx, item -> item.copy(position = idx) }
-                    val safeIndex = (oldState?.currentIndex ?: 0).coerceIn(reindexed.indices)
+                    val safeIndex = (oldIdx - removedBeforeCurrent).coerceIn(reindexed.indices)
                     db.playbackQueueDao.replaceQueue(
                         com.deniscerri.ytdl.database.models.PlaybackQueueState(
                             currentIndex = safeIndex,
-                            currentPositionMs = oldState?.currentPositionMs ?: 0L,
+                            currentPositionMs = if (removedCurrent) 0L else (oldState?.currentPositionMs ?: 0L),
                             repeatMode = oldState?.repeatMode ?: Player.REPEAT_MODE_OFF,
                             shuffleMode = oldState?.shuffleMode ?: 0
                         ),

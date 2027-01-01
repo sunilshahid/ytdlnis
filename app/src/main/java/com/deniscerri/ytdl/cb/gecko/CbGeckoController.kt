@@ -549,16 +549,28 @@ class CbGeckoController(
     }
 
     /**
-     * Reads cookies strictly for [targetUrl] directly out of Gecko's private RAM store without
-     * touching disk, returning Netscape format (for yt-dlp StringIO) and the active User-Agent.
+     * Reads cookies strictly for [targetUrl] scoped to the originating tab's [topLevelUrl]
+     * partition boundary directly out of Gecko's private RAM store without touching disk,
+     * returning Netscape format (for yt-dlp StringIO) and the active User-Agent.
      */
-    suspend fun getCookiesForUrl(targetUrl: String): CbUrlCookieBundle {
+    suspend fun getCookiesForUrl(
+        targetUrl: String,
+        topLevelUrl: String? = null,
+    ): CbUrlCookieBundle {
         val ua = runCatching { GeckoSession.getDefaultUserAgent() }.getOrDefault("")
         if (!awaitBridgeReady(1_500L)) {
             return CbUrlCookieBundle(netscapeCookies = "", userAgent = ua)
         }
+        val activeUrl = _activeTabIdState.value?.let { id ->
+            _tabsState.value.firstOrNull { it.id == id }?.url
+        }.orEmpty()
+        val effectiveTopLevel = topLevelUrl?.takeIf { it.isNotBlank() } ?: activeUrl
+        val payload = JSONObject()
+            .put("cmd", "get_cookies_for_url")
+            .put("url", targetUrl)
+            .put("topLevelUrl", effectiveTopLevel)
         val resp = sendBridgeRpc(
-            JSONObject().put("cmd", "get_cookies_for_url").put("url", targetUrl),
+            payload,
             timeoutMs = 3_000L,
         )
         return CbUrlCookieBundle(

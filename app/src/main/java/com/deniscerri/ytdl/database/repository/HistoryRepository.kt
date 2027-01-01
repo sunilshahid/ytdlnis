@@ -83,9 +83,27 @@ class HistoryRepository(private val historyDao: HistoryDao) {
         historyDao.insert(item)
     }
 
+    private fun stopPlaybackForDeletedHistory(items: List<HistoryItem>) {
+        if (items.isEmpty()) return
+        val mediaIds = LinkedHashSet<String>(items.size)
+        val paths = LinkedHashSet<String>(items.size)
+        items.forEach { item ->
+            mediaIds.add("dl:${item.id}")
+            item.downloadPath.forEach { p ->
+                if (p.isNotBlank()) paths.add(p)
+            }
+        }
+        if (mediaIds.isNotEmpty() || paths.isNotEmpty()) {
+            runCatching {
+                com.deniscerri.ytdl.playback.PlaybackController.removeByMediaIdsOrPaths(mediaIds, paths)
+            }
+        }
+    }
+
     suspend fun delete(item: HistoryItem, deleteFile: Boolean){
         historyDao.delete(item.id)
         if (deleteFile){
+            stopPlaybackForDeletedHistory(listOf(item))
             item.downloadPath.forEach {
                 FileUtil.deleteFile(it)
             }
@@ -94,7 +112,9 @@ class HistoryRepository(private val historyDao: HistoryDao) {
 
     suspend fun deleteAll(deleteFile: Boolean = false){
         if (deleteFile){
-            historyDao.getAllHistoryList().forEach { item ->
+            val allItems = historyDao.getAllHistoryList()
+            stopPlaybackForDeletedHistory(allItems)
+            allItems.forEach { item ->
                 item.downloadPath.forEach {
                     FileUtil.deleteFile(it)
                 }
@@ -106,7 +126,9 @@ class HistoryRepository(private val historyDao: HistoryDao) {
     suspend fun deleteAllWithIDs(ids: List<Long>, deleteFile: Boolean = false){
         if (deleteFile){
             ids.chunked(100).forEach { chunks ->
-                historyDao.getAllHistoryByIDs(chunks).forEach { item ->
+                val batch = historyDao.getAllHistoryByIDs(chunks)
+                stopPlaybackForDeletedHistory(batch)
+                batch.forEach { item ->
                     item.downloadPath.forEach {
                         FileUtil.deleteFile(it)
                     }

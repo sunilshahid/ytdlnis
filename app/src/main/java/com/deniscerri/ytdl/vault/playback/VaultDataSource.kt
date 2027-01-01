@@ -283,7 +283,10 @@ class VaultDataSource(
             cachedChunkIndex = -1L
             cachedChunkValidLen = 0
             if (t is IOException) throw t
-            throw IOException("Vault chunk authentication failed at chunk $chunkIndex", t)
+            if (t is javax.crypto.AEADBadTagException || t is java.security.GeneralSecurityException) {
+                throw IOException("Vault chunk authentication failed at chunk $chunkIndex", t)
+            }
+            throw IOException("Failed to read vault chunk $chunkIndex", t)
         } finally {
             encBuf.fill(0, 0, encLen)
         }

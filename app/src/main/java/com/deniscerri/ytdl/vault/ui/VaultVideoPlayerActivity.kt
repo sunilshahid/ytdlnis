@@ -1980,6 +1980,12 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             }
             cause = cause.cause
         }
+        val detail = VideoPlayerUtil.extractSanitizedPlaybackErrorDetail(error)
+        val suffix = when {
+            detail != null -> " ($detail)"
+            error.errorCodeName.isNotBlank() -> " (${error.errorCodeName})"
+            else -> ""
+        }
         return when {
             isLocked -> getString(R.string.vault_locked)
             isCryptoOrVaultIo -> getString(R.string.vault_player_decrypt_error)
@@ -1989,12 +1995,12 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
                 error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
-                getString(R.string.vault_player_codec_error)
+                getString(R.string.vault_player_codec_error) + suffix
             error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
-                getString(R.string.vault_player_container_error)
-            else -> getString(R.string.vault_player_error)
+                getString(R.string.vault_player_container_error) + suffix
+            else -> getString(R.string.vault_player_error) + suffix
         }
     }
 

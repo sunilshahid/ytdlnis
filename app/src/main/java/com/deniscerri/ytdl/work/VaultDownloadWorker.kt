@@ -593,7 +593,7 @@ class VaultDownloadWorker(
         // Resolve only. Calling FFmpegFD (or the hardened RAM-only HLS prefetcher feeding
         // FFmpeg via anonymous os.pipe() FDs) excludes disk-writing native fragment downloaders,
         // the normal merger, and all file-based post-processors.
-        private val VAULT_PIPE = """
+        internal val VAULT_PIPE = """
             import io, json, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time, urllib.parse
             sys.path.insert(0, sys.argv[1])
             import yt_dlp
@@ -707,35 +707,21 @@ class VaultDownloadWorker(
                     return None
 
                 segments = []
-                map_count = 0
                 pending_br = None
                 prev_br_end = None
                 for ln in lines:
                     if ln.startswith('#EXT-X-DISCONTINUITY'):
+                        return None
+                    if ln.startswith('#EXT-X-MAP:'):
+                        # fMP4/CMAF (.m4s) HLS segments must be demuxed by FFmpeg's native HLS
+                        # demuxer (FFmpegFD) rather than raw-concatenated into a pipe:<fd>,
+                        # avoiding malformed moof/trun offsets in Media3's FragmentedMp4Extractor.
                         return None
                     if ln.startswith('#EXT-X-KEY:'):
                         m_method = re.search(r'METHOD=([^,\s]+)', ln)
                         method = (m_method.group(1) if m_method else '').strip().strip('"').upper()
                         if method != 'NONE':
                             return None
-                        continue
-                    if ln.startswith('#EXT-X-MAP:'):
-                        map_count += 1
-                        if map_count > 1:
-                            return None
-                        m_uri = re.search(r'URI="([^"]+)"', ln)
-                        if not m_uri:
-                            return None
-                        map_url = urllib.parse.urljoin(final_url, m_uri.group(1))
-                        if not map_url.startswith(('http://', 'https://')):
-                            return None
-                        m_br = re.search(r'BYTERANGE="([^"]+)"', ln)
-                        map_br = None
-                        if m_br:
-                            map_br = _parse_byterange(m_br.group(1), None)
-                            if map_br is None:
-                                return None
-                        segments.append((map_url, map_br))
                         continue
                     if ln.startswith('#EXT-X-BYTERANGE:'):
                         br = _parse_byterange(ln.split(':', 1)[1], prev_br_end)
@@ -990,7 +976,7 @@ class VaultDownloadWorker(
                 elif has_hls_aac_audio and use_mp4:
                     cmd.extend(['-bsf:a', 'aac_adtstoasc'])
                 if use_mp4:
-                    cmd.extend(['-f', 'mp4', '-movflags', '+empty_moov+frag_keyframe+default_base_moof'])
+                    cmd.extend(['-f', 'mp4', '-movflags', '+empty_moov+delay_moov+frag_keyframe+default_base_moof'])
                 else:
                     cmd.extend(['-f', 'matroska'])
                 cmd.append('pipe:1')
@@ -1290,14 +1276,15 @@ class VaultDownloadWorker(
                 force_ipv4 = bool(payload.get('force_ipv4'))
 
                 # YouTube HLS audio (e.g. 233/234) and third-party single-stream HLS (.m3u8)
-                # deliver MPEG-TS segments carrying raw ADTS AAC without extradata:
+                # deliver MPEG-TS segments carrying raw ADTS AAC without container-level extradata:
                 # Matroska rejects or produces decoder-incompatible tracks without CodecPrivate,
-                # whereas fMP4 lets FFmpeg's movenc auto-apply aac_adtstoasc safely only when
-                # ADTS AAC is present (and we pass explicit -bsf:a aac_adtstoasc when known AAC).
+                # whereas fMP4 with +delay_moov waits for packet #1 (after explicit or movenc's
+                # auto-inserted aac_adtstoasc) so esds AudioSpecificConfig is always written cleanly.
                 is_hls = any(f.get('protocol') in ('m3u8', 'm3u8_native') for f in formats)
                 audio_formats = [
                     f for f in formats
-                    if f.get('acodec') not in ('none', '') and (len(formats) == 1 or f.get('vcodec') in ('none', '', None))
+                    if (len(formats) == 1 and f.get('acodec') != 'none')
+                    or (len(formats) > 1 and f.get('acodec') not in ('none', '') and f.get('vcodec') in ('none', '', None))
                 ]
                 has_hls_aac_audio = (not remove_audio) and bool(audio_formats) and all(
                     f.get('protocol') in ('m3u8', 'm3u8_native')
@@ -1357,7 +1344,7 @@ class VaultDownloadWorker(
                 elif has_hls_aac_audio and use_mp4:
                     out_args.extend(['-bsf:a', 'aac_adtstoasc'])
                 if use_mp4:
-                    out_args.extend(['-f', 'mp4', '-movflags', '+empty_moov+frag_keyframe+default_base_moof'])
+                    out_args.extend(['-f', 'mp4', '-movflags', '+empty_moov+delay_moov+frag_keyframe+default_base_moof'])
                 else:
                     out_args.extend(['-f', 'matroska'])
                 ext_args['ffmpeg_o'] = out_args

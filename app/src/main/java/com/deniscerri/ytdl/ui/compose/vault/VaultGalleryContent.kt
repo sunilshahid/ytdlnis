@@ -111,6 +111,7 @@ fun VaultGalleryContent(
     onItemClick: (VaultUiItem) -> Unit,
     onItemLongClick: (VaultUiItem) -> Unit,
     onItemInfo: (VaultUiItem) -> Unit = {},
+    onItemRepair: (VaultUiItem) -> Unit = {},
     onItemRename: (VaultUiItem) -> Unit,
     onItemExport: (VaultUiItem) -> Unit,
     onItemDelete: (VaultUiItem) -> Unit,
@@ -511,6 +512,7 @@ fun VaultGalleryContent(
                                     onClick = { onItemClick(item) },
                                     onLongClick = { onItemLongClick(item) },
                                     onInfo = { onItemInfo(item) },
+                                    onRepair = { onItemRepair(item) },
                                     onRename = { onItemRename(item) },
                                     onExport = { onItemExport(item) },
                                     onDelete = { onItemDelete(item) },
@@ -535,6 +537,7 @@ fun VaultGalleryContent(
                                     onClick = { onItemClick(item) },
                                     onLongClick = { onItemLongClick(item) },
                                     onInfo = { onItemInfo(item) },
+                                    onRepair = { onItemRepair(item) },
                                     onRename = { onItemRename(item) },
                                     onExport = { onItemExport(item) },
                                     onDelete = { onItemDelete(item) },
@@ -558,6 +561,7 @@ fun VaultItemGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onInfo: () -> Unit = {},
+    onRepair: () -> Unit = {},
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -745,6 +749,16 @@ fun VaultItemGridCard(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.vault_repair_video)) },
+                                    leadingIcon = {
+                                        Icon(painterResource(R.drawable.ic_refresh_rounded), contentDescription = null)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRepair()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.vault_rename)) },
                                     leadingIcon = {
                                         Icon(painterResource(R.drawable.ic_edit), contentDescription = null)
@@ -808,6 +822,7 @@ fun VaultItemListCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onInfo: () -> Unit = {},
+    onRepair: () -> Unit = {},
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -1022,6 +1037,16 @@ fun VaultItemListCard(
                             onClick = {
                                 menuExpanded = false
                                 onInfo()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.vault_repair_video)) },
+                            leadingIcon = {
+                                Icon(painterResource(R.drawable.ic_refresh_rounded), contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRepair()
                             }
                         )
                         DropdownMenuItem(
