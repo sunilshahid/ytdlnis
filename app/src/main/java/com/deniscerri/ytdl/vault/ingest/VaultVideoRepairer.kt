@@ -65,6 +65,7 @@ object VaultVideoRepairer {
         LOSSLESS_MP4,
         REBUILD_AAC_MP4,
         LOSSLESS_MATROSKA,
+        REBUILD_AAC_MATROSKA,
     }
 
     sealed class RepairResult {
@@ -113,6 +114,38 @@ object VaultVideoRepairer {
                 videoSamplesRead > 0 &&
                 (!MimeTypes.AUDIO_AAC.equals(audioMime, ignoreCase = true) ||
                     (audioHasInitData && audioSamplesRead > 0))
+
+        val isPlayableMatroskaCandidate: Boolean
+            get() = sniffed &&
+                parseError == null &&
+                hasVideo &&
+                videoSamplesRead > 0 &&
+                (!MimeTypes.AUDIO_AAC.equals(audioMime, ignoreCase = true) || audioHasInitData)
+    }
+
+    internal fun selectCandidateModes(initialProbe: ContainerProbe): List<RemuxMode> {
+        val err = initialProbe.parseError.orEmpty()
+        val looksLikeBrokenCodecPrivate = err.contains("length=1", ignoreCase = true) ||
+            err.contains("index=1", ignoreCase = true) ||
+            err.contains("AudioSpecificConfig", ignoreCase = true) ||
+            err.contains("esds", ignoreCase = true)
+        return when {
+            initialProbe.isMp4IncompatibleCodec && (initialProbe.needsAacConfigRebuild || looksLikeBrokenCodecPrivate) ->
+                listOf(RemuxMode.REBUILD_AAC_MATROSKA, RemuxMode.LOSSLESS_MATROSKA)
+            initialProbe.isMp4IncompatibleCodec ->
+                listOf(RemuxMode.LOSSLESS_MATROSKA, RemuxMode.REBUILD_AAC_MATROSKA)
+            initialProbe.needsAacConfigRebuild || looksLikeBrokenCodecPrivate ->
+                listOf(RemuxMode.REBUILD_AAC_MP4, RemuxMode.REBUILD_AAC_MATROSKA)
+            initialProbe.parseError != null ->
+                listOf(
+                    RemuxMode.LOSSLESS_MP4,
+                    RemuxMode.REBUILD_AAC_MP4,
+                    RemuxMode.LOSSLESS_MATROSKA,
+                    RemuxMode.REBUILD_AAC_MATROSKA,
+                )
+            else ->
+                listOf(RemuxMode.LOSSLESS_MP4, RemuxMode.REBUILD_AAC_MP4, RemuxMode.LOSSLESS_MATROSKA)
+        }
     }
 
     internal fun buildFfmpegRepairCommand(
@@ -129,26 +162,25 @@ object VaultVideoRepairer {
         add("+genpts+discardcorrupt")
         add("-i")
         add("pipe:0")
+        // Capital V selects real video stream while excluding attached cover-art MJPEG thumbnails.
         add("-map")
-        add("0:v:0")
+        add("0:V:0")
         add("-map")
         add("0:a:0?")
+        add("-sn")
+        add("-dn")
         when (mode) {
-            RemuxMode.LOSSLESS_MP4 -> {
+            RemuxMode.LOSSLESS_MP4, RemuxMode.LOSSLESS_MATROSKA -> {
                 add("-c")
                 add("copy")
             }
-            RemuxMode.REBUILD_AAC_MP4 -> {
+            RemuxMode.REBUILD_AAC_MP4, RemuxMode.REBUILD_AAC_MATROSKA -> {
                 add("-c:v")
                 add("copy")
                 add("-c:a")
                 add("aac")
                 add("-b:a")
                 add("192k")
-            }
-            RemuxMode.LOSSLESS_MATROSKA -> {
-                add("-c")
-                add("copy")
             }
         }
         add("-max_muxing_queue_size")
@@ -167,7 +199,7 @@ object VaultVideoRepairer {
                 add("-movflags")
                 add("+empty_moov+delay_moov+frag_keyframe+default_base_moof")
             }
-            RemuxMode.LOSSLESS_MATROSKA -> {
+            RemuxMode.LOSSLESS_MATROSKA, RemuxMode.REBUILD_AAC_MATROSKA -> {
                 add("-f")
                 add("matroska")
             }
@@ -248,11 +280,7 @@ object VaultVideoRepairer {
                     return@withContext RepairResult.Failed("Vault locked during repair", lockedDuringRepair = true)
                 }
 
-                val candidateModes = when {
-                    initialProbe.isMp4IncompatibleCodec -> listOf(RemuxMode.LOSSLESS_MATROSKA)
-                    initialProbe.needsAacConfigRebuild -> listOf(RemuxMode.REBUILD_AAC_MP4)
-                    else -> listOf(RemuxMode.LOSSLESS_MP4, RemuxMode.REBUILD_AAC_MP4)
-                }
+                val candidateModes = selectCandidateModes(initialProbe)
 
                 var lastFailureReason = "Could not remux this container from stream"
                 var committedMode: RemuxMode? = null
@@ -265,7 +293,8 @@ object VaultVideoRepairer {
                     }
                     VaultStorage.shredHeadAndDelete(stagedFile)
                     val stageLabel = when (mode) {
-                        RemuxMode.REBUILD_AAC_MP4 -> "Rebuilding audio header in RAM…"
+                        RemuxMode.REBUILD_AAC_MP4 -> "Rebuilding MP4 audio header in RAM…"
+                        RemuxMode.REBUILD_AAC_MATROSKA -> "Rebuilding MKV audio header in RAM…"
                         RemuxMode.LOSSLESS_MATROSKA -> "Remuxing Matroska in RAM…"
                         RemuxMode.LOSSLESS_MP4 -> "Remuxing container in RAM…"
                     }
@@ -312,8 +341,9 @@ object VaultVideoRepairer {
                         ContainerProbe(parseError = VideoPlayerUtil.sanitizeTechnicalErrorText(t.message) ?: "Verification failed")
                     }
 
-                    val postOk = if (mode == RemuxMode.LOSSLESS_MATROSKA) {
-                        postProbe.sniffed && postProbe.parseError == null && postProbe.hasVideo && postProbe.videoSamplesRead > 0
+                    val isMatroskaOut = mode == RemuxMode.LOSSLESS_MATROSKA || mode == RemuxMode.REBUILD_AAC_MATROSKA
+                    val postOk = if (isMatroskaOut) {
+                        postProbe.isPlayableMatroskaCandidate
                     } else {
                         postProbe.isPlayableMp4Candidate
                     }
@@ -359,8 +389,9 @@ object VaultVideoRepairer {
                             )
                             val updatedMeta = try {
                                 val oldMeta = VaultItemMeta.fromJsonString(String(oldMetaBytes, StandardCharsets.UTF_8))
-                                val targetMime = if (finalMode == RemuxMode.LOSSLESS_MATROSKA) "video/x-matroska" else "video/mp4"
-                                val targetExt = if (finalMode == RemuxMode.LOSSLESS_MATROSKA) "mkv" else "mp4"
+                                val isMkv = finalMode == RemuxMode.LOSSLESS_MATROSKA || finalMode == RemuxMode.REBUILD_AAC_MATROSKA
+                                val targetMime = if (isMkv) "video/x-matroska" else "video/mp4"
+                                val targetExt = if (isMkv) "mkv" else "mp4"
                                 val updatedName = if (oldMeta.originalFileName.isNotBlank()) {
                                     val base = oldMeta.originalFileName.substringBeforeLast('.', oldMeta.originalFileName)
                                     "$base.$targetExt"
@@ -636,6 +667,7 @@ object VaultVideoRepairer {
             var input = DefaultExtractorInput(ds, 0L, totalLength)
             val candidates = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(false)
+                .setMatroskaExtractorFlags(androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES)
                 .createExtractors(uri, emptyMap())
             for (candidate in candidates) {
                 if (!isActive()) return ContainerProbe(parseError = "Vault locked")
@@ -737,7 +769,9 @@ object VaultVideoRepairer {
 
             val positionHolder = PositionHolder()
             var iterations = 0
-            while (iterations < 96 && isActive()) {
+            // Matroska emits 1 read() per EBML element and 60fps fMP4 fragments can hold 120-240
+            // video samples before the audio traf, so allow up to 4,096 reads (< 25ms in RAM).
+            while (iterations < 4_096 && isActive()) {
                 iterations++
                 val res = extractor.read(input, positionHolder)
                 if (res == Extractor.RESULT_END_OF_INPUT) break
@@ -748,8 +782,8 @@ object VaultVideoRepairer {
                     val remainingTotal = if (newLen != C.LENGTH_UNSET.toLong()) seekPos + newLen else C.LENGTH_UNSET.toLong()
                     input = DefaultExtractorInput(ds, seekPos, remainingTotal)
                 }
-                val videoReady = videoMime != null && videoSamples >= 2
-                val audioReady = audioMime == null || audioSamples >= 2
+                val videoReady = videoMime != null && videoSamples >= 1
+                val audioReady = audioMime == null || audioSamples >= 1
                 if (videoReady && audioReady) break
             }
 

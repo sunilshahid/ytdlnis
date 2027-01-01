@@ -63,6 +63,7 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.components.SingleChoiceDialog
 import com.deniscerri.ytdl.ui.compose.components.YtdlBottomSheet
 import com.deniscerri.ytdl.util.HapticUtil
+import com.deniscerri.ytdl.ui.compose.settings.appearance.CustomizationStudioSection
 import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteMakerSheet
 import com.deniscerri.ytdl.ui.compose.settings.appearance.PaletteSwatch
 import com.deniscerri.ytdl.ui.compose.settings.appearance.ScallopedButton
@@ -267,6 +268,11 @@ fun AppearanceSettingsScreen(
             }
         }
 
+        Spacer(Modifier.height(10.dp))
+
+        // Super Customization Studio (Quick Looks, Dock, Buttons & Back Arrow, Cards, Glass, Player Chrome)
+        CustomizationStudioSection()
+
         Spacer(Modifier.height(8.dp))
 
         // Section: Color & type
@@ -446,7 +452,10 @@ fun AppearanceSettingsScreen(
 
         // Reset
         ResetPreferencesPreference(
-            onReset = onReset
+            onReset = {
+                ThemeController.resetUiStyle()
+                onReset()
+            }
         )
     }
 

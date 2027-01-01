@@ -59,8 +59,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.theme.CardSurfaceStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.ui.compose.components.ConfirmDialog
 import com.deniscerri.ytdl.ui.compose.components.InputDialog
 import com.deniscerri.ytdl.ui.compose.components.PreferenceCard
@@ -114,6 +117,16 @@ fun SettingsGroup(
     title: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val uiStyle = themeConfig.uiStyle
+    val isSegmented = uiStyle.cardSurfaceStyle == CardSurfaceStyle.SEGMENTED_M3E
+    val outerRadius = uiStyle.cornerRoundness.outerDp.dp
+    val itemSpacing = when (uiStyle.cardSurfaceStyle) {
+        CardSurfaceStyle.SEGMENTED_M3E -> 2.dp
+        CardSurfaceStyle.FLOATING_CARDS -> 8.dp
+        CardSurfaceStyle.OUTLINED_MINIMAL -> 6.dp
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -126,8 +139,8 @@ fun SettingsGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(28.dp)),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .then(if (isSegmented) Modifier.clip(RoundedCornerShape(outerRadius)) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(itemSpacing),
         ) {
             CompositionLocalProvider(LocalInSettingsGroup provides true) {
                 content()

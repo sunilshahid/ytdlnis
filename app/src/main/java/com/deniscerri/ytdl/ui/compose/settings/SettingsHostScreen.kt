@@ -72,6 +72,7 @@ import com.deniscerri.ytdl.ui.compose.components.EmptyState
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassIconButton
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.theme.TopHeaderStyle
 import com.deniscerri.ytdl.util.HapticUtil
 
 /**
@@ -258,22 +259,34 @@ fun SettingsHostScreen(
             }
         }
 
-        // Layer 3: Smooth Top-Solid to Bottom-Translucent Gradient Header with Liquid Glass Buttons
+        // Layer 3: Header obeying user's TopHeaderStyle + BackArrowStyle + ButtonSurface/Shape
+        val uiStyle = config.uiStyle
+        val headerBgMod = when (uiStyle.topHeaderStyle) {
+            TopHeaderStyle.SOLID_CLEAN -> Modifier.background(surfaceColor)
+            TopHeaderStyle.FLOATING_PILL -> Modifier.background(
+                Brush.verticalGradient(
+                    0.00f to surfaceColor.copy(alpha = 0.88f),
+                    0.65f to surfaceColor.copy(alpha = 0.45f),
+                    1.00f to Color.Transparent,
+                )
+            )
+            TopHeaderStyle.GRADIENT_FADE -> Modifier.background(
+                Brush.verticalGradient(
+                    0.00f to surfaceColor,
+                    0.58f to surfaceColor,
+                    0.82f to surfaceColor.copy(alpha = 0.82f),
+                    1.00f to surfaceColor.copy(alpha = 0.00f),
+                )
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to surfaceColor,
-                        0.58f to surfaceColor,
-                        0.82f to surfaceColor.copy(alpha = 0.82f),
-                        1.00f to surfaceColor.copy(alpha = 0.00f),
-                    )
-                )
+                .then(headerBgMod)
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp)
-                .padding(bottom = 18.dp)
+                .padding(bottom = if (uiStyle.topHeaderStyle == TopHeaderStyle.SOLID_CLEAN) 6.dp else 18.dp)
         ) {
             if (isSearchActive) {
                 Row(
@@ -287,7 +300,7 @@ fun SettingsHostScreen(
                         glowColor = paletteGlow,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_back),
+                            painter = painterResource(uiStyle.backArrowStyle.iconRes),
                             contentDescription = stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.primary,
@@ -367,7 +380,7 @@ fun SettingsHostScreen(
                         glowColor = paletteGlow,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_back),
+                            painter = painterResource(uiStyle.backArrowStyle.iconRes),
                             contentDescription = stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.primary,

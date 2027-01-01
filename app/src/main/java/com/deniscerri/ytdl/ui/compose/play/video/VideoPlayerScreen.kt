@@ -297,7 +297,17 @@ fun VideoPlayerScreen(
             }
         }
 
-        // 3-second floating bottom "Skipped <Category>  [Undo]" toast pill after auto-skip
+        // 3-second floating bottom "Skipped <Category>  [Undo]" toast pill after auto-skip.
+        // Lifts smoothly above the Play/Pause + seekbar cluster when controls are visible.
+        val undoPillBottomPadding by animateDpAsState(
+            targetValue = when {
+                !state.controlsVisible -> 28.dp
+                isCompactLandscape -> if (state.chapterBarVisible) 136.dp else 112.dp
+                else -> if (state.chapterBarVisible) 160.dp else 132.dp
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "sponsor_undo_bottom_padding",
+        )
         AnimatedVisibility(
             visible = state.sponsorUndoMessage != null && !state.isLocked,
             enter = fadeIn(),
@@ -305,7 +315,7 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = undoPillBottomPadding),
         ) {
             Row(
                 modifier = Modifier

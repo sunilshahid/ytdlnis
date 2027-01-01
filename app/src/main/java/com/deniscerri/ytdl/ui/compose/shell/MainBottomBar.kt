@@ -69,8 +69,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.shadow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.ui.compose.components.LiquidGlassSurface
+import com.deniscerri.ytdl.ui.compose.theme.DockIndicatorStyle
+import com.deniscerri.ytdl.ui.compose.theme.DockLabelMode
+import com.deniscerri.ytdl.ui.compose.theme.DockStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.theme.UiStyleConfig
 import com.deniscerri.ytdl.util.HapticUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -92,12 +104,14 @@ data class ShellNavTab(
 class MainNavDockController(
     private val maxHideOffsetPx: Float,
     private val scope: CoroutineScope,
+    autoHideEnabled: Boolean = true,
 ) {
     private val _offset = Animatable(0f)
+    var autoHideEnabled: Boolean = autoHideEnabled
 
-    val offsetPx: Float get() = _offset.value
+    val offsetPx: Float get() = if (autoHideEnabled) _offset.value else 0f
     val hiddenFraction: Float
-        get() = if (maxHideOffsetPx > 0f) (_offset.value / maxHideOffsetPx).coerceIn(0f, 1f) else 0f
+        get() = if (autoHideEnabled && maxHideOffsetPx > 0f) (_offset.value / maxHideOffsetPx).coerceIn(0f, 1f) else 0f
 
     fun showImmediately() {
         if (_offset.value == 0f && _offset.targetValue == 0f) return
@@ -118,7 +132,7 @@ class MainNavDockController(
             available: Offset,
             source: NestedScrollSource,
         ): Offset {
-            if (maxHideOffsetPx <= 0f) return Offset.Zero
+            if (!autoHideEnabled || maxHideOffsetPx <= 0f) return Offset.Zero
             val dy = consumed.y
             if (abs(dy) > 0.25f) {
                 val next = (_offset.value - dy).coerceIn(0f, maxHideOffsetPx)
@@ -128,6 +142,7 @@ class MainNavDockController(
         }
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (!autoHideEnabled) return Velocity.Zero
             val cur = _offset.value
             if (maxHideOffsetPx > 0f && cur > 0.5f && cur < maxHideOffsetPx - 0.5f) {
                 val shouldHide = cur > maxHideOffsetPx * 0.42f
@@ -148,16 +163,25 @@ class MainNavDockController(
 fun rememberMainNavDockController(maxHideDistance: Dp = 84.dp): MainNavDockController {
     val maxPx = with(LocalDensity.current) { maxHideDistance.toPx() }
     val scope = rememberCoroutineScope()
-    return remember(maxPx, scope) {
-        MainNavDockController(maxHideOffsetPx = maxPx, scope = scope)
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val autoHide = themeConfig.uiStyle.dockAutoHideOnScroll &&
+        themeConfig.uiStyle.dockStyle != DockStyle.CLASSIC_EDGE_TO_EDGE
+    val controller = remember(maxPx, scope) {
+        MainNavDockController(maxHideOffsetPx = maxPx, scope = scope, autoHideEnabled = autoHide)
     }
+    LaunchedEffect(autoHide) {
+        controller.autoHideEnabled = autoHide
+        if (!autoHide) controller.showImmediately()
+    }
+    return controller
 }
 
 /**
- * Orion-inspired floating Liquid Glass navigation pill.
- * Keeps up to 5 tabs compact: only the active tab expands to show icon + label inside a tinted
- * inner pill with spring physics, while inactive tabs show icons cleanly.
+ * Fully customizable multi-style navigation dock driven live by [UiStyleConfig]:
+ * - Liquid Glass Pill, Clean Frosted Icon Pill (evenly spaced crisp icons, no centered hero tile),
+ *   Material 3 Expressive Pill, Minimal Dot Dock, and Classic Edge-to-Edge Bar.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MainBottomBar(
     tabs: List<ShellNavTab>,
@@ -166,6 +190,7 @@ fun MainBottomBar(
     onReselect: (Int) -> Unit,
     visible: Boolean,
     modifier: Modifier = Modifier,
+    uiStyleOverride: UiStyleConfig? = null,
 ) {
     if (!visible || tabs.isEmpty()) return
 
@@ -174,123 +199,221 @@ fun MainBottomBar(
     val density = LocalDensity.current
     val cs = MaterialTheme.colorScheme
     val isDark = cs.surface.luminance() < 0.5f
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val uiStyle = uiStyleOverride ?: themeConfig.uiStyle
 
-    // Track each tab's (leftPx, widthPx, heightPx) inside the Row to drive a single sliding highlight pill
-    val tabBounds = remember { mutableStateMapOf<Int, Triple<Float, Float, Float>>() }
+    val dockStyle = uiStyle.dockStyle
+    val labelMode = uiStyle.dockLabelMode
+    val indicatorStyle = uiStyle.dockIndicatorStyle
+    val dockSize = uiStyle.dockSize
+    val glassLevel = uiStyle.clampedGlassIntensity
+    val isClassicFullWidth = dockStyle == DockStyle.CLASSIC_EDGE_TO_EDGE
+    val isEvenlySpacedIcons = dockStyle == DockStyle.CLEAN_FROSTED_ICON_PILL ||
+        dockStyle == DockStyle.MINIMAL_DOT ||
+        labelMode == DockLabelMode.HIDDEN
+
+    // Track each tab's (leftPx, widthPx, heightPx) inside the Row to drive a smooth sliding indicator
+    val tabBounds = remember(tabs.size, dockStyle, labelMode, dockSize) {
+        mutableStateMapOf<Int, Triple<Float, Float, Float>>()
+    }
     val selectedBounds = tabBounds[selectedId]
     val indicatorX by animateFloatAsState(
         targetValue = selectedBounds?.first ?: 0f,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 950f),
+        animationSpec = spring(
+            dampingRatio = if (dockStyle == DockStyle.M3E_PILL) 0.72f else 0.84f,
+            stiffness = if (dockStyle == DockStyle.M3E_PILL) 780f else 950f,
+        ),
         label = "navPillSlideX",
     )
     val indicatorWidthPx by animateFloatAsState(
         targetValue = selectedBounds?.second ?: 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 1050f),
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 1000f),
         label = "navPillSlideW",
     )
     val indicatorHeightPx = selectedBounds?.third ?: 0f
-    val indicatorBg = if (isDark) cs.primary.copy(alpha = 0.24f) else cs.primaryContainer.copy(alpha = 0.88f)
-    val indicatorBorder = cs.primary.copy(alpha = if (isDark) 0.45f else 0.35f)
 
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        LiquidGlassSurface(
-            shape = CircleShape,
-            glowColor = cs.primary,
-            borderWidth = 1.15.dp,
-            shadowElevation = if (isDark) 12.dp else 7.dp,
-            showAmbientTopGlow = true,
+    val indicatorBg = when (dockStyle) {
+        DockStyle.CLEAN_FROSTED_ICON_PILL ->
+            if (isDark) Color.White.copy(alpha = 0.14f) else cs.primary.copy(alpha = 0.12f)
+        DockStyle.M3E_PILL ->
+            cs.primaryContainer.copy(alpha = if (isDark) 0.92f else 0.95f)
+        else ->
+            if (isDark) cs.primary.copy(alpha = 0.24f) else cs.primaryContainer.copy(alpha = 0.88f)
+    }
+    val indicatorBorder = when (dockStyle) {
+        DockStyle.CLEAN_FROSTED_ICON_PILL ->
+            if (isDark) Color.White.copy(alpha = 0.20f) else cs.primary.copy(alpha = 0.22f)
+        DockStyle.M3E_PILL -> Color.Transparent
+        else -> cs.primary.copy(alpha = if (isDark) 0.45f else 0.35f)
+    }
+    val m3eBadgeShape = MaterialShapes.Cookie6Sided.toShape()
+
+    val innerContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .then(if (isClassicFullWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(
+                    horizontal = when (dockStyle) {
+                        DockStyle.CLEAN_FROSTED_ICON_PILL -> 10.dp
+                        DockStyle.CLASSIC_EDGE_TO_EDGE -> 12.dp
+                        else -> 6.dp
+                    },
+                    vertical = when (dockStyle) {
+                        DockStyle.MINIMAL_DOT -> 5.dp
+                        DockStyle.CLASSIC_EDGE_TO_EDGE -> 8.dp
+                        else -> 6.dp
+                    },
+                ),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                // Single gliding pill indicator behind the tab Row
-                if (selectedBounds != null && indicatorWidthPx > 1f && indicatorHeightPx > 1f) {
-                    Box(
-                        modifier = Modifier
-                            .graphicsLayer { translationX = indicatorX }
-                            .width(with(density) { indicatorWidthPx.toDp() })
-                            .height(with(density) { indicatorHeightPx.toDp() })
-                            .clip(CircleShape)
-                            .background(indicatorBg, CircleShape)
-                            .border(width = 0.9.dp, color = indicatorBorder, shape = CircleShape)
-                    )
+            // Sliding background indicator behind the tab row
+            val showSlidingPill = selectedBounds != null &&
+                indicatorWidthPx > 1f &&
+                indicatorHeightPx > 1f &&
+                indicatorStyle != DockIndicatorStyle.ICON_FILL_ONLY &&
+                indicatorStyle != DockIndicatorStyle.UNDERLINE_GLOW &&
+                dockStyle != DockStyle.MINIMAL_DOT
+
+            if (showSlidingPill) {
+                val indShape = if (indicatorStyle == DockIndicatorStyle.M3E_MORPH_BADGE) {
+                    RoundedCornerShape(16.dp)
+                } else {
+                    CircleShape
                 }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tabs.forEach { tab ->
-                        val selected = tab.id == selectedId
-                        val label = stringResource(tab.labelRes)
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val pressed by interactionSource.collectIsPressedAsState()
-                        val pressScale by animateFloatAsState(
-                            targetValue = if (pressed) 0.92f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "navPillPress",
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { translationX = indicatorX }
+                        .width(with(density) { indicatorWidthPx.toDp() })
+                        .height(with(density) { indicatorHeightPx.toDp() })
+                        .clip(indShape)
+                        .background(indicatorBg, indShape)
+                        .then(
+                            if (indicatorBorder.alpha > 0.01f) {
+                                Modifier.border(width = 0.9.dp, color = indicatorBorder, shape = indShape)
+                            } else Modifier
                         )
+                )
+            }
 
-                        val targetContentColor = if (selected) {
-                            if (isDark) cs.onSurface else cs.onPrimaryContainer
-                        } else {
-                            cs.onSurfaceVariant.copy(alpha = 0.88f)
+            // Minimal glowing dot / underline sliding under active icon
+            val showGlowDot = selectedBounds != null &&
+                indicatorWidthPx > 1f &&
+                (indicatorStyle == DockIndicatorStyle.UNDERLINE_GLOW || dockStyle == DockStyle.MINIMAL_DOT)
+            if (showGlowDot) {
+                val dotW = 16.dp
+                val dotWPx = with(density) { dotW.toPx() }
+                val centerX = indicatorX + (indicatorWidthPx - dotWPx) * 0.5f
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .graphicsLayer { translationX = centerX }
+                        .padding(bottom = 1.dp)
+                        .width(dotW)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(cs.primary)
+                )
+            }
+
+            Row(
+                modifier = if (isClassicFullWidth) Modifier.fillMaxWidth() else Modifier,
+                horizontalArrangement = if (isClassicFullWidth) {
+                    Arrangement.SpaceEvenly
+                } else if (isEvenlySpacedIcons) {
+                    Arrangement.spacedBy(6.dp)
+                } else {
+                    Arrangement.spacedBy(2.dp)
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val selected = tab.id == selectedId
+                    val label = stringResource(tab.labelRes)
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (pressed) 0.90f else if (selected && indicatorStyle == DockIndicatorStyle.ICON_FILL_ONLY) 1.08f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "navPillPress",
+                    )
+
+                    val targetContentColor = when {
+                        selected && dockStyle == DockStyle.CLEAN_FROSTED_ICON_PILL -> cs.onSurface
+                        selected && (indicatorStyle == DockIndicatorStyle.ICON_FILL_ONLY || indicatorStyle == DockIndicatorStyle.UNDERLINE_GLOW || dockStyle == DockStyle.MINIMAL_DOT) -> cs.primary
+                        selected -> if (isDark && dockStyle != DockStyle.M3E_PILL) cs.onSurface else cs.onPrimaryContainer
+                        else -> cs.onSurfaceVariant.copy(alpha = if (dockStyle == DockStyle.CLEAN_FROSTED_ICON_PILL) 0.72f else 0.86f)
+                    }
+                    val contentColor by animateColorAsState(
+                        targetValue = targetContentColor,
+                        animationSpec = tween(durationMillis = 120),
+                        label = "navPillContent",
+                    )
+
+                    val showLabel = when (labelMode) {
+                        DockLabelMode.ALWAYS -> true
+                        DockLabelMode.HIDDEN -> false
+                        DockLabelMode.ACTIVE_ONLY -> selected && dockStyle != DockStyle.CLEAN_FROSTED_ICON_PILL && dockStyle != DockStyle.MINIMAL_DOT
+                    }
+
+                    val horizontalPad by animateDpAsState(
+                        targetValue = when {
+                            isClassicFullWidth -> 10.dp
+                            labelMode == DockLabelMode.HIDDEN || dockStyle == DockStyle.CLEAN_FROSTED_ICON_PILL -> 14.dp
+                            selected && showLabel -> 13.dp
+                            else -> 11.dp
+                        },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = 1200f,
+                        ),
+                        label = "navPillPad",
+                    )
+
+                    val tabItemModifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            val posX = coords.positionInParent().x
+                            val w = coords.size.width.toFloat()
+                            val h = coords.size.height.toFloat()
+                            val cur = tabBounds[tab.id]
+                            if (cur == null || abs(cur.first - posX) > 0.5f || abs(cur.second - w) > 0.5f || abs(cur.third - h) > 0.5f) {
+                                tabBounds[tab.id] = Triple(posX, w, h)
+                            }
                         }
-                        val contentColor by animateColorAsState(
-                            targetValue = targetContentColor,
-                            animationSpec = tween(durationMillis = 110),
-                            label = "navPillContent",
+                        .graphicsLayer {
+                            scaleX = pressScale
+                            scaleY = pressScale
+                        }
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            role = Role.Tab,
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                if (selected) onReselect(tab.id) else onSelect(tab.id)
+                            },
                         )
-                        val horizontalPad by animateDpAsState(
-                            targetValue = if (selected) 13.dp else 11.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = 1200f,
-                            ),
-                            label = "navPillPad",
-                        )
+                        .padding(horizontal = horizontalPad, vertical = dockSize.verticalPad)
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .onGloballyPositioned { coords ->
-                                    val posX = coords.positionInParent().x
-                                    val w = coords.size.width.toFloat()
-                                    val h = coords.size.height.toFloat()
-                                    val cur = tabBounds[tab.id]
-                                    if (cur == null || abs(cur.first - posX) > 0.5f || abs(cur.second - w) > 0.5f || abs(cur.third - h) > 0.5f) {
-                                        tabBounds[tab.id] = Triple(posX, w, h)
-                                    }
-                                }
-                                .graphicsLayer {
-                                    scaleX = pressScale
-                                    scaleY = pressScale
-                                }
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = ripple(bounded = true),
-                                    role = Role.Tab,
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        if (selected) onReselect(tab.id) else onSelect(tab.id)
-                                    },
+                    val iconSlot: @Composable () -> Unit = {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (selected && indicatorStyle == DockIndicatorStyle.M3E_MORPH_BADGE && !showLabel) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(m3eBadgeShape)
+                                        .background(cs.primary.copy(alpha = 0.20f))
                                 )
-                                .padding(horizontal = horizontalPad, vertical = 9.dp),
-                        ) {
+                            }
                             Box(contentAlignment = Alignment.TopEnd) {
                                 Icon(
                                     painter = painterResource(tab.iconRes),
                                     contentDescription = label,
                                     tint = contentColor,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(dockSize.iconSize),
                                 )
                                 if (tab.badgeCount > 0) {
                                     val badgeText = if (tab.badgeCount > 99) "99+" else tab.badgeCount.toString()
@@ -314,9 +437,34 @@ fun MainBottomBar(
                                     }
                                 }
                             }
+                        }
+                    }
 
+                    if (labelMode == DockLabelMode.ALWAYS) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = tabItemModifier,
+                        ) {
+                            iconSlot()
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = tabItemModifier,
+                        ) {
+                            iconSlot()
                             AnimatedVisibility(
-                                visible = selected,
+                                visible = showLabel,
                                 enter = expandHorizontally(
                                     animationSpec = spring(
                                         dampingRatio = 0.88f,
@@ -346,6 +494,78 @@ fun MainBottomBar(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    Box(
+        modifier = if (isClassicFullWidth) modifier.fillMaxWidth() else modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        when (dockStyle) {
+            DockStyle.LIQUID_GLASS -> {
+                LiquidGlassSurface(
+                    shape = CircleShape,
+                    glowColor = cs.primary,
+                    borderWidth = 1.15.dp,
+                    shadowElevation = if (isDark) (12 * glassLevel).dp else (7 * glassLevel).dp,
+                    fillAlphaScale = 0.72f + 0.28f * glassLevel,
+                    showAmbientTopGlow = glassLevel > 0.15f,
+                ) { innerContent() }
+            }
+
+            DockStyle.CLEAN_FROSTED_ICON_PILL -> {
+                // Clean frosted translucent capsule matching the user's reference — evenly spaced crisp icons
+                val frostedBg = if (isDark) {
+                    cs.surfaceContainerHigh.copy(alpha = 0.86f)
+                } else {
+                    Color.White.copy(alpha = 0.90f)
+                }
+                val frostedBorder = if (isDark) {
+                    Color.White.copy(alpha = 0.18f)
+                } else {
+                    cs.outlineVariant.copy(alpha = 0.55f)
+                }
+                Box(
+                    modifier = Modifier
+                        .shadow(
+                            elevation = if (isDark) 10.dp else 8.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = 0.18f),
+                            spotColor = Color.Black.copy(alpha = 0.20f),
+                        )
+                        .clip(CircleShape)
+                        .background(frostedBg)
+                        .border(width = 1.dp, color = frostedBorder, shape = CircleShape),
+                ) { innerContent() }
+            }
+
+            DockStyle.M3E_PILL -> {
+                Box(
+                    modifier = Modifier
+                        .shadow(elevation = if (isDark) 8.dp else 6.dp, shape = CircleShape)
+                        .clip(CircleShape)
+                        .background(cs.surfaceContainerHigh)
+                        .border(width = 1.dp, color = cs.outlineVariant.copy(alpha = 0.35f), shape = CircleShape),
+                ) { innerContent() }
+            }
+
+            DockStyle.MINIMAL_DOT -> {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(cs.surfaceContainer.copy(alpha = if (isDark) 0.92f else 0.95f))
+                        .border(width = 1.dp, color = cs.outlineVariant.copy(alpha = 0.42f), shape = CircleShape),
+                ) { innerContent() }
+            }
+
+            DockStyle.CLASSIC_EDGE_TO_EDGE -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(cs.surfaceContainer)
+                        .border(width = 0.8.dp, color = cs.outlineVariant.copy(alpha = 0.35f)),
+                ) { innerContent() }
             }
         }
     }

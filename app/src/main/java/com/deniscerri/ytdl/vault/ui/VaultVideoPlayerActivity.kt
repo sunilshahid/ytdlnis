@@ -530,6 +530,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
             vaultSeekbarStyle = loadedVaultSeekbarStyle
             com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.loadVaultStyle(loadedVaultSeekbarStyle)
             vaultTimeBar?.setSeekbarStyle(loadedVaultSeekbarStyle)
+            refreshVaultSeekbarColor(loadedVaultSeekbarStyle, uuid)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 theftDetector.start(theftSensitivity)
                 // MED-07: Apply loaded inactivityLockSeconds to watchdog immediately when paused.
@@ -550,13 +551,15 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         centeredSubtitleView = VideoPlayerOverlays.mountViewportSubtitleView(pv, this, isVaultSession = true)
         // The vault controller is the PlayerView's real controller (player_view_host_vault.xml),
         // so there is exactly one control set and no leftover main-player controls.
+        val initialBarColor = resolveVaultSeekbarBaseColor(vaultSeekbarStyle)
         val timeBar = playerView.findViewById<com.deniscerri.ytdl.ui.play.ChapterTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
-            setPlayedColor(VAULT_SEEKBAR_COLOR)
-            setScrubberColor(VAULT_SEEKBAR_COLOR)
+            setPlayedColor(initialBarColor)
+            setScrubberColor(initialBarColor)
             setSeekbarStyle(vaultSeekbarStyle)
             setPlaybackActive(player?.isPlaying == true)
         }
         vaultTimeBar = timeBar
+        currentVaultUuid?.let { refreshVaultSeekbarColor(vaultSeekbarStyle, it) }
         scrubPreview = playerView.findViewById(R.id.video_scrub_preview)
         scrubPreviewTime = playerView.findViewById(R.id.video_scrub_time)
         scrubPreview?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -1072,6 +1075,7 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         val nextUuid = playlistUuids[targetIndex]
         val nextTitle = playlistTitles.getOrNull(targetIndex).orEmpty().ifBlank { "Private Video" }
         currentVaultUuid = nextUuid
+        refreshVaultSeekbarColor(vaultSeekbarStyle, nextUuid)
         surfaceRecoveredUuid = null
         renderedFirstFrame = false
         pendingResumePositionMs = 0L
@@ -2004,6 +2008,56 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private var vaultSeekbarColorJob: kotlinx.coroutines.Job? = null
+
+    private fun resolveVaultSeekbarBaseColor(style: com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig): Int {
+        if (style.colorMode == com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode.CUSTOM) {
+            return style.customColorArgb
+        }
+        com.deniscerri.ytdl.ui.compose.theme.ThemeController.init(this)
+        val scheme = com.deniscerri.ytdl.ui.compose.theme.resolveScheme(
+            this,
+            com.deniscerri.ytdl.ui.compose.theme.ThemeController.config.value,
+            dark = true,
+        )
+        return Color.argb(
+            255,
+            (scheme.primary.red * 255f).toInt().coerceIn(0, 255),
+            (scheme.primary.green * 255f).toInt().coerceIn(0, 255),
+            (scheme.primary.blue * 255f).toInt().coerceIn(0, 255),
+        )
+    }
+
+    private fun refreshVaultSeekbarColor(
+        style: com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig,
+        uuid: String,
+    ) {
+        val bar = vaultTimeBar ?: return
+        vaultSeekbarColorJob?.cancel()
+        val fallbackColor = resolveVaultSeekbarBaseColor(style)
+        bar.setPlayedColor(fallbackColor)
+        bar.setScrubberColor(fallbackColor)
+        if (style.colorMode != com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode.AUTO_THUMBNAIL) return
+        val gen = VaultSessionManager.generation()
+        vaultSeekbarColorJob = lifecycleScope.launch(Dispatchers.Default) {
+            if (!VaultSessionManager.isGenerationActive(gen)) return@launch
+            val bmp = com.deniscerri.ytdl.vault.VaultThumbnailCache.getCached(uuid, gen)
+                ?: com.deniscerri.ytdl.vault.VaultThumbnailCache.loadThumbnail(this@VaultVideoPlayerActivity, uuid)
+                ?: return@launch
+            if (!VaultSessionManager.isGenerationActive(gen) || bmp.isRecycled) return@launch
+            // Strictly RAM-only palette extraction (never writes to PlaybackColors public caches).
+            val artColor = runCatching {
+                com.deniscerri.ytdl.util.PlaybackColors.extractArtPalette(bmp)?.primary
+            }.getOrNull() ?: return@launch
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                if (VaultSessionManager.isGenerationActive(gen) && currentVaultUuid == uuid) {
+                    vaultTimeBar?.setPlayedColor(artColor)
+                    vaultTimeBar?.setScrubberColor(artColor)
+                }
+            }
+        }
+    }
+
     private fun currentDuration(): Long = (player?.duration ?: 0L).coerceAtLeast(0L)
 
     private fun applyCloseTransition(enterAnim: Int, exitAnim: Int) {
@@ -2281,6 +2335,8 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun releasePlayerOnly() {
+        vaultSeekbarColorJob?.cancel()
+        vaultSeekbarColorJob = null
         currentVaultUuid = null
         pendingSurfaceMediaItem = null
         pendingSurfaceRecoverPosMs = null
@@ -2350,7 +2406,6 @@ class VaultVideoPlayerActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_HANDOFF_TOKEN = "vault_handoff_token"
-        private const val VAULT_SEEKBAR_COLOR = 0xFF2196F3.toInt()
         private const val RESUME_BANNER_TIMEOUT_MS = 5_000L
         private const val END_COUNTDOWN_SECONDS = 3
         private const val ZOOM_PILL_TIMEOUT_MS = 1_800L

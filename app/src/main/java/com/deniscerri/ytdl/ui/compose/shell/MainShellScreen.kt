@@ -40,7 +40,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.lyrics.LyricsDocument
+import com.deniscerri.ytdl.ui.compose.theme.DockStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.ui.compose.play.InAppLyricsOverlay
 import com.deniscerri.ytdl.ui.compose.play.audio.AudioPlayerScreen
 
@@ -180,6 +183,8 @@ fun MainShellScreen(
                                             alpha = (1f - dockController.hiddenFraction * 0.9f).coerceIn(0f, 1f)
                                         },
                                 ) {
+                                    val themeCfg by ThemeController.config.collectAsStateWithLifecycle()
+                                    val isClassicBar = themeCfg.uiStyle.dockStyle == DockStyle.CLASSIC_EDGE_TO_EDGE
                                     Box(
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.Center,
@@ -190,7 +195,11 @@ fun MainShellScreen(
                                             onSelect = onSelectTab,
                                             onReselect = onReselectTab,
                                             visible = true,
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            modifier = if (isClassicBar) {
+                                                Modifier.fillMaxWidth()
+                                            } else {
+                                                Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                            },
                                         )
                                     }
                                 }

@@ -916,11 +916,78 @@ class VideoPlayerActivity : BaseActivity() {
         })
 
         com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.init(this)
+        com.deniscerri.ytdl.ui.compose.theme.ThemeController.init(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.collect { style ->
-                    if (::chapterTimeBar.isInitialized) {
-                        chapterTimeBar.setSeekbarStyle(style)
+                launch {
+                    com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.collect { style ->
+                        if (::chapterTimeBar.isInitialized) {
+                            chapterTimeBar.setSeekbarStyle(style)
+                            refreshVideoSeekbarColor(style, PlaybackController.state.value.currentItem)
+                        }
+                    }
+                }
+                launch {
+                    com.deniscerri.ytdl.ui.compose.theme.ThemeController.config.collect {
+                        if (::chapterTimeBar.isInitialized) {
+                            refreshVideoSeekbarColor(
+                                com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.value,
+                                PlaybackController.state.value.currentItem,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var seekbarColorJob: kotlinx.coroutines.Job? = null
+    private var lastSeekbarColorMediaId: String? = null
+
+    private fun resolveAppThemeVideoSeekbarColor(): Int {
+        val scheme = com.deniscerri.ytdl.ui.compose.theme.resolveScheme(
+            this,
+            com.deniscerri.ytdl.ui.compose.theme.ThemeController.config.value,
+            dark = true,
+        )
+        return android.graphics.Color.argb(
+            255,
+            (scheme.primary.red * 255f).toInt().coerceIn(0, 255),
+            (scheme.primary.green * 255f).toInt().coerceIn(0, 255),
+            (scheme.primary.blue * 255f).toInt().coerceIn(0, 255),
+        )
+    }
+
+    private fun applySeekbarColor(colorArgb: Int) {
+        if (!::chapterTimeBar.isInitialized) return
+        chapterTimeBar.setPlayedColor(colorArgb)
+        chapterTimeBar.setScrubberColor(colorArgb)
+    }
+
+    private fun refreshVideoSeekbarColor(
+        style: com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig,
+        item: com.deniscerri.ytdl.playback.model.PlaybackItem?,
+    ) {
+        if (!::chapterTimeBar.isInitialized) return
+        seekbarColorJob?.cancel()
+        val themeFallback = resolveAppThemeVideoSeekbarColor()
+        when (style.colorMode) {
+            com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode.APP_THEME -> {
+                applySeekbarColor(themeFallback)
+            }
+            com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode.CUSTOM -> {
+                applySeekbarColor(style.customColorArgb)
+            }
+            com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode.AUTO_THUMBNAIL -> {
+                applySeekbarColor(themeFallback)
+                if (item != null) {
+                    seekbarColorJob = lifecycleScope.launch {
+                        val artColor = runCatching {
+                            com.deniscerri.ytdl.util.PlaybackColors.artworkGlowColor(this@VideoPlayerActivity, item)
+                        }.getOrNull()
+                        if (artColor != null) {
+                            applySeekbarColor(artColor)
+                        }
                     }
                 }
             }
@@ -969,7 +1036,9 @@ class VideoPlayerActivity : BaseActivity() {
         scrubPreviewFull = playerView.findViewById(R.id.video_scrub_full)
         chapterTimeBar = playerView.findViewById(R.id.exo_progress)
         com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.init(this)
-        chapterTimeBar.setSeekbarStyle(com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.value)
+        val currentVideoStyle = com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.value
+        chapterTimeBar.setSeekbarStyle(currentVideoStyle)
+        refreshVideoSeekbarColor(currentVideoStyle, PlaybackController.state.value.currentItem)
         chapterTimeBar.setPlaybackActive(attachedPlayer?.isPlaying == true)
         if (!::scrubFrameLoader.isInitialized) {
             scrubFrameLoader = ScrubFrameLoader(this)
@@ -1820,6 +1889,15 @@ class VideoPlayerActivity : BaseActivity() {
                         if (item != null && item.type != PlaybackType.VIDEO) {
                             // The session moved on to an audio item; this surface no longer applies.
                             finish()
+                        }
+                        if (item?.mediaId != lastSeekbarColorMediaId) {
+                            lastSeekbarColorMediaId = item?.mediaId
+                            if (::chapterTimeBar.isInitialized) {
+                                refreshVideoSeekbarColor(
+                                    com.deniscerri.ytdl.playback.seekbar.SeekbarStyleStore.videoStyle.value,
+                                    item,
+                                )
+                            }
                         }
                         renderState(state)
                     }

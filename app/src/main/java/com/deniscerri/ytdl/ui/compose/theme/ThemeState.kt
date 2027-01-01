@@ -10,6 +10,8 @@ import androidx.preference.PreferenceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,6 +33,7 @@ data class ThemeConfig(
     val highContrast: Boolean = false,
     val compact: Boolean = false,
     val reduceMotion: Boolean = false,
+    val uiStyle: UiStyleConfig = UiStyleConfig.DEFAULT,
 ) {
     fun activeCustomPalette(): CustomPalette? =
         customPalettes.firstOrNull { it.id == paletteId }
@@ -38,6 +41,7 @@ data class ThemeConfig(
 
 object ThemeController {
     private const val KEY_CUSTOM_PALETTES = "custom_palettes"
+    private const val KEY_UI_STYLE_CONFIG = "ui_style_config_json"
 
     private val _config = MutableStateFlow(ThemeConfig())
     val config: StateFlow<ThemeConfig> = _config.asStateFlow()
@@ -54,7 +58,7 @@ object ThemeController {
         listener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
             when (key) {
                 "ytdlnis_theme", "theme_accent", "custom_palette_seed", KEY_CUSTOM_PALETTES,
-                "material_you", "high_contrast", "compact_mode", "reduce_motion" -> {
+                KEY_UI_STYLE_CONFIG, "material_you", "high_contrast", "compact_mode", "reduce_motion" -> {
                     _config.value = readConfig(sharedPreferences)
                 }
             }
@@ -92,6 +96,7 @@ object ThemeController {
         val highContrast = sp.getBoolean("high_contrast", false)
         val compact = sp.getBoolean("compact_mode", false)
         val reduceMotion = sp.getBoolean("reduce_motion", false)
+        val uiStyle = UiStyleConfig.fromJsonString(sp.getString(KEY_UI_STYLE_CONFIG, null))
 
         return ThemeConfig(
             mode = mode,
@@ -102,6 +107,7 @@ object ThemeController {
             highContrast = highContrast,
             compact = compact,
             reduceMotion = reduceMotion,
+            uiStyle = uiStyle,
         )
     }
 
@@ -131,9 +137,71 @@ object ThemeController {
             putBoolean("high_contrast", next.highContrast)
             putBoolean("compact_mode", next.compact)
             putBoolean("reduce_motion", next.reduceMotion)
+            putString(KEY_UI_STYLE_CONFIG, next.uiStyle.toJsonString())
             apply()
         }
     }
+
+    fun updateUiStyle(transform: (UiStyleConfig) -> UiStyleConfig) {
+        update { cur -> cur.copy(uiStyle = transform(cur.uiStyle)) }
+    }
+
+    fun applyLookPreset(preset: AppLookPreset) {
+        update { cur ->
+            cur.copy(
+                mode = preset.preferredThemeMode ?: cur.mode,
+                uiStyle = preset.uiStyle,
+            )
+        }
+    }
+
+    fun resetUiStyle() {
+        update { cur -> cur.copy(uiStyle = UiStyleConfig.DEFAULT) }
+    }
+
+    /** Exports the active non-private visual configuration (Theme + Palette + UI Style) as JSON. */
+    fun exportThemeCode(current: ThemeConfig = _config.value): String = JsonObject().apply {
+        addProperty("schema", 1)
+        addProperty("mode", current.mode.name)
+        addProperty("paletteId", current.paletteId)
+        addProperty("materialYou", current.materialYou)
+        addProperty("highContrast", current.highContrast)
+        addProperty("compact", current.compact)
+        addProperty("reduceMotion", current.reduceMotion)
+        add("uiStyle", current.uiStyle.toJsonObject())
+    }.toString()
+
+    /** Imports a JSON theme preset exported via [exportThemeCode]. Returns true on success. */
+    fun importThemeCode(rawJson: String): Boolean = runCatching {
+        val elem = JsonParser.parseString(rawJson.trim())
+        if (!elem.isJsonObject) return@runCatching false
+        val obj = elem.asJsonObject
+        val uiStyleObj = obj.get("uiStyle")?.takeIf { it.isJsonObject }?.asJsonObject
+        val parsedStyle = UiStyleConfig.fromJsonObject(uiStyleObj)
+        val modeStr = obj.get("mode")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val parsedMode = runCatching { ThemeMode.valueOf(modeStr) }.getOrNull()
+        val paletteId = obj.get("paletteId")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
+        fun optBool(key: String, def: Boolean): Boolean =
+            runCatching { obj.get(key)?.takeIf { !it.isJsonNull }?.asBoolean }.getOrNull() ?: def
+        update { cur ->
+            val validPalette = when {
+                paletteId.isBlank() -> cur.paletteId
+                PaletteCatalog.entries.any { it.id == paletteId } -> paletteId
+                cur.customPalettes.any { it.id == paletteId } -> paletteId
+                else -> cur.paletteId
+            }
+            cur.copy(
+                mode = parsedMode ?: cur.mode,
+                paletteId = validPalette,
+                materialYou = optBool("materialYou", cur.materialYou),
+                highContrast = optBool("highContrast", cur.highContrast),
+                compact = optBool("compact", cur.compact),
+                reduceMotion = optBool("reduceMotion", cur.reduceMotion),
+                uiStyle = parsedStyle,
+            )
+        }
+        true
+    }.getOrDefault(false)
 
     fun upsertCustomPalette(palette: CustomPalette, applyImmediately: Boolean = true) {
         update { cur ->

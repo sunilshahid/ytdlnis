@@ -56,19 +56,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.ui.compose.settings.GlassIconButton
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.theme.TopHeaderStyle
 
 /**
- * Returns the segmented Material 3 Expressive card shape matching Settings and Logs:
- * 28 dp on outer group corners, 4 dp on inner touching seams.
+ * Returns the segmented Material 3 Expressive card shape matching Settings and Logs,
+ * scaled live by the user's [CornerRoundness] customization preset.
  */
 fun segmentedItemShape(index: Int, count: Int): RoundedCornerShape {
+    val roundness = ThemeController.config.value.uiStyle.cornerRoundness
+    val outer = roundness.outerDp.dp
+    val inner = roundness.innerDp.dp
     val isFirst = index == 0
     val isLast = index >= count - 1
     return RoundedCornerShape(
-        topStart = if (isFirst) 28.dp else 4.dp,
-        topEnd = if (isFirst) 28.dp else 4.dp,
-        bottomStart = if (isLast) 28.dp else 4.dp,
-        bottomEnd = if (isLast) 28.dp else 4.dp,
+        topStart = if (isFirst) outer else inner,
+        topEnd = if (isFirst) outer else inner,
+        bottomStart = if (isLast) outer else inner,
+        bottomEnd = if (isLast) outer else inner,
     )
 }
 
@@ -105,8 +109,14 @@ fun SettingsStyleTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val config by ThemeController.config.collectAsStateWithLifecycle()
+    val uiStyle = config.uiStyle
     val focusRequester = remember { FocusRequester() }
     val paletteGlow = MaterialTheme.colorScheme.primary
+    val resolvedNavIconRes = if (navigationIconRes == R.drawable.ic_back) {
+        uiStyle.backArrowStyle.iconRes
+    } else {
+        navigationIconRes
+    }
 
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
@@ -114,26 +124,33 @@ fun SettingsStyleTopBar(
         }
     }
 
+    val headerBackdropMod = when {
+        surfaceColor.alpha <= 0f -> Modifier
+        uiStyle.topHeaderStyle == TopHeaderStyle.SOLID_CLEAN -> Modifier.background(surfaceColor)
+        uiStyle.topHeaderStyle == TopHeaderStyle.FLOATING_PILL -> Modifier.background(
+            Brush.verticalGradient(
+                0.00f to surfaceColor.copy(alpha = 0.88f),
+                0.65f to surfaceColor.copy(alpha = 0.45f),
+                1.00f to Color.Transparent,
+            )
+        )
+        else -> Modifier.background(
+            Brush.verticalGradient(
+                0.00f to surfaceColor,
+                0.58f to surfaceColor,
+                0.82f to surfaceColor.copy(alpha = surfaceColor.alpha * 0.82f),
+                1.00f to surfaceColor.copy(alpha = 0.00f),
+            )
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (surfaceColor.alpha > 0f) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            0.00f to surfaceColor,
-                            0.58f to surfaceColor,
-                            0.82f to surfaceColor.copy(alpha = surfaceColor.alpha * 0.82f),
-                            1.00f to surfaceColor.copy(alpha = 0.00f),
-                        )
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            .then(headerBackdropMod)
             .statusBarsPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp)
-            .padding(bottom = 14.dp),
+            .padding(bottom = if (uiStyle.topHeaderStyle == TopHeaderStyle.SOLID_CLEAN) 6.dp else 14.dp),
     ) {
         if (isSearchAllowed && isSearchActive) {
             Row(
@@ -147,7 +164,7 @@ fun SettingsStyleTopBar(
                     glowColor = paletteGlow,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_back),
+                        painter = painterResource(uiStyle.backArrowStyle.iconRes),
                         contentDescription = stringResource(R.string.back),
                         modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.primary,
@@ -230,7 +247,7 @@ fun SettingsStyleTopBar(
                         glowColor = paletteGlow,
                     ) {
                         Icon(
-                            painter = painterResource(navigationIconRes),
+                            painter = painterResource(resolvedNavIconRes),
                             contentDescription = navigationContentDescription ?: stringResource(R.string.back),
                             modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.primary,

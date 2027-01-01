@@ -49,8 +49,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.ui.compose.theme.MiniPlayerStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import com.deniscerri.ytdl.playback.PlaybackController
 import com.deniscerri.ytdl.playback.PlaybackLauncher
 import com.deniscerri.ytdl.playback.model.PlaybackItem
@@ -193,7 +196,15 @@ private fun MiniPlayerCard(
         ).joinToString(" · ")
     }
 
-    val artShape = remember { RoundedCornerShape(12.dp) }
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val miniStyle = themeConfig.uiStyle.miniPlayerStyle
+    val artShape = remember(miniStyle) {
+        when (miniStyle) {
+            MiniPlayerStyle.COMPACT_CAPSULE -> CircleShape
+            MiniPlayerStyle.DOCKED_BAR -> RoundedCornerShape(8.dp)
+            MiniPlayerStyle.FLOATING_PILL -> RoundedCornerShape(12.dp)
+        }
+    }
     val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             if (boundsTransform != null) {
@@ -213,14 +224,22 @@ private fun MiniPlayerCard(
         }
     } else Modifier
 
+    val cardShape = when (miniStyle) {
+        MiniPlayerStyle.COMPACT_CAPSULE -> CircleShape
+        MiniPlayerStyle.DOCKED_BAR -> RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+        MiniPlayerStyle.FLOATING_PILL -> RoundedCornerShape(themeConfig.uiStyle.cornerRoundness.standaloneDp.dp)
+    }
+    val cardPaddingH = if (miniStyle == MiniPlayerStyle.DOCKED_BAR) 0.dp else 12.dp
+    val cardPaddingV = if (miniStyle == MiniPlayerStyle.DOCKED_BAR) 0.dp else 6.dp
+
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = cardPaddingH, vertical = cardPaddingV)
             .clickable(onClick = onOpenPlayer),
-        shape = RoundedCornerShape(20.dp),
+        shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = cardBg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (miniStyle == MiniPlayerStyle.DOCKED_BAR) 2.dp else 6.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

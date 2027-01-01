@@ -11,10 +11,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -31,8 +35,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.ui.compose.theme.ButtonShapeStyle
+import com.deniscerri.ytdl.ui.compose.theme.ButtonSurfaceStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.ui.compose.theme.UiStyleConfig
 import com.deniscerri.ytdl.util.HapticUtil
 
 @Immutable
@@ -147,9 +157,38 @@ fun LiquidGlassSurface(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun resolveStyledButtonShape(shapeStyle: ButtonShapeStyle): Shape = when (shapeStyle) {
+    ButtonShapeStyle.CIRCLE -> CircleShape
+    ButtonShapeStyle.SQUIRCLE -> RoundedCornerShape(14.dp)
+    ButtonShapeStyle.ROUNDED_SQUARE -> RoundedCornerShape(10.dp)
+    ButtonShapeStyle.M3E_COOKIE -> MaterialShapes.Cookie4Sided.toShape()
+}
+
 /**
- * Reusable Liquid Glass circular action/icon button with Material 3 Expressive spring press morph
- * and optional soft ambient halo glow ring.
+ * Renders the user's configured Back Arrow style (`Classic`, `Chevron`, `Bold M3E`, `Long Tail`).
+ */
+@Composable
+fun StyledBackIcon(
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    uiStyleOverride: UiStyleConfig? = null,
+) {
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val arrowStyle = (uiStyleOverride ?: themeConfig.uiStyle).backArrowStyle
+    Icon(
+        painter = painterResource(arrowStyle.iconRes),
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Reusable global action/icon button obeying [UiStyleConfig] (`buttonSurface`, `buttonShape`,
+ * and `glassIntensity`) with Material 3 Expressive spring press morph and optional ambient halo.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -160,12 +199,19 @@ fun LiquidGlassIconButton(
     glowColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     ambientHalo: Boolean = false,
+    uiStyleOverride: UiStyleConfig? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val cs = MaterialTheme.colorScheme
     val isDark = cs.surface.luminance() < 0.5f
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val uiStyle = uiStyleOverride ?: themeConfig.uiStyle
+    val surfaceStyle = uiStyle.buttonSurface
+    val resolvedShape = resolveStyledButtonShape(uiStyle.buttonShape)
+    val glassLevel = uiStyle.clampedGlassIntensity
+
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -174,49 +220,101 @@ fun LiquidGlassIconButton(
         label = "liquidGlassIconPressScale",
     )
 
+    val clickableInner: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(resolvedShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true),
+                    onClick = {
+                        HapticUtil.performTabSelect(context, view)
+                        onClick()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+    }
+
+    val buttonMod = (if (ambientHalo && surfaceStyle == ButtonSurfaceStyle.LIQUID_GLASS && glassLevel > 0.15f) Modifier else modifier)
+        .size(size)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+
     val buttonContent: @Composable () -> Unit = {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
-            LiquidGlassSurface(
-                shape = CircleShape,
-                glowColor = glowColor,
-                shadowElevation = if (isDark) 8.dp else 5.dp,
-                showAmbientTopGlow = false,
-                modifier = (if (ambientHalo) Modifier else modifier)
-                    .size(size)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                // Keep clickable + bounded ripple strictly INSIDE LiquidGlassSurface's CircleShape clip
-                // so tapping never flashes a rectangular ripple box outside the circular glass ring.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(bounded = true),
-                            onClick = {
-                                HapticUtil.performTabSelect(context, view)
-                                onClick()
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    content()
+            when (surfaceStyle) {
+                ButtonSurfaceStyle.LIQUID_GLASS -> {
+                    LiquidGlassSurface(
+                        shape = resolvedShape,
+                        glowColor = glowColor,
+                        shadowElevation = (if (isDark) 8.dp else 5.dp) * glassLevel.coerceAtLeast(0.2f),
+                        fillAlphaScale = 0.72f + 0.28f * glassLevel,
+                        showAmbientTopGlow = false,
+                        modifier = buttonMod,
+                        contentAlignment = Alignment.Center,
+                    ) { clickableInner() }
+                }
+
+                ButtonSurfaceStyle.SOFT_TONAL -> {
+                    Box(
+                        modifier = buttonMod
+                            .clip(resolvedShape)
+                            .background(cs.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center,
+                    ) { clickableInner() }
+                }
+
+                ButtonSurfaceStyle.CRISP_OUTLINE -> {
+                    Box(
+                        modifier = buttonMod
+                            .clip(resolvedShape)
+                            .background(cs.surface.copy(alpha = if (isDark) 0.35f else 0.55f))
+                            .border(
+                                width = 1.15.dp,
+                                color = cs.outlineVariant.copy(alpha = if (isDark) 0.80f else 0.90f),
+                                shape = resolvedShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) { clickableInner() }
+                }
+
+                ButtonSurfaceStyle.MINIMAL_BARE -> {
+                    Box(
+                        modifier = buttonMod.clip(resolvedShape),
+                        contentAlignment = Alignment.Center,
+                    ) { clickableInner() }
+                }
+
+                ButtonSurfaceStyle.ELEVATED_CARD -> {
+                    Box(
+                        modifier = buttonMod
+                            .shadow(
+                                elevation = if (isDark) 7.dp else 5.dp,
+                                shape = resolvedShape,
+                                ambientColor = glowColor.copy(alpha = 0.20f),
+                                spotColor = Color.Black.copy(alpha = 0.28f),
+                            )
+                            .clip(resolvedShape)
+                            .background(cs.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) { clickableInner() }
                 }
             }
         }
     }
 
-    if (ambientHalo) {
+    if (ambientHalo && surfaceStyle == ButtonSurfaceStyle.LIQUID_GLASS && glassLevel > 0.15f) {
         val haloSize = size + 6.dp
-        val haloBrush = remember(isDark, glowColor) {
+        val haloBrush = remember(isDark, glowColor, glassLevel) {
             Brush.radialGradient(
-                0.00f to glowColor.copy(alpha = if (isDark) 0.30f else 0.18f),
-                0.60f to glowColor.copy(alpha = if (isDark) 0.10f else 0.06f),
+                0.00f to glowColor.copy(alpha = (if (isDark) 0.30f else 0.18f) * glassLevel),
+                0.60f to glowColor.copy(alpha = (if (isDark) 0.10f else 0.06f) * glassLevel),
                 1.00f to Color.Transparent,
             )
         }

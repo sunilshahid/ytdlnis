@@ -4184,6 +4184,21 @@ class VaultCryptoAndEnvelopeTest {
         assertTrue(mkv.contains("matroska"))
         assertTrue(mkv.contains("pipe:0"))
         assertTrue(mkv.contains("pipe:1"))
+        assertTrue(mkv.contains("0:V:0"))
+        assertTrue(mkv.contains("-sn"))
+        assertTrue(mkv.contains("-dn"))
+
+        // Broken 1-byte CodecPrivate / esds (`length=1; index=1`) must jump directly to AAC header rebuild
+        val brokenCodecPrivateProbe = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.ContainerProbe(
+            sniffed = true,
+            parseError = "length=1; index=1",
+        )
+        val brokenModes = repairer.selectCandidateModes(brokenCodecPrivateProbe)
+        assertEquals(
+            com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RemuxMode.REBUILD_AAC_MP4,
+            brokenModes.first(),
+        )
+        assertTrue(brokenModes.contains(com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.RemuxMode.REBUILD_AAC_MATROSKA))
 
         val brokenAacProbe = com.deniscerri.ytdl.vault.ingest.VaultVideoRepairer.ContainerProbe(
             sniffed = true,

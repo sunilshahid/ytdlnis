@@ -47,13 +47,21 @@ class ChapterTimeBar @JvmOverloads constructor(
     )
 
     private val density = resources.displayMetrics.density
-    private val notchWidthPx = 2.0f * density
+    private val notchWidthPx = 2.6f * density
     private val notchCutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        // Soft translucent carve (removes ~76% track opacity so the video softly shines through)
-        color = Color.argb(195, 0, 0, 0)
+        // Soft translucent pill carve so chapters read as clean Material 3 Expressive segments
+        color = Color.argb(215, 0, 0, 0)
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     }
+    private val sponsorAtopPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+    }
+    private val sponsorHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val tempRect = android.graphics.RectF()
 
     private val barHeightPx: Float
     private val barGravity: Int
@@ -394,11 +402,13 @@ class ChapterTimeBar @JvmOverloads constructor(
         }
 
         val hasChapters = chapterFractions.isNotEmpty()
+        val hasSponsors = sponsorRanges.isNotEmpty()
         val baseHalfHeight = barHeightPx / 2f
         val expandedHalf = baseHalfHeight * (1f + 1.35f * expandFraction)
+        val thumbX = left + usableWidth * activeFrac
 
-        // Open an offscreen layer only when physical chapter notch cuts need DST_OUT carving.
-        val layerSaveCount = if (hasChapters) {
+        // Open an offscreen layer whenever SponsorBlock SRC_ATOP coloring or chapter pill gaps are needed.
+        val layerSaveCount = if (hasChapters || hasSponsors) {
             canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         } else {
             -1
@@ -424,7 +434,7 @@ class ChapterTimeBar @JvmOverloads constructor(
             scrubVelocity = scrubVelocity,
         )
 
-        // 2. Expand the chapter currently under the scrubbing thumb (YouTube-style scrub focus).
+        // 2. Expand the chapter currently under the scrubbing thumb with M3E rounded capsule geometry.
         var activeChapterStart = -1f
         var activeChapterEnd = -1f
         if (expandFraction > 0.01f && scrubFraction >= 0f && hasChapters) {
@@ -443,73 +453,97 @@ class ChapterTimeBar @JvmOverloads constructor(
             }
             val segLeft = left + usableWidth * activeChapterStart
             val segRight = left + usableWidth * activeChapterEnd
-            val thumbX = left + usableWidth * scrubFraction
             val playedRight = thumbX.coerceIn(segLeft, segRight)
 
+            if (segRight > playedRight) {
+                segmentPaint.color = Color.argb(145, 255, 255, 255)
+                tempRect.set(playedRight, centerY - expandedHalf, segRight, centerY + expandedHalf)
+                canvas.drawRoundRect(tempRect, expandedHalf, expandedHalf, segmentPaint)
+            }
             if (playedRight > segLeft) {
                 segmentPaint.color = playedColorValue
-                canvas.drawRect(
-                    segLeft,
-                    centerY - expandedHalf,
-                    playedRight,
-                    centerY + expandedHalf,
-                    segmentPaint
-                )
-            }
-            if (segRight > playedRight) {
-                segmentPaint.color = Color.argb(135, 255, 255, 255)
-                canvas.drawRect(
-                    playedRight,
-                    centerY - expandedHalf,
-                    segRight,
-                    centerY + expandedHalf,
-                    segmentPaint
-                )
+                tempRect.set(segLeft, centerY - expandedHalf, playedRight, centerY + expandedHalf)
+                canvas.drawRoundRect(tempRect, expandedHalf, expandedHalf, segmentPaint)
             }
         }
 
-        // 3. Highlight SponsorBlock segments & Highlight point markers in exact category colors.
+        // 3. Style-aware M3E SponsorBlock segments:
+        //    - Played portion uses SRC_ATOP so SponsorBlock color flows organically INSIDE the
+        //      Squiggly Wave / Waveform Bars / Dotted Beads / Twin Ribbon with zero blocky overhang.
+        //    - Unplayed continuous portion uses a soft rounded capsule matching track height;
+        //      discrete styles (Waveform/Dots/Steps) tint their exact shapes via SRC_ATOP.
+        val isDiscreteStyle = seekbarStyle.trackStyle == com.deniscerri.ytdl.playback.seekbar.SeekbarTrackStyle.WAVEFORM_BARS ||
+            seekbarStyle.trackStyle == com.deniscerri.ytdl.playback.seekbar.SeekbarTrackStyle.DOTTED_BEAD_TRAIL ||
+            seekbarStyle.trackStyle == com.deniscerri.ytdl.playback.seekbar.SeekbarTrackStyle.SEGMENTED_STEPS
+        val waveSweepHalf = maxOf(expandedHalf, barHeightPx * 3.4f, 14f * density)
+
         sponsorRanges.forEach { range ->
+            if (range.isPointMarker) return@forEach
             val segLeft = left + usableWidth * range.startFrac
+            val segRight = (left + usableWidth * range.endFrac).coerceAtLeast(segLeft + 3f * density)
             val overlapsExpanded = expandFraction > 0.01f &&
                 activeChapterStart >= 0f &&
                 range.endFrac >= activeChapterStart &&
                 range.startFrac <= activeChapterEnd
             val halfH = if (overlapsExpanded) expandedHalf else baseHalfHeight
-            sponsorPaint.color = range.color
-            if (range.isPointMarker) {
-                val radius = (halfH + 2.2f * density).coerceAtLeast(3.5f * density)
-                canvas.drawCircle(segLeft, centerY, radius, sponsorPaint)
+
+            if (isDiscreteStyle) {
+                sponsorAtopPaint.color = range.color
+                canvas.drawRect(segLeft, centerY - waveSweepHalf, segRight, centerY + waveSweepHalf, sponsorAtopPaint)
             } else {
-                val segRight = (left + usableWidth * range.endFrac).coerceAtLeast(segLeft + 2f * density)
-                canvas.drawRect(segLeft, centerY - halfH, segRight, centerY + halfH, sponsorPaint)
+                // Played overlap: recolor the exact animated wave/ribbon pixels with SRC_ATOP
+                val playedEnd = minOf(segRight, thumbX)
+                if (playedEnd > segLeft) {
+                    sponsorAtopPaint.color = range.color
+                    canvas.drawRect(segLeft, centerY - waveSweepHalf, playedEnd, centerY + waveSweepHalf, sponsorAtopPaint)
+                }
+                // Unplayed overlap: crisp rounded M3E capsule sitting cleanly in the track
+                val unplayedStart = maxOf(segLeft, thumbX)
+                if (segRight > unplayedStart) {
+                    sponsorPaint.color = range.color
+                    tempRect.set(unplayedStart, centerY - halfH, segRight, centerY + halfH)
+                    canvas.drawRoundRect(tempRect, halfH, halfH, sponsorPaint)
+                }
             }
         }
 
-        // 4. Carve soft translucent cuts strictly inside the seekbar height.
-        val thumbX = left + usableWidth * activeFrac
+        // 4. Carve soft rounded-pill chapter gaps strictly along the track (never slicing the thumb).
         if (hasChapters) {
             val halfWidth = notchWidthPx / 2f
-            val thumbGuardPx = (if (scrubActive) scrubberDraggedRadiusPx else scrubberRadiusPx) + halfWidth + 0.5f * density
+            val thumbGuardPx = (if (scrubActive) scrubberDraggedRadiusPx else scrubberRadiusPx) + halfWidth + 1.5f * density
 
             chapterFractions.forEach { fraction ->
                 val centerX = left + usableWidth * fraction
                 if (abs(centerX - thumbX) < thumbGuardPx) return@forEach
                 val touchesExpanded = expandFraction > 0.01f &&
                     (abs(fraction - activeChapterStart) < 0.0001f || abs(fraction - activeChapterEnd) < 0.0001f)
-                val cutHalfHeight = if (touchesExpanded) expandedHalf else baseHalfHeight
-                canvas.drawRect(
-                    (centerX - halfWidth).roundToInt().toFloat(),
-                    centerY - cutHalfHeight,
-                    (centerX + halfWidth).roundToInt().toFloat(),
-                    centerY + cutHalfHeight,
-                    notchCutPaint
+                val cutHalfHeight = maxOf(
+                    if (touchesExpanded) expandedHalf else baseHalfHeight,
+                    if (centerX < thumbX) waveSweepHalf else baseHalfHeight,
                 )
+                val notchLeft = (centerX - halfWidth).roundToInt().toFloat()
+                val notchRight = (centerX + halfWidth).roundToInt().toFloat()
+                tempRect.set(notchLeft, centerY - cutHalfHeight, notchRight, centerY + cutHalfHeight)
+                canvas.drawRoundRect(tempRect, halfWidth, halfWidth, notchCutPaint)
             }
+        }
+
+        if (layerSaveCount >= 0) {
             canvas.restoreToCount(layerSaveCount)
         }
 
-        // 5. Render the active Playhead shape cleanly ON TOP of track, SponsorBlock, and chapter cuts.
+        // 5. Render SponsorBlock Highlight point markers as crisp M3E glowing pills above the track
+        sponsorRanges.forEach { range ->
+            if (!range.isPointMarker) return@forEach
+            val markerX = left + usableWidth * range.startFrac
+            val radius = (baseHalfHeight + 2.4f * density).coerceAtLeast(3.8f * density)
+            sponsorHaloPaint.color = Color.argb(90, 255, 255, 255)
+            canvas.drawCircle(markerX, centerY, radius + 1.6f * density, sponsorHaloPaint)
+            sponsorPaint.color = range.color
+            canvas.drawCircle(markerX, centerY, radius, sponsorPaint)
+        }
+
+        // 6. Render the active Playhead shape cleanly ON TOP of track, SponsorBlock, and chapter cuts.
         seekbarRenderer.drawPlayhead(
             canvas = canvas,
             headX = thumbX,

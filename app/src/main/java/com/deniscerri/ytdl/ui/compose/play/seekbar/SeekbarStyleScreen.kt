@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.playback.seekbar.SeekbarColorMode
 import com.deniscerri.ytdl.playback.seekbar.SeekbarPlayheadShape
 import com.deniscerri.ytdl.playback.seekbar.SeekbarScope
 import com.deniscerri.ytdl.playback.seekbar.SeekbarStyleConfig
@@ -236,6 +237,18 @@ fun SeekbarStyleScreen(
     val elapsedLabel = remember(elapsedSec) {
         "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
     }
+    val showColorPicker = isVault || activeScope == SeekbarScope.VIDEO
+    val targetPreviewAccent = when {
+        !showColorPicker -> cs.primary
+        currentConfig.colorMode == SeekbarColorMode.CUSTOM -> Color(currentConfig.customColorArgb)
+        currentConfig.colorMode == SeekbarColorMode.AUTO_THUMBNAIL -> Color(0xFF38BDF8)
+        else -> cs.primary
+    }
+    val previewAccentColor by animateColorAsState(
+        targetValue = targetPreviewAccent,
+        animationSpec = tween(220),
+        label = "seekbar_preview_accent",
+    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -267,8 +280,7 @@ fun SeekbarStyleScreen(
                             glowColor = cs.primary,
                             size = 40.dp,
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_back),
+                            com.deniscerri.ytdl.ui.compose.components.StyledBackIcon(
                                 contentDescription = stringResource(R.string.back),
                                 tint = cs.onSurface,
                                 modifier = Modifier.size(20.dp),
@@ -490,10 +502,10 @@ fun SeekbarStyleScreen(
                                 playBlendProvider = { previewPlayBlend },
                                 scrubBlendProvider = { previewScrubBlend },
                                 scrubVelocityProvider = { previewScrubVelocity },
-                                playedColor = cs.primary,
+                                playedColor = previewAccentColor,
                                 unplayedColor = cs.onSurface.copy(alpha = 0.16f),
                                 bufferedColor = cs.onSurface.copy(alpha = 0.28f),
-                                headColor = cs.primary,
+                                headColor = previewAccentColor,
                                 barHeight = 4.dp,
                                 baseHeadRadius = 6.5.dp,
                                 horizontalInset = 10.dp,
@@ -557,6 +569,116 @@ fun SeekbarStyleScreen(
                     }
                 }
 
+                if (showColorPicker) {
+                    item(key = "seekbar_color_header") {
+                        Text(
+                            text = "Seekbar Color",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary,
+                            modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                        )
+                    }
+
+                    item(key = "seekbar_color_modes") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                        ) {
+                            SeekbarColorMode.entries.forEachIndexed { idx, mode ->
+                                val selected = currentConfig.colorMode == mode
+                                ToggleButton(
+                                    checked = selected,
+                                    onCheckedChange = {
+                                        if (!selected) {
+                                            HapticUtil.performTabSelect(context, view)
+                                            applyConfig(currentConfig.copy(colorMode = mode))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shapes = when (idx) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        SeekbarColorMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
+                                    colors = ToggleButtonDefaults.colors(
+                                        containerColor = cs.surfaceContainerHigh,
+                                        contentColor = cs.onSurfaceVariant,
+                                        checkedContainerColor = cs.primaryContainer,
+                                        checkedContentColor = cs.onPrimaryContainer,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (currentConfig.colorMode == SeekbarColorMode.CUSTOM) {
+                        item(key = "seekbar_color_swatches") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                items(SeekbarStyleConfig.COLOR_SWATCHES, key = { it.first }) { (name, argb) ->
+                                    val isSelected = currentConfig.customColorArgb == argb
+                                    val swatchColor = Color(argb)
+                                    val checkTint = if (argb == 0xFFFFFFFF.toInt() || argb == 0xFFFBBF24.toInt() || argb == 0xFF00E5FF.toInt()) {
+                                        Color(0xFF101318)
+                                    } else {
+                                        Color.White
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = swatchColor,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) cs.onSurface else cs.outlineVariant.copy(alpha = 0.55f),
+                                        ),
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                HapticUtil.performTabSelect(context, view)
+                                                applyConfig(
+                                                    currentConfig.copy(
+                                                        colorMode = SeekbarColorMode.CUSTOM,
+                                                        customColorArgb = argb,
+                                                    )
+                                                )
+                                            },
+                                    ) {
+                                        if (isSelected) {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_check),
+                                                    contentDescription = name,
+                                                    tint = checkTint,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "track_header") {
                     Row(
                         modifier = Modifier
@@ -591,6 +713,7 @@ fun SeekbarStyleScreen(
                         TrackAnimationCard(
                             trackStyle = style,
                             playheadShape = currentConfig.playheadShape,
+                            accentColor = previewAccentColor,
                             selected = selected,
                             shape = cardShape,
                             timeSecProvider = { animTimeSec.floatValue },
@@ -696,6 +819,7 @@ private fun PlayheadShapeChipCard(
 private fun TrackAnimationCard(
     trackStyle: SeekbarTrackStyle,
     playheadShape: SeekbarPlayheadShape,
+    accentColor: Color,
     selected: Boolean,
     shape: androidx.compose.ui.graphics.Shape,
     timeSecProvider: () -> Float,
@@ -774,10 +898,10 @@ private fun TrackAnimationCard(
                 timeSecProvider = timeSecProvider,
                 playBlendProvider = { 1f },
                 scrubBlendProvider = { if (selected) 0.12f else 0f },
-                playedColor = cs.primary,
+                playedColor = accentColor,
                 unplayedColor = cs.onSurface.copy(alpha = 0.16f),
                 bufferedColor = cs.onSurface.copy(alpha = 0.25f),
-                headColor = cs.primary,
+                headColor = accentColor,
                 barHeight = 3.6.dp,
                 baseHeadRadius = 5.5.dp,
                 horizontalInset = 8.dp,

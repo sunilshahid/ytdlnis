@@ -146,6 +146,11 @@ import com.deniscerri.ytdl.search.MediaSearchIndexer
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.segmentedItemShape
 import com.deniscerri.ytdl.ui.compose.play.PlayingEqualizerBars
+import com.deniscerri.ytdl.ui.compose.theme.AudioArtworkShape
+import com.deniscerri.ytdl.ui.compose.theme.AudioBackdropStyle
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
 import com.deniscerri.ytdl.ui.play.PlaybackArtworkLoader
 import com.deniscerri.ytdl.util.Extensions.toStringTimeStamp
 import com.deniscerri.ytdl.util.HapticUtil
@@ -396,7 +401,32 @@ fun AudioPlayerScreen(
         label = "playerDismissY",
     )
 
-    val artShape = remember { RoundedCornerShape(28.dp) }
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val uiStyle = themeConfig.uiStyle
+    val vinylRotationDeg = remember { mutableFloatStateOf(0f) }
+    val spinVinyl = uiStyle.audioArtworkShape == AudioArtworkShape.VINYL_DISC &&
+        state.playing &&
+        animationsActive &&
+        !isQueueOpen
+    LaunchedEffect(spinVinyl) {
+        if (!spinVinyl) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    vinylRotationDeg.floatValue = (vinylRotationDeg.floatValue + dt * 15f) % 360f
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+
+    val artShape: androidx.compose.ui.graphics.Shape = when (uiStyle.audioArtworkShape) {
+        AudioArtworkShape.VINYL_DISC -> CircleShape
+        AudioArtworkShape.M3E_SCALLOP -> MaterialShapes.Cookie12Sided.toShape()
+        AudioArtworkShape.ROUNDED_SQUARE -> RoundedCornerShape(uiStyle.cornerRoundness.outerDp.dp)
+    }
     val sharedArtModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             if (boundsTransform != null) {
@@ -442,6 +472,12 @@ fun AudioPlayerScreen(
     var trioOriginCenterPx by remember { mutableStateOf(Offset.Zero) }
     var trioOriginWidthPx by remember { mutableFloatStateOf(0f) }
 
+    val effectiveScreenBg = if (uiStyle.audioBackdropStyle == AudioBackdropStyle.PURE_OLED) {
+        Color.Black
+    } else {
+        screenBg
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -452,7 +488,7 @@ fun AudioPlayerScreen(
                 scaleX = 1f - dismissFrac * 0.35f
                 scaleY = 1f - dismissFrac * 0.35f
             }
-            .background(screenBg)
+            .background(effectiveScreenBg)
     ) {
         val screenMaxWidth = maxWidth
         val screenMaxHeight = maxHeight
@@ -477,20 +513,43 @@ fun AudioPlayerScreen(
                 }
         )
 
-        // Atmospheric ambient vignette glow at top of screen
-        val ambientColor = glowPrimary.copy(alpha = 0.32f)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(ambientColor, Color.Transparent),
-                        startY = 0f,
-                        endY = 1000f
-                    )
+        // Atmospheric ambient backdrop obeying AudioBackdropStyle & glassIntensity
+        val glowScale = uiStyle.clampedGlassIntensity
+        when (uiStyle.audioBackdropStyle) {
+            AudioBackdropStyle.PURE_OLED -> Unit
+            AudioBackdropStyle.MESH_GRADIENT -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    glowPrimary.copy(alpha = 0.34f * glowScale.coerceAtLeast(0.4f)),
+                                    glowSecondary.copy(alpha = 0.22f * glowScale.coerceAtLeast(0.4f)),
+                                    Color.Transparent,
+                                ),
+                            )
+                        )
                 )
-        )
+            }
+            AudioBackdropStyle.VIBRANT_GLOW -> {
+                val ambientColor = glowPrimary.copy(alpha = 0.32f * glowScale)
+                if (ambientColor.alpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(ambientColor, Color.Transparent),
+                                    startY = 0f,
+                                    endY = 1000f
+                                )
+                            )
+                    )
+                }
+            }
+        }
 
         // Reusable Artwork + Glow Deck (bounded cleanly in both portrait and landscape)
         @Composable
@@ -505,14 +564,16 @@ fun AudioPlayerScreen(
                         .aspectRatio(1f, matchHeightConstraintsFirst = isLandscape),
                     contentAlignment = Alignment.Center
                 ) {
-                    AudioArtworkGlow(
-                        primaryColor = glowPrimary,
-                        secondaryColor = glowSecondary,
-                        active = state.playing && animationsActive && !isMorphing && !hideMorphSources,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = mainContentAlpha }
-                    )
+                    if (uiStyle.audioBackdropStyle != AudioBackdropStyle.PURE_OLED && glowScale > 0.05f) {
+                        AudioArtworkGlow(
+                            primaryColor = glowPrimary,
+                            secondaryColor = glowSecondary,
+                            active = state.playing && animationsActive && !isMorphing && !hideMorphSources,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = mainContentAlpha * glowScale }
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -658,7 +719,10 @@ fun AudioPlayerScreen(
                                             else -> dragAnim.value
                                         }
                                         translationX = tx
-                                        rotationZ = (tx / 340f).coerceIn(-10f, 10f) * 0.75f
+                                        val vinylSpin = if (uiStyle.audioArtworkShape == AudioArtworkShape.VINYL_DISC) {
+                                            vinylRotationDeg.floatValue
+                                        } else 0f
+                                        rotationZ = ((tx / 340f).coerceIn(-10f, 10f) * 0.75f) + vinylSpin
                                         val dragFrac = (abs(tx) / artContainerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                                         val s = 1f - dragFrac * 0.08f
                                         scaleX = s
@@ -681,6 +745,25 @@ fun AudioPlayerScreen(
                                             fullQuality = true,
                                             deferLoad = isMorphing,
                                         )
+                                        if (uiStyle.audioArtworkShape == AudioArtworkShape.VINYL_DISC) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .size(56.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.58f))
+                                                    .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .clip(CircleShape)
+                                                        .background(effectiveScreenBg)
+                                                        .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                                                )
+                                            }
+                                        }
                                     } else {
                                         Box(
                                             modifier = Modifier

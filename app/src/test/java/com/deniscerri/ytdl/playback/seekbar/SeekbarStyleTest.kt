@@ -53,11 +53,15 @@ class SeekbarStyleTest {
         val cfg = SeekbarStyleConfig(
             trackStyle = SeekbarTrackStyle.TWIN_RIBBON,
             playheadShape = SeekbarPlayheadShape.M3E_MORPH,
+            colorMode = SeekbarColorMode.CUSTOM,
+            customColorArgb = 0xFF34D399.toInt(),
         )
         val json = cfg.toJsonObject()
         val parsed = SeekbarStyleConfig.fromJsonObject(json, SeekbarStyleConfig.DEFAULT_AUDIO)
         assertEquals(cfg, parsed)
         assertEquals("Twin Ribbon · M3E Morph", cfg.summaryLabel())
+        assertEquals(SeekbarColorMode.CUSTOM, parsed.colorMode)
+        assertEquals(0xFF34D399.toInt(), parsed.customColorArgb)
     }
 
     @Test
@@ -73,6 +77,8 @@ class SeekbarStyleTest {
         val expectedStyle = SeekbarStyleConfig(
             trackStyle = SeekbarTrackStyle.HEARTBEAT_PULSE,
             playheadShape = SeekbarPlayheadShape.M3E_MORPH,
+            colorMode = SeekbarColorMode.AUTO_THUMBNAIL,
+            customColorArgb = 0xFFF472B6.toInt(),
         )
         val settings = VaultSettings(
             equalizerEnabled = true,

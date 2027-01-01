@@ -17,6 +17,8 @@ object SeekbarStyleStore {
     private const val KEY_AUDIO_PLAYHEAD = "seekbar_audio_playhead_shape"
     private const val KEY_VIDEO_TRACK = "seekbar_video_track_style"
     private const val KEY_VIDEO_PLAYHEAD = "seekbar_video_playhead_shape"
+    private const val KEY_VIDEO_COLOR_MODE = "seekbar_video_color_mode"
+    private const val KEY_VIDEO_CUSTOM_COLOR = "seekbar_video_custom_color"
 
     @Volatile
     private var initialized = false
@@ -59,6 +61,14 @@ object SeekbarStyleStore {
                     prefs.getString(KEY_VIDEO_PLAYHEAD, null),
                     SeekbarStyleConfig.DEFAULT_VIDEO.playheadShape,
                 ),
+                colorMode = SeekbarColorMode.fromId(
+                    prefs.getString(KEY_VIDEO_COLOR_MODE, null),
+                    SeekbarStyleConfig.DEFAULT_VIDEO.colorMode,
+                ),
+                customColorArgb = prefs.getInt(
+                    KEY_VIDEO_CUSTOM_COLOR,
+                    SeekbarStyleConfig.DEFAULT_CUSTOM_COLOR_ARGB,
+                ) or (0xFF shl 24),
             )
             initialized = true
         }
@@ -90,6 +100,8 @@ object SeekbarStyleStore {
                 appPrefs?.edit()
                     ?.putString(KEY_VIDEO_TRACK, config.trackStyle.id)
                     ?.putString(KEY_VIDEO_PLAYHEAD, config.playheadShape.id)
+                    ?.putString(KEY_VIDEO_COLOR_MODE, config.colorMode.id)
+                    ?.putInt(KEY_VIDEO_CUSTOM_COLOR, config.customColorArgb)
                     ?.apply()
             }
             SeekbarScope.VAULT -> {

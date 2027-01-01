@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.deniscerri.ytdl.ui.compose.theme.CardSurfaceStyle
+import com.deniscerri.ytdl.ui.compose.theme.IconThemeStyle
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,10 +75,28 @@ fun PreferenceCard(
     val config by ThemeController.config.collectAsStateWithLifecycle()
     val isCompact = config.compact
     val reduceMotion = config.reduceMotion
+    val uiStyle = config.uiStyle
     val inGroup = LocalInSettingsGroup.current
 
-    val shape = if (inGroup) RoundedCornerShape(4.dp) else RoundedCornerShape(20.dp)
-    val border = if (inGroup) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val isSegmentedInGroup = inGroup && uiStyle.cardSurfaceStyle == CardSurfaceStyle.SEGMENTED_M3E
+    val isOutlined = uiStyle.cardSurfaceStyle == CardSurfaceStyle.OUTLINED_MINIMAL
+    val shape = if (isSegmentedInGroup) {
+        RoundedCornerShape(uiStyle.cornerRoundness.innerDp.dp)
+    } else {
+        RoundedCornerShape(uiStyle.cornerRoundness.standaloneDp.dp)
+    }
+    val cardBg = if (isOutlined) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val border = when {
+        isOutlined -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
+        inGroup && uiStyle.cardSurfaceStyle == CardSurfaceStyle.FLOATING_CARDS ->
+            BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        inGroup -> null
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val isInteractive = onClick != null || onLongClick != null
 
@@ -110,6 +131,7 @@ fun PreferenceCard(
             iconRes = iconRes,
             badgeColor = badgeColor,
             iconTint = iconTint,
+            iconTheme = uiStyle.iconTheme,
             trailing = actualTrailing,
             isCompact = isCompact,
         )
@@ -130,8 +152,9 @@ fun PreferenceCard(
                     } else Modifier
                 ),
             shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = cardBg,
             contentColor = MaterialTheme.colorScheme.onSurface,
+            border = border,
             content = content,
         )
     } else if (onLongClick != null) {
@@ -145,7 +168,7 @@ fun PreferenceCard(
                     onLongClick = onLongClick
                 ),
             shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = cardBg,
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             content = content,
@@ -155,7 +178,7 @@ fun PreferenceCard(
             onClick = onClick,
             modifier = outer,
             shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = cardBg,
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             interactionSource = interactionSource,
@@ -165,7 +188,7 @@ fun PreferenceCard(
         Surface(
             modifier = outer,
             shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = cardBg,
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             content = content,
@@ -180,6 +203,7 @@ private fun PreferenceCardContent(
     @DrawableRes iconRes: Int?,
     badgeColor: Color?,
     iconTint: Color?,
+    iconTheme: IconThemeStyle,
     trailing: (@Composable () -> Unit)?,
     isCompact: Boolean = false,
 ) {
@@ -198,10 +222,11 @@ private fun PreferenceCardContent(
         if (iconRes != null) {
             IconBadge(
                 iconRes = iconRes,
-                badgeColor = badgeColor ?: MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                iconTint = iconTint ?: MaterialTheme.colorScheme.primary
+                explicitBadgeColor = badgeColor,
+                explicitIconTint = iconTint,
+                iconTheme = iconTheme,
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(if (iconTheme == IconThemeStyle.CLEAN_MONOCHROME) 14.dp else 16.dp))
         }
 
         Column(
@@ -234,24 +259,85 @@ private fun PreferenceCardContent(
     }
 }
 
+private val PASTEL_BADGE_HUES = listOf(
+    Color(0xFF38BDF8), // Sky
+    Color(0xFF34D399), // Mint
+    Color(0xFFA78BFA), // Violet
+    Color(0xFFF472B6), // Rose
+    Color(0xFFFBBF24), // Amber
+    Color(0xFFFB923C), // Coral
+)
+
 @Composable
 private fun IconBadge(
     @DrawableRes iconRes: Int,
-    badgeColor: Color,
-    iconTint: Color
+    explicitBadgeColor: Color?,
+    explicitIconTint: Color?,
+    iconTheme: IconThemeStyle,
 ) {
-    Box(
-        modifier = Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .background(badgeColor),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            modifier = Modifier.size(22.dp),
-            tint = iconTint,
-        )
+    val cs = MaterialTheme.colorScheme
+    when (iconTheme) {
+        IconThemeStyle.CLEAN_MONOCHROME -> {
+            Box(
+                modifier = Modifier.size(30.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = explicitIconTint ?: cs.onSurface.copy(alpha = 0.85f),
+                )
+            }
+        }
+        IconThemeStyle.ACCENT_TINTED -> {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, cs.primary.copy(alpha = 0.34f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = explicitIconTint ?: cs.primary,
+                )
+            }
+        }
+        IconThemeStyle.COLORFUL_BADGES -> {
+            val hue = PASTEL_BADGE_HUES[(iconRes.hashCode() and 0x7FFFFFFF) % PASTEL_BADGE_HUES.size]
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(explicitBadgeColor ?: hue.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = explicitIconTint ?: hue,
+                )
+            }
+        }
+        IconThemeStyle.TONAL_PILL -> {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(explicitBadgeColor ?: cs.primaryContainer.copy(alpha = 0.5f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = explicitIconTint ?: cs.primary,
+                )
+            }
+        }
     }
 }

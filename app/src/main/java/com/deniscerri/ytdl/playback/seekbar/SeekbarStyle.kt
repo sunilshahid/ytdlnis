@@ -55,6 +55,25 @@ enum class SeekbarPlayheadShape(
     }
 }
 
+/** Color mode for the video player & Vault seekbar track and playhead. */
+enum class SeekbarColorMode(
+    val id: String,
+    val label: String,
+    val tagline: String,
+) {
+    APP_THEME("app_theme", "App Theme", "Follows your active app palette"),
+    AUTO_THUMBNAIL("auto_thumbnail", "Auto Art", "Tints dynamically from each video thumbnail"),
+    CUSTOM("custom", "Custom", "Use your own fixed accent color");
+
+    companion object {
+        fun fromId(raw: String?, fallback: SeekbarColorMode = APP_THEME): SeekbarColorMode {
+            if (raw.isNullOrBlank()) return fallback
+            return entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: fallback
+        }
+    }
+}
+
 /** Scope selecting which player's Seekbar Style is being edited or applied. */
 enum class SeekbarScope {
     AUDIO,
@@ -62,30 +81,56 @@ enum class SeekbarScope {
     VAULT,
 }
 
-/** Combined track animation + playhead shape configuration. */
+/** Combined track animation + playhead shape + color mode configuration. */
 data class SeekbarStyleConfig(
     val trackStyle: SeekbarTrackStyle,
     val playheadShape: SeekbarPlayheadShape,
+    val colorMode: SeekbarColorMode = SeekbarColorMode.APP_THEME,
+    val customColorArgb: Int = DEFAULT_CUSTOM_COLOR_ARGB,
 ) {
     fun summaryLabel(): String = "${trackStyle.label} · ${playheadShape.label}"
 
     fun toJsonObject(): JsonObject = JsonObject().apply {
         addProperty("track", trackStyle.id)
         addProperty("playhead", playheadShape.id)
+        addProperty("colorMode", colorMode.id)
+        addProperty("customColor", customColorArgb)
     }
 
     companion object {
+        const val DEFAULT_CUSTOM_COLOR_ARGB: Int = 0xFF2196F3.toInt()
+
+        /** Curated vivid Material 3 Expressive seekbar swatches readable on dark video HUDs. */
+        val COLOR_SWATCHES: List<Pair<String, Int>> = listOf(
+            "Sky Blue" to 0xFF38BDF8.toInt(),
+            "Classic Blue" to 0xFF2196F3.toInt(),
+            "Electric Cyan" to 0xFF00E5FF.toInt(),
+            "Neon Mint" to 0xFF2DD4BF.toInt(),
+            "Emerald" to 0xFF34D399.toInt(),
+            "Amber Gold" to 0xFFFBBF24.toInt(),
+            "Coral Red" to 0xFFFF5A5F.toInt(),
+            "Rose Pink" to 0xFFF472B6.toInt(),
+            "Violet Glow" to 0xFFA78BFA.toInt(),
+            "Pure White" to 0xFFFFFFFF.toInt(),
+        )
+
         val DEFAULT_AUDIO = SeekbarStyleConfig(
             trackStyle = SeekbarTrackStyle.SQUIGGLY_WAVE,
             playheadShape = SeekbarPlayheadShape.DOT,
+            colorMode = SeekbarColorMode.AUTO_THUMBNAIL,
+            customColorArgb = DEFAULT_CUSTOM_COLOR_ARGB,
         )
         val DEFAULT_VIDEO = SeekbarStyleConfig(
             trackStyle = SeekbarTrackStyle.SLEEK_CAPSULE,
             playheadShape = SeekbarPlayheadShape.DOT,
+            colorMode = SeekbarColorMode.APP_THEME,
+            customColorArgb = DEFAULT_CUSTOM_COLOR_ARGB,
         )
         val DEFAULT_VAULT = SeekbarStyleConfig(
             trackStyle = SeekbarTrackStyle.SLEEK_CAPSULE,
             playheadShape = SeekbarPlayheadShape.DOT,
+            colorMode = SeekbarColorMode.APP_THEME,
+            customColorArgb = DEFAULT_CUSTOM_COLOR_ARGB,
         )
 
         fun defaultFor(scope: SeekbarScope): SeekbarStyleConfig = when (scope) {
@@ -98,9 +143,15 @@ data class SeekbarStyleConfig(
             if (obj == null) return fallback
             val trackRaw = obj.get("track")?.takeIf { !it.isJsonNull }?.asString
             val headRaw = obj.get("playhead")?.takeIf { !it.isJsonNull }?.asString
+            val colorModeRaw = obj.get("colorMode")?.takeIf { !it.isJsonNull }?.asString
+            val customColor = runCatching {
+                obj.get("customColor")?.takeIf { !it.isJsonNull }?.asInt
+            }.getOrNull() ?: fallback.customColorArgb
             return SeekbarStyleConfig(
                 trackStyle = SeekbarTrackStyle.fromId(trackRaw, fallback.trackStyle),
                 playheadShape = SeekbarPlayheadShape.fromId(headRaw, fallback.playheadShape),
+                colorMode = SeekbarColorMode.fromId(colorModeRaw, fallback.colorMode),
+                customColorArgb = customColor or (0xFF shl 24),
             )
         }
     }
