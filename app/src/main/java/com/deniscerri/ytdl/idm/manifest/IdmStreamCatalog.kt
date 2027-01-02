@@ -1,0 +1,420 @@
+package com.deniscerri.ytdl.idm.manifest
+
+import com.deniscerri.ytdl.cb.CbDomainMatcher
+import com.deniscerri.ytdl.cb.ui.CbDetectedMedia
+import com.deniscerri.ytdl.cb.ui.CbDomAssistResult
+import com.deniscerri.ytdl.idm.CbTabIdmState
+import com.deniscerri.ytdl.idm.IdmAudioTrack
+import com.deniscerri.ytdl.idm.IdmCapturedRequest
+import com.deniscerri.ytdl.idm.IdmDrmStatus
+import com.deniscerri.ytdl.idm.IdmMediaGroup
+import com.deniscerri.ytdl.idm.IdmMediaKind
+import com.deniscerri.ytdl.idm.IdmVideoVariant
+import java.util.Locale
+
+/**
+ * Collapses raw sniffed [CbDetectedMedia] records into deduplicated, ranked [IdmMediaGroup]s:
+ * - Expands inline HLS/DASH manifests immediately (zero extra network round-trips).
+ * - Nests child HLS playlists (e.g. `720p/index.m3u8`) under their parsed `master.m3u8` group.
+ * - Automatically pairs standalone progressive video and audio streams.
+ * - Computes dock badge state (`downloadableCount`, `topQualityBadge`, `hasDrmOnly`).
+ */
+object IdmStreamCatalog {
+
+    fun buildState(
+        pageUrl: String,
+        pageTitle: String,
+        detectedMedia: List<CbDetectedMedia>,
+        probedManifestBodies: Map<String, String> = emptyMap(),
+        domAssist: CbDomAssistResult? = null,
+        extraGroups: List<IdmMediaGroup> = emptyList(),
+    ): CbTabIdmState {
+        val baseTitle = domAssist?.ogTitle?.takeIf { it.isNotBlank() }
+            ?: domAssist?.pageTitle?.takeIf { it.isNotBlank() }
+            ?: pageTitle.takeIf { it.isNotBlank() && it != "New Tab" }
+            ?: CbDomainMatcher.extractHostFromUrl(pageUrl).ifBlank { "Web Video" }
+
+        val mergedMedia = mergeWithDomCandidates(detectedMedia, domAssist, pageUrl)
+        val childPlaylistUrls = HashSet<String>()
+        val manifestGroups = mutableListOf<IdmMediaGroup>()
+        val unresolvedManifests = mutableListOf<String>()
+        val progressiveVideos = mutableListOf<CbDetectedMedia>()
+        val progressiveAudios = mutableListOf<CbDetectedMedia>()
+
+        // Pass 1: Parse HLS & DASH manifests (master playlists first so children collapse cleanly)
+        val manifests = mergedMedia.filter { it.isManifest || it.kind == "HLS" || it.kind == "DASH" }
+        val nonManifests = mergedMedia.filterNot { it.isManifest || it.kind == "HLS" || it.kind == "DASH" }
+
+        val masterParsed = mutableListOf<Pair<CbDetectedMedia, IdmHlsParser.MultivariantPlaylist>>()
+        val mediaHlsCandidates = mutableListOf<Pair<CbDetectedMedia, IdmHlsParser.ParsedHls.Media>>()
+        val dashCandidates = mutableListOf<Pair<CbDetectedMedia, IdmDashParser.ParsedDashManifest>>()
+        val pendingManifests = mutableListOf<CbDetectedMedia>()
+
+        for (item in manifests) {
+            val body = item.manifestBody.ifBlank { probedManifestBodies[item.url].orEmpty() }
+            if (body.isBlank()) {
+                pendingManifests.add(item)
+                unresolvedManifests.add(item.url)
+                continue
+            }
+            if (item.kind == "DASH" || body.trimStart().contains("<MPD")) {
+                val parsed = runCatching { IdmDashParser.parse(body, item.url) }.getOrNull()
+                if (parsed != null) {
+                    dashCandidates.add(item to parsed)
+                } else {
+                    pendingManifests.add(item)
+                }
+            } else {
+                val parsed = runCatching { IdmHlsParser.parse(body, item.url) }.getOrNull()
+                when (parsed) {
+                    is IdmHlsParser.ParsedHls.Master -> {
+                        masterParsed.add(item to parsed.playlist)
+                        parsed.playlist.variants.forEach { childPlaylistUrls.add(it.mediaPlaylistUrl) }
+                        parsed.playlist.audioTracks.forEach { childPlaylistUrls.add(it.mediaUrl) }
+                    }
+                    is IdmHlsParser.ParsedHls.Media -> {
+                        mediaHlsCandidates.add(item to parsed)
+                    }
+                    null -> pendingManifests.add(item)
+                }
+            }
+        }
+
+        // Enrich master HLS variants with duration/DRM from any captured child media playlists
+        val mediaByUrl = mediaHlsCandidates.associate { (m, p) -> m.url to p.playlist }
+        for ((item, master) in masterParsed) {
+            val sampleChild = master.variants.firstNotNullOfOrNull { mediaByUrl[it.mediaPlaylistUrl] }
+            val durationSec = sampleChild?.totalDurationSec ?: 0.0
+            val isLive = sampleChild?.isLive ?: false
+            val enrichedVariants = rankAndDedupVariants(
+                master.variants.map { v ->
+                    val child = mediaByUrl[v.mediaPlaylistUrl]
+                    val dur = child?.totalDurationSec?.takeIf { it > 0.0 } ?: durationSec
+                    val estBytes = if (v.bandwidthBps > 0L && dur > 0.0) {
+                        ((v.bandwidthBps / 8.0) * dur).toLong()
+                    } else -1L
+                    val drm = IdmDrmClassifier.combine(v.drmStatus, child?.drmStatus ?: IdmDrmStatus.NONE)
+                    v.copy(
+                        durationSec = dur,
+                        estimatedSizeBytes = estBytes,
+                        isLive = child?.isLive ?: isLive,
+                        drmStatus = drm,
+                    )
+                }
+            )
+            val allBlocked = enrichedVariants.isNotEmpty() && enrichedVariants.all { it.drmStatus.isBlocked }
+            manifestGroups.add(
+                IdmMediaGroup(
+                    groupKey = "hls_${item.url}",
+                    title = cleanGroupTitle(item.suggestedFilename, baseTitle),
+                    kind = IdmMediaKind.HLS,
+                    sourceRequest = toCapturedRequest(item, pageUrl),
+                    variants = enrichedVariants,
+                    audioTracks = master.audioTracks,
+                    subtitleTracks = master.subtitleTracks,
+                    isResolved = true,
+                    drmStatus = if (allBlocked) enrichedVariants.first().drmStatus else master.sessionDrmStatus,
+                    isLive = isLive,
+                    durationSec = durationSec,
+                    inlineManifestBody = item.manifestBody.ifBlank { probedManifestBodies[item.url].orEmpty() },
+                    detectedAtMs = item.detectedAtMs,
+                )
+            )
+        }
+
+        // Standalone HLS media playlists (NOT already nested as children of a master playlist)
+        for ((item, parsed) in mediaHlsCandidates) {
+            if (item.url in childPlaylistUrls) continue
+            val pl = parsed.playlist
+            val variant = IdmVideoVariant(
+                id = "hls_single_${item.url.hashCode()}",
+                label = inferLabelFromUrl(item.url).ifBlank { "HLS Stream" },
+                durationSec = pl.totalDurationSec,
+                isLive = pl.isLive,
+                hasMuxedAudio = true,
+                mediaPlaylistUrl = item.url,
+                drmStatus = pl.drmStatus,
+                protocolBadge = "HLS",
+            )
+            manifestGroups.add(
+                IdmMediaGroup(
+                    groupKey = "hls_${item.url}",
+                    title = cleanGroupTitle(item.suggestedFilename, baseTitle),
+                    kind = IdmMediaKind.HLS,
+                    sourceRequest = toCapturedRequest(item, pageUrl),
+                    variants = listOf(variant),
+                    isResolved = true,
+                    drmStatus = pl.drmStatus,
+                    isLive = pl.isLive,
+                    durationSec = pl.totalDurationSec,
+                    inlineManifestBody = item.manifestBody.ifBlank { probedManifestBodies[item.url].orEmpty() },
+                    detectedAtMs = item.detectedAtMs,
+                )
+            )
+        }
+
+        // DASH manifests
+        for ((item, dash) in dashCandidates) {
+            val ranked = rankAndDedupVariants(dash.variants)
+            manifestGroups.add(
+                IdmMediaGroup(
+                    groupKey = "dash_${item.url}",
+                    title = cleanGroupTitle(item.suggestedFilename, baseTitle),
+                    kind = IdmMediaKind.DASH,
+                    sourceRequest = toCapturedRequest(item, pageUrl),
+                    variants = ranked,
+                    audioTracks = dash.audioTracks.sortedByDescending { it.bitrateKbps },
+                    subtitleTracks = dash.subtitleTracks,
+                    isResolved = true,
+                    drmStatus = dash.manifestDrmStatus,
+                    isLive = dash.isLive,
+                    durationSec = dash.durationSec,
+                    inlineManifestBody = item.manifestBody.ifBlank { probedManifestBodies[item.url].orEmpty() },
+                    detectedAtMs = item.detectedAtMs,
+                )
+            )
+        }
+
+        // Unresolved manifests (will be probed on-demand via TRANSACT_PROBE_MANIFEST_ASYNC)
+        for (item in pendingManifests) {
+            if (item.url in childPlaylistUrls) continue
+            val kind = if (item.kind == "DASH") IdmMediaKind.DASH else IdmMediaKind.HLS
+            manifestGroups.add(
+                IdmMediaGroup(
+                    groupKey = "${kind.name.lowercase(Locale.ROOT)}_${item.url}",
+                    title = cleanGroupTitle(item.suggestedFilename, baseTitle),
+                    kind = kind,
+                    sourceRequest = toCapturedRequest(item, pageUrl),
+                    variants = listOf(
+                        IdmVideoVariant(
+                            id = "pending_${item.url.hashCode()}",
+                            label = if (kind == IdmMediaKind.DASH) "DASH Stream" else "HLS Stream",
+                            mediaPlaylistUrl = item.url,
+                            protocolBadge = kind.name,
+                        )
+                    ),
+                    isResolved = false,
+                    detectedAtMs = item.detectedAtMs,
+                )
+            )
+        }
+
+        // Pass 2: Separate progressive VIDEO vs AUDIO streams and auto-pair when split
+        for (item in nonManifests) {
+            if (item.kind.equals("AUDIO", ignoreCase = true) || item.contentType.startsWith("audio/", ignoreCase = true)) {
+                progressiveAudios.add(item)
+            } else {
+                progressiveVideos.add(item)
+            }
+        }
+
+        val pairedAudioTracks = progressiveAudios.mapIndexed { idx, audio ->
+            val ext = inferExtFromMimeOrUrl(audio.contentType, audio.url, "m4a")
+            IdmAudioTrack(
+                id = "prog_a_${idx}_${audio.url.hashCode()}",
+                label = cleanGroupTitle(audio.suggestedFilename, "Audio (${ext.uppercase(Locale.ROOT)})"),
+                codecFamily = ext.uppercase(Locale.ROOT),
+                isDefault = idx == 0,
+                mediaUrl = audio.url,
+                exactSizeBytes = audio.contentLength.takeIf { it > 0L } ?: -1L,
+            )
+        }
+
+        val progressiveGroups = mutableListOf<IdmMediaGroup>()
+        if (progressiveVideos.isNotEmpty()) {
+            val domDim = domAssist?.videoElements?.firstOrNull { it.height > 0 }
+            val variants = progressiveVideos.mapIndexed { idx, vid ->
+                val ext = inferExtFromMimeOrUrl(vid.contentType, vid.url, "mp4")
+                val urlRes = inferHeightFromUrl(vid.url)
+                val height = if (urlRes > 0) urlRes else (domDim?.height ?: 0)
+                val width = if (urlRes > 0) 0 else (domDim?.width ?: 0)
+                val label = if (height > 0) "${height}p ${ext.uppercase(Locale.ROOT)}" else "Source ${ext.uppercase(Locale.ROOT)}"
+                IdmVideoVariant(
+                    id = "prog_v_${idx}_${vid.url.hashCode()}",
+                    label = label,
+                    width = width,
+                    height = height,
+                    containerHint = ext,
+                    exactSizeBytes = vid.contentLength.takeIf { it > 0L } ?: -1L,
+                    durationSec = domDim?.durationSec ?: 0.0,
+                    hasMuxedAudio = pairedAudioTracks.isEmpty(),
+                    mediaPlaylistUrl = vid.url,
+                    protocolBadge = ext.uppercase(Locale.ROOT),
+                    mimeType = vid.contentType,
+                )
+            }
+            val primary = progressiveVideos.first()
+            progressiveGroups.add(
+                IdmMediaGroup(
+                    groupKey = "video_${primary.url}",
+                    title = cleanGroupTitle(primary.suggestedFilename, baseTitle),
+                    kind = IdmMediaKind.VIDEO,
+                    sourceRequest = toCapturedRequest(primary, pageUrl),
+                    variants = rankAndDedupVariants(variants),
+                    audioTracks = pairedAudioTracks,
+                    isResolved = true,
+                    durationSec = domDim?.durationSec ?: 0.0,
+                    detectedAtMs = primary.detectedAtMs,
+                )
+            )
+        } else if (pairedAudioTracks.isNotEmpty()) {
+            val primary = progressiveAudios.first()
+            progressiveGroups.add(
+                IdmMediaGroup(
+                    groupKey = "audio_${primary.url}",
+                    title = cleanGroupTitle(primary.suggestedFilename, baseTitle),
+                    kind = IdmMediaKind.AUDIO,
+                    sourceRequest = toCapturedRequest(primary, pageUrl),
+                    variants = emptyList(),
+                    audioTracks = pairedAudioTracks,
+                    isResolved = true,
+                    detectedAtMs = primary.detectedAtMs,
+                )
+            )
+        }
+
+        val allGroups = (extraGroups + manifestGroups + progressiveGroups)
+            .distinctBy { it.groupKey }
+            .sortedByDescending { it.detectedAtMs }
+
+        val downloadableGroups = allGroups.filter { it.hasDownloadableVariant }
+        val hasDrmOnly = downloadableGroups.isEmpty() && allGroups.any { it.isDrmOnly }
+        val bestVariant = downloadableGroups
+            .flatMap { it.variants }
+            .filter { it.isDownloadable }
+            .maxWithOrNull(
+                compareBy<IdmVideoVariant> { it.height }
+                    .thenBy { it.fps }
+                    .thenBy { it.bandwidthBps }
+            )
+        val topBadge = when {
+            bestVariant != null && bestVariant.height >= 2160 -> "4K"
+            bestVariant != null && bestVariant.height > 0 ->
+                if (bestVariant.fps >= 48) "${bestVariant.height}p${bestVariant.fps}" else "${bestVariant.height}p"
+            downloadableGroups.size > 1 -> downloadableGroups.size.toString()
+            downloadableGroups.size == 1 && downloadableGroups.first().kind == IdmMediaKind.AUDIO -> "MP3"
+            else -> null
+        }
+
+        return CbTabIdmState(
+            groups = allGroups,
+            downloadableCount = downloadableGroups.size,
+            hasDrmOnly = hasDrmOnly,
+            topQualityBadge = topBadge,
+            unresolvedManifestUrls = unresolvedManifests.filterNot { it in childPlaylistUrls }.distinct(),
+        )
+    }
+
+    private fun mergeWithDomCandidates(
+        detected: List<CbDetectedMedia>,
+        dom: CbDomAssistResult?,
+        pageUrl: String,
+    ): List<CbDetectedMedia> {
+        if (dom == null || dom.videoElements.isEmpty()) return detected
+        val existingUrls = detected.mapTo(HashSet()) { it.url }
+        val extra = dom.videoElements.mapNotNull { el ->
+            if (el.src.isBlank() || el.src in existingUrls) return@mapNotNull null
+            if (!el.src.startsWith("http://") && !el.src.startsWith("https://")) return@mapNotNull null
+            val lower = el.src.lowercase(Locale.ROOT)
+            val kind = when {
+                lower.contains(".m3u8") -> "HLS"
+                lower.contains(".mpd") -> "DASH"
+                el.isAudio -> "AUDIO"
+                else -> "VIDEO"
+            }
+            CbDetectedMedia(
+                url = el.src,
+                kind = kind,
+                isManifest = kind == "HLS" || kind == "DASH",
+                documentUrl = pageUrl,
+                topLevelUrl = pageUrl,
+            )
+        }
+        return detected + extra
+    }
+
+    internal fun rankAndDedupVariants(variants: List<IdmVideoVariant>): List<IdmVideoVariant> {
+        val sorted = variants.sortedWith(
+            compareByDescending<IdmVideoVariant> { it.isDownloadable }
+                .thenByDescending { it.height }
+                .thenByDescending { it.fps }
+                .thenByDescending { codecRank(it.codecFamily) }
+                .thenByDescending { it.bandwidthBps }
+                .thenByDescending { it.exactSizeBytes }
+        )
+        val seen = HashSet<String>()
+        val out = mutableListOf<IdmVideoVariant>()
+        for (v in sorted) {
+            val fpsTier = if (v.fps >= 48) "60" else "30"
+            val key = if (v.height > 0) {
+                "${v.height}_${fpsTier}_${v.codecFamily}_${v.protocolBadge}_${v.drmStatus}_${v.isHdr}"
+            } else {
+                v.id
+            }
+            if (seen.add(key)) out.add(v)
+        }
+        return out
+    }
+
+    private fun codecRank(codec: String): Int = when (codec.uppercase(Locale.ROOT)) {
+        "H.264" -> 4
+        "VP9" -> 3
+        "HEVC" -> 2
+        "AV1" -> 1
+        else -> 0
+    }
+
+    private fun toCapturedRequest(media: CbDetectedMedia, pageUrl: String): IdmCapturedRequest =
+        IdmCapturedRequest(
+            url = media.url,
+            topLevelUrl = media.topLevelUrl.ifBlank { media.documentUrl.ifBlank { pageUrl } },
+            headers = media.requestHeaders,
+            cookieStoreId = media.cookieStoreId,
+            etag = media.etag.takeIf { it.isNotBlank() },
+            lastModified = media.lastModified.takeIf { it.isNotBlank() },
+            supportsRanges = media.supportsRanges,
+            totalBytes = media.contentLength.takeIf { it > 0L } ?: -1L,
+            contentType = media.contentType,
+            suggestedFilename = media.suggestedFilename.takeIf { it.isNotBlank() },
+        )
+
+    private fun cleanGroupTitle(suggestedFilename: String?, fallback: String): String {
+        val raw = suggestedFilename?.trim()?.takeIf { it.isNotBlank() } ?: return fallback
+        val lower = raw.lowercase(Locale.ROOT)
+        if (lower in setOf("master.m3u8", "index.m3u8", "playlist.m3u8", "manifest.mpd")) return fallback
+        return raw.substringBeforeLast('.').ifBlank { fallback }
+    }
+
+    private fun inferExtFromMimeOrUrl(mime: String, url: String, fallback: String): String {
+        val m = mime.lowercase(Locale.ROOT).substringBefore(';').trim()
+        return when {
+            m == "video/mp4" || m == "video/quicktime" -> "mp4"
+            m == "video/webm" || m == "audio/webm" -> "webm"
+            m == "video/x-matroska" -> "mkv"
+            m == "audio/mp4" || m == "audio/x-m4a" || m == "audio/aac" -> "m4a"
+            m == "audio/mpeg" -> "mp3"
+            m == "audio/opus" || m == "audio/ogg" -> "opus"
+            m == "audio/flac" -> "flac"
+            else -> {
+                val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+                val ext = path.substringAfterLast('.', "")
+                if (ext in setOf("mp4", "m4v", "mkv", "webm", "mov", "flv", "m4a", "mp3", "opus", "ogg", "aac")) {
+                    ext
+                } else {
+                    fallback
+                }
+            }
+        }
+    }
+
+    private fun inferHeightFromUrl(url: String): Int {
+        val m = Regex("(?:^|[_/\\-.=?])(2160|1440|1080|720|480|360)p?(?:$|[_/\\-.&])", RegexOption.IGNORE_CASE)
+            .find(url) ?: return 0
+        return m.groupValues[1].toIntOrNull() ?: 0
+    }
+
+    private fun inferLabelFromUrl(url: String): String {
+        val h = inferHeightFromUrl(url)
+        return if (h > 0) "${h}p" else ""
+    }
+}

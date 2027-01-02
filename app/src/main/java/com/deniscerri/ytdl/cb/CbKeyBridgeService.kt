@@ -238,6 +238,68 @@ class CbKeyBridgeService : Service() {
                     true
                 }
 
+                TRANSACT_PROBE_MANIFEST_ASYNC -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val requestId = data.readString().orEmpty()
+                    val url = data.readString().orEmpty()
+                    val headersJson = data.readString().orEmpty()
+                    val cookiesPfd = readPipeFromParcel(data)
+                    val cookieHeaderPfd = readPipeFromParcel(data)
+                    val cookieSourceOrd = data.readInt()
+                    val cookieSource = CbCookieSource.entries.getOrNull(cookieSourceOrd)
+                        ?: CbCookieSource.TAB_COOKIES
+                    val resultCallback = data.readStrongBinder()
+                    if (requestId.isBlank() || resultCallback == null) {
+                        runCatching { cookiesPfd?.close() }
+                        runCatching { cookieHeaderPfd?.close() }
+                        return true
+                    }
+                    val deathRecipient = IBinder.DeathRecipient {
+                        manifestProbeCancelHandler?.invoke(requestId)
+                    }
+                    val linked = runCatching {
+                        resultCallback.linkToDeath(deathRecipient, 0)
+                        true
+                    }.getOrDefault(false)
+                    if (!linked) {
+                        runCatching { cookiesPfd?.close() }
+                        runCatching { cookieHeaderPfd?.close() }
+                        return true
+                    }
+                    bridgeIoScope.launch {
+                        val netscapeCookies = readUtf8FromPipe(cookiesPfd, MAX_COOKIES_PIPE_BYTES)
+                        val cookieHeader = readUtf8FromPipe(cookieHeaderPfd, MAX_COOKIE_HEADER_PIPE_BYTES)
+                        val result = try {
+                            manifestProbeHandler?.invoke(
+                                CbManifestProbeRequest(
+                                    context = applicationContext,
+                                    requestId = requestId,
+                                    url = url,
+                                    headersJson = headersJson,
+                                    netscapeCookies = netscapeCookies,
+                                    cookieHeader = cookieHeader,
+                                    cookieSource = cookieSource,
+                                )
+                            ) ?: CbManifestProbeResult(ok = false, errorMessage = "Manifest probe handler unavailable")
+                        } catch (t: Throwable) {
+                            CbManifestProbeResult(ok = false, errorMessage = t.message ?: "Manifest probe failed")
+                        } finally {
+                            runCatching { resultCallback.unlinkToDeath(deathRecipient, 0) }
+                        }
+                        deliverManifestProbeResult(resultCallback, requestId, result)
+                    }
+                    true
+                }
+
+                TRANSACT_CANCEL_MANIFEST_PROBE -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val requestId = data.readString().orEmpty()
+                    if (requestId.isNotBlank()) {
+                        manifestProbeCancelHandler?.invoke(requestId)
+                    }
+                    true
+                }
+
                 else -> super.onTransact(code, data, reply, flags)
             }
         }
@@ -285,6 +347,24 @@ class CbKeyBridgeService : Service() {
         val errorMessage: String? = null,
     )
 
+    data class CbManifestProbeRequest(
+        val context: Context,
+        val requestId: String,
+        val url: String,
+        val headersJson: String,
+        val netscapeCookies: String?,
+        val cookieHeader: String?,
+        val cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
+    )
+
+    data class CbManifestProbeResult(
+        val ok: Boolean,
+        val body: String? = null,
+        val finalUrl: String? = null,
+        val contentType: String? = null,
+        val errorMessage: String? = null,
+    )
+
     data class ClaimedLinkedSession(
         val bdk: ByteArray,
         val isDecoy: Boolean,
@@ -311,6 +391,7 @@ class CbKeyBridgeService : Service() {
         const val DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbKeyBridge"
         const val CALLBACK_DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbLockCallback"
         const val MEDIA_FETCH_CALLBACK_DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbMediaFetchCallback"
+        const val MANIFEST_PROBE_CALLBACK_DESCRIPTOR = "com.deniscerri.ytdl.cb.ICbManifestProbeCallback"
         const val TRANSACT_CLAIM_LINKED_SESSION = IBinder.FIRST_CALL_TRANSACTION + 1
         const val TRANSACT_QUERY_VAULT_STATUS = IBinder.FIRST_CALL_TRANSACTION + 2
         const val TRANSACT_REGISTER_LOCK_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 3
@@ -321,14 +402,19 @@ class CbKeyBridgeService : Service() {
         const val TRANSACT_LOCK_LINKED_VAULT = IBinder.FIRST_CALL_TRANSACTION + 8
         const val TRANSACT_FETCH_MEDIA_INFO_ASYNC = IBinder.FIRST_CALL_TRANSACTION + 9
         const val TRANSACT_CANCEL_MEDIA_FETCH = IBinder.FIRST_CALL_TRANSACTION + 10
+        const val TRANSACT_PROBE_MANIFEST_ASYNC = IBinder.FIRST_CALL_TRANSACTION + 11
+        const val TRANSACT_CANCEL_MANIFEST_PROBE = IBinder.FIRST_CALL_TRANSACTION + 12
         const val CALLBACK_ON_VAULT_LOCKED = IBinder.FIRST_CALL_TRANSACTION + 1
         const val CALLBACK_ON_MEDIA_FETCH_RESULT = IBinder.FIRST_CALL_TRANSACTION + 1
+        const val CALLBACK_ON_MANIFEST_PROBE_RESULT = IBinder.FIRST_CALL_TRANSACTION + 1
 
         private const val HANDOFF_TTL_MS = 10_000L
         private const val HANDOFF_WATCHDOG_MS = 12_000L
         private const val MAX_COOKIES_PIPE_BYTES = 512 * 1024
+        private const val MAX_COOKIE_HEADER_PIPE_BYTES = 64 * 1024
         private const val MAX_JSON_PIPE_BYTES = 512 * 1024
         private const val MAX_THUMB_PIPE_BYTES = 512 * 1024
+        private const val MAX_MANIFEST_PIPE_BYTES = 2 * 1024 * 1024
 
         private val bridgeIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -355,6 +441,12 @@ class CbKeyBridgeService : Service() {
 
         @Volatile
         var mediaFetchCancelHandler: ((String) -> Unit)? = null
+
+        @Volatile
+        var manifestProbeHandler: ((CbManifestProbeRequest) -> CbManifestProbeResult)? = null
+
+        @Volatile
+        var manifestProbeCancelHandler: ((String) -> Unit)? = null
 
         // --- Pipe helpers (HIGH-06: bypass 1 MiB Binder transaction buffer without disk writes) ---
 
@@ -462,6 +554,29 @@ class CbKeyBridgeService : Service() {
             } finally {
                 runCatching { jsonPfd?.close() }
                 runCatching { thumbPfd?.close() }
+                payload.recycle()
+            }
+        }
+
+        private fun deliverManifestProbeResult(
+            callback: IBinder,
+            requestId: String,
+            result: CbManifestProbeResult,
+        ) {
+            val bodyPfd = writeUtf8ToPipe(result.body)
+            val payload = Parcel.obtain()
+            try {
+                payload.writeInterfaceToken(MANIFEST_PROBE_CALLBACK_DESCRIPTOR)
+                payload.writeString(requestId)
+                payload.writeInt(if (result.ok) 1 else 0)
+                writePipeToParcel(payload, bodyPfd)
+                payload.writeString(result.finalUrl)
+                payload.writeString(result.contentType)
+                payload.writeString(result.errorMessage)
+                callback.transact(CALLBACK_ON_MANIFEST_PROBE_RESULT, payload, null, IBinder.FLAG_ONEWAY)
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { bodyPfd?.close() }
                 payload.recycle()
             }
         }
@@ -944,6 +1059,118 @@ class CbKeyBridgeService : Service() {
                 }
             } finally {
                 runCatching { cookiesPfd?.close() }
+                data.recycle()
+            }
+        }
+
+        fun clientCancelManifestProbe(remote: IBinder, requestId: String) {
+            if (requestId.isBlank()) return
+            val data = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                data.writeString(requestId)
+                remote.transact(TRANSACT_CANCEL_MANIFEST_PROBE, data, null, IBinder.FLAG_ONEWAY)
+            } catch (_: Throwable) {
+            } finally {
+                data.recycle()
+            }
+        }
+
+        /**
+         * Non-blocking, pipe-backed, cancellable manifest probe over [CbKeyBridgeService]
+         * (`<= 2 MiB`, `.cache(null)`, VPN Kill-Switch enforced in main process).
+         */
+        suspend fun clientProbeManifest(
+            remote: IBinder,
+            url: String,
+            headersJson: String = "{}",
+            netscapeCookies: String? = null,
+            cookieHeader: String? = null,
+            cookieSource: CbCookieSource = CbCookieSource.TAB_COOKIES,
+            requestId: String = UUID.randomUUID().toString(),
+        ): CbManifestProbeResult = suspendCancellableCoroutine { cont ->
+            val completed = AtomicBoolean(false)
+            val remoteDeath = IBinder.DeathRecipient {
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbManifestProbeResult(ok = false, errorMessage = "Download bridge disconnected"))
+                }
+            }
+            val callbackBinder = object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    if (getCallingUid() != Process.myUid()) {
+                        throw SecurityException("Cross-UID manifest probe callback denied")
+                    }
+                    if (code == CALLBACK_ON_MANIFEST_PROBE_RESULT) {
+                        data.enforceInterface(MANIFEST_PROBE_CALLBACK_DESCRIPTOR)
+                        val respId = data.readString().orEmpty()
+                        val ok = data.readInt() == 1
+                        val bodyPfd = readPipeFromParcel(data)
+                        val finalUrl = data.readString()
+                        val contentType = data.readString()
+                        val errMsg = data.readString()
+                        if (respId != requestId) {
+                            runCatching { bodyPfd?.close() }
+                            return true
+                        }
+                        bridgeIoScope.launch {
+                            val body = readUtf8FromPipe(bodyPfd, MAX_MANIFEST_PIPE_BYTES)
+                            runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                            if (completed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resume(
+                                    CbManifestProbeResult(
+                                        ok = ok,
+                                        body = body,
+                                        finalUrl = finalUrl,
+                                        contentType = contentType,
+                                        errorMessage = errMsg,
+                                    )
+                                )
+                            }
+                        }
+                        return true
+                    }
+                    return super.onTransact(code, data, reply, flags)
+                }
+            }
+
+            cont.invokeOnCancellation {
+                completed.set(true)
+                runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                clientCancelManifestProbe(remote, requestId)
+            }
+
+            val linked = runCatching {
+                remote.linkToDeath(remoteDeath, 0)
+                true
+            }.getOrDefault(false)
+            if (!linked) {
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbManifestProbeResult(ok = false, errorMessage = "Download bridge disconnected"))
+                }
+                return@suspendCancellableCoroutine
+            }
+
+            val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
+            val cookieHeaderPfd = writeUtf8ToPipe(cookieHeader)
+            val data = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                data.writeString(requestId)
+                data.writeString(url)
+                data.writeString(headersJson)
+                writePipeToParcel(data, cookiesPfd)
+                writePipeToParcel(data, cookieHeaderPfd)
+                data.writeInt(cookieSource.ordinal)
+                data.writeStrongBinder(callbackBinder)
+                remote.transact(TRANSACT_PROBE_MANIFEST_ASYNC, data, null, IBinder.FLAG_ONEWAY)
+            } catch (t: Throwable) {
+                runCatching { remote.unlinkToDeath(remoteDeath, 0) }
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(CbManifestProbeResult(ok = false, errorMessage = t.message ?: "Manifest probe failed"))
+                }
+            } finally {
+                runCatching { cookiesPfd?.close() }
+                runCatching { cookieHeaderPfd?.close() }
                 data.recycle()
             }
         }

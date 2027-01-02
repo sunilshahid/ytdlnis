@@ -60,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +84,7 @@ import com.deniscerri.ytdl.cb.CbDockPosition
 import com.deniscerri.ytdl.cb.CbDomainMatcher
 import com.deniscerri.ytdl.cb.CbDownloadAction
 import com.deniscerri.ytdl.cb.CbDownloadDestination
+import com.deniscerri.ytdl.cb.CbDownloadEngine
 import com.deniscerri.ytdl.cb.CbEncryptedSettings
 import com.deniscerri.ytdl.cb.CbFireBehavior
 import com.deniscerri.ytdl.cb.CbKeyBridgeService
@@ -92,9 +94,12 @@ import com.deniscerri.ytdl.cb.CbPublicMeta
 import com.deniscerri.ytdl.cb.CbSessionManager
 import com.deniscerri.ytdl.cb.CbStorage
 import com.deniscerri.ytdl.cb.CbStorageMode
+import com.deniscerri.ytdl.cb.CbUrlNormalizer
 import com.deniscerri.ytdl.cb.CbVpnGuard
 import com.deniscerri.ytdl.cb.gecko.CbExtensionPromptRequest
 import com.deniscerri.ytdl.cb.gecko.CbGeckoController
+import com.deniscerri.ytdl.idm.CbTabIdmState
+import com.deniscerri.ytdl.idm.manifest.IdmStreamCatalog
 import com.deniscerri.ytdl.ui.compose.theme.YtdlnisTheme
 import com.deniscerri.ytdl.ui.compose.vault.VaultNoPersonalizedLearningProvider
 import com.deniscerri.ytdl.vault.VaultRuntimeGuard
@@ -164,6 +169,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
     private var pendingExtensionPrompt by mutableStateOf<CbExtensionPromptRequest?>(null)
     private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
+    private var idmDownloadSheetVisible by mutableStateOf(false)
+    private var probedManifestBodies by mutableStateOf<Map<String, String>>(emptyMap())
+    private var domAssistResult by mutableStateOf<CbDomAssistResult?>(null)
+    private var isProbingManifests by mutableStateOf(false)
+    private var isRescanningDom by mutableStateOf(false)
+    private var lastIdmContextTabId: String = ""
+    private var lastIdmContextUrl: String = ""
     private var isFetchingMedia by mutableStateOf(false)
     private var fetchedMediaInfo by mutableStateOf<CbFetchedMediaInfo?>(null)
     private var mediaFetchError by mutableStateOf<String?>(null)
@@ -188,6 +200,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var checkpointJob: Job? = null
     private var downloadFetchJob: Job? = null
     private var activeFetchRequestId: String? = null
+    private var manifestProbeJob: Job? = null
+    private val activeManifestProbeIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private var closingInFlight = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var fireBurnForceKillRunnable: Runnable? = null
@@ -319,7 +333,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         if (stage == Stage.BROWSER && publicMeta.vpnKillSwitchEnabled && !vpnStatus.isVpnActive) {
                             geckoController?.stopAllTabs()
                             clearDownloadFetchState()
+                            cancelActiveManifestProbes()
                             downloadSheetRequest = null
+                            idmDownloadSheetVisible = false
                             Toast.makeText(
                                 this@ConfidentialBrowserActivity,
                                 "VPN disconnected — Kill-Switch stopped active loads",
@@ -327,6 +343,35 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                             ).show()
                             stage = Stage.VPN_GATE
                         }
+                    }
+
+                    // Keep Vortex probed manifests & DOM assist scoped strictly to active tab + logical document
+                    LaunchedEffect(activeTab.id, activeTab.url) {
+                        val sameTab = activeTab.id == lastIdmContextTabId
+                        val sameDoc = sameTab && CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, activeTab.url)
+                        if (!sameDoc) {
+                            cancelActiveManifestProbes()
+                            probedManifestBodies = emptyMap()
+                            domAssistResult = null
+                            lastIdmContextTabId = activeTab.id
+                            lastIdmContextUrl = activeTab.url
+                        }
+                    }
+
+                    val activeTabIdmState = remember(
+                        activeTab.url,
+                        activeTab.title,
+                        activeTab.detectedMedia,
+                        probedManifestBodies,
+                        domAssistResult,
+                    ) {
+                        IdmStreamCatalog.buildState(
+                            pageUrl = activeTab.url,
+                            pageTitle = activeTab.title,
+                            detectedMedia = activeTab.detectedMedia,
+                            probedManifestBodies = probedManifestBodies,
+                            domAssist = domAssistResult,
+                        )
                     }
 
                     BrowserScreenRouter(
@@ -340,6 +385,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         vpnStatus = vpnStatus,
                         tabs = tabsState,
                         activeTab = activeTab,
+                        activeTabIdmState = activeTabIdmState,
                         installedExtensions = installedExtensions,
                         installingExtensionUrls = installingExtensionUrls,
                         showFireBurnOverlay = showFireBurnOverlay,
@@ -351,6 +397,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         pendingExternalUri = pendingExternalUriPrompt,
                         pendingExtensionPrompt = pendingExtensionPrompt,
                         downloadSheetRequest = downloadSheetRequest,
+                        idmDownloadSheetVisible = idmDownloadSheetVisible,
+                        isProbingManifests = isProbingManifests,
+                        isRescanningDom = isRescanningDom,
                         isFetchingMedia = isFetchingMedia,
                         fetchedMediaInfo = fetchedMediaInfo,
                         mediaFetchError = mediaFetchError,
@@ -381,6 +430,23 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onDismissDownloadSheet = {
                             downloadSheetRequest = null
                             clearDownloadFetchState()
+                        },
+                        onDismissIdmDownloadSheet = {
+                            idmDownloadSheetVisible = false
+                            cancelActiveManifestProbes()
+                        },
+                        onRescanIdmPage = {
+                            triggerDomRescanAndProbe(activeTab)
+                        },
+                        onSwitchIdmToYtDlp = {
+                            idmDownloadSheetVisible = false
+                            cancelActiveManifestProbes()
+                            openYtDlpDownloadSheet(activeTab)
+                        },
+                        onSubmitVortexDownload = { submission ->
+                            idmDownloadSheetVisible = false
+                            cancelActiveManifestProbes()
+                            handleVortexSubmission(submission)
                         },
                         onRequestMediaFetch = { cookieSource ->
                             downloadSheetRequest?.pageUrl?.let { startDownloadMetadataFetch(it, cookieSource) }
@@ -507,6 +573,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                     persistedState = CbSessionManager.persistedState
                                     refreshWindowSecurity()
                                     geckoController?.applyRuntimeSettings(nextSettings)
+                                    lifecycleScope.launch {
+                                        geckoController?.setSnifferConfig(nextSettings.vortexDeepSniffing)
+                                    }
                                 }
                             }
                         },
@@ -598,6 +667,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         fireBurnForceKillRunnable = null
         dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
+        cancelActiveManifestProbes()
         vpnGuard.stop()
         theftDetector.stop()
         checkpointJob?.cancel()
@@ -614,6 +684,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (isFullscreen) {
             geckoController?.exitFullscreen()
             setFullscreenSystemBars(false)
+            return
+        }
+        if (idmDownloadSheetVisible) {
+            idmDownloadSheetVisible = false
+            cancelActiveManifestProbes()
             return
         }
         if (downloadSheetRequest != null) {
@@ -1023,6 +1098,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val curSettings = CbSessionManager.settings
             val curState = CbSessionManager.persistedState
+            controller.setSnifferConfig(curSettings.vortexDeepSniffing)
             if (curSettings.storageMode == CbStorageMode.ENCRYPTED_SESSION &&
                 curSettings.persistCookies &&
                 curState.cookies.isNotEmpty()
@@ -1200,6 +1276,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             return
         }
         val settings = encryptedSettings
+        if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM) {
+            idmDownloadSheetVisible = true
+            probeUnresolvedManifestsForTab(tab)
+            if (tab.detectedMedia.isEmpty() && domAssistResult == null) {
+                triggerDomRescanAndProbe(tab)
+            }
+            return
+        }
         if (settings.downloadAction == CbDownloadAction.DIRECT_PRESET) {
             val dest = if (settings.downloadDestination == CbDownloadDestination.PRIVATE_VAULT && vaultBridgeStatus.initialized) {
                 CbDownloadDestination.PRIVATE_VAULT
@@ -1220,16 +1304,145 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 )
             )
         } else {
-            clearDownloadFetchState()
-            downloadSheetRequest = DownloadSheetRequest(
-                pageUrl = tab.url,
-                pageTitle = tab.title,
-                detectedMedia = tab.detectedMedia,
-            )
-            if (!settings.dontFetchData) {
-                startDownloadMetadataFetch(tab.url, CbCookieSource.TAB_COOKIES)
+            openYtDlpDownloadSheet(tab)
+        }
+    }
+
+    private fun openYtDlpDownloadSheet(tab: CbTabUiModel) {
+        clearDownloadFetchState()
+        downloadSheetRequest = DownloadSheetRequest(
+            pageUrl = tab.url,
+            pageTitle = tab.title,
+            detectedMedia = tab.detectedMedia,
+        )
+        if (!encryptedSettings.dontFetchData) {
+            startDownloadMetadataFetch(tab.url, CbCookieSource.TAB_COOKIES)
+        }
+    }
+
+    private fun cancelActiveManifestProbes() {
+        manifestProbeJob?.cancel()
+        manifestProbeJob = null
+        isProbingManifests = false
+        val remote = bridgeBinder
+        val ids = synchronized(activeManifestProbeIds) {
+            val copy = activeManifestProbeIds.toList()
+            activeManifestProbeIds.clear()
+            copy
+        }
+        if (remote != null) {
+            for (id in ids) {
+                CbKeyBridgeService.clientCancelManifestProbe(remote, id)
             }
         }
+    }
+
+    private fun triggerDomRescanAndProbe(tab: CbTabUiModel) {
+        val controller = geckoController ?: return
+        if (isRescanningDom) return
+        isRescanningDom = true
+        lifecycleScope.launch {
+            try {
+                val res = controller.scanDomMedia()
+                if (res != null && CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, tab.url)) {
+                    domAssistResult = res
+                }
+            } finally {
+                isRescanningDom = false
+            }
+            val latestTab = geckoController?.activeTabModel() ?: tab
+            probeUnresolvedManifestsForTab(latestTab)
+        }
+    }
+
+    private fun probeUnresolvedManifestsForTab(tab: CbTabUiModel) {
+        val remote = bridgeBinder ?: return
+        val state = IdmStreamCatalog.buildState(
+            pageUrl = tab.url,
+            pageTitle = tab.title,
+            detectedMedia = tab.detectedMedia,
+            probedManifestBodies = probedManifestBodies,
+            domAssist = domAssistResult,
+        )
+        val pendingUrls = state.unresolvedManifestUrls.filterNot { it in probedManifestBodies }
+        if (pendingUrls.isEmpty()) return
+
+        cancelActiveManifestProbes()
+        isProbingManifests = true
+        val targetDocUrl = tab.url
+        val mediaByUrl = tab.detectedMedia.associateBy { it.url }
+
+        manifestProbeJob = lifecycleScope.launch {
+            try {
+                for (manifestUrl in pendingUrls.take(4)) {
+                    if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) break
+                    val reqId = UUID.randomUUID().toString()
+                    activeManifestProbeIds.add(reqId)
+                    val captured = mediaByUrl[manifestUrl]
+                    val topUrl = captured?.topLevelUrl?.ifBlank { targetDocUrl } ?: targetDocUrl
+                    val cookieBundle = geckoController?.getCookiesForUrl(
+                        targetUrl = manifestUrl,
+                        topLevelUrl = topUrl,
+                    )
+                    val headersMap = buildMap<String, String> {
+                        captured?.requestHeaders?.forEach { (k, v) -> put(k, v) }
+                        if (!containsKey("Referer") && topUrl.startsWith("http")) put("Referer", topUrl)
+                        cookieBundle?.userAgent?.takeIf { it.isNotBlank() && !containsKey("User-Agent") }?.let {
+                            put("User-Agent", it)
+                        }
+                    }
+                    val headersJson = Gson().toJson(headersMap)
+                    val probeResult = withContext(Dispatchers.IO) {
+                        CbKeyBridgeService.clientProbeManifest(
+                            remote = remote,
+                            url = manifestUrl,
+                            headersJson = headersJson,
+                            netscapeCookies = cookieBundle?.netscapeCookies,
+                            cookieHeader = cookieBundle?.cookieHeader,
+                            cookieSource = CbCookieSource.TAB_COOKIES,
+                            requestId = reqId,
+                        )
+                    }
+                    activeManifestProbeIds.remove(reqId)
+                    if (!CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, targetDocUrl)) break
+                    if (probeResult.ok && !probeResult.body.isNullOrBlank()) {
+                        probedManifestBodies = probedManifestBodies + (manifestUrl to probeResult.body)
+                    }
+                }
+            } finally {
+                isProbingManifests = false
+            }
+        }
+    }
+
+    private fun handleVortexSubmission(submission: CbVortexSubmission) {
+        if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
+            Toast.makeText(this, "VPN Kill-Switch blocked download — reconnect VPN first", Toast.LENGTH_SHORT).show()
+            stage = Stage.VPN_GATE
+            return
+        }
+        val targetUrl = if (submission.audioOnly) {
+            submission.selectedAudioTrack?.mediaUrl
+        } else {
+            submission.selectedVariant?.mediaPlaylistUrl
+        }.orEmpty()
+        if (targetUrl.isBlank()) {
+            Toast.makeText(this, "No stream selected", Toast.LENGTH_SHORT).show()
+            return
+        }
+        handleDownloadSubmission(
+            CbDownloadSubmission(
+                targetUrl = targetUrl,
+                pageUrl = submission.group.sourceRequest.topLevelUrl.ifBlank { targetUrl },
+                title = submission.title,
+                destination = submission.destination,
+                quality = submission.selectedVariant?.height ?: 0,
+                audioOnly = submission.audioOnly,
+                container = submission.container,
+                cookieSource = submission.cookieSource,
+                isDirectStream = true,
+            )
+        )
     }
 
     private fun cancelActiveMediaFetch() {
@@ -1488,6 +1701,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         closingInFlight = true
         dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
+        cancelActiveManifestProbes()
+        idmDownloadSheetVisible = false
+        probedManifestBodies = emptyMap()
+        domAssistResult = null
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         clearBrowserClipboardIfNeeded()
@@ -1567,6 +1784,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         closingInFlight = true
         dismissPendingExtensionPromptAsDenied()
         clearDownloadFetchState()
+        cancelActiveManifestProbes()
+        idmDownloadSheetVisible = false
+        probedManifestBodies = emptyMap()
+        domAssistResult = null
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         clearBrowserClipboardIfNeeded()
@@ -1652,6 +1873,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         vpnStatus: com.deniscerri.ytdl.cb.CbVpnStatus,
         tabs: List<CbTabUiModel>,
         activeTab: CbTabUiModel,
+        activeTabIdmState: CbTabIdmState,
         installedExtensions: List<CbInstalledExtension>,
         installingExtensionUrls: Set<String>,
         showFireBurnOverlay: Boolean,
@@ -1663,6 +1885,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         pendingExternalUri: String?,
         pendingExtensionPrompt: CbExtensionPromptRequest?,
         downloadSheetRequest: DownloadSheetRequest?,
+        idmDownloadSheetVisible: Boolean,
+        isProbingManifests: Boolean,
+        isRescanningDom: Boolean,
         isFetchingMedia: Boolean,
         fetchedMediaInfo: CbFetchedMediaInfo?,
         mediaFetchError: String?,
@@ -1674,6 +1899,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onConfirmExternalUri: (String) -> Unit,
         onResolveExtensionPrompt: (Boolean) -> Unit,
         onDismissDownloadSheet: () -> Unit,
+        onDismissIdmDownloadSheet: () -> Unit,
+        onRescanIdmPage: () -> Unit,
+        onSwitchIdmToYtDlp: () -> Unit,
+        onSubmitVortexDownload: (CbVortexSubmission) -> Unit,
         onRequestMediaFetch: (CbCookieSource) -> Unit,
         onSkipMediaFetch: () -> Unit,
         onSubmitDownload: (CbDownloadSubmission) -> Unit,
@@ -1799,6 +2028,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 onOpenVpnGate = onOpenVpnGate,
                                 onOpenSettings = onOpenSettings,
                                 onLockClick = onLockAndExit,
+                                downloadableCount = activeTabIdmState.downloadableCount,
+                                topQualityBadge = activeTabIdmState.topQualityBadge,
+                                hasDrmOnly = activeTabIdmState.hasDrmOnly,
                             )
                         }
 
@@ -1881,6 +2113,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 onOpenVpnGate = onOpenVpnGate,
                                 onOpenSettings = onOpenSettings,
                                 onLockClick = onLockAndExit,
+                                downloadableCount = activeTabIdmState.downloadableCount,
+                                topQualityBadge = activeTabIdmState.topQualityBadge,
+                                hasDrmOnly = activeTabIdmState.hasDrmOnly,
                             )
                         }
                     }
@@ -1936,6 +2171,23 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+
+        if (idmDownloadSheetVisible && !activeTab.isBlank) {
+            CbIdmDownloadSheet(
+                pageUrl = activeTab.url,
+                pageTitle = activeTab.title,
+                idmState = activeTabIdmState,
+                settings = settings,
+                privateVaultInitialized = vaultInitialized,
+                allowOutsideAppCookies = !CbSessionManager.isDecoy,
+                isProbingManifests = isProbingManifests,
+                isRescanningDom = isRescanningDom,
+                onRescanPage = onRescanIdmPage,
+                onSwitchToYtDlp = onSwitchIdmToYtDlp,
+                onSubmit = onSubmitVortexDownload,
+                onDismiss = onDismissIdmDownloadSheet,
+            )
         }
 
         if (downloadSheetRequest != null) {

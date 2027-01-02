@@ -12,15 +12,20 @@ import com.deniscerri.ytdl.database.models.AudioPreferences
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.models.VideoPreferences
+import com.deniscerri.ytdl.idm.network.VortexHeaderSanitizer
+import com.deniscerri.ytdl.idm.network.VortexHttpClientFactory
 import com.deniscerri.ytdl.receiver.ShareActivity
 import com.deniscerri.ytdl.util.DownloadQueueUtil
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
 import com.deniscerri.ytdl.vault.VaultStorage
 import com.deniscerri.ytdl.vault.download.VaultDownloadQueue
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.Request
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -41,6 +46,8 @@ object CbDownloadDispatcher {
 
     private val activeFetches = ConcurrentHashMap<String, AtomicBoolean>()
     private val cancelledFetchIds = ConcurrentHashMap.newKeySet<String>()
+    private val activeManifestProbes = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cancelledProbeIds = ConcurrentHashMap.newKeySet<String>()
 
     fun register() {
         CbKeyBridgeService.downloadDispatchHandler = { req ->
@@ -52,6 +59,21 @@ object CbDownloadDispatcher {
         CbKeyBridgeService.mediaFetchCancelHandler = { requestId ->
             cancelMediaFetch(requestId)
         }
+        CbKeyBridgeService.manifestProbeHandler = { req ->
+            probeManifest(req)
+        }
+        CbKeyBridgeService.manifestProbeCancelHandler = { requestId ->
+            cancelManifestProbe(requestId)
+        }
+    }
+
+    fun cancelManifestProbe(requestId: String) {
+        if (requestId.isBlank()) return
+        if (cancelledProbeIds.size > 64) {
+            cancelledProbeIds.clear()
+        }
+        cancelledProbeIds.add(requestId)
+        activeManifestProbes[requestId]?.set(true)
     }
 
     fun cancelMediaFetch(requestId: String) {
@@ -513,10 +535,161 @@ object CbDownloadDispatcher {
         }
     }
 
+    /**
+     * Zero-disk, RAM-only HLS/DASH manifest fetcher invoked on-demand from `:cb` when a captured
+     * manifest was not inline-teed by the WebExtension. Enforces VPN Kill-Switch, `.cache(null)`,
+     * manual cross-host redirect header stripping, and a hard `2 MiB` body cap.
+     */
+    private fun probeManifest(req: CbKeyBridgeService.CbManifestProbeRequest): CbKeyBridgeService.CbManifestProbeResult {
+        val ctx = req.context
+        if (isVpnKillSwitchBlocking(ctx)) {
+            return CbKeyBridgeService.CbManifestProbeResult(
+                ok = false,
+                errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+            )
+        }
+        val parsedUrl = VortexHeaderSanitizer.parseAllowedHttpUrl(req.url)
+            ?: return CbKeyBridgeService.CbManifestProbeResult(
+                ok = false,
+                errorMessage = "Unsupported manifest URL",
+            )
+
+        val requestId = req.requestId.ifBlank { UUID.randomUUID().toString() }
+        val cancelFlag = AtomicBoolean(cancelledProbeIds.remove(requestId))
+        activeManifestProbes[requestId] = cancelFlag
+        if (cancelFlag.get()) {
+            activeManifestProbes.remove(requestId, cancelFlag)
+            return CbKeyBridgeService.CbManifestProbeResult(ok = false, errorMessage = "Probe cancelled")
+        }
+
+        try {
+            val rawHeaders = parseHeadersJson(req.headersJson)
+            val safeHeaders = VortexHeaderSanitizer.sanitizeHeaders(rawHeaders)
+            val effectiveNetscape = when (req.cookieSource) {
+                CbCookieSource.NO_COOKIES -> null
+                CbCookieSource.APP_COOKIES -> {
+                    val resolved = runBlocking(Dispatchers.IO) {
+                        CbOutsideCookieResolver.resolveForUrl(ctx, parsedUrl.toString())
+                    }
+                    resolved.netscapeCookies.takeIf { it.isNotBlank() }
+                }
+                CbCookieSource.TAB_COOKIES -> req.netscapeCookies?.takeIf { it.isNotBlank() }
+            }
+            val effectiveCookieHeader = when (req.cookieSource) {
+                CbCookieSource.NO_COOKIES -> ""
+                CbCookieSource.APP_COOKIES -> VortexHeaderSanitizer.netscapeToCookieHeader(
+                    effectiveNetscape,
+                    parsedUrl.toString(),
+                )
+                CbCookieSource.TAB_COOKIES -> VortexHeaderSanitizer.resolveCookieHeaderForUrl(
+                    targetUrl = parsedUrl.toString(),
+                    originalUrl = parsedUrl.toString(),
+                    explicitCookieHeader = req.cookieHeader,
+                    netscapeCookies = effectiveNetscape,
+                )
+            }
+
+            val reqBuilder = Request.Builder().url(parsedUrl)
+            for ((name, value) in safeHeaders) {
+                reqBuilder.header(name, value)
+            }
+            if (effectiveCookieHeader.isNotEmpty()) {
+                reqBuilder.header("Cookie", effectiveCookieHeader)
+            }
+
+            val client = VortexHttpClientFactory.createProbeClient(ctx)
+            val response = VortexHeaderSanitizer.executeWithSafeRedirects(
+                client = client,
+                initialRequest = reqBuilder.build(),
+                isVpnBlocked = { cancelFlag.get() || isVpnKillSwitchBlocking(ctx) },
+                netscapeCookies = effectiveNetscape,
+            )
+            response.use { resp ->
+                if (!resp.isSuccessful) {
+                    return CbKeyBridgeService.CbManifestProbeResult(
+                        ok = false,
+                        finalUrl = resp.request.url.toString(),
+                        errorMessage = "HTTP ${resp.code}",
+                    )
+                }
+                val body = resp.body
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_MANIFEST_PROBE_BYTES) {
+                    return CbKeyBridgeService.CbManifestProbeResult(
+                        ok = false,
+                        finalUrl = resp.request.url.toString(),
+                        errorMessage = "Manifest exceeds 2 MiB limit",
+                    )
+                }
+                val buf = ByteArray(8192)
+                val baos = ByteArrayOutputStream()
+                var total = 0
+                try {
+                    body.byteStream().use { input ->
+                        while (true) {
+                            if (cancelFlag.get() || isVpnKillSwitchBlocking(ctx)) {
+                                return CbKeyBridgeService.CbManifestProbeResult(
+                                    ok = false,
+                                    errorMessage = "Probe cancelled",
+                                )
+                            }
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (total + n > MAX_MANIFEST_PROBE_BYTES) {
+                                return CbKeyBridgeService.CbManifestProbeResult(
+                                    ok = false,
+                                    errorMessage = "Manifest exceeds 2 MiB limit",
+                                )
+                            }
+                            baos.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                    val text = String(baos.toByteArray(), StandardCharsets.UTF_8)
+                    return CbKeyBridgeService.CbManifestProbeResult(
+                        ok = true,
+                        body = text,
+                        finalUrl = resp.request.url.toString(),
+                        contentType = resp.header("Content-Type").orEmpty(),
+                    )
+                } finally {
+                    buf.fill(0)
+                }
+            }
+        } catch (t: Throwable) {
+            return CbKeyBridgeService.CbManifestProbeResult(
+                ok = false,
+                errorMessage = when {
+                    isVpnKillSwitchBlocking(ctx) -> "VPN Kill-Switch stopped manifest probe"
+                    cancelFlag.get() -> "Probe cancelled"
+                    else -> t.message ?: "Manifest probe failed"
+                },
+            )
+        } finally {
+            activeManifestProbes.remove(requestId, cancelFlag)
+            cancelledProbeIds.remove(requestId)
+        }
+    }
+
+    private fun parseHeadersJson(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JsonParser.parseString(raw).asJsonObject
+            buildMap<String, String> {
+                for ((k, v) in obj.entrySet()) {
+                    if (v != null && !v.isJsonNull) {
+                        put(k, v.asString)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
     private const val FETCH_TIMEOUT_MS = 45_000L
     private const val MAX_META_JSON_BYTES = 256 * 1024
     private const val MAX_THUMB_BYTES = 262_144
     private const val MAX_ERROR_BYTES = 1024
+    private const val MAX_MANIFEST_PROBE_BYTES = 2 * 1024 * 1024
 
     private val CB_INFO_PIPE = """
         import io, json, re, struct, sys
