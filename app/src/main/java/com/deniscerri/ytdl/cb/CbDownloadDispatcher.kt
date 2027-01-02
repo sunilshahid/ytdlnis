@@ -15,7 +15,6 @@ import com.deniscerri.ytdl.database.models.VideoPreferences
 import com.deniscerri.ytdl.idm.network.VortexHeaderSanitizer
 import com.deniscerri.ytdl.idm.network.VortexHttpClientFactory
 import com.deniscerri.ytdl.receiver.ShareActivity
-import com.deniscerri.ytdl.util.DownloadQueueUtil
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
 import com.deniscerri.ytdl.vault.VaultStorage
@@ -71,6 +70,7 @@ object CbDownloadDispatcher {
         CbKeyBridgeService.vortexRefreshHandler = { req ->
             refreshVortexLink(req)
         }
+        com.deniscerri.ytdl.idm.youtube.VortexYoutubeSabrDownloader.register()
     }
 
     private fun enqueueVortexJob(
@@ -379,8 +379,30 @@ object CbDownloadDispatcher {
         )
         val queued = runCatching {
             runBlocking(Dispatchers.IO) {
-                val res = DownloadQueueUtil(req.context).enqueue(listOf(regularItem), ignoreDuplicates = false)
-                res.queued.isNotEmpty() || res.duplicates.isNotEmpty()
+                val db = DBManager.getInstance(req.context)
+                val dao = db.downloadDao
+                val lastOrder = dao.getLastQueueOrder()
+                val insertedId = dao.insert(regularItem.copy(queueOrder = lastOrder + 1))
+                if (insertedId <= 0L) return@runBlocking false
+                val cookiesToPass = when (req.cookieSource) {
+                    CbCookieSource.NO_COOKIES -> ""
+                    CbCookieSource.TAB_COOKIES -> req.netscapeCookies.orEmpty()
+                    CbCookieSource.APP_COOKIES -> {
+                        CbOutsideCookieResolver.resolveForUrl(req.context, targetUrl).netscapeCookies
+                    }
+                }
+                com.deniscerri.ytdl.idm.engine.VortexSecretStore.putYtDlpAuth(
+                    insertedId,
+                    com.deniscerri.ytdl.idm.engine.VortexSecretStore.EphemeralYtDlpAuth(
+                        netscapeCookies = cookiesToPass,
+                        userAgent = req.userAgent.orEmpty(),
+                        referer = req.referer.orEmpty(),
+                        cookieSource = req.cookieSource,
+                    ),
+                )
+                com.deniscerri.ytdl.database.repository.DownloadRepository(dao)
+                    .startDownloadWorker(listOf(regularItem.copy(id = insertedId)), req.context)
+                true
             }
         }.getOrDefault(false)
         return CbKeyBridgeService.CbDownloadDispatchResult(

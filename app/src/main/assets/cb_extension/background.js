@@ -84,6 +84,7 @@ const seenMediaByTab = new Map();
 const recentMediaContextByUrl = new Map();
 const inFlightHeaders = new Map(); // requestId -> { headers, topLevelUrl, cookieStoreId, createdAt }
 const recentRequestHeadersByUrl = new Map(); // url -> { headers, topLevelUrl, cookieStoreId, createdAt }
+const ytStateByTab = new Map();
 const MAX_TRACKED_MEDIA_CONTEXTS = 64;
 
 const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
@@ -527,6 +528,7 @@ async function handleNativeMessage(msg) {
         recentMediaContextByUrl.clear();
         inFlightHeaders.clear();
         recentRequestHeadersByUrl.clear();
+        ytStateByTab.clear();
         port.postMessage({ type: "response", reqId, ok: true });
         break;
       }
@@ -1104,6 +1106,15 @@ browser.webRequest.onHeadersReceived.addListener(
     if (shouldMagicSniffAmbiguous(details, contentType, rawContentLength)) {
       attachAmbiguousMagicFilter(details, meta);
     }
+
+    // Phase 7: Compact /youtubei/v1/player tee for SPA navigation on YouTube
+    if (
+      details.method === "POST" &&
+      details.url.includes(".youtube.com/youtubei/v1/player") &&
+      contentType.toLowerCase().includes("json")
+    ) {
+      attachYoutubePlayerApiFilter(details, meta.topLevelUrl);
+    }
   },
   {
     urls: ["http://*/*", "https://*/*"],
@@ -1111,5 +1122,390 @@ browser.webRequest.onHeadersReceived.addListener(
   },
   ["responseHeaders"]
 );
+
+// ── Phase 7: YouTube Catalog & Passive SABR Context Capture ─────────────────
+
+function uint8ToBase64(bytes) {
+  if (!bytes || bytes.length === 0) return "";
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  try {
+    return btoa(bin);
+  } catch (_) {
+    return "";
+  }
+}
+
+function readPbVarint(buf, state) {
+  let result = 0;
+  let shift = 0;
+  while (state.pos < buf.length && shift < 53) {
+    const b = buf[state.pos++];
+    result += (b & 0x7f) * Math.pow(2, shift);
+    if ((b & 0x80) === 0) return result;
+    shift += 7;
+  }
+  while (state.pos < buf.length && (buf[state.pos++] & 0x80) !== 0) {}
+  return result;
+}
+
+function skipPbField(buf, state, wireType) {
+  if (wireType === 0) {
+    readPbVarint(buf, state);
+  } else if (wireType === 1) {
+    state.pos += 8;
+  } else if (wireType === 2) {
+    const len = readPbVarint(buf, state);
+    state.pos += len;
+  } else if (wireType === 5) {
+    state.pos += 4;
+  } else {
+    state.pos = buf.length;
+  }
+}
+
+/**
+ * Parses YouTube's VideoPlaybackAbrRequest protobuf body to extract ONLY:
+ * - field 5: videoPlaybackUstreamerConfig (bytes)
+ * - field 19 (StreamerContext):
+ *   - 19.1: clientInfo (bytes)
+ *   - 19.2: poToken (bytes)
+ *   - 19.5 (repeated): sabrContexts { type: varint, value: bytes }
+ * Explicitly DISCARDS field 19.3 (playback_cookie) so Vortex never steals live tab playback state.
+ */
+function parseSabrAbrRequestBody(rawBytes) {
+  if (!rawBytes || rawBytes.length < 4) return null;
+  let ustreamerConfigB64 = "";
+  let clientInfoB64 = "";
+  let poTokenB64 = "";
+  const sabrContexts = [];
+
+  const st = { pos: 0 };
+  while (st.pos < rawBytes.length) {
+    const tag = readPbVarint(rawBytes, st);
+    const fn = Math.floor(tag / 8);
+    const wt = tag & 7;
+    if (fn <= 0) break;
+    if (fn === 5 && wt === 2) {
+      const len = readPbVarint(rawBytes, st);
+      if (len > 0 && st.pos + len <= rawBytes.length) {
+        ustreamerConfigB64 = uint8ToBase64(rawBytes.subarray(st.pos, st.pos + len));
+      }
+      st.pos += len;
+    } else if (fn === 19 && wt === 2) {
+      const len = readPbVarint(rawBytes, st);
+      if (len > 0 && st.pos + len <= rawBytes.length) {
+        const sub = rawBytes.subarray(st.pos, st.pos + len);
+        const subSt = { pos: 0 };
+        while (subSt.pos < sub.length) {
+          const sTag = readPbVarint(sub, subSt);
+          const sFn = Math.floor(sTag / 8);
+          const sWt = sTag & 7;
+          if (sFn <= 0) break;
+          if (sFn === 1 && sWt === 2) {
+            const sLen = readPbVarint(sub, subSt);
+            if (sLen > 0 && subSt.pos + sLen <= sub.length) {
+              clientInfoB64 = uint8ToBase64(sub.subarray(subSt.pos, subSt.pos + sLen));
+            }
+            subSt.pos += sLen;
+          } else if (sFn === 2 && sWt === 2) {
+            const sLen = readPbVarint(sub, subSt);
+            if (sLen > 0 && subSt.pos + sLen <= sub.length) {
+              poTokenB64 = uint8ToBase64(sub.subarray(subSt.pos, subSt.pos + sLen));
+            }
+            subSt.pos += sLen;
+          } else if (sFn === 3) {
+            // Explicitly DISCARD 19.3 playback_cookie!
+            skipPbField(sub, subSt, sWt);
+          } else if (sFn === 5 && sWt === 2) {
+            const sLen = readPbVarint(sub, subSt);
+            if (sLen > 0 && subSt.pos + sLen <= sub.length) {
+              const ctxBuf = sub.subarray(subSt.pos, subSt.pos + sLen);
+              const cSt = { pos: 0 };
+              let cType = 0;
+              let cValB64 = "";
+              while (cSt.pos < ctxBuf.length) {
+                const cTag = readPbVarint(ctxBuf, cSt);
+                const cFn = Math.floor(cTag / 8);
+                const cWt = cTag & 7;
+                if (cFn === 1 && cWt === 0) {
+                  cType = readPbVarint(ctxBuf, cSt);
+                } else if (cFn === 2 && cWt === 2) {
+                  const cLen = readPbVarint(ctxBuf, cSt);
+                  if (cLen > 0 && cSt.pos + cLen <= ctxBuf.length) {
+                    cValB64 = uint8ToBase64(ctxBuf.subarray(cSt.pos, cSt.pos + cLen));
+                  }
+                  cSt.pos += cLen;
+                } else {
+                  skipPbField(ctxBuf, cSt, cWt);
+                }
+              }
+              if (cType > 0 && cValB64) {
+                sabrContexts.push({ type: cType, valueB64: cValB64 });
+              }
+            }
+            subSt.pos += sLen;
+          } else {
+            skipPbField(sub, subSt, sWt);
+          }
+        }
+      }
+      st.pos += len;
+    } else {
+      skipPbField(rawBytes, st, wt);
+    }
+  }
+  if (!ustreamerConfigB64 && !clientInfoB64 && !poTokenB64) return null;
+  return { ustreamerConfigB64, clientInfoB64, poTokenB64, sabrContexts };
+}
+
+function stripRnQueryParam(url) {
+  return (url || "")
+    .replace(/([?&])rn=[^&]*&/g, "$1")
+    .replace(/[?&]rn=[^&]*$/, "");
+}
+
+function extractQueryParam(url, name) {
+  try {
+    return new URL(url).searchParams.get(name) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function extractYoutubeVideoIdFromUrl(url) {
+  if (!url) return "";
+  try {
+    const u = new URL(url);
+    const v = u.searchParams.get("v");
+    if (v && v.length === 11) return v;
+    const m = /\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/.exec(u.pathname);
+    if (m) return m[1];
+  } catch (_) {}
+  return "";
+}
+
+function compactYoutubePlayerJson(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const vd = raw.videoDetails;
+  const videoId = vd && typeof vd.videoId === "string" ? vd.videoId : "";
+  if (!videoId) return null;
+  const sd = raw.streamingData || {};
+  const mapFmt = (f) => {
+    if (!f || !f.itag) return null;
+    const out = {
+      itag: Number(f.itag),
+      mimeType: String(f.mimeType || ""),
+      bitrate: Number(f.bitrate || f.averageBitrate || 0),
+      width: Number(f.width || 0),
+      height: Number(f.height || 0),
+      fps: Number(f.fps || 0),
+      qualityLabel: String(f.qualityLabel || ""),
+      contentLength: String(f.contentLength || ""),
+      lastModified: String(f.lastModified || ""),
+      xtags: String(f.xtags || ""),
+      audioChannels: Number(f.audioChannels || 0),
+      url: typeof f.url === "string" && f.url.startsWith("http") ? f.url : ""
+    };
+    if (f.colorInfo) {
+      out.colorInfo = {
+        primaries: String(f.colorInfo.primaries || ""),
+        transferCharacteristics: String(f.colorInfo.transferCharacteristics || "")
+      };
+    }
+    if (f.audioTrack) {
+      out.audioTrack = {
+        id: String(f.audioTrack.id || ""),
+        displayName: String(f.audioTrack.displayName || ""),
+        audioIsDefault: !!f.audioTrack.audioIsDefault
+      };
+    }
+    if (Array.isArray(f.drmFamilies) && f.drmFamilies.length > 0) {
+      out.drmFamilies = f.drmFamilies.slice(0, 6).map(String);
+    }
+    return out;
+  };
+  const pc = raw.playerConfig && raw.playerConfig.mediaCommonConfig &&
+    raw.playerConfig.mediaCommonConfig.mediaUstreamerRequestConfig;
+  return {
+    videoDetails: {
+      videoId,
+      title: String(vd.title || ""),
+      author: String(vd.author || ""),
+      lengthSeconds: String(vd.lengthSeconds || "0"),
+      isLiveContent: !!vd.isLiveContent || !!vd.isLive
+    },
+    streamingData: {
+      serverAbrStreamingUrl: String(sd.serverAbrStreamingUrl || ""),
+      hlsManifestUrl: String(sd.hlsManifestUrl || ""),
+      dashManifestUrl: String(sd.dashManifestUrl || ""),
+      formats: Array.isArray(sd.formats) ? sd.formats.map(mapFmt).filter(Boolean).slice(0, 12) : [],
+      adaptiveFormats: Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats.map(mapFmt).filter(Boolean).slice(0, 48) : []
+    },
+    playerConfig: {
+      videoPlaybackUstreamerConfig: pc && typeof pc.videoPlaybackUstreamerConfig === "string"
+        ? pc.videoPlaybackUstreamerConfig
+        : ""
+    },
+    playabilityStatus: {
+      status: String((raw.playabilityStatus && raw.playabilityStatus.status) || ""),
+      reason: String((raw.playabilityStatus && raw.playabilityStatus.reason) || "")
+    }
+  };
+}
+
+function forwardYoutubeCatalog(tabId, topLevelUrl, catalog) {
+  if (!port || !catalog || !catalog.videoDetails || !catalog.videoDetails.videoId) return;
+  const videoId = catalog.videoDetails.videoId;
+  const key = String(tabId);
+  const prev = ytStateByTab.get(key);
+  if (!prev || prev.videoId !== videoId) {
+    ytStateByTab.set(key, { videoId, topLevelUrl });
+  }
+  const catalogJson = JSON.stringify(catalog);
+  if (catalogJson.length > MAX_MANIFEST_IPC_BYTES) return;
+  try {
+    port.postMessage({
+      type: "yt_catalog_detected",
+      topLevelUrl: topLevelUrl || "",
+      videoId,
+      catalogJson
+    });
+  } catch (_) {}
+}
+
+function attachYoutubePlayerApiFilter(details, topLevelUrl) {
+  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return;
+  if (typeof browser.webRequest.filterResponseData !== "function") return;
+  let filter;
+  try {
+    filter = browser.webRequest.filterResponseData(details.requestId);
+  } catch (_) {
+    return;
+  }
+  activeFilterCount++;
+  let finished = false;
+  let chunks = [];
+  let total = 0;
+  let overflowed = false;
+  const release = () => {
+    if (!finished) {
+      finished = true;
+      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      chunks = [];
+    }
+  };
+  filter.ondata = (ev) => {
+    try {
+      filter.write(ev.data);
+      if (!overflowed) {
+        const copy = new Uint8Array(ev.data.slice(0));
+        if (total + copy.length > MAX_MANIFEST_TEE_BYTES) {
+          overflowed = true;
+          release();
+          filter.disconnect();
+        } else {
+          chunks.push(copy);
+          total += copy.length;
+        }
+      }
+    } catch (_) {
+      release();
+      try { filter.disconnect(); } catch (__) {}
+    }
+  };
+  filter.onstop = () => {
+    try {
+      filter.close();
+      if (!overflowed && total > 0) {
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(concatUint8Arrays(chunks, total));
+        const parsed = JSON.parse(text);
+        const compact = compactYoutubePlayerJson(parsed);
+        if (compact) {
+          forwardYoutubeCatalog(details.tabId, topLevelUrl, compact);
+        }
+      }
+    } catch (_) {} finally {
+      release();
+    }
+  };
+  filter.onerror = release;
+}
+
+if (browser.runtime && browser.runtime.onMessage && typeof browser.runtime.onMessage.addListener === "function") {
+  browser.runtime.onMessage.addListener((msg, sender) => {
+    if (!msg || msg.type !== "yt_player_catalog" || !msg.catalog) return;
+    const tabId = sender && sender.tab ? sender.tab.id : -1;
+    const pageUrl = (sender && sender.tab && sender.tab.url) || msg.pageUrl || "";
+    forwardYoutubeCatalog(tabId, pageUrl, msg.catalog);
+  });
+}
+
+if (browser.webRequest.onBeforeRequest && typeof browser.webRequest.onBeforeRequest.addListener === "function") {
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!port || !details || details.method !== "POST") return;
+      const url = details.url || "";
+      if (!url.includes(".googlevideo.com/videoplayback")) return;
+      // Reject pre-roll ad SABR streams strictly
+      const lowerUrl = url.toLowerCase();
+      if (lowerUrl.includes("adformat=") || lowerUrl.includes("oad=")) return;
+
+      const topLevelUrl = resolveTopLevelUrl(details);
+      const tabRec = ytStateByTab.get(String(details.tabId));
+      const tabVideoId = (tabRec && tabRec.videoId) || extractYoutubeVideoIdFromUrl(topLevelUrl);
+      const docid = extractQueryParam(url, "docid");
+      if (docid && tabVideoId && docid !== tabVideoId) return;
+
+      const rawList = details.requestBody && details.requestBody.raw;
+      if (!Array.isArray(rawList) || rawList.length === 0) return;
+      const parts = [];
+      let totalLen = 0;
+      for (const item of rawList) {
+        if (item && item.bytes) {
+          const u8 = new Uint8Array(item.bytes);
+          parts.push(u8);
+          totalLen += u8.length;
+        }
+      }
+      if (totalLen === 0 || totalLen > 256 * 1024) return;
+      const merged = parts.length === 1 ? parts[0] : concatUint8Arrays(parts, totalLen);
+      const parsed = parseSabrAbrRequestBody(merged);
+      if (!parsed) return;
+
+      const videoId = docid || tabVideoId;
+      if (!videoId) return;
+
+      try {
+        port.postMessage({
+          type: "yt_sabr_context",
+          topLevelUrl: topLevelUrl || "",
+          videoId,
+          streamingUrl: stripRnQueryParam(url),
+          ustreamerConfigB64: parsed.ustreamerConfigB64,
+          clientInfoB64: parsed.clientInfoB64,
+          poTokenB64: parsed.poTokenB64,
+          sabrContexts: parsed.sabrContexts
+        });
+      } catch (_) {}
+    },
+    {
+      urls: ["https://*.googlevideo.com/videoplayback*"],
+      types: ["xmlhttprequest", "media", "other"]
+    },
+    ["requestBody"]
+  );
+}
+
+if (browser.tabs && browser.tabs.onRemoved && typeof browser.tabs.onRemoved.addListener === "function") {
+  browser.tabs.onRemoved.addListener((tabId) => {
+    const k = String(tabId);
+    seenMediaByTab.delete(k);
+    ytStateByTab.delete(k);
+  });
+}
 
 connectNativePort();

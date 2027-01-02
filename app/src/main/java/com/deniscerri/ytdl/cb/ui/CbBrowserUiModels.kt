@@ -121,6 +121,19 @@ object CbExtensionCatalog {
     )
 }
 
+data class CbYoutubeTabState(
+    val videoId: String,
+    val catalogJson: String = "",
+    val sabrStreamingUrl: String = "",
+    val ustreamerConfigB64: String = "",
+    val clientInfoB64: String = "",
+    val poTokenB64: String = "",
+    val sabrContexts: List<com.deniscerri.ytdl.idm.VortexSabrContextItem> = emptyList(),
+) {
+    val hasSabrContext: Boolean
+        get() = sabrStreamingUrl.isNotBlank() && ustreamerConfigB64.isNotBlank()
+}
+
 data class CbTabUiModel(
     val id: String,
     val url: String = "",
@@ -132,6 +145,7 @@ data class CbTabUiModel(
     val isSecure: Boolean = false,
     val desktopMode: Boolean = false,
     val detectedMedia: List<CbDetectedMedia> = emptyList(),
+    val youtubeState: CbYoutubeTabState? = null,
     val thumbnail: Bitmap? = null,
     val loadError: CbLoadError? = null,
 ) {

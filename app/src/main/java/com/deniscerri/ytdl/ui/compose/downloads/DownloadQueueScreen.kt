@@ -1348,6 +1348,16 @@ private fun ErroredTabContent(
                 }
             }
         },
+        onRefreshExpiredLink = { item ->
+            val token = com.deniscerri.ytdl.cb.CbKeyBridgeService.issueLinkedHandoffToken(context)
+            val intent = com.deniscerri.ytdl.cb.ui.ConfidentialBrowserActivity.createRefreshLinkIntent(
+                context = context,
+                downloadItemId = item.id,
+                originPageUrl = item.url,
+                handoffToken = token,
+            )
+            runCatching { context.startActivity(intent) }
+        },
         onAdjustClick = { item -> onAdjustDownload(item.id) },
         onDeleteItem = { item ->
             coroutineScope.launch {

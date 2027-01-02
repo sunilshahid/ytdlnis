@@ -174,6 +174,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var domAssistResult by mutableStateOf<CbDomAssistResult?>(null)
     private var isProbingManifests by mutableStateOf(false)
     private var isRescanningDom by mutableStateOf(false)
+    private var refreshJobId by mutableLongStateOf(-1L)
+    private var refreshOriginUrl by mutableStateOf<String?>(null)
     private var lastIdmContextTabId: String = ""
     private var lastIdmContextUrl: String = ""
     private var isFetchingMedia by mutableStateOf(false)
@@ -269,6 +271,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         pendingHandoffToken = intent?.getStringExtra(EXTRA_HANDOFF_TOKEN)
         intent?.removeExtra(EXTRA_HANDOFF_TOKEN)
         lockVaultOnClose = intent?.getBooleanExtra(EXTRA_LOCK_VAULT_ON_CLOSE, false) == true
+        val incomingRefreshId = intent?.getLongExtra(EXTRA_REFRESH_JOB_ID, -1L) ?: -1L
+        val incomingRefreshUrl = intent?.getStringExtra(EXTRA_REFRESH_ORIGIN_URL)
+        intent?.removeExtra(EXTRA_REFRESH_JOB_ID)
+        intent?.removeExtra(EXTRA_REFRESH_ORIGIN_URL)
+        if (incomingRefreshId > 0L && !incomingRefreshUrl.isNullOrBlank()) {
+            refreshJobId = incomingRefreshId
+            refreshOriginUrl = incomingRefreshUrl
+        }
 
         publicMeta = CbStorage.loadPublicMeta(applicationContext)
         vpnGuard = CbVpnGuard(applicationContext)
@@ -362,15 +372,25 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         activeTab.url,
                         activeTab.title,
                         activeTab.detectedMedia,
+                        activeTab.youtubeState,
                         probedManifestBodies,
                         domAssistResult,
                     ) {
+                        val ytGroup = activeTab.youtubeState?.let { yt ->
+                            com.deniscerri.ytdl.idm.youtube.YoutubePlayerResponseParser.parseToMediaGroup(
+                                catalogJson = yt.catalogJson,
+                                pageUrl = activeTab.url,
+                                hasSabrContext = yt.hasSabrContext,
+                                sabrStreamingUrl = yt.sabrStreamingUrl,
+                            )
+                        }
                         IdmStreamCatalog.buildState(
                             pageUrl = activeTab.url,
                             pageTitle = activeTab.title,
                             detectedMedia = activeTab.detectedMedia,
                             probedManifestBodies = probedManifestBodies,
                             domAssist = domAssistResult,
+                            extraGroups = listOfNotNull(ytGroup),
                         )
                     }
 
@@ -400,6 +420,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         idmDownloadSheetVisible = idmDownloadSheetVisible,
                         isProbingManifests = isProbingManifests,
                         isRescanningDom = isRescanningDom,
+                        isRefreshLinkMode = refreshJobId > 0L,
+                        onDismissRefreshBanner = {
+                            refreshJobId = -1L
+                            refreshOriginUrl = null
+                        },
                         isFetchingMedia = isFetchingMedia,
                         fetchedMediaInfo = fetchedMediaInfo,
                         mediaFetchError = mediaFetchError,
@@ -655,6 +680,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     localCallback = remoteVaultLockCallback,
                     lockVaultOnDeath = lockVaultOnClose,
                 )
+            }
+        }
+        val incomingRefreshId = intent.getLongExtra(EXTRA_REFRESH_JOB_ID, -1L)
+        val incomingRefreshUrl = intent.getStringExtra(EXTRA_REFRESH_ORIGIN_URL)
+        intent.removeExtra(EXTRA_REFRESH_JOB_ID)
+        intent.removeExtra(EXTRA_REFRESH_ORIGIN_URL)
+        if (incomingRefreshId > 0L && !incomingRefreshUrl.isNullOrBlank()) {
+            refreshJobId = incomingRefreshId
+            refreshOriginUrl = incomingRefreshUrl
+            if (stage == Stage.BROWSER) {
+                geckoController?.loadUrlInActiveTab(incomingRefreshUrl)
             }
         }
         if (!CbSessionManager.isUnlocked.value) {
@@ -1111,6 +1147,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 emptyList()
             }
             controller.ensureAtLeastOneTab(tabsToRestore)
+            val targetRefreshUrl = refreshOriginUrl
+            if (refreshJobId > 0L && !targetRefreshUrl.isNullOrBlank()) {
+                controller.loadUrlInActiveTab(targetRefreshUrl)
+            }
         }
     }
 
@@ -1276,7 +1316,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             return
         }
         val settings = encryptedSettings
-        if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM) {
+        if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM || refreshJobId > 0L) {
             idmDownloadSheetVisible = true
             probeUnresolvedManifestsForTab(tab)
             if (tab.detectedMedia.isEmpty() && domAssistResult == null) {
@@ -1489,6 +1529,51 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                     put("User-Agent", it)
                 }
             }
+            val ytState = geckoController?.activeTabModel()?.youtubeState
+            val sabrContext = if (submission.group.kind == com.deniscerri.ytdl.idm.IdmMediaKind.YOUTUBE_SABR) {
+                val vid = submission.group.youtubeVideoId.ifBlank { ytState?.videoId.orEmpty() }
+                val streamUrl = ytState?.sabrStreamingUrl?.takeIf { it.isNotBlank() }
+                    ?: submission.group.sourceRequest.url
+                val vSpec = if (!submission.audioOnly && variant != null && variant.itag > 0) {
+                    com.deniscerri.ytdl.idm.VortexSabrFormatSpec(
+                        itag = variant.itag,
+                        lastModifiedUs = variant.lastModifiedUs,
+                        xtags = variant.xtags,
+                        mimeType = variant.mimeType,
+                        width = variant.width,
+                        height = variant.height,
+                        fps = variant.fps,
+                        bitrateBps = variant.bandwidthBps,
+                        isHdr = variant.isHdr,
+                    )
+                } else null
+                val aSpec = if (audioTrack != null && audioTrack.itag > 0) {
+                    com.deniscerri.ytdl.idm.VortexSabrFormatSpec(
+                        itag = audioTrack.itag,
+                        lastModifiedUs = audioTrack.lastModifiedUs,
+                        xtags = audioTrack.xtags,
+                        mimeType = audioTrack.mimeType,
+                        bitrateBps = audioTrack.bitrateKbps * 1000L,
+                        isDrc = audioTrack.isDrc,
+                        isVoiceBoost = audioTrack.isVoiceBoost,
+                        audioTrackId = audioTrack.audioTrackId,
+                    )
+                } else null
+                com.deniscerri.ytdl.idm.VortexSabrJobContext(
+                    videoId = vid,
+                    streamingUrl = streamUrl,
+                    ustreamerConfigB64 = ytState?.ustreamerConfigB64.orEmpty(),
+                    clientInfoB64 = ytState?.clientInfoB64.orEmpty(),
+                    poTokenB64 = ytState?.poTokenB64.orEmpty(),
+                    sabrContexts = ytState?.sabrContexts.orEmpty(),
+                    selectedVideoFormat = vSpec,
+                    selectedAudioFormat = aSpec,
+                    durationMs = (submission.group.durationSec * 1000.0).toLong().coerceAtLeast(0L),
+                    canonicalWatchUrl = if (vid.isNotBlank()) "https://www.youtube.com/watch?v=$vid" else pageUrl,
+                )
+            } else {
+                null
+            }
             val spec = com.deniscerri.ytdl.idm.VortexJobSpec(
                 url = if (isDash) submission.group.sourceRequest.url else targetUrl,
                 pageUrl = pageUrl,
@@ -1515,8 +1600,37 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 dashVideoRepId = variant?.dashTrackPlan?.representationId,
                 dashAudioRepId = audioTrack?.dashTrackPlan?.representationId,
                 isDecoy = CbSessionManager.isDecoy,
+                sabrContext = sabrContext,
             )
             val specJson = Gson().toJson(spec)
+            val pendingRefreshId = refreshJobId
+            if (pendingRefreshId > 0L) {
+                val refreshRes = withContext(Dispatchers.IO) {
+                    CbKeyBridgeService.clientRefreshVortexLink(
+                        remote = remote,
+                        downloadItemId = pendingRefreshId,
+                        specJson = specJson,
+                        netscapeCookies = cookieBundle?.netscapeCookies,
+                        cookieHeader = cookieBundle?.cookieHeader,
+                    )
+                }
+                if (refreshRes.accepted) {
+                    refreshJobId = -1L
+                    refreshOriginUrl = null
+                    Toast.makeText(
+                        this@ConfidentialBrowserActivity,
+                        "Link refreshed — resuming download",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@ConfidentialBrowserActivity,
+                        refreshRes.errorMessage ?: "Could not refresh download link",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@launch
+            }
             val dispatchResult = withContext(Dispatchers.IO) {
                 CbKeyBridgeService.clientEnqueueVortexJob(
                     remote = remote,
@@ -1981,6 +2095,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         idmDownloadSheetVisible: Boolean,
         isProbingManifests: Boolean,
         isRescanningDom: Boolean,
+        isRefreshLinkMode: Boolean,
+        onDismissRefreshBanner: () -> Unit,
         isFetchingMedia: Boolean,
         fetchedMediaInfo: CbFetchedMediaInfo?,
         mediaFetchError: String?,
@@ -2124,10 +2240,44 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 downloadableCount = activeTabIdmState.downloadableCount,
                                 topQualityBadge = activeTabIdmState.topQualityBadge,
                                 hasDrmOnly = activeTabIdmState.hasDrmOnly,
+                                isRefreshMode = isRefreshLinkMode,
                             )
                         }
 
                         // Live GeckoView viewport + Private New Tab overlay when blank
+                        if (!isFullscreen && isRefreshLinkMode) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_refresh_rounded),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Play video to refresh expired download link, then tap the glowing refresh button",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = onDismissRefreshBanner) {
+                                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -2209,6 +2359,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 downloadableCount = activeTabIdmState.downloadableCount,
                                 topQualityBadge = activeTabIdmState.topQualityBadge,
                                 hasDrmOnly = activeTabIdmState.hasDrmOnly,
+                                isRefreshMode = isRefreshLinkMode,
                             )
                         }
                     }
@@ -2393,6 +2544,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_HANDOFF_TOKEN = "cb_handoff_token"
         private const val EXTRA_LOCK_VAULT_ON_CLOSE = "cb_lock_vault_on_close"
+        private const val EXTRA_REFRESH_JOB_ID = "cb_refresh_job_id"
+        private const val EXTRA_REFRESH_ORIGIN_URL = "cb_refresh_origin_url"
         private const val FIRE_BURN_FORCE_KILL_TIMEOUT_MS = 1_200L
         private const val MAX_THUMB_DIMENSION = 8_192
         private const val MAX_THUMB_PIXELS = 36_000_000L
@@ -2409,6 +2562,19 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 if (lockVaultOnClose) {
                     putExtra(EXTRA_LOCK_VAULT_ON_CLOSE, true)
                 }
+            }
+        }
+
+        fun createRefreshLinkIntent(
+            context: Context,
+            downloadItemId: Long,
+            originPageUrl: String,
+            handoffToken: String? = null,
+        ): Intent {
+            return createIntent(context, handoffToken = handoffToken, lockVaultOnClose = false).apply {
+                putExtra(EXTRA_REFRESH_JOB_ID, downloadItemId)
+                putExtra(EXTRA_REFRESH_ORIGIN_URL, originPageUrl)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
     }

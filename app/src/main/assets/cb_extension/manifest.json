@@ -20,5 +20,12 @@
   ],
   "background": {
     "scripts": ["background.js"]
-  }
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["yt_catalog_assist.js"],
+      "run_at": "document_idle"
+    }
+  ]
 }

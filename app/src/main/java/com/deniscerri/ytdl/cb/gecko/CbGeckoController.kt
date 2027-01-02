@@ -1023,6 +1023,72 @@ class CbGeckoController(
                     publishTabsState()
                 }
             }
+            "yt_catalog_detected" -> {
+                val videoId = obj.optString("videoId", "")
+                val catalogJson = obj.optString("catalogJson", "")
+                val topUrl = obj.optString("topLevelUrl", "")
+                if (videoId.isBlank() || catalogJson.isBlank()) return
+                mainHandler.post {
+                    val target = findTabForDetectedUrl(topUrl) ?: currentManagedTab() ?: return@post
+                    val prev = target.model.youtubeState
+                    val next = if (prev != null && prev.videoId == videoId) {
+                        prev.copy(catalogJson = catalogJson)
+                    } else {
+                        com.deniscerri.ytdl.cb.ui.CbYoutubeTabState(
+                            videoId = videoId,
+                            catalogJson = catalogJson,
+                        )
+                    }
+                    target.model = target.model.copy(youtubeState = next)
+                    publishTabsState()
+                }
+            }
+            "yt_sabr_context" -> {
+                val videoId = obj.optString("videoId", "")
+                val streamingUrl = obj.optString("streamingUrl", "")
+                val ustreamer = obj.optString("ustreamerConfigB64", "")
+                val clientInfo = obj.optString("clientInfoB64", "")
+                val poToken = obj.optString("poTokenB64", "")
+                val topUrl = obj.optString("topLevelUrl", "")
+                if (videoId.isBlank() || streamingUrl.isBlank()) return
+                val ctxList = buildList {
+                    val arr = obj.optJSONArray("sabrContexts")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val t = item.optInt("type", 0)
+                            val v = item.optString("valueB64", "")
+                            if (t > 0 && v.isNotBlank()) {
+                                add(com.deniscerri.ytdl.idm.VortexSabrContextItem(type = t, valueB64 = v))
+                            }
+                        }
+                    }
+                }
+                mainHandler.post {
+                    val target = findTabForDetectedUrl(topUrl) ?: currentManagedTab() ?: return@post
+                    val prev = target.model.youtubeState
+                    val next = if (prev != null && prev.videoId == videoId) {
+                        prev.copy(
+                            sabrStreamingUrl = streamingUrl,
+                            ustreamerConfigB64 = ustreamer.ifBlank { prev.ustreamerConfigB64 },
+                            clientInfoB64 = clientInfo.ifBlank { prev.clientInfoB64 },
+                            poTokenB64 = poToken.ifBlank { prev.poTokenB64 },
+                            sabrContexts = if (ctxList.isNotEmpty()) ctxList else prev.sabrContexts,
+                        )
+                    } else {
+                        com.deniscerri.ytdl.cb.ui.CbYoutubeTabState(
+                            videoId = videoId,
+                            sabrStreamingUrl = streamingUrl,
+                            ustreamerConfigB64 = ustreamer,
+                            clientInfoB64 = clientInfo,
+                            poTokenB64 = poToken,
+                            sabrContexts = ctxList,
+                        )
+                    }
+                    target.model = target.model.copy(youtubeState = next)
+                    publishTabsState()
+                }
+            }
         }
     }
 
@@ -1058,6 +1124,7 @@ class CbGeckoController(
                     url = nextUrl,
                     isSecure = nextUrl.startsWith("https://", ignoreCase = true),
                     detectedMedia = if (sameDocument) tab.model.detectedMedia else emptyList(),
+                    youtubeState = if (sameDocument) tab.model.youtubeState else null,
                 )
                 publishTabsState()
             }
