@@ -13,7 +13,10 @@ import com.deniscerri.ytdl.cb.CbSessionManager
 import com.deniscerri.ytdl.cb.CbStorage
 import com.deniscerri.ytdl.cb.CbTabSnapshot
 import com.deniscerri.ytdl.cb.CbTabViewStyle
+import com.deniscerri.ytdl.cb.CbUrlNormalizer
 import com.deniscerri.ytdl.cb.ui.CbDetectedMedia
+import com.deniscerri.ytdl.cb.ui.CbDomAssistResult
+import com.deniscerri.ytdl.cb.ui.CbDomVideoElement
 import com.deniscerri.ytdl.cb.ui.CbInstalledExtension
 import com.deniscerri.ytdl.cb.ui.CbLoadError
 import com.deniscerri.ytdl.cb.ui.CbTabUiModel
@@ -48,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger
 data class CbUrlCookieBundle(
     val netscapeCookies: String,
     val userAgent: String,
+    val cookieHeader: String = "",
 )
 
 data class CbExtensionPromptRequest(
@@ -551,15 +555,17 @@ class CbGeckoController(
     /**
      * Reads cookies strictly for [targetUrl] scoped to the originating tab's [topLevelUrl]
      * partition boundary directly out of Gecko's private RAM store without touching disk,
-     * returning Netscape format (for yt-dlp StringIO) and the active User-Agent.
+     * returning Netscape format (for yt-dlp StringIO), HTTP `Cookie:` header, and the real
+     * captured User-Agent (respecting Desktop vs Mobile mode).
      */
     suspend fun getCookiesForUrl(
         targetUrl: String,
         topLevelUrl: String? = null,
+        cookieStoreId: String = "",
     ): CbUrlCookieBundle {
-        val ua = runCatching { GeckoSession.getDefaultUserAgent() }.getOrDefault("")
+        val defaultUa = runCatching { GeckoSession.getDefaultUserAgent() }.getOrDefault("")
         if (!awaitBridgeReady(1_500L)) {
-            return CbUrlCookieBundle(netscapeCookies = "", userAgent = ua)
+            return CbUrlCookieBundle(netscapeCookies = "", userAgent = defaultUa)
         }
         val activeUrl = _activeTabIdState.value?.let { id ->
             _tabsState.value.firstOrNull { it.id == id }?.url
@@ -569,13 +575,64 @@ class CbGeckoController(
             .put("cmd", "get_cookies_for_url")
             .put("url", targetUrl)
             .put("topLevelUrl", effectiveTopLevel)
+        if (cookieStoreId.isNotBlank()) {
+            payload.put("cookieStoreId", cookieStoreId)
+        }
         val resp = sendBridgeRpc(
             payload,
             timeoutMs = 3_000L,
         )
+        val capturedUa = resp?.optString("userAgent", "").orEmpty().trim()
         return CbUrlCookieBundle(
             netscapeCookies = resp?.optString("netscapeCookies", "").orEmpty(),
-            userAgent = ua,
+            userAgent = capturedUa.ifBlank { defaultUa },
+            cookieHeader = resp?.optString("cookieHeader", "").orEmpty(),
+        )
+    }
+
+    suspend fun setSnifferConfig(deepSniffing: Boolean) {
+        if (!awaitBridgeReady(1_500L)) return
+        sendBridgeRpc(
+            JSONObject()
+                .put("cmd", "set_sniffer_config")
+                .put("deepSniffing", deepSniffing),
+            timeoutMs = 2_000L,
+        )
+    }
+
+    suspend fun scanDomMedia(): CbDomAssistResult? {
+        if (!awaitBridgeReady(1_500L)) return null
+        val resp = sendBridgeRpc(
+            JSONObject().put("cmd", "scan_dom_media"),
+            timeoutMs = 2_500L,
+        ) ?: return null
+        if (!resp.optBoolean("ok", false)) return null
+        val data = resp.optJSONObject("data") ?: return null
+        val vids = buildList {
+            val arr = data.optJSONArray("videoElements")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        CbDomVideoElement(
+                            src = o.optString("src", ""),
+                            isAudio = o.optBoolean("isAudio", false),
+                            width = o.optInt("width", 0),
+                            height = o.optInt("height", 0),
+                            durationSec = o.optDouble("duration", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            currentTimeSec = o.optDouble("currentTime", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            posterUrl = o.optString("poster", ""),
+                        )
+                    )
+                }
+            }
+        }
+        return CbDomAssistResult(
+            pageUrl = data.optString("pageUrl", ""),
+            pageTitle = data.optString("pageTitle", ""),
+            ogTitle = data.optString("ogTitle", ""),
+            posterUrl = data.optString("posterUrl", ""),
+            videoElements = vids,
         )
     }
 
@@ -850,6 +907,14 @@ class CbGeckoController(
 
     private fun currentManagedTab(): ManagedTab? = tabs.firstOrNull { it.id == activeTabId }
 
+    private fun findTabForDetectedUrl(matchUrl: String): ManagedTab? {
+        if (matchUrl.isBlank()) return null
+        val noFrag = matchUrl.substringBefore('#')
+        tabs.firstOrNull { it.model.url.substringBefore('#') == noFrag }?.let { return it }
+        tabs.firstOrNull { CbUrlNormalizer.isSameLogicalDocument(it.model.url, matchUrl) }?.let { return it }
+        return null
+    }
+
     private fun publishTabsState() {
         _tabsState.value = tabs.map { it.model }
         _activeTabIdState.value = activeTabId
@@ -907,6 +972,17 @@ class CbGeckoController(
             "media_detected" -> {
                 val streamUrl = obj.optString("url")
                 if (streamUrl.isBlank()) return
+                val headersObj = obj.optJSONObject("headers")
+                val headersMap = buildMap<String, String> {
+                    if (headersObj != null) {
+                        val keys = headersObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = headersObj.optString(k, "")
+                            if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                        }
+                    }
+                }
                 val detected = CbDetectedMedia(
                     url = streamUrl,
                     kind = obj.optString("kind", "VIDEO"),
@@ -914,13 +990,35 @@ class CbGeckoController(
                     contentType = obj.optString("contentType", ""),
                     contentLength = obj.optLong("contentLength", 0L),
                     documentUrl = obj.optString("documentUrl", ""),
+                    topLevelUrl = obj.optString("topLevelUrl", ""),
+                    cookieStoreId = obj.optString("cookieStoreId", ""),
+                    requestHeaders = headersMap,
+                    etag = obj.optString("etag", ""),
+                    lastModified = obj.optString("lastModified", ""),
+                    supportsRanges = obj.optBoolean("supportsRanges", false),
+                    suggestedFilename = obj.optString("suggestedFilename", ""),
+                    manifestBody = obj.optString("manifestBody", ""),
                 )
                 mainHandler.post {
-                    val target = tabs.firstOrNull { t ->
-                        detected.documentUrl.isNotBlank() && t.model.url == detected.documentUrl
-                    } ?: currentManagedTab() ?: return@post
-                    if (target.model.detectedMedia.any { it.url == detected.url }) return@post
-                    val updated = (listOf(detected) + target.model.detectedMedia).take(MAX_MEDIA_PER_TAB)
+                    val matchUrl = detected.topLevelUrl.ifBlank { detected.documentUrl }
+                    val target = findTabForDetectedUrl(matchUrl) ?: currentManagedTab() ?: return@post
+                    val existingIdx = target.model.detectedMedia.indexOfFirst { it.url == detected.url }
+                    val updated = if (existingIdx >= 0) {
+                        val prev = target.model.detectedMedia[existingIdx]
+                        // Upgrade existing entry if manifestBody or richer headers arrived
+                        val merged = prev.copy(
+                            manifestBody = detected.manifestBody.ifBlank { prev.manifestBody },
+                            contentLength = if (detected.contentLength > 0L) detected.contentLength else prev.contentLength,
+                            requestHeaders = if (detected.requestHeaders.isNotEmpty()) detected.requestHeaders else prev.requestHeaders,
+                            suggestedFilename = detected.suggestedFilename.ifBlank { prev.suggestedFilename },
+                            etag = detected.etag.ifBlank { prev.etag },
+                            lastModified = detected.lastModified.ifBlank { prev.lastModified },
+                            supportsRanges = detected.supportsRanges || prev.supportsRanges,
+                        )
+                        target.model.detectedMedia.toMutableList().apply { set(existingIdx, merged) }
+                    } else {
+                        (listOf(detected) + target.model.detectedMedia).take(MAX_MEDIA_PER_TAB)
+                    }
                     target.model = target.model.copy(detectedMedia = updated)
                     publishTabsState()
                 }

@@ -2,7 +2,18 @@
 
 const NATIVE_APP = "ytdlnis_cb";
 const MIN_DIRECT_VIDEO_BYTES = 512 * 1024; // 512 KiB
-const MAX_TRACKED_MEDIA_PER_TAB = 20;
+const MIN_DIRECT_AUDIO_BYTES = 128 * 1024; // 128 KiB
+const MIN_MPEGTS_VIDEO_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_TRACKED_MEDIA_PER_TAB = 24;
+const MAX_INFLIGHT_REQS = 256;
+const INFLIGHT_REQ_TTL_MS = 60 * 1000;
+const MAX_RECENT_HEADERS_BY_URL = 64;
+const MAX_CUSTOM_X_HEADERS = 12;
+const MAX_CAPTURED_HEADERS_BYTES = 4096;
+const MAX_MANIFEST_TEE_BYTES = 1024 * 1024; // 1 MiB in-RAM tee cap
+const MAX_MANIFEST_IPC_BYTES = 512 * 1024;  // 512 KiB over native messaging
+const PEEK_MAGIC_MAX_BYTES = 512;           // Split-chunk magic-byte accumulator
+const MAX_ACTIVE_FILTERS = 6;
 
 const AD_OR_TRACKER_HINTS = [
   "doubleclick.net",
@@ -12,12 +23,67 @@ const AD_OR_TRACKER_HINTS = [
   "googletagmanager.com",
   "adservice.",
   "facebook.net",
-  "scorecardresearch.com"
+  "scorecardresearch.com",
+  "ima3",
+  "vmap",
+  "/vast",
+  "moatads.com",
+  "taboola.com",
+  "outbrain.com"
 ];
 
+const API_OR_TELEMETRY_PATH_HINTS = [
+  "/api/",
+  "/graphql",
+  "/log",
+  "/telemetry",
+  "/events",
+  "/beacon",
+  "/analytics",
+  "/metrics",
+  ".json",
+  ".js",
+  ".css",
+  ".svg",
+  ".woff",
+  ".woff2"
+];
+
+const STREAM_URL_HINTS = [
+  "m3u",
+  "mpd",
+  "manifest",
+  "playlist",
+  "master",
+  "stream",
+  "hls",
+  "dash",
+  "video",
+  "media",
+  "chunk",
+  "index"
+];
+
+const ALLOWED_REQUEST_HEADERS = new Set([
+  "user-agent",
+  "referer",
+  "origin",
+  "authorization",
+  "accept",
+  "accept-language",
+  "sec-fetch-dest",
+  "sec-fetch-mode",
+  "sec-fetch-site"
+]);
+
 let port = null;
+let deepStreamSniffing = true;
+let activeFilterCount = 0;
+
 const seenMediaByTab = new Map();
 const recentMediaContextByUrl = new Map();
+const inFlightHeaders = new Map(); // requestId -> { headers, topLevelUrl, cookieStoreId, createdAt }
+const recentRequestHeadersByUrl = new Map(); // url -> { headers, topLevelUrl, cookieStoreId, createdAt }
 const MAX_TRACKED_MEDIA_CONTEXTS = 64;
 
 const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
@@ -58,6 +124,98 @@ function computeTopLevelSite(rawUrl) {
     ? labels.slice(-3)
     : labels.slice(-2);
   return parsed.protocol + "//" + siteLabels.join(".");
+}
+
+function resolveTopLevelUrl(details) {
+  if (!details) return "";
+  if (Array.isArray(details.frameAncestors) && details.frameAncestors.length > 0) {
+    const top = details.frameAncestors[details.frameAncestors.length - 1];
+    if (top && typeof top.url === "string" && top.url.startsWith("http")) {
+      return top.url;
+    }
+  }
+  return details.documentUrl || details.originUrl || "";
+}
+
+function sanitizeCapturedRequestHeaders(requestHeaders) {
+  const out = {};
+  if (!Array.isArray(requestHeaders)) return out;
+  let totalBytes = 0;
+  let xCount = 0;
+  for (const h of requestHeaders) {
+    if (!h || !h.name) continue;
+    const rawName = String(h.name).trim();
+    const lower = rawName.toLowerCase();
+    // Never capture Cookie, Range, or conditional validators here — cookies stay strictly in dFPI API.
+    if (lower === "cookie" || lower === "range" || lower === "if-none-match" || lower === "if-modified-since") {
+      continue;
+    }
+    const isStandard = ALLOWED_REQUEST_HEADERS.has(lower);
+    const isCustomX = !isStandard && lower.startsWith("x-") && xCount < MAX_CUSTOM_X_HEADERS;
+    if (!isStandard && !isCustomX) continue;
+    const val = String(h.value || "").replace(/[\r\n]+/g, " ").trim();
+    if (!val) continue;
+    const pairBytes = rawName.length + val.length + 4;
+    if (totalBytes + pairBytes > MAX_CAPTURED_HEADERS_BYTES) continue;
+    out[rawName] = val;
+    totalBytes += pairBytes;
+    if (isCustomX) xCount++;
+  }
+  return out;
+}
+
+function pruneInFlightHeaders(nowMs) {
+  for (const [reqId, entry] of inFlightHeaders) {
+    if (nowMs - entry.createdAt > INFLIGHT_REQ_TTL_MS) {
+      inFlightHeaders.delete(reqId);
+    }
+  }
+  while (inFlightHeaders.size >= MAX_INFLIGHT_REQS) {
+    const oldest = inFlightHeaders.keys().next().value;
+    if (!oldest) break;
+    inFlightHeaders.delete(oldest);
+  }
+}
+
+function recordRecentRequestHeaders(url, entry) {
+  if (!url) return;
+  if (recentRequestHeadersByUrl.has(url)) {
+    recentRequestHeadersByUrl.delete(url);
+  } else if (recentRequestHeadersByUrl.size >= MAX_RECENT_HEADERS_BY_URL) {
+    const oldest = recentRequestHeadersByUrl.keys().next().value;
+    if (oldest) recentRequestHeadersByUrl.delete(oldest);
+  }
+  recentRequestHeadersByUrl.set(url, entry);
+}
+
+function findCapturedUserAgent(targetUrl, topLevelUrl) {
+  const byTarget = recentRequestHeadersByUrl.get(targetUrl);
+  if (byTarget && byTarget.headers) {
+    for (const [k, v] of Object.entries(byTarget.headers)) {
+      if (k.toLowerCase() === "user-agent" && v) return v;
+    }
+  }
+  if (topLevelUrl) {
+    const byTop = recentRequestHeadersByUrl.get(topLevelUrl);
+    if (byTop && byTop.headers) {
+      for (const [k, v] of Object.entries(byTop.headers)) {
+        if (k.toLowerCase() === "user-agent" && v) return v;
+      }
+    }
+  }
+  // Fallback to most recent captured UA for the same site
+  const wantSite = computeTopLevelSite(topLevelUrl || targetUrl);
+  if (wantSite) {
+    const entries = Array.from(recentRequestHeadersByUrl.values()).reverse();
+    for (const e of entries) {
+      if (computeTopLevelSite(e.topLevelUrl) === wantSite && e.headers) {
+        for (const [k, v] of Object.entries(e.headers)) {
+          if (k.toLowerCase() === "user-agent" && v) return v;
+        }
+      }
+    }
+  }
+  return "";
 }
 
 async function resolvePrivateStoreIdForContext(targetUrl, preferredStoreId) {
@@ -239,7 +397,7 @@ function sanitizeNetscapeField(raw) {
 
 async function getCookieHeaderForUrl(targetUrl, topLevelUrl, preferredStoreId) {
   const targetSite = computeTopLevelSite(targetUrl);
-  if (!targetUrl || !targetSite) return { cookieHeader: "", netscapeCookies: "" };
+  if (!targetUrl || !targetSite) return { cookieHeader: "", netscapeCookies: "", userAgent: "" };
 
   const mediaCtx = recentMediaContextByUrl.get(targetUrl);
   const pageSite =
@@ -303,7 +461,8 @@ async function getCookieHeaderForUrl(targetUrl, topLevelUrl, preferredStoreId) {
 
   return {
     cookieHeader: pairs.join("; "),
-    netscapeCookies: netscapeLines.length > 1 ? netscapeLines.join("\n") + "\n" : ""
+    netscapeCookies: netscapeLines.length > 1 ? netscapeLines.join("\n") + "\n" : "",
+    userAgent: findCapturedUserAgent(targetUrl, topLevelUrl || (mediaCtx ? mediaCtx.documentUrl : ""))
   };
 }
 
@@ -338,13 +497,36 @@ async function handleNativeMessage(msg) {
           reqId,
           ok: true,
           cookieHeader: res.cookieHeader,
-          netscapeCookies: res.netscapeCookies
+          netscapeCookies: res.netscapeCookies,
+          userAgent: res.userAgent || ""
         });
+        break;
+      }
+      case "set_sniffer_config": {
+        if (typeof msg.deepSniffing === "boolean") {
+          deepStreamSniffing = msg.deepSniffing;
+        }
+        port.postMessage({ type: "response", reqId, ok: true, deepSniffing });
+        break;
+      }
+      case "scan_dom_media": {
+        let domData = null;
+        try {
+          if (browser.tabs && typeof browser.tabs.executeScript === "function") {
+            const results = await browser.tabs.executeScript({ file: "dom_assist.js" });
+            if (Array.isArray(results) && results.length > 0 && results[0] && typeof results[0] === "object") {
+              domData = results[0];
+            }
+          }
+        } catch (_) {}
+        port.postMessage({ type: "response", reqId, ok: domData !== null, data: domData });
         break;
       }
       case "reset_media_cache": {
         seenMediaByTab.clear();
         recentMediaContextByUrl.clear();
+        inFlightHeaders.clear();
+        recentRequestHeadersByUrl.clear();
         port.postMessage({ type: "response", reqId, ok: true });
         break;
       }
@@ -367,98 +549,561 @@ function getHeaderValue(headers, targetName) {
   return "";
 }
 
-function classifyMediaStream(url, contentType, contentLength) {
+function parseContentRange(rawHeader) {
+  if (!rawHeader || typeof rawHeader !== "string") {
+    return { totalSize: -1, supportsRanges: false };
+  }
+  const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(rawHeader.trim());
+  if (!m) return { totalSize: -1, supportsRanges: false };
+  const total = m[3] === "*" ? -1 : parseInt(m[3], 10);
+  return {
+    totalSize: Number.isFinite(total) && total > 0 ? total : -1,
+    supportsRanges: true
+  };
+}
+
+function parseContentDisposition(rawHeader) {
+  if (!rawHeader || typeof rawHeader !== "string") return "";
+  // Prefer RFC 5987 filename*=UTF-8''...
+  const starMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)?'[^']*'([^;\r\n]+)/i.exec(rawHeader);
+  if (starMatch && starMatch[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim().replace(/^"|"$/g, ""));
+    } catch (_) {
+      return starMatch[1].trim().replace(/^"|"$/g, "");
+    }
+  }
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(rawHeader);
+  if (quotedMatch && quotedMatch[1]) return quotedMatch[1].trim();
+  const bareMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(rawHeader);
+  if (bareMatch && bareMatch[1]) return bareMatch[1].trim();
+  return "";
+}
+
+function isYoutubeVideoPlaybackUrl(url) {
+  const lower = (url || "").toLowerCase();
+  return lower.includes(".googlevideo.com/videoplayback");
+}
+
+function isAdOrTrackerUrl(lowerUrl) {
+  for (const hint of AD_OR_TRACKER_HINTS) {
+    if (lowerUrl.includes(hint)) return true;
+  }
+  return false;
+}
+
+function isRawTransportChunk(pathOnly) {
+  return (
+    pathOnly.endsWith(".ts") ||
+    pathOnly.endsWith(".m4s") ||
+    pathOnly.endsWith(".cmfv") ||
+    pathOnly.endsWith(".cmfa") ||
+    pathOnly.endsWith(".m4f") ||
+    pathOnly.endsWith(".f4f")
+  );
+}
+
+function classifyMediaStream(url, contentType, totalSize, requestType) {
   const lowerUrl = (url || "").toLowerCase();
   const pathOnly = lowerUrl.split("?")[0].split("#")[0];
   const lowerCt = (contentType || "").toLowerCase().split(";")[0].trim();
 
-  // Reject tiny HLS/DASH media chunks and obvious ad/tracker hosts
-  if (pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s") || pathOnly.endsWith(".cmfv") || pathOnly.endsWith(".cmfa")) {
-    return null;
-  }
-  for (const hint of AD_OR_TRACKER_HINTS) {
-    if (lowerUrl.includes(hint)) return null;
-  }
+  if (isYoutubeVideoPlaybackUrl(lowerUrl)) return null;
+  if (isRawTransportChunk(pathOnly)) return null;
+  if (isAdOrTrackerUrl(lowerUrl)) return null;
 
   // HLS manifests
   if (
     lowerCt === "application/vnd.apple.mpegurl" ||
     lowerCt === "application/x-mpegurl" ||
     lowerCt === "audio/mpegurl" ||
-    pathOnly.endsWith(".m3u8")
+    lowerCt === "audio/x-mpegurl" ||
+    pathOnly.endsWith(".m3u8") ||
+    pathOnly.endsWith(".m3u") ||
+    lowerUrl.includes(".m3u8?")
   ) {
     return { kind: "HLS", isManifest: true };
   }
 
   // DASH manifests
-  if (lowerCt === "application/dash+xml" || pathOnly.endsWith(".mpd")) {
+  if (
+    lowerCt === "application/dash+xml" ||
+    pathOnly.endsWith(".mpd") ||
+    lowerUrl.includes(".mpd?")
+  ) {
     return { kind: "DASH", isManifest: true };
   }
 
-  // Direct progressive video >= 512 KiB
-  if (
+  // Direct progressive video (Video & Audio scope only)
+  const isVideoMime =
     lowerCt === "video/mp4" ||
     lowerCt === "video/webm" ||
     lowerCt === "video/x-matroska" ||
-    lowerCt === "video/quicktime"
-  ) {
-    if (contentLength >= MIN_DIRECT_VIDEO_BYTES || contentLength === 0) {
-      return { kind: lowerCt.replace("video/", "").toUpperCase(), isManifest: false };
+    lowerCt === "video/quicktime" ||
+    lowerCt === "video/x-flv" ||
+    lowerCt === "video/3gpp" ||
+    lowerCt === "video/ogg";
+  const isVideoOctetExt =
+    (lowerCt === "application/octet-stream" || lowerCt === "") &&
+    /\.(mp4|m4v|webm|mkv|mov|flv)$/i.test(pathOnly);
+
+  if (isVideoMime || isVideoOctetExt) {
+    if (totalSize >= MIN_DIRECT_VIDEO_BYTES || totalSize <= 0) {
+      return { kind: "VIDEO", isManifest: false };
+    }
+    return null;
+  }
+
+  if (lowerCt === "video/mp2t" && totalSize >= MIN_MPEGTS_VIDEO_BYTES) {
+    return { kind: "VIDEO", isManifest: false };
+  }
+
+  // Direct audio streams
+  const isAudioMime =
+    lowerCt === "audio/mp4" ||
+    lowerCt === "audio/aac" ||
+    lowerCt === "audio/mpeg" ||
+    lowerCt === "audio/webm" ||
+    lowerCt === "audio/ogg" ||
+    lowerCt === "audio/opus" ||
+    lowerCt === "audio/flac" ||
+    lowerCt === "audio/wav" ||
+    lowerCt === "audio/x-m4a";
+  if (isAudioMime) {
+    if (
+      totalSize >= MIN_DIRECT_AUDIO_BYTES ||
+      (totalSize <= 0 && (requestType === "media" || requestType === "xmlhttprequest"))
+    ) {
+      return { kind: "AUDIO", isManifest: false };
     }
   }
 
   return null;
 }
 
-// Strictly READ-ONLY passive observer — never blocks, proxies, or modifies requests.
+function shouldMagicSniffAmbiguous(details, contentType, contentLength) {
+  if (!deepStreamSniffing) return false;
+  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (typeof browser.webRequest.filterResponseData !== "function") return false;
+  if (details.type !== "xmlhttprequest" && details.type !== "media") return false;
+
+  const lowerUrl = (details.url || "").toLowerCase();
+  const pathOnly = lowerUrl.split("?")[0].split("#")[0];
+  if (isYoutubeVideoPlaybackUrl(lowerUrl) || isAdOrTrackerUrl(lowerUrl) || isRawTransportChunk(pathOnly)) {
+    return false;
+  }
+
+  const lowerCt = (contentType || "").toLowerCase().split(";")[0].trim();
+  // Only ambiguous content types qualify
+  const isAmbiguousCt =
+    lowerCt === "" ||
+    lowerCt === "text/plain" ||
+    lowerCt === "application/octet-stream" ||
+    lowerCt === "binary/octet-stream";
+  if (!isAmbiguousCt) return false;
+
+  if (contentLength > 0 && contentLength < 64) return false;
+
+  // Skip common API/telemetry endpoints unless URL explicitly carries a media/manifest hint
+  let looksLikeApi = false;
+  for (const hint of API_OR_TELEMETRY_PATH_HINTS) {
+    if (pathOnly.includes(hint)) {
+      looksLikeApi = true;
+      break;
+    }
+  }
+  if (looksLikeApi) {
+    let hasMediaHint = false;
+    for (const hint of STREAM_URL_HINTS) {
+      if (lowerUrl.includes(hint)) {
+        hasMediaHint = true;
+        break;
+      }
+    }
+    if (!hasMediaHint) return false;
+  }
+
+  return true;
+}
+
+function detectMagicFromBytes(bytes) {
+  if (!bytes || bytes.length < 4) return null;
+  // WebM / MKV EBML header: 0x1A 0x45 0xDF 0xA3
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { kind: "VIDEO", isManifest: false };
+  }
+  // FLV header: "FLV\x01"
+  if (bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) {
+    return { kind: "VIDEO", isManifest: false };
+  }
+  // MP4 / ISO BMFF: bytes 4..7 == "ftyp"
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return { kind: "VIDEO", isManifest: false };
+  }
+  // Text manifests (#EXTM3U or <MPD after optional BOM / <?xml prolog)
+  let text = "";
+  try {
+    text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch (_) {
+    return null;
+  }
+  const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+  if (trimmed.startsWith("#EXTM3U")) {
+    return { kind: "HLS", isManifest: true };
+  }
+  if (trimmed.includes("<MPD") && (trimmed.startsWith("<MPD") || trimmed.startsWith("<?xml"))) {
+    return { kind: "DASH", isManifest: true };
+  }
+  return null;
+}
+
+function concatUint8Arrays(chunks, totalLen) {
+  const out = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
+function emitDetectedMedia(details, match, meta, manifestBody) {
+  if (!port) return;
+  const tabKey = String(details.tabId);
+  let tabSet = seenMediaByTab.get(tabKey);
+  if (!tabSet) {
+    tabSet = new Set();
+    seenMediaByTab.set(tabKey, tabSet);
+  }
+  const dedupKey = details.url + (manifestBody ? "#body" : "");
+  if (tabSet.has(dedupKey)) return;
+  if (!manifestBody && tabSet.has(details.url + "#body")) return;
+  if (tabSet.size >= MAX_TRACKED_MEDIA_PER_TAB) {
+    const oldest = tabSet.values().next().value;
+    if (oldest) tabSet.delete(oldest);
+  }
+  tabSet.add(dedupKey);
+
+  const topLevelUrl = meta.topLevelUrl || resolveTopLevelUrl(details);
+  const privateStoreId =
+    (meta.cookieStoreId && meta.cookieStoreId.includes("private"))
+      ? meta.cookieStoreId
+      : (details.cookieStoreId && details.cookieStoreId.includes("private") ? details.cookieStoreId : "");
+
+  if (recentMediaContextByUrl.size >= MAX_TRACKED_MEDIA_CONTEXTS) {
+    const oldestUrl = recentMediaContextByUrl.keys().next().value;
+    if (oldestUrl) recentMediaContextByUrl.delete(oldestUrl);
+  }
+  recentMediaContextByUrl.set(details.url, {
+    cookieStoreId: privateStoreId,
+    documentUrl: topLevelUrl
+  });
+
+  const payload = {
+    type: "media_detected",
+    url: details.url,
+    kind: match.kind,
+    isManifest: !!match.isManifest,
+    contentType: meta.contentType || "",
+    contentLength: meta.totalSize > 0 ? meta.totalSize : 0,
+    documentUrl: details.documentUrl || details.originUrl || "",
+    topLevelUrl,
+    cookieStoreId: privateStoreId,
+    headers: meta.requestHeaders || {},
+    etag: meta.etag || "",
+    lastModified: meta.lastModified || "",
+    supportsRanges: !!meta.supportsRanges,
+    suggestedFilename: meta.suggestedFilename || ""
+  };
+  if (manifestBody && manifestBody.length <= MAX_MANIFEST_IPC_BYTES) {
+    payload.manifestBody = manifestBody;
+  }
+
+  try {
+    port.postMessage(payload);
+  } catch (_) {}
+}
+
+function attachPassiveManifestFilter(details, match, meta) {
+  if (!deepStreamSniffing) return false;
+  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (typeof browser.webRequest.filterResponseData !== "function") return false;
+  if (meta.rawContentLength > 2 * 1024 * 1024) return false;
+
+  let filter;
+  try {
+    filter = browser.webRequest.filterResponseData(details.requestId);
+  } catch (_) {
+    return false;
+  }
+
+  activeFilterCount++;
+  let finished = false;
+  let chunks = [];
+  let totalBytes = 0;
+  let overflowed = false;
+
+  function releaseCounter() {
+    if (!finished) {
+      finished = true;
+      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      chunks = [];
+    }
+  }
+
+  filter.ondata = (event) => {
+    try {
+      // ALWAYS pass bytes untouched to GeckoView FIRST so playback can never stall.
+      filter.write(event.data);
+      if (!overflowed) {
+        const copy = new Uint8Array(event.data.slice(0));
+        if (totalBytes + copy.length > MAX_MANIFEST_TEE_BYTES) {
+          overflowed = true;
+          chunks = [];
+          releaseCounter();
+          filter.disconnect();
+        } else {
+          chunks.push(copy);
+          totalBytes += copy.length;
+        }
+      }
+    } catch (_) {
+      releaseCounter();
+      try { filter.disconnect(); } catch (__) {}
+    }
+  };
+
+  filter.onstop = () => {
+    let bodyText = "";
+    try {
+      filter.close();
+      if (!overflowed && totalBytes > 0) {
+        const merged = concatUint8Arrays(chunks, totalBytes);
+        const decoded = new TextDecoder("utf-8", { fatal: false }).decode(merged);
+        const trimmed = decoded.replace(/^\uFEFF/, "").trimStart();
+        if (
+          (match.kind === "HLS" && trimmed.startsWith("#EXTM3U")) ||
+          (match.kind === "DASH" && trimmed.includes("<MPD"))
+        ) {
+          bodyText = decoded;
+        }
+      }
+    } catch (_) {} finally {
+      releaseCounter();
+    }
+    emitDetectedMedia(details, match, meta, bodyText);
+  };
+
+  filter.onerror = () => {
+    releaseCounter();
+  };
+
+  return true;
+}
+
+function attachAmbiguousMagicFilter(details, meta) {
+  let filter;
+  try {
+    filter = browser.webRequest.filterResponseData(details.requestId);
+  } catch (_) {
+    return;
+  }
+
+  activeFilterCount++;
+  let finished = false;
+  let peekChunks = [];
+  let peekBytes = 0;
+  let manifestChunks = [];
+  let manifestBytes = 0;
+  let promotedMatch = null;
+  let overflowed = false;
+
+  function releaseCounter() {
+    if (!finished) {
+      finished = true;
+      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      peekChunks = [];
+      manifestChunks = [];
+    }
+  }
+
+  filter.ondata = (event) => {
+    try {
+      // ALWAYS forward untouched bytes to GeckoView FIRST.
+      filter.write(event.data);
+      const copy = new Uint8Array(event.data.slice(0));
+
+      if (!promotedMatch) {
+        peekChunks.push(copy);
+        peekBytes += copy.length;
+        const sample = concatUint8Arrays(peekChunks, Math.min(peekBytes, PEEK_MAGIC_MAX_BYTES));
+        const detected = detectMagicFromBytes(sample);
+        if (detected) {
+          promotedMatch = detected;
+          if (!detected.isManifest) {
+            releaseCounter();
+            filter.disconnect();
+            emitDetectedMedia(details, detected, meta, "");
+            return;
+          }
+          // Promoted to HLS/DASH manifest: keep teeing accumulated chunks until onstop
+          if (peekBytes <= MAX_MANIFEST_TEE_BYTES) {
+            manifestChunks = peekChunks;
+            manifestBytes = peekBytes;
+          } else {
+            overflowed = true;
+            releaseCounter();
+            filter.disconnect();
+            emitDetectedMedia(details, detected, meta, "");
+          }
+          peekChunks = [];
+        } else if (peekBytes >= PEEK_MAGIC_MAX_BYTES) {
+          // Not media — detach immediately so zero further JS callbacks run for this response.
+          releaseCounter();
+          filter.disconnect();
+        }
+      } else if (promotedMatch.isManifest && !overflowed) {
+        if (manifestBytes + copy.length > MAX_MANIFEST_TEE_BYTES) {
+          overflowed = true;
+          const m = promotedMatch;
+          releaseCounter();
+          filter.disconnect();
+          emitDetectedMedia(details, m, meta, "");
+        } else {
+          manifestChunks.push(copy);
+          manifestBytes += copy.length;
+        }
+      }
+    } catch (_) {
+      releaseCounter();
+      try { filter.disconnect(); } catch (__) {}
+    }
+  };
+
+  filter.onstop = () => {
+    let bodyText = "";
+    let finalMatch = promotedMatch;
+    try {
+      filter.close();
+      if (!finalMatch && peekBytes > 0) {
+        const sample = concatUint8Arrays(peekChunks, Math.min(peekBytes, PEEK_MAGIC_MAX_BYTES));
+        finalMatch = detectMagicFromBytes(sample);
+        if (finalMatch && finalMatch.isManifest && peekBytes <= MAX_MANIFEST_TEE_BYTES) {
+          manifestChunks = peekChunks;
+          manifestBytes = peekBytes;
+        }
+      }
+      if (finalMatch && finalMatch.isManifest && !overflowed && manifestBytes > 0) {
+        bodyText = new TextDecoder("utf-8", { fatal: false }).decode(
+          concatUint8Arrays(manifestChunks, manifestBytes)
+        );
+      }
+    } catch (_) {} finally {
+      releaseCounter();
+    }
+    if (finalMatch) {
+      emitDetectedMedia(details, finalMatch, meta, bodyText);
+    }
+  };
+
+  filter.onerror = () => {
+    releaseCounter();
+  };
+}
+
+// Stage A — Passive request header capture (never blocks or alters requests)
+browser.webRequest.onSendHeaders.addListener(
+  (details) => {
+    if (!details || !details.requestId || !details.url || !details.url.startsWith("http")) return;
+    const now = Date.now();
+    pruneInFlightHeaders(now);
+    const entry = {
+      headers: sanitizeCapturedRequestHeaders(details.requestHeaders),
+      topLevelUrl: resolveTopLevelUrl(details),
+      cookieStoreId: details.cookieStoreId || "",
+      createdAt: now
+    };
+    inFlightHeaders.set(details.requestId, entry);
+    if (details.type === "main_frame" || details.type === "media" || details.type === "xmlhttprequest") {
+      recordRecentRequestHeaders(details.url, entry);
+    }
+  },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"]
+  },
+  ["requestHeaders"]
+);
+
+function evictInFlight(details) {
+  if (details && details.requestId) {
+    inFlightHeaders.delete(details.requestId);
+  }
+}
+
+if (browser.webRequest.onCompleted && typeof browser.webRequest.onCompleted.addListener === "function") {
+  browser.webRequest.onCompleted.addListener(evictInFlight, { urls: ["http://*/*", "https://*/*"] });
+}
+if (browser.webRequest.onErrorOccurred && typeof browser.webRequest.onErrorOccurred.addListener === "function") {
+  browser.webRequest.onErrorOccurred.addListener(evictInFlight, { urls: ["http://*/*", "https://*/*"] });
+}
+
+// Stage B & C — Strictly READ-ONLY passive response observer & pass-through StreamFilter
 browser.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (!port) return;
     if (!details || !details.url || !details.url.startsWith("http")) return;
     if (details.statusCode < 200 || details.statusCode >= 300) return;
 
+    const reqEntry = details.requestId ? inFlightHeaders.get(details.requestId) : null;
     const contentType = getHeaderValue(details.responseHeaders, "content-type");
     const contentLengthRaw = getHeaderValue(details.responseHeaders, "content-length");
-    const contentLength = parseInt(contentLengthRaw, 10) || 0;
+    const rawContentLength = parseInt(contentLengthRaw, 10) || 0;
+    const rangeInfo = parseContentRange(getHeaderValue(details.responseHeaders, "content-range"));
+    const acceptRanges = getHeaderValue(details.responseHeaders, "accept-ranges").toLowerCase();
+    const supportsRanges = rangeInfo.supportsRanges || acceptRanges.includes("bytes");
+    const totalSize = rangeInfo.totalSize > 0 ? rangeInfo.totalSize : rawContentLength;
+    const suggestedFilename = parseContentDisposition(getHeaderValue(details.responseHeaders, "content-disposition"));
+    const etag = getHeaderValue(details.responseHeaders, "etag").trim();
+    const lastModified = getHeaderValue(details.responseHeaders, "last-modified").trim();
 
-    const match = classifyMediaStream(details.url, contentType, contentLength);
-    if (!match) return;
+    const meta = {
+      contentType,
+      rawContentLength,
+      totalSize,
+      supportsRanges,
+      suggestedFilename,
+      etag,
+      lastModified,
+      requestHeaders: reqEntry ? reqEntry.headers : {},
+      topLevelUrl: (reqEntry && reqEntry.topLevelUrl) || resolveTopLevelUrl(details),
+      cookieStoreId: (reqEntry && reqEntry.cookieStoreId) || details.cookieStoreId || ""
+    };
 
-    const tabKey = String(details.tabId);
-    let tabSet = seenMediaByTab.get(tabKey);
-    if (!tabSet) {
-      tabSet = new Set();
-      seenMediaByTab.set(tabKey, tabSet);
+    const match = classifyMediaStream(details.url, contentType, totalSize, details.type);
+    if (match) {
+      if (match.isManifest) {
+        // Emit immediately if StreamFilter isn't available or skipped; otherwise tee body cleanly
+        const attached = attachPassiveManifestFilter(details, match, meta);
+        if (!attached) {
+          emitDetectedMedia(details, match, meta, "");
+        }
+      } else {
+        emitDetectedMedia(details, match, meta, "");
+      }
+      return;
     }
-    if (tabSet.has(details.url)) return;
-    if (tabSet.size >= MAX_TRACKED_MEDIA_PER_TAB) {
-      const oldest = tabSet.values().next().value;
-      if (oldest) tabSet.delete(oldest);
-    }
-    tabSet.add(details.url);
 
-    if (recentMediaContextByUrl.size >= MAX_TRACKED_MEDIA_CONTEXTS) {
-      const oldestUrl = recentMediaContextByUrl.keys().next().value;
-      if (oldestUrl) recentMediaContextByUrl.delete(oldestUrl);
+    // Disguised HLS/DASH/MP4/WebM/FLV magic-byte sniffing with tight selective XHR guard
+    if (shouldMagicSniffAmbiguous(details, contentType, rawContentLength)) {
+      attachAmbiguousMagicFilter(details, meta);
     }
-    recentMediaContextByUrl.set(details.url, {
-      cookieStoreId: (details.cookieStoreId && details.cookieStoreId.includes("private"))
-        ? details.cookieStoreId
-        : "",
-      documentUrl: details.documentUrl || details.originUrl || ""
-    });
-
-    try {
-      port.postMessage({
-        type: "media_detected",
-        url: details.url,
-        kind: match.kind,
-        isManifest: match.isManifest,
-        contentType,
-        contentLength,
-        documentUrl: details.documentUrl || details.originUrl || ""
-      });
-    } catch (_) {}
   },
   {
     urls: ["http://*/*", "https://*/*"],

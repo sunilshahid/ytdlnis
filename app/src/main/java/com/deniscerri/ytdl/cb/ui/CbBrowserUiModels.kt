@@ -9,7 +9,33 @@ data class CbDetectedMedia(
     val contentType: String = "",
     val contentLength: Long = 0L,
     val documentUrl: String = "",
+    val topLevelUrl: String = "",
+    val cookieStoreId: String = "",
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val etag: String = "",
+    val lastModified: String = "",
+    val supportsRanges: Boolean = false,
+    val suggestedFilename: String = "",
+    val manifestBody: String = "",
     val detectedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class CbDomVideoElement(
+    val src: String = "",
+    val isAudio: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationSec: Double = 0.0,
+    val currentTimeSec: Double = 0.0,
+    val posterUrl: String = "",
+)
+
+data class CbDomAssistResult(
+    val pageUrl: String = "",
+    val pageTitle: String = "",
+    val ogTitle: String = "",
+    val posterUrl: String = "",
+    val videoElements: List<CbDomVideoElement> = emptyList(),
 )
 
 data class CbLoadError(
