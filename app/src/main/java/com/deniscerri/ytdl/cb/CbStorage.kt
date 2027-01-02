@@ -354,35 +354,41 @@ object CbStorage {
         createdAtMs = obj.long("createdAtMs", 0L),
     )
 
-    internal fun parseEncryptedSettings(obj: JsonObject): CbEncryptedSettings = CbEncryptedSettings(
-        schemaVersion = obj.int("schemaVersion", 1),
-        searchEngine = obj.enumVal("searchEngine", CbSearchEngine.DUCKDUCKGO),
-        customSearchUrl = obj.str("customSearchUrl", ""),
-        liveSearchSuggestions = obj.bool("liveSearchSuggestions", false),
-        storageMode = obj.enumVal("storageMode", CbStorageMode.EPHEMERAL),
-        persistCookies = obj.bool("persistCookies", true),
-        persistBookmarks = obj.bool("persistBookmarks", true),
-        persistTabs = obj.bool("persistTabs", false),
-        fireBehavior = obj.enumVal("fireBehavior", CbFireBehavior.DIRECT_BURN),
-        keepBookmarksOnFire = obj.bool("keepBookmarksOnFire", true),
-        downloadAction = obj.enumVal("downloadAction", CbDownloadAction.ASK_CONFIG_SHEET),
-        dontFetchData = obj.bool("dontFetchData", false),
-        downloadDestination = obj.enumVal("downloadDestination", CbDownloadDestination.PRIVATE_VAULT),
-        downloadEngine = obj.enumVal("downloadEngine", CbDownloadEngine.YT_DLP),
-        vortexConnections = obj.int("vortexConnections", 8).coerceIn(1, 16),
-        vortexDeepSniffing = obj.bool("vortexDeepSniffing", true),
-        directPresetQuality = obj.int("directPresetQuality", 1080),
-        directPresetAudioOnly = obj.bool("directPresetAudioOnly", false),
-        tabViewStyle = obj.enumVal("tabViewStyle", CbTabViewStyle.PRIVACY_CARDS),
-        dohProvider = obj.enumVal("dohProvider", CbDohProvider.OFF),
-        strictAntiFingerprinting = obj.bool("strictAntiFingerprinting", false),
-        autoLockSeconds = obj.int("autoLockSeconds", 60),
-        allowExternalLinks = obj.bool("allowExternalLinks", false),
-        clipboardAutoClear = obj.bool("clipboardAutoClear", true),
-        desktopModeDefault = obj.bool("desktopModeDefault", false),
-        screenshotProtectionEnabled = obj.bool("screenshotProtectionEnabled", true),
-        safeBrowsingEnabled = obj.bool("safeBrowsingEnabled", true),
-    )
+    internal fun parseEncryptedSettings(obj: JsonObject): CbEncryptedSettings {
+        val rawSchema = obj.int("schemaVersion", 1)
+        val rawAutoLock = obj.int("autoLockSeconds", 0)
+        // Migrate legacy v1 default (60s) to Immediate (0s) so leaving via Recents locks reliably.
+        val migratedAutoLock = if (rawSchema < 2 && rawAutoLock == 60) 0 else rawAutoLock
+        return CbEncryptedSettings(
+            schemaVersion = maxOf(rawSchema, CbEncryptedSettings.CURRENT_SCHEMA_VERSION),
+            searchEngine = obj.enumVal("searchEngine", CbSearchEngine.DUCKDUCKGO),
+            customSearchUrl = obj.str("customSearchUrl", ""),
+            liveSearchSuggestions = obj.bool("liveSearchSuggestions", false),
+            storageMode = obj.enumVal("storageMode", CbStorageMode.EPHEMERAL),
+            persistCookies = obj.bool("persistCookies", true),
+            persistBookmarks = obj.bool("persistBookmarks", true),
+            persistTabs = obj.bool("persistTabs", false),
+            fireBehavior = obj.enumVal("fireBehavior", CbFireBehavior.DIRECT_BURN),
+            keepBookmarksOnFire = obj.bool("keepBookmarksOnFire", true),
+            downloadAction = obj.enumVal("downloadAction", CbDownloadAction.ASK_CONFIG_SHEET),
+            dontFetchData = obj.bool("dontFetchData", false),
+            downloadDestination = obj.enumVal("downloadDestination", CbDownloadDestination.PRIVATE_VAULT),
+            downloadEngine = obj.enumVal("downloadEngine", CbDownloadEngine.YT_DLP),
+            vortexConnections = obj.int("vortexConnections", 8).coerceIn(1, 16),
+            vortexDeepSniffing = obj.bool("vortexDeepSniffing", true),
+            directPresetQuality = obj.int("directPresetQuality", 1080),
+            directPresetAudioOnly = obj.bool("directPresetAudioOnly", false),
+            tabViewStyle = obj.enumVal("tabViewStyle", CbTabViewStyle.PRIVACY_CARDS),
+            dohProvider = obj.enumVal("dohProvider", CbDohProvider.OFF),
+            strictAntiFingerprinting = obj.bool("strictAntiFingerprinting", false),
+            autoLockSeconds = migratedAutoLock,
+            allowExternalLinks = obj.bool("allowExternalLinks", false),
+            clipboardAutoClear = obj.bool("clipboardAutoClear", true),
+            desktopModeDefault = obj.bool("desktopModeDefault", false),
+            screenshotProtectionEnabled = obj.bool("screenshotProtectionEnabled", true),
+            safeBrowsingEnabled = obj.bool("safeBrowsingEnabled", true),
+        )
+    }
 
     internal fun parsePersistedState(obj: JsonObject): CbPersistedState {
         val cookies = buildList {

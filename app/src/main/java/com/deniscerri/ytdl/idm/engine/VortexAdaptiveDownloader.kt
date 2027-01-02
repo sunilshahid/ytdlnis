@@ -253,6 +253,13 @@ object VortexAdaptiveDownloader {
         onProgress: (VortexProgressSnapshot) -> Unit,
     ): DiskDownloadResult {
         if (!tempDir.exists()) tempDir.mkdirs()
+        onProgress(
+            VortexProgressSnapshot(
+                totalBytes = spec.totalBytes,
+                activeWorkers = spec.connections,
+                statusText = "[Manifest] Resolving ${spec.kind.name} playlist…",
+            )
+        )
         val plan = resolvePlan(client, spec, isCancelled, isVpnBlocked)
         val headers = VortexHeaderSanitizer.sanitizeHeaders(spec.headers)
         val workers = spec.connections.coerceIn(1, 16)
@@ -266,9 +273,12 @@ object VortexAdaptiveDownloader {
             existingCp?.completedAudioSegments?.let { addAll(it) }
         })
 
-        val totalSegCount = (plan.videoTrack?.segments?.size ?: 0) + (plan.audioTrack?.segments?.size ?: 0)
+        val videoSegTotal = plan.videoTrack?.segments?.size ?: 0
+        val audioSegTotal = plan.audioTrack?.segments?.size ?: 0
+        val totalSegCount = videoSegTotal + audioSegTotal
         val downloadedBytes = AtomicLong(0L)
         val completedSegs = AtomicInteger(0)
+        val activePhaseRef = AtomicReference(if (plan.videoTrack != null) "Video" else "Audio")
         val startMs = System.nanoTime() / 1_000_000L
         val lastProgressMs = AtomicLong(0L)
 
@@ -280,10 +290,16 @@ object VortexAdaptiveDownloader {
             val done = completedSegs.get()
             val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
             val speed = (dl.toDouble() / elapsedSec).toLong().coerceAtLeast(0L)
-            val estTotal = if (totalSegCount > 0 && done > 0) {
+            val dynEstTotal = if (totalSegCount > 0 && done > 0) {
                 (dl.toDouble() * totalSegCount.toDouble() / done.toDouble()).toLong()
             } else {
                 -1L
+            }
+            val estTotal = when {
+                spec.totalBytes > 0L && done < 6 -> maxOf(spec.totalBytes, dl)
+                dynEstTotal > 0L -> maxOf(dynEstTotal, dl)
+                spec.totalBytes > 0L -> maxOf(spec.totalBytes, dl)
+                else -> -1L
             }
             val eta = if (estTotal > dl && speed > 0L) (estTotal - dl) / speed else -1L
             val fills = if (totalSegCount > 0) {
@@ -293,15 +309,21 @@ object VortexAdaptiveDownloader {
                     val startIdx = b * perBucket
                     val endIdx = ((b + 1) * perBucket).coerceAtMost(totalSegCount)
                     val span = (endIdx - startIdx).coerceAtLeast(1)
-                    val vCount = plan.videoTrack?.segments?.size ?: 0
                     var bucketDone = 0
                     for (idx in startIdx until endIdx) {
-                        val isDone = if (idx < vCount) idx in completedVideo else (idx - vCount) in completedAudio
+                        val isDone = if (idx < videoSegTotal) idx in completedVideo else (idx - videoSegTotal) in completedAudio
                         if (isDone) bucketDone++
                     }
                     bucketDone.toFloat() / span.toFloat()
                 }
             } else emptyList()
+
+            val phaseTag = activePhaseRef.get()
+            val trackSegInfo = when (phaseTag) {
+                "Video" -> if (videoSegTotal > 0) "Video · ${completedVideo.size}/$videoSegTotal" else "Video"
+                "Audio" -> if (audioSegTotal > 0) "Audio · ${completedAudio.size}/$audioSegTotal" else "Audio"
+                else -> phaseTag
+            }
 
             onProgress(
                 VortexProgressSnapshot(
@@ -312,6 +334,7 @@ object VortexAdaptiveDownloader {
                     activeWorkers = workers,
                     segmentFills = fills,
                     statusText = statusText,
+                    phase = trackSegInfo,
                 )
             )
         }
@@ -341,6 +364,11 @@ object VortexAdaptiveDownloader {
 
         try {
             val videoInput = plan.videoTrack?.let { vt ->
+                activePhaseRef.set("Video")
+                reportProgress(
+                    statusText = if (videoSegTotal > 0) "[Video] Downloading $videoSegTotal segments (${workers}×)…" else "[Video] Downloading video stream…",
+                    force = true,
+                )
                 materializeTrackToDisk(
                     client = client,
                     track = vt,
@@ -364,6 +392,11 @@ object VortexAdaptiveDownloader {
             }
 
             val audioInput = plan.audioTrack?.let { at ->
+                activePhaseRef.set("Audio")
+                reportProgress(
+                    statusText = if (audioSegTotal > 0) "[Audio] Downloading $audioSegTotal segments…" else "[Audio] Downloading audio stream…",
+                    force = true,
+                )
                 materializeTrackToDisk(
                     client = client,
                     track = at,
@@ -386,14 +419,18 @@ object VortexAdaptiveDownloader {
                 )
             }
 
-            reportProgress(statusText = "Remuxing…", force = true)
-
             val outputExt = VortexRemuxer.resolveOutputContainer(
                 requestedContainer = spec.container,
                 videoCodecHint = plan.videoTrack?.codecHint?.ifBlank { spec.videoCodecHint } ?: spec.videoCodecHint,
                 audioCodecHint = plan.audioTrack?.codecHint?.ifBlank { spec.audioCodecHint } ?: spec.audioCodecHint,
                 audioOnly = spec.audioOnly || videoInput == null,
             )
+            val mergeLabel = if (videoInput != null && audioInput != null) {
+                "[Merger] Merging video + audio into ${outputExt.uppercase(Locale.US)}…"
+            } else {
+                "[Merger] Remuxing into ${outputExt.uppercase(Locale.US)}…"
+            }
+            reportProgress(statusText = mergeLabel, force = true)
             val baseStem = spec.filename.substringBeforeLast('.').ifBlank { "media" }
             val outDir = File(tempDir, "out").apply { mkdirs() }
             val outputFile = File(outDir, "$baseStem.$outputExt")
@@ -614,6 +651,13 @@ object VortexAdaptiveDownloader {
         onProgress: (VortexProgressSnapshot) -> Unit,
         consumeOutput: (InputStream) -> Unit,
     ): Pair<String, Double> {
+        onProgress(
+            VortexProgressSnapshot(
+                totalBytes = spec.totalBytes,
+                activeWorkers = maxWorkers,
+                statusText = "[Manifest] Resolving ${spec.kind.name} playlist…",
+            )
+        )
         val plan = resolvePlan(client, spec, isCancelled, isVpnBlocked)
         val videoTrack = plan.videoTrack ?: throw IOException("Private Vault requires a video stream")
         val audioTrack = plan.audioTrack
@@ -627,6 +671,8 @@ object VortexAdaptiveDownloader {
         val effectiveWorkers = maxWorkers.coerceIn(1, 8)
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         val downloadedBytes = AtomicLong(0L)
+        val totalVaultSegs = videoTrack.segments.size + (audioTrack?.segments?.size ?: 0)
+        val emittedVaultSegs = AtomicInteger(0)
         val lastProgressMs = AtomicLong(0L)
         val startMs = System.nanoTime() / 1_000_000L
 
@@ -635,13 +681,30 @@ object VortexAdaptiveDownloader {
             if (now - lastProgressMs.get() < 300L) return
             lastProgressMs.set(now)
             val dl = downloadedBytes.get()
+            val done = emittedVaultSegs.get()
             val sec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
+            val speed = (dl.toDouble() / sec).toLong().coerceAtLeast(0L)
+            val estTotal = when {
+                totalVaultSegs > 0 && done > 0 -> maxOf((dl.toDouble() * totalVaultSegs.toDouble() / done.toDouble()).toLong(), dl)
+                spec.totalBytes > 0L -> maxOf(spec.totalBytes, dl)
+                else -> -1L
+            }
+            val eta = if (estTotal > dl && speed > 0L) (estTotal - dl) / speed else -1L
+            val fills = if (totalVaultSegs > 0) listOf((done.toFloat() / totalVaultSegs.toFloat()).coerceIn(0f, 1f)) else emptyList()
+            val phaseLabel = if (totalVaultSegs > 0) {
+                if (audioTrack != null) "Video+Audio · $done/$totalVaultSegs" else "Video · $done/$totalVaultSegs"
+            } else {
+                if (audioTrack != null) "Video+Audio" else "Video"
+            }
             onProgress(
                 VortexProgressSnapshot(
                     downloadedBytes = dl,
-                    totalBytes = -1L,
-                    speedBytesPerSec = (dl.toDouble() / sec).toLong(),
+                    totalBytes = estTotal,
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta,
                     activeWorkers = effectiveWorkers,
+                    segmentFills = fills,
+                    phase = phaseLabel,
                 )
             )
         }
@@ -672,6 +735,7 @@ object VortexAdaptiveDownloader {
                                 writeChunk = { bytes ->
                                     pipeOut.write(bytes)
                                     downloadedBytes.addAndGet(bytes.size.toLong())
+                                    emittedVaultSegs.incrementAndGet()
                                     emitVaultProgress()
                                 },
                             )
@@ -712,6 +776,7 @@ object VortexAdaptiveDownloader {
                                         writeChunk = { bytes ->
                                             feeder.writeVideo(bytes)
                                             downloadedBytes.addAndGet(bytes.size.toLong())
+                                            emittedVaultSegs.incrementAndGet()
                                             emitVaultProgress()
                                         },
                                     )
@@ -732,6 +797,7 @@ object VortexAdaptiveDownloader {
                                         writeChunk = { bytes ->
                                             feeder.writeAudio(bytes)
                                             downloadedBytes.addAndGet(bytes.size.toLong())
+                                            emittedVaultSegs.incrementAndGet()
                                             emitVaultProgress()
                                         },
                                     )

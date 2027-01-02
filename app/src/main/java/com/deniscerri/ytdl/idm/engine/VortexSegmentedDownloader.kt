@@ -56,6 +56,7 @@ object VortexSegmentedDownloader {
         val cookieHeader: String = "",
         val netscapeCookies: String = "",
         val maxConnections: Int = 8,
+        val phaseLabel: String = "Download",
         val isCancelled: () -> Boolean = { false },
         val isVpnBlocked: () -> Boolean = { false },
         val onProgress: (VortexProgressSnapshot) -> Unit = {},
@@ -332,6 +333,7 @@ object VortexSegmentedDownloader {
                     etaSeconds = eta,
                     activeWorkers = activeWorkerCount.get(),
                     segmentFills = fills,
+                    phase = config.phaseLabel,
                 )
             )
             if (saveCheckpoints && nowMs - lastCheckpointMs.get() >= 1_500L) {
@@ -831,6 +833,7 @@ object VortexSegmentedDownloader {
                             speedBytesPerSec = speed,
                             etaSeconds = eta,
                             activeWorkers = effectiveWorkers,
+                            phase = config.phaseLabel,
                         )
                     )
                 }

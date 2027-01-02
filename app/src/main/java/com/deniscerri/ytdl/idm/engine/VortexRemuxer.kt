@@ -197,6 +197,28 @@ object VortexRemuxer {
         add(outputTarget)
     }
 
+    private fun applyRuntimeEnv(pb: ProcessBuilder, workDir: File, overrideHome: Boolean = false) {
+        val target = pb.environment()
+        for ((k, v) in RuntimeManager.getEnvironment()) {
+            if (v != null) target[k] = v
+        }
+        target["TMPDIR"] = workDir.absolutePath
+        if (overrideHome) {
+            target["HOME"] = workDir.absolutePath
+        }
+    }
+
+    private fun sanitizeStderrTail(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("""https?://\S+"""), "<url>")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(3)
+            .joinToString(" | ")
+        return cleaned.take(240)
+    }
+
     /**
      * Remuxes on-disk inputs (single file, concat list, or separate video + audio) into
      * [outputFile] for Normal downloads.
@@ -234,7 +256,7 @@ object VortexRemuxer {
         )
 
         val pb = ProcessBuilder(args).directory(workDir)
-        pb.environment().putAll(RuntimeManager.getEnvironment())
+        applyRuntimeEnv(pb, workDir, overrideHome = false)
         val proc = pb.start()
         RuntimeManager.idProcessMap[processId] = proc
         val done = AtomicBoolean(false)
@@ -318,26 +340,22 @@ object VortexRemuxer {
         )
 
         val pb = ProcessBuilder(args).directory(workDir)
-        pb.environment().putAll(RuntimeManager.getEnvironment())
-        pb.environment()["TMPDIR"] = workDir.absolutePath
-        pb.environment()["HOME"] = workDir.absolutePath
+        applyRuntimeEnv(pb, workDir, overrideHome = true)
 
         val proc = pb.start()
         RuntimeManager.idProcessMap[processId] = proc
         val done = AtomicBoolean(false)
         val feederError = AtomicReference<Throwable?>(null)
+        val errText = StringBuilder()
 
         val stderrDrain = kotlin.concurrent.thread(isDaemon = true, name = "vortex-vault-err") {
-            val buf = ByteArray(4096)
             try {
-                proc.errorStream.use { err ->
-                    while (err.read(buf) >= 0) {
-                        // Drain without retaining raw URLs/secrets in RAM
+                proc.errorStream.bufferedReader().useLines { lines ->
+                    lines.take(30).forEach { line ->
+                        if (errText.length < 2048) errText.appendLine(line)
                     }
                 }
             } catch (_: Throwable) {
-            } finally {
-                buf.fill(0)
             }
         }
         val cancelWatcher = kotlin.concurrent.thread(isDaemon = true, name = "vortex-vault-watch") {
@@ -368,15 +386,30 @@ object VortexRemuxer {
         }
 
         try {
-            proc.inputStream.use { stdout ->
-                consumeOutput(stdout)
+            var consumeErr: Throwable? = null
+            try {
+                proc.inputStream.use { stdout ->
+                    consumeOutput(stdout)
+                }
+            } catch (t: Throwable) {
+                consumeErr = t
             }
-            feeder.join(3_000L)
+            feeder.join(4_000L)
             val exitCode = if (proc.waitFor(5L, TimeUnit.SECONDS)) proc.exitValue() else -1
+            runCatching { stderrDrain.join(1_000L) }
             feederError.get()?.let { throw it }
             if (cancelled()) throw VortexCancelledException()
+            val detail = sanitizeStderrTail(errText.toString())
+            if (consumeErr != null) {
+                if (exitCode != 0 && detail.isNotEmpty()) {
+                    throw IOException("Vault remux failed (exit $exitCode): $detail", consumeErr)
+                }
+                throw consumeErr
+            }
             if (exitCode != 0) {
-                throw IOException("Vault remux terminated with code $exitCode")
+                throw IOException(
+                    "Vault remux terminated with code $exitCode${if (detail.isNotEmpty()) ": $detail" else ""}"
+                )
             }
         } finally {
             done.set(true)
@@ -460,26 +493,22 @@ object VortexRemuxer {
             cleanExt,
             useAdtsFilter,
         ).directory(workDir)
-        pb.environment().putAll(RuntimeManager.getEnvironment())
-        pb.environment()["TMPDIR"] = workDir.absolutePath
-        pb.environment()["HOME"] = workDir.absolutePath
+        applyRuntimeEnv(pb, workDir, overrideHome = true)
 
         val proc = pb.start()
         RuntimeManager.idProcessMap[processId] = proc
         val done = AtomicBoolean(false)
         val feederError = AtomicReference<Throwable?>(null)
+        val errText = StringBuilder()
 
         val stderrDrain = kotlin.concurrent.thread(isDaemon = true, name = "vortex-dual-err") {
-            val buf = ByteArray(4096)
             try {
-                proc.errorStream.use { err ->
-                    while (err.read(buf) >= 0) {
-                        // Drain without retaining raw secrets
+                proc.errorStream.bufferedReader().useLines { lines ->
+                    lines.take(30).forEach { line ->
+                        if (errText.length < 2048) errText.appendLine(line)
                     }
                 }
             } catch (_: Throwable) {
-            } finally {
-                buf.fill(0)
             }
         }
         val cancelWatcher = kotlin.concurrent.thread(isDaemon = true, name = "vortex-dual-watch") {
@@ -511,15 +540,32 @@ object VortexRemuxer {
         }
 
         try {
-            proc.inputStream.use { stdout ->
-                consumeOutput(stdout)
+            var consumeErr: Throwable? = null
+            try {
+                proc.inputStream.use { stdout ->
+                    consumeOutput(stdout)
+                }
+            } catch (t: Throwable) {
+                consumeErr = t
             }
             feederThread.join(5_000L)
             val exitCode = if (proc.waitFor(5L, TimeUnit.SECONDS)) proc.exitValue() else -1
+            runCatching { stderrDrain.join(1_000L) }
+            // Always surface producer error (e.g. SabrFallbackToYtDlp / network error) ahead of
+            // VaultImporter's generic "Empty media stream" so fallback triggers cleanly!
             feederError.get()?.let { throw it }
             if (cancelled()) throw VortexCancelledException()
+            val detail = sanitizeStderrTail(errText.toString())
+            if (consumeErr != null) {
+                if (exitCode != 0 && detail.isNotEmpty()) {
+                    throw IOException("Vault dual-stream remux failed (exit $exitCode): $detail", consumeErr)
+                }
+                throw consumeErr
+            }
             if (exitCode != 0) {
-                throw IOException("Vault dual-stream remux failed (exit $exitCode)")
+                throw IOException(
+                    "Vault dual-stream remux failed (exit $exitCode)${if (detail.isNotEmpty()) ": $detail" else ""}"
+                )
             }
         } finally {
             done.set(true)
@@ -558,7 +604,7 @@ object VortexRemuxer {
         else:
             cmd += ['-f', 'matroska', 'pipe:1']
 
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sys.stdout.buffer, stderr=sys.stderr.buffer, pass_fds=(v_r, a_r))
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=1, stderr=2, pass_fds=(v_r, a_r))
         os.close(v_r)
         os.close(a_r)
 

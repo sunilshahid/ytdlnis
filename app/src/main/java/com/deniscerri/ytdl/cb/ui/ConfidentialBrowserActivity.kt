@@ -199,6 +199,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var bridgeBound = false
     private var pendingHandoffToken: String? = null
     private var lockVaultOnClose: Boolean = false
+    private var externalActivityLaunchInFlight: Boolean = false
     private var lastCopiedBrowserText: String? = null
     private var backgroundLockAtElapsedMs: Long = 0L
     private var checkpointJob: Job? = null
@@ -236,7 +237,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 if (showFireBurnOverlay || closingInFlight) {
                     forceFinishFireBurnNow()
                 } else if (CbSessionManager.isUnlocked.value) {
-                    lockAndClose(fastKill = true)
+                    lockAndClose(fastKill = true, forceLockLinkedVault = true)
                 }
             }
         }
@@ -370,6 +371,44 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         }
                     }
 
+                    // Automatic zero-network DOM/runtime media discovery after page finishes loading
+                    // so Vimeo watch pages, embedded players, HLS demos, and multi-resolution players
+                    // light up the toolbar download badge & full quality list immediately.
+                    LaunchedEffect(
+                        stage,
+                        activeTab.id,
+                        activeTab.url,
+                        activeTab.isLoading,
+                        encryptedSettings.downloadEngine,
+                    ) {
+                        if (stage != Stage.BROWSER) return@LaunchedEffect
+                        if (encryptedSettings.downloadEngine != CbDownloadEngine.VORTEX_IDM) return@LaunchedEffect
+                        val url = activeTab.url
+                        if (activeTab.isBlank || activeTab.isLoading || !url.startsWith("http")) return@LaunchedEffect
+                        val ctrl = geckoController ?: return@LaunchedEffect
+                        delay(600L)
+                        if (!CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, url)) return@LaunchedEffect
+                        val firstScan = runCatching { ctrl.scanDomMedia() }.getOrNull()
+                        if (firstScan != null && CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, url)) {
+                            domAssistResult = firstScan
+                        }
+                        val latestAfterFirst = ctrl.activeTabModel()
+                        val stillEmpty = (latestAfterFirst?.detectedMedia.isNullOrEmpty()) &&
+                            latestAfterFirst?.youtubeState == null &&
+                            (firstScan?.videoElements.isNullOrEmpty())
+                        if (stillEmpty) {
+                            delay(1_800L)
+                            if (!CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, url)) return@LaunchedEffect
+                            val secondScan = runCatching { ctrl.scanDomMedia() }.getOrNull()
+                            if (secondScan != null &&
+                                secondScan.videoElements.isNotEmpty() &&
+                                CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, url)
+                            ) {
+                                domAssistResult = secondScan
+                            }
+                        }
+                    }
+
                     val activeTabIdmState = remember(
                         activeTab.url,
                         activeTab.title,
@@ -443,10 +482,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onDismissExternalUri = { pendingExternalUriPrompt = null },
                         onConfirmExternalUri = { uri ->
                             pendingExternalUriPrompt = null
+                            externalActivityLaunchInFlight = true
                             runCatching {
                                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 })
+                            }.onFailure {
+                                externalActivityLaunchInFlight = false
                             }
                         },
                         onResolveExtensionPrompt = { allow ->
@@ -495,7 +537,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onResetBrowserData = { handleWipeAllBrowserData() },
                         onOpenVpnApp = { vpn ->
                             vpnGuard.createLaunchIntent(vpn.packageName)?.let { launchIntent ->
-                                runCatching { startActivity(launchIntent) }
+                                externalActivityLaunchInFlight = true
+                                runCatching { startActivity(launchIntent) }.onFailure {
+                                    externalActivityLaunchInFlight = false
+                                }
                             }
                         },
                         onRefreshVpn = { vpnGuard.refresh() },
@@ -624,7 +669,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (CbSessionManager.isUnlocked.value && backgroundLockAtElapsedMs > 0L) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec > 0 && SystemClock.elapsedRealtime() - backgroundLockAtElapsedMs >= timeoutSec * 1000L) {
-                lockAndClose(fastKill = true)
+                lockAndClose(fastKill = true, forceLockLinkedVault = true)
                 return
             }
             backgroundLockAtElapsedMs = 0L
@@ -633,6 +678,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        externalActivityLaunchInFlight = false
         refreshWindowSecurity()
         vpnGuard.refresh()
         if (stage == Stage.VPN_GATE && vpnGuard.status.value.isVpnActive) {
@@ -640,6 +686,20 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         }
         if (CbSessionManager.isUnlocked.value && stage == Stage.BROWSER) {
             theftDetector.start(publicMeta.theftSensitivity)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (showFireBurnOverlay) {
+            forceFinishFireBurnNow()
+            return
+        }
+        if (CbSessionManager.isUnlocked.value &&
+            !externalActivityLaunchInFlight &&
+            CbSessionManager.settings.autoLockSeconds == 0
+        ) {
+            lockAndClose(fastKill = true, forceLockLinkedVault = true)
         }
     }
 
@@ -651,10 +711,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             forceFinishFireBurnNow()
             return
         }
-        if (CbSessionManager.isUnlocked.value) {
+        if (CbSessionManager.isUnlocked.value && !externalActivityLaunchInFlight) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec == 0) {
-                lockAndClose(fastKill = true)
+                lockAndClose(fastKill = true, forceLockLinkedVault = true)
             } else {
                 backgroundLockAtElapsedMs = SystemClock.elapsedRealtime()
                 scheduleSessionCheckpoint()
@@ -1596,7 +1656,18 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             } else {
                 null
             }
-            val spec = com.deniscerri.ytdl.idm.VortexJobSpec(
+                val combinedTotalBytes = if (submission.audioOnly) {
+                    audioTrack?.exactSizeBytes?.takeIf { it > 0L } ?: -1L
+                } else {
+                    val vSize = variant?.exactSizeBytes?.takeIf { it > 0L }
+                        ?: variant?.estimatedSizeBytes?.takeIf { it > 0L }
+                        ?: 0L
+                    val aSize = if (variant?.hasMuxedAudio == false) {
+                        audioTrack?.exactSizeBytes?.takeIf { it > 0L } ?: 0L
+                    } else 0L
+                    (vSize + aSize).takeIf { it > 0L } ?: submission.group.sourceRequest.totalBytes
+                }
+                val spec = com.deniscerri.ytdl.idm.VortexJobSpec(
                 url = if (isDash) submission.group.sourceRequest.url else targetUrl,
                 pageUrl = pageUrl,
                 audioUrl = separateAudioUrl,
@@ -1613,9 +1684,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 audioCodecHint = audioTrack?.codecFamily.orEmpty(),
                 targetHeight = variant?.height ?: 0,
                 durationMs = (submission.group.durationSec * 1000.0).toLong().coerceAtLeast(0L),
-                totalBytes = variant?.exactSizeBytes?.takeIf { it > 0L }
-                    ?: audioTrack?.exactSizeBytes?.takeIf { it > 0L }
-                    ?: submission.group.sourceRequest.totalBytes,
+                totalBytes = combinedTotalBytes,
                 etag = submission.group.sourceRequest.etag,
                 lastModified = submission.group.sourceRequest.lastModified,
                 inlineManifestBody = primaryInlineBody,
@@ -2008,7 +2077,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
-    private fun lockAndClose(fastKill: Boolean) {
+    private fun lockAndClose(fastKill: Boolean, forceLockLinkedVault: Boolean = false) {
         if (closingInFlight) return
         closingInFlight = true
         dismissPendingExtensionPromptAsDenied()
@@ -2020,7 +2089,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         clearBrowserClipboardIfNeeded()
-        if (lockVaultOnClose && publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT) {
+        if ((lockVaultOnClose || forceLockLinkedVault) && publicMeta.authMode == CbAuthMode.LINKED_TO_VAULT) {
             bridgeBinder?.let { CbKeyBridgeService.clientLockLinkedVault(it) }
         }
 

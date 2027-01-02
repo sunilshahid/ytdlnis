@@ -16,8 +16,10 @@ import com.deniscerri.ytdl.database.models.AudioPreferences
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.models.Format
 import com.deniscerri.ytdl.database.models.HistoryItem
+import com.deniscerri.ytdl.database.models.LogItem
 import com.deniscerri.ytdl.database.models.VideoPreferences
 import com.deniscerri.ytdl.database.repository.DownloadRepository
+import com.deniscerri.ytdl.database.repository.LogRepository
 import com.deniscerri.ytdl.idm.IdmMediaKind
 import com.deniscerri.ytdl.idm.VortexJobSpec
 import com.deniscerri.ytdl.idm.manifest.IdmFilenameResolver
@@ -29,10 +31,14 @@ import com.deniscerri.ytdl.util.LocaleUtil
 import com.deniscerri.ytdl.util.NotificationUtil
 import com.deniscerri.ytdl.util.WorkerEventBus
 import com.deniscerri.ytdl.work.DownloadWorker
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -110,7 +116,14 @@ object VortexTransferManager {
             if (spec.audioOnly) {
                 append(spec.audioCodecHint.ifBlank { "AUDIO" })
             } else {
-                if (spec.targetHeight > 0) append("${spec.targetHeight}p") else append(spec.kind.name)
+                val resLabel = when {
+                    spec.targetHeight >= 4320 -> "8K"
+                    spec.targetHeight >= 2880 -> "5K"
+                    spec.targetHeight >= 2160 -> "4K"
+                    spec.targetHeight > 0 -> "${spec.targetHeight}p"
+                    else -> spec.kind.name
+                }
+                append(resLabel)
                 if (spec.videoCodecHint.isNotBlank()) append(" ${spec.videoCodecHint}")
             }
         }
@@ -121,6 +134,13 @@ object VortexTransferManager {
             filesize = spec.totalBytes.coerceAtLeast(0L),
             _height = spec.targetHeight.takeIf { it > 0 }?.toString(),
         )
+        val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
+        val preferredDownloadPath = if (spec.audioOnly) {
+            prefs.getString("music_path", "").orEmpty().ifBlank { FileUtil.getDefaultAudioPath() }
+        } else {
+            prefs.getString("video_path", "").orEmpty().ifBlank { FileUtil.getDefaultVideoPath() }
+        }
+        val isIncognito = spec.isDecoy || prefs.getBoolean("incognito", false)
         val lastOrder = withContext(Dispatchers.IO) { dao.getLastQueueOrder() }
         val item = DownloadItem(
             id = 0L,
@@ -134,7 +154,7 @@ object VortexTransferManager {
             container = resolvedExt,
             downloadSections = "",
             allFormats = mutableListOf(),
-            downloadPath = if (spec.audioOnly) FileUtil.getDefaultAudioPath() else FileUtil.getDefaultVideoPath(),
+            downloadPath = preferredDownloadPath,
             website = host,
             downloadSize = if (spec.totalBytes > 0L) Formatter.formatFileSize(appCtx, spec.totalBytes) else "",
             playlistTitle = "",
@@ -146,7 +166,7 @@ object VortexTransferManager {
             status = DownloadRepository.Status.Queued.toString(),
             downloadStartTime = 0L,
             logID = null,
-            incognito = true,
+            incognito = isIncognito,
             queueOrder = lastOrder + 1,
             vaultMode = false,
             downloadEngine = engineTag,
@@ -247,13 +267,16 @@ object VortexTransferManager {
         downloadItem: DownloadItem,
         tempFileDir: File,
         isWorkerStopped: () -> Boolean,
+        notificationUtil: NotificationUtil = NotificationUtil(context.applicationContext),
     ): Boolean {
         val appCtx = context.applicationContext
         val itemId = downloadItem.id
         val db = DBManager.getInstance(appCtx)
         val dao = db.downloadDao
         val historyDao = db.historyDao
-        val notificationUtil = NotificationUtil(appCtx)
+        val logRepo = LogRepository(db.logDao)
+        val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
+        val logDownloads = !downloadItem.incognito && prefs.getBoolean("log_downloads", false)
         val cancelFlag = AtomicBoolean(false)
         cancelFlags[itemId] = cancelFlag
 
@@ -278,10 +301,66 @@ object VortexTransferManager {
             return false
         }
 
+        val engineLabel = when (spec.kind) {
+            IdmMediaKind.YOUTUBE_SABR -> "Vortex SABR"
+            IdmMediaKind.HLS -> "Vortex HLS"
+            IdmMediaKind.DASH -> "Vortex DASH"
+            else -> "Vortex ${spec.connections}×"
+        }
+        val logLock = Any()
+        val logBuffer = StringBuilder().apply {
+            append("[Vortex] Engine: $engineLabel\n")
+            append("[Vortex] Title: ${downloadItem.title}\n")
+            append("[Vortex] Format: ${downloadItem.format.format_note.ifBlank { spec.kind.name }} (${downloadItem.container})\n")
+            append("[Vortex] Destination: ${FileUtil.formatPath(downloadItem.downloadPath)}\n\n")
+        }
+        var activeLogId: Long? = downloadItem.logID
+        if (logDownloads && activeLogId == null) {
+            val created = LogItem(
+                id = 0L,
+                title = downloadItem.title.ifBlank { downloadItem.website.ifBlank { "Vortex download" } },
+                content = logBuffer.toString(),
+                format = downloadItem.format,
+                downloadType = downloadItem.type,
+                downloadTime = System.currentTimeMillis(),
+            )
+            activeLogId = withContext(Dispatchers.IO) { logRepo.insert(created) }
+            downloadItem.logID = activeLogId
+            withContext(Dispatchers.IO) { dao.update(downloadItem) }
+        }
+        val logScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var lastLoggedLine = ""
+        var lastLoggedMs = 0L
+
+        fun appendLogLine(line: String, forceFlush: Boolean = false) {
+            val clean = sanitizeLogLine(line)
+            if (clean.isBlank()) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            val snapshotToPersist = synchronized(logLock) {
+                val isPhaseLine = clean.startsWith("[") && !clean.contains("MB/s")
+                if (!forceFlush && !isPhaseLine && (clean == lastLoggedLine || now - lastLoggedMs < 1_500L)) {
+                    null
+                } else {
+                    lastLoggedLine = clean
+                    lastLoggedMs = now
+                    logBuffer.append(clean).append('\n')
+                    logBuffer.toString()
+                }
+            }
+            val lid = activeLogId
+            if (snapshotToPersist != null && logDownloads && lid != null && lid > 0L) {
+                logScope.launch {
+                    runCatching { logRepo.update(snapshotToPersist, lid, resetLog = true) }
+                }
+            }
+        }
+
         fun publishProgress(snap: VortexProgressSnapshot) {
-            _progressByItemId.value = _progressByItemId.value + (itemId to snap)
             val pct = snap.progressPercent
-            val line = formatProgressLine(appCtx, snap)
+            val line = formatProgressLine(appCtx, snap, pct)
+            val enriched = snap.copy(displayLine = line)
+            _progressByItemId.value = _progressByItemId.value + (itemId to enriched)
+            appendLogLine(line)
             WorkerEventBus.post(DownloadWorker.WorkerProgress(pct, line, itemId, downloadItem.logID))
             notificationUtil.updateDownloadNotification(
                 itemId.toInt(),
@@ -292,6 +371,15 @@ object VortexTransferManager {
                 NotificationUtil.DOWNLOAD_SERVICE_CHANNEL_ID,
             )
         }
+
+        // Emit immediate verbose connecting status so UI & notification never stall on "..."
+        publishProgress(
+            VortexProgressSnapshot(
+                totalBytes = spec.totalBytes,
+                activeWorkers = spec.connections,
+                statusText = "[$engineLabel] Connecting to media stream…",
+            )
+        )
 
         try {
             val baseClient = VortexHttpClientFactory.createBaseClient(appCtx)
@@ -327,23 +415,61 @@ object VortexTransferManager {
                 }
             }
 
-            // Move final file to user's download folder via FileUtil.moveFile
-            val outDir = finalTempFile.parentFile ?: tempFileDir
-            val keepCache = PreferenceManager.getDefaultSharedPreferences(appCtx).getBoolean("keep_cache", false)
-            val movedPaths = FileUtil.moveFile(outDir, appCtx, downloadItem.downloadPath, keepCache) { movePct ->
+            if (!finalTempFile.isFile || finalTempFile.length() <= 0L) {
+                throw IOException("Downloaded output file is missing or empty")
+            }
+
+            // Move final file safely into user's download folder and VERIFY existence before cleanup
+            val targetDestDir = downloadItem.downloadPath.ifBlank {
+                if (spec.audioOnly) FileUtil.getDefaultAudioPath() else FileUtil.getDefaultVideoPath()
+            }
+            val displayDest = FileUtil.formatPath(targetDestDir)
+            publishProgress(
+                VortexProgressSnapshot(
+                    downloadedBytes = finalTempFile.length(),
+                    totalBytes = finalTempFile.length(),
+                    statusText = "[Move] Saving to $displayDest…",
+                )
+            )
+            val keepCache = prefs.getBoolean("keep_cache", false)
+            val finalPaths = moveFinalFileSafely(
+                finalTempFile = finalTempFile,
+                appCtx = appCtx,
+                destDir = targetDestDir,
+                keepCache = keepCache,
+            ) { movePct ->
+                val moveLine = "[Move] Saving file… $movePct%"
                 WorkerEventBus.post(
-                    DownloadWorker.WorkerProgress(movePct, "Moving file… $movePct%", itemId, downloadItem.logID)
+                    DownloadWorker.WorkerProgress(movePct, moveLine, itemId, downloadItem.logID)
+                )
+                notificationUtil.updateDownloadNotification(
+                    itemId.toInt(),
+                    moveLine,
+                    movePct,
+                    0,
+                    downloadItem.title.ifEmpty { downloadItem.url },
+                    NotificationUtil.DOWNLOAD_SERVICE_CHANNEL_ID,
                 )
             }
-            val finalPaths = movedPaths.ifEmpty { listOf(finalTempFile.absolutePath) }
+            if (finalPaths.isEmpty()) {
+                throw IOException("Could not save downloaded file to $displayDest")
+            }
             FileUtil.scanMedia(finalPaths, appCtx)
+            appendLogLine("[Done] Saved to ${finalPaths.first()}", forceFlush = true)
+            activeLogId?.takeIf { logDownloads && it > 0L }?.let { lid ->
+                val fullText = synchronized(logLock) { logBuffer.toString() }
+                withContext(Dispatchers.IO) { runCatching { logRepo.update(fullText, lid, resetLog = true) } }
+            }
 
-            if (!downloadItem.incognito && finalPaths.isNotEmpty()) {
-                val firstFile = File(finalPaths.first())
-                val durSec = firstFile.getMediaDuration(appCtx)
+            if (!downloadItem.incognito) {
+                val firstPath = finalPaths.first()
+                val firstFile = File(firstPath)
+                val durSec = if (firstFile.isFile) firstFile.getMediaDuration(appCtx) else 0
                 if (durSec > 0) downloadItem.duration = durSec.toStringDuration(Locale.US)
-                downloadItem.format.filesize = firstFile.length()
-                downloadItem.format.container = firstFile.extension
+                if (firstFile.isFile && firstFile.length() > 0L) {
+                    downloadItem.format.filesize = firstFile.length()
+                    downloadItem.format.container = firstFile.extension
+                }
 
                 val historyItem = HistoryItem(
                     id = 0L,
@@ -357,7 +483,7 @@ object VortexTransferManager {
                     downloadPath = finalPaths,
                     website = downloadItem.website,
                     format = downloadItem.format,
-                    filesize = firstFile.length(),
+                    filesize = downloadItem.format.filesize.coerceAtLeast(if (firstFile.isFile) firstFile.length() else 0L),
                     downloadId = itemId,
                     command = "vortex",
                     searchTags = downloadItem.searchTags,
@@ -371,6 +497,7 @@ object VortexTransferManager {
             }
 
             withContext(Dispatchers.Main) {
+                notificationUtil.clearNotificationThrottleState(itemId.toInt())
                 notificationUtil.cancelDownloadNotification(itemId.toInt())
                 if (!downloadItem.incognito) {
                     val confTmp = Configuration(appCtx.resources.configuration)
@@ -392,16 +519,25 @@ object VortexTransferManager {
             withContext(Dispatchers.IO) { dao.delete(itemId) }
             return false
         } catch (fallback: SabrFallbackToYtDlp) {
-            // Same-row transparent fallback to yt-dlp
+            // Same-row transparent fallback to yt-dlp with valid yt-dlp format selector (not "sabr")
             val canonicalUrl = spec.sabrContext?.canonicalWatchUrl?.takeIf { it.isNotBlank() }
                 ?: spec.pageUrl.takeIf { it.isNotBlank() }
                 ?: downloadItem.url
             downloadItem.url = canonicalUrl
             downloadItem.downloadEngine = DownloadItem.ENGINE_YTDLP
+            downloadItem.format = downloadItem.format.copy(
+                format_id = when {
+                    spec.audioOnly -> "bestaudio"
+                    spec.targetHeight > 0 -> "${spec.targetHeight}p"
+                    else -> "best"
+                }
+            )
             withContext(Dispatchers.IO) { dao.update(downloadItem) }
             VortexSecretStore.removeVortexSpec(itemId)
+            val msg = "[Vortex] Switching to yt-dlp (${fallback.reason.take(64)})…"
+            appendLogLine(msg, forceFlush = true)
             WorkerEventBus.post(
-                DownloadWorker.WorkerProgress(0, "Switching to yt-dlp…", itemId, downloadItem.logID)
+                DownloadWorker.WorkerProgress(0, msg, itemId, downloadItem.logID)
             )
             return true
         } catch (expired: VortexLinkExpiredException) {
@@ -409,13 +545,17 @@ object VortexTransferManager {
             VortexSecretStore.removeVortexSpec(itemId)
             downloadItem.status = DownloadRepository.Status.LinkExpired.toString()
             withContext(Dispatchers.IO) { dao.update(downloadItem) }
+            notificationUtil.clearNotificationThrottleState(itemId.toInt())
             notificationUtil.cancelDownloadNotification(itemId.toInt())
+            val msg = "[Vortex] Link expired (HTTP ${expired.httpCode}) — tap Refresh Link"
+            appendLogLine(msg, forceFlush = true)
             WorkerEventBus.post(
-                DownloadWorker.WorkerProgress(0, "Link expired (HTTP ${expired.httpCode}) — tap Refresh Link", itemId, downloadItem.logID)
+                DownloadWorker.WorkerProgress(0, msg, itemId, downloadItem.logID)
             )
             return false
         } catch (_: VortexCancelledException) {
             // Keep .part + .vortex.meta if Paused; clean up if Cancelled
+            notificationUtil.clearNotificationThrottleState(itemId.toInt())
             notificationUtil.cancelDownloadNotification(itemId.toInt())
             val latestStatus = withContext(Dispatchers.IO) { dao.getNullableDownloadById(itemId)?.status }
             if (latestStatus != DownloadRepository.Status.Paused.toString()) {
@@ -425,15 +565,51 @@ object VortexTransferManager {
             }
             return false
         } catch (t: Throwable) {
+            notificationUtil.clearNotificationThrottleState(itemId.toInt())
             notificationUtil.cancelDownloadNotification(itemId.toInt())
             VortexSecretStore.removeVortexSpec(itemId)
+            val errMsg = sanitizeLogLine(t.message ?: t.javaClass.simpleName)
+            appendLogLine("[Error] $errMsg", forceFlush = true)
+            if (!downloadItem.incognito) {
+                val lid = activeLogId
+                val fullText = synchronized(logLock) { logBuffer.toString() }
+                if (lid == null || lid <= 0L) {
+                    val errLog = LogItem(
+                        id = 0L,
+                        title = downloadItem.title.ifBlank { downloadItem.website.ifBlank { "Vortex download" } },
+                        content = fullText,
+                        format = downloadItem.format,
+                        downloadType = downloadItem.type,
+                        downloadTime = System.currentTimeMillis(),
+                    )
+                    val insertedLogId = withContext(Dispatchers.IO) { logRepo.insert(errLog) }
+                    downloadItem.logID = insertedLogId
+                } else {
+                    withContext(Dispatchers.IO) { runCatching { logRepo.update(fullText, lid, resetLog = true) } }
+                }
+            }
             downloadItem.status = DownloadRepository.Status.Error.toString()
             withContext(Dispatchers.IO) { dao.update(downloadItem) }
+            if (!downloadItem.incognito) {
+                withContext(Dispatchers.Main) {
+                    val confTmp = Configuration(appCtx.resources.configuration)
+                    confTmp.setLocale(LocaleUtil.currentLocale())
+                    val localizedRes = appCtx.createConfigurationContext(confTmp).resources
+                    notificationUtil.createDownloadErrored(
+                        itemId,
+                        downloadItem.title.ifEmpty { downloadItem.url },
+                        errMsg,
+                        downloadItem.logID,
+                        localizedRes,
+                    )
+                }
+            }
             WorkerEventBus.post(
-                DownloadWorker.WorkerProgress(100, t.message ?: "Vortex download failed", itemId, downloadItem.logID)
+                DownloadWorker.WorkerProgress(100, errMsg, itemId, downloadItem.logID)
             )
             return false
         } finally {
+            logScope.cancel()
             cancelFlags.remove(itemId)
             _progressByItemId.value = _progressByItemId.value - itemId
         }
@@ -473,6 +649,7 @@ object VortexTransferManager {
             audioCodecHint = spec.audioCodecHint,
         )
 
+        val videoPhase = if (spec.audioOnly) "Audio" else "Video"
         val videoRes = VortexSegmentedDownloader.downloadToFile(
             baseClient = baseClient,
             config = VortexSegmentedDownloader.RequestConfig(
@@ -481,6 +658,7 @@ object VortexTransferManager {
                 cookieHeader = spec.cookieHeader,
                 netscapeCookies = spec.netscapeCookies,
                 maxConnections = spec.connections,
+                phaseLabel = videoPhase,
                 isCancelled = isCancelled,
                 isVpnBlocked = isVpnBlocked,
                 onProgress = onProgress,
@@ -493,6 +671,7 @@ object VortexTransferManager {
 
         val separateAudioUrl = if (!spec.audioOnly) spec.audioUrl?.takeIf { it.isNotBlank() } else null
         if (separateAudioUrl != null) {
+            onProgress(VortexProgressSnapshot(statusText = "[Audio] Starting audio stream…"))
             val audioPart = File(tempDir, "audio.part")
             val audioRes = VortexSegmentedDownloader.downloadToFile(
                 baseClient = baseClient,
@@ -502,14 +681,22 @@ object VortexTransferManager {
                     cookieHeader = spec.cookieHeader,
                     netscapeCookies = spec.netscapeCookies,
                     maxConnections = spec.connections.coerceAtMost(4),
+                    phaseLabel = "Audio",
                     isCancelled = isCancelled,
                     isVpnBlocked = isVpnBlocked,
+                    onProgress = onProgress,
                 ),
                 tempDir = tempDir,
                 partFile = audioPart,
                 saveCheckpoints = false,
             )
-            onProgress(VortexProgressSnapshot(downloadedBytes = videoRes.totalBytes, totalBytes = videoRes.totalBytes, statusText = "Remuxing…"))
+            onProgress(
+                VortexProgressSnapshot(
+                    downloadedBytes = videoRes.totalBytes,
+                    totalBytes = videoRes.totalBytes,
+                    statusText = "[Merger] Merging video + audio into ${outExt.uppercase(Locale.US)}…",
+                )
+            )
             VortexRemuxer.remuxDiskFiles(
                 processId = processId,
                 workDir = tempDir,
@@ -580,7 +767,83 @@ object VortexTransferManager {
         )
     }
 
-    private fun formatProgressLine(context: Context, snap: VortexProgressSnapshot): String {
+    private suspend fun moveFinalFileSafely(
+        finalTempFile: File,
+        appCtx: Context,
+        destDir: String,
+        keepCache: Boolean,
+        onProgress: (Int) -> Unit,
+    ): List<String> {
+        val outDir = finalTempFile.parentFile ?: finalTempFile
+        val expectedBytes = finalTempFile.length()
+        val moved = runCatching {
+            FileUtil.moveFile(outDir, appCtx, destDir, keepCache, onProgress)
+        }.getOrDefault(emptyList())
+        val verifiedMoved = moved.filter { path ->
+            if (path.startsWith("content://")) {
+                FileUtil.exists(path)
+            } else {
+                val f = File(path)
+                f.isFile && f.length() > 0L
+            }
+        }
+        if (verifiedMoved.isNotEmpty()) {
+            return verifiedMoved
+        }
+
+        // Direct verified fallback copy if FileUtil.moveFile returned empty without moving the file
+        if (!finalTempFile.isFile || finalTempFile.length() <= 0L) {
+            return emptyList()
+        }
+        val targetFolder = File(FileUtil.formatPath(destDir))
+        if (!targetFolder.exists()) targetFolder.mkdirs()
+        if (!targetFolder.isDirectory || !targetFolder.canWrite()) {
+            return emptyList()
+        }
+        var destFile = File(targetFolder, finalTempFile.name)
+        var counter = 1
+        while (destFile.exists()) {
+            val ext = finalTempFile.extension
+            val base = finalTempFile.nameWithoutExtension
+            val candidateName = if (ext.isNotEmpty()) "$base ($counter).$ext" else "$base ($counter)"
+            destFile = File(targetFolder, candidateName)
+            counter++
+        }
+        withContext(Dispatchers.IO) {
+            val buf = ByteArray(256 * 1024)
+            var copied = 0L
+            var lastPct = -1
+            finalTempFile.inputStream().use { input ->
+                destFile.outputStream().use { output ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                        copied += n
+                        val pct = if (expectedBytes > 0L) ((copied * 100L) / expectedBytes).toInt().coerceIn(0, 100) else 0
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+        }
+        return if (destFile.isFile && destFile.length() >= expectedBytes && destFile.length() > 0L) {
+            if (!keepCache) runCatching { finalTempFile.delete() }
+            listOf(destFile.absolutePath)
+        } else {
+            runCatching { destFile.delete() }
+            emptyList()
+        }
+    }
+
+    private fun sanitizeLogLine(raw: String): String {
+        return raw.replace(Regex("https?://\\S+"), "<url>").trim()
+    }
+
+    private fun formatProgressLine(context: Context, snap: VortexProgressSnapshot, pct: Int = snap.progressPercent): String {
         if (snap.statusText.isNotBlank()) return snap.statusText
         val dl = Formatter.formatShortFileSize(context, snap.downloadedBytes.coerceAtLeast(0L))
         val speed = if (snap.speedBytesPerSec > 0L) {
@@ -589,12 +852,15 @@ object VortexTransferManager {
         val total = if (snap.totalBytes > 0L) Formatter.formatShortFileSize(context, snap.totalBytes) else ""
         val eta = if (snap.etaSeconds in 1L..86_400L) formatEta(snap.etaSeconds) else ""
         val conn = if (snap.activeWorkers > 1) "${snap.activeWorkers}×" else ""
-        return buildList {
+        val prefix = snap.phase.trim().takeIf { it.isNotEmpty() }?.let { "[$it] " } ?: ""
+        val stats = buildList {
+            if (pct > 0) add("$pct%")
             if (total.isNotBlank()) add("$dl / $total") else add(dl)
             if (speed.isNotBlank()) add(speed)
             if (eta.isNotBlank()) add("ETA $eta")
             if (conn.isNotBlank()) add(conn)
         }.joinToString(" · ")
+        return prefix + stats
     }
 
     private fun formatEta(sec: Long): String {

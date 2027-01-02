@@ -188,4 +188,12 @@ class IdmVimeoPlaylistParserTest {
         assertEquals(listOf(1080, 720, 480, 240), grp.variants.map { it.height })
         assertEquals("1080p", state.topQualityBadge)
     }
+
+    @Test
+    fun builds8kAnd4kVideoLabelsAccurately() {
+        assertEquals("8K60", IdmHlsParser.buildVideoLabel(4320, 7680, 60, 30_000_000L))
+        assertEquals("8K", IdmHlsParser.buildVideoLabel(4320, 7680, 30, 25_000_000L))
+        assertEquals("4K60", IdmHlsParser.buildVideoLabel(2160, 3840, 60, 15_000_000L))
+        assertEquals("5K", IdmHlsParser.buildVideoLabel(2880, 5120, 30, 18_000_000L))
+    }
 }

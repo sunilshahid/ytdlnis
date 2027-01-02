@@ -382,6 +382,8 @@ object IdmHlsParser {
     internal fun buildVideoLabel(height: Int, width: Int, fps: Int, bandwidthBps: Long): String {
         val h = if (height > 0) height else inferHeightFromWidth(width)
         val base = when {
+            h >= 4320 -> "8K"
+            h >= 2880 -> "5K"
             h >= 2160 -> "4K"
             h >= 1440 -> "1440p"
             h > 0 -> "${h}p"
@@ -392,6 +394,8 @@ object IdmHlsParser {
     }
 
     private fun inferHeightFromWidth(width: Int): Int = when {
+        width >= 7600 -> 4320
+        width >= 5100 -> 2880
         width >= 3800 -> 2160
         width >= 2500 -> 1440
         width >= 1900 -> 1080

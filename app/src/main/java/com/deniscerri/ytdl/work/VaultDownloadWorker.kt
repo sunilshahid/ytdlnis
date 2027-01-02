@@ -591,13 +591,24 @@ class VaultDownloadWorker(
 
         fun onVortexProgress(snap: com.deniscerri.ytdl.idm.engine.VortexProgressSnapshot) {
             val now = android.os.SystemClock.elapsedRealtime()
-            if (now - lastUiUpdate < 400L) return
+            if (snap.statusText.isBlank() && now - lastUiUpdate < 350L) return
             lastUiUpdate = now
-            val sizeTxt = android.text.format.Formatter.formatShortFileSize(context, snap.downloadedBytes)
-            val spdTxt = if (snap.speedBytesPerSec > 0L) {
-                " · ${android.text.format.Formatter.formatShortFileSize(context, snap.speedBytesPerSec)}/s"
-            } else ""
-            VaultDownloadQueue.updateProgress(vaultUuid, snap.progressPercent, "$sizeTxt$spdTxt")
+            val text = if (snap.statusText.isNotBlank()) {
+                snap.statusText
+            } else {
+                val pct = snap.progressPercent
+                val dl = android.text.format.Formatter.formatShortFileSize(context, snap.downloadedBytes)
+                val total = if (snap.totalBytes > 0L) {
+                    " / ${android.text.format.Formatter.formatShortFileSize(context, snap.totalBytes)}"
+                } else ""
+                val spd = if (snap.speedBytesPerSec > 0L) {
+                    " · ${android.text.format.Formatter.formatShortFileSize(context, snap.speedBytesPerSec)}/s"
+                } else ""
+                val phasePrefix = snap.phase.trim().takeIf { it.isNotEmpty() }?.let { "[$it] " } ?: ""
+                val pctPrefix = if (pct > 0) "$pct% · " else ""
+                "$phasePrefix$pctPrefix$dl$total$spd"
+            }
+            VaultDownloadQueue.updateProgress(vaultUuid, snap.progressPercent, text)
         }
 
         try {
@@ -684,6 +695,7 @@ class VaultDownloadWorker(
                                                             cookieHeader = effectiveSpec.cookieHeader,
                                                             netscapeCookies = effectiveSpec.netscapeCookies,
                                                             maxConnections = (maxWorkers - 1).coerceAtLeast(1),
+                                                            phaseLabel = "Video",
                                                             isCancelled = cancelled,
                                                             isVpnBlocked = isVpnBlocked,
                                                             onProgress = ::onVortexProgress,
@@ -741,6 +753,7 @@ class VaultDownloadWorker(
                                                         cookieHeader = effectiveSpec.cookieHeader,
                                                         netscapeCookies = effectiveSpec.netscapeCookies,
                                                         maxConnections = maxWorkers,
+                                                        phaseLabel = "Video",
                                                         isCancelled = cancelled,
                                                         isVpnBlocked = isVpnBlocked,
                                                         onProgress = ::onVortexProgress,
@@ -757,9 +770,15 @@ class VaultDownloadWorker(
                                     }
                                 }
                                 try {
-                                    pipedIn.use { inp -> consumeUnit(inp) }
+                                    var consumeErr: Throwable? = null
+                                    try {
+                                        pipedIn.use { inp -> consumeUnit(inp) }
+                                    } catch (t: Throwable) {
+                                        consumeErr = t
+                                    }
                                     producer.join(5_000L)
                                     producerErr.get()?.let { throw it }
+                                    if (consumeErr != null) throw consumeErr
                                 } finally {
                                     runCatching { pipedIn.close() }
                                     runCatching { pipedOut.close() }

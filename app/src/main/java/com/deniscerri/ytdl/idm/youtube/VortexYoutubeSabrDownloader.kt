@@ -172,9 +172,58 @@ object VortexYoutubeSabrDownloader {
         var consecutiveEmptyRounds = 0
         var totalBytesWritten = 0L
         val startMs = System.nanoTime() / 1_000_000L
+        var lastProgressEmitMs = 0L
         val safeHeaders = VortexHeaderSanitizer.sanitizeHeaders(spec.headers)
 
         val expectedDurationMs = sabr.durationMs.takeIf { it > 0L } ?: spec.durationMs
+        val knownTotalBytes = spec.totalBytes.takeIf { it > 0L } ?: -1L
+        val targetHeight = sabr.selectedVideoFormat?.height?.takeIf { it > 0 } ?: spec.targetHeight
+        val preferVp9 = spec.videoCodecHint.equals("VP9", ignoreCase = true) ||
+            (sabr.selectedVideoFormat?.mimeType?.contains("vp9", ignoreCase = true) == true)
+        val drcEnabled = sabr.selectedAudioFormat?.isDrc == true
+
+        fun emitLiveProgress(force: Boolean) {
+            val nowMs = System.nanoTime() / 1_000_000L
+            if (!force && nowMs - lastProgressEmitMs < 350L) return
+            lastProgressEmitMs = nowMs
+            val elapsedSec = ((nowMs - startMs).coerceAtLeast(1L)) / 1000.0
+            val speed = (totalBytesWritten.toDouble() / elapsedSec).toLong().coerceAtLeast(0L)
+            val minProgressFrac = tracks.values.minOfOrNull { t ->
+                val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
+                if (t.completed) 1f else if (target > 0L) (t.bufferedDurationMs.toFloat() / target.toFloat()).coerceIn(0f, 1f) else 0f
+            } ?: 0f
+            val estTotal = when {
+                knownTotalBytes > 0L -> maxOf(knownTotalBytes, totalBytesWritten)
+                minProgressFrac > 0.02f -> (totalBytesWritten.toDouble() / minProgressFrac.toDouble()).toLong()
+                else -> -1L
+            }
+            val eta = if (estTotal > totalBytesWritten && speed > 0L) (estTotal - totalBytesWritten) / speed else -1L
+            val videoTrack = tracks.values.firstOrNull { it.isVideo }
+            val audioTrack = tracks.values.firstOrNull { !it.isVideo }
+            fun trackPct(t: TrackState): Int {
+                if (t.completed) return 100
+                val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
+                return if (target > 0L) ((t.bufferedDurationMs * 100L) / target).toInt().coerceIn(0, 99) else 0
+            }
+            val phaseLabel = buildList {
+                videoTrack?.let { add("Video ${trackPct(it)}%") }
+                audioTrack?.let { add("Audio ${trackPct(it)}%") }
+            }.joinToString(" · ")
+            onProgress(
+                VortexProgressSnapshot(
+                    downloadedBytes = totalBytesWritten,
+                    totalBytes = estTotal,
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta,
+                    activeWorkers = tracks.size,
+                    segmentFills = tracks.values.map { t ->
+                        val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
+                        if (t.completed) 1f else if (target > 0L) (t.bufferedDurationMs.toFloat() / target.toFloat()).coerceIn(0f, 1f) else 0f
+                    },
+                    phase = phaseLabel,
+                )
+            )
+        }
 
         try {
             for (round in 1..MAX_SABR_ROUNDS) {
@@ -222,6 +271,9 @@ object VortexYoutubeSabrDownloader {
                         poTokenRaw = poTokenRaw,
                         playbackCookieRaw = playbackCookieRaw,
                         sabrContexts = activeContexts,
+                        targetHeight = targetHeight,
+                        preferVp9 = preferVp9,
+                        drcEnabled = drcEnabled,
                     )
                 )
 
@@ -346,6 +398,7 @@ object VortexYoutubeSabrDownloader {
                                                             track.completed = true
                                                         }
                                                     }
+                                                    emitLiveProgress(force = false)
                                                 } else {
                                                     data.fill(0)
                                                 }
@@ -444,31 +497,16 @@ object VortexYoutubeSabrDownloader {
                     }
                 }
 
-                val elapsedSec = (((System.nanoTime() / 1_000_000L) - startMs).coerceAtLeast(1L)) / 1000.0
-                val speed = (totalBytesWritten.toDouble() / elapsedSec).toLong()
-                val minProgressFrac = tracks.values.minOfOrNull { t ->
-                    val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
-                    if (target > 0L) (t.bufferedDurationMs.toFloat() / target.toFloat()).coerceIn(0f, 1f) else 0f
-                } ?: 0f
-                val estTotal = if (minProgressFrac > 0.02f) {
-                    (totalBytesWritten.toDouble() / minProgressFrac.toDouble()).toLong()
-                } else -1L
-                val eta = if (estTotal > totalBytesWritten && speed > 0L) (estTotal - totalBytesWritten) / speed else -1L
-                onProgress(
-                    VortexProgressSnapshot(
-                        downloadedBytes = totalBytesWritten,
-                        totalBytes = estTotal,
-                        speedBytesPerSec = speed,
-                        etaSeconds = eta,
-                        activeWorkers = tracks.size,
-                        segmentFills = tracks.values.map { t ->
-                            val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
-                            if (t.completed) 1f else if (target > 0L) (t.bufferedDurationMs.toFloat() / target.toFloat()).coerceIn(0f, 1f) else 0f
-                        },
-                    )
-                )
+                emitLiveProgress(force = true)
 
-                if (backoffMs > 0L) delay(backoffMs)
+                if (backoffMs > 0L) {
+                    val effectiveDelay = if (receivedMediaBytesThisRound > 0L) {
+                        backoffMs.coerceAtMost(150L)
+                    } else {
+                        backoffMs.coerceAtMost(2_500L)
+                    }
+                    delay(effectiveDelay)
+                }
             }
 
             if (totalBytesWritten <= 0L) {
@@ -537,7 +575,12 @@ object VortexYoutubeSabrDownloader {
         val stem = spec.filename.substringBeforeLast('.').ifBlank { "youtube_video" }
         val outFile = File(outDir, "$stem.$outExt")
 
-        onProgress(VortexProgressSnapshot(statusText = "Remuxing…"))
+        val mergeMsg = if (hasVideo && hasAudio) {
+            "[Merger] Merging video + audio into ${outExt.uppercase()}…"
+        } else {
+            "[Merger] Remuxing into ${outExt.uppercase()}…"
+        }
+        onProgress(VortexProgressSnapshot(statusText = mergeMsg))
         VortexRemuxer.remuxDiskFiles(
             processId = processId,
             workDir = tempDir,

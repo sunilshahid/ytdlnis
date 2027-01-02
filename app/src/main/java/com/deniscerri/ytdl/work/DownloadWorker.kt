@@ -236,6 +236,7 @@ class DownloadWorker(
                                 downloadItem = downloadItem,
                                 tempFileDir = tempFileDir,
                                 isWorkerStopped = { this@DownloadWorker.isStopped },
+                                notificationUtil = notificationUtil,
                             )
                             if (!fallbackToYtDlp) {
                                 return@block

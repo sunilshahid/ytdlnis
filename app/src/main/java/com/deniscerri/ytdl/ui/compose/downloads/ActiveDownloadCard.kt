@@ -91,6 +91,16 @@ fun ActiveDownloadCard(
     val vortexMap by VortexTransferManager.progressByItemId.collectAsStateWithLifecycle()
     val vortexSnap = if (isVortexEngine) vortexMap[item.id] else null
     val segmentFills = vortexSnap?.segmentFills.orEmpty()
+    val effectiveProgress = if (isVortexEngine && vortexSnap != null && vortexSnap.progressPercent > 0) {
+        vortexSnap.progressPercent
+    } else {
+        progress
+    }
+    val effectiveOutput = if (isVortexEngine && vortexSnap != null) {
+        vortexSnap.displayLine.ifBlank { vortexSnap.statusText.ifBlank { output } }
+    } else {
+        output
+    }
     val displayTitle = item.title.ifEmpty { item.playlistTitle.ifEmpty { item.url } }
 
     val authorDuration = buildString {
@@ -119,8 +129,8 @@ fun ActiveDownloadCard(
     if (!useBigCardDesign) {
         val statusText = when {
             isPaused -> stringResource(R.string.exo_download_paused)
-            !output.isNullOrBlank() -> output
-            progress > 0 -> "$progress%"
+            !effectiveOutput.isNullOrBlank() -> effectiveOutput
+            effectiveProgress > 0 -> "$effectiveProgress%"
             else -> "..."
         }
         Surface(
@@ -189,13 +199,13 @@ fun ActiveDownloadCard(
                     if (isVortexEngine && segmentFills.size > 1) {
                         VortexSegmentProgressBar(
                             segmentFills = segmentFills,
-                            overallProgress = (progress / 100f).coerceIn(0f, 1f),
+                            overallProgress = (effectiveProgress / 100f).coerceIn(0f, 1f),
                             isPaused = isPaused,
                             barHeight = 5.dp,
                         )
-                    } else if (!isPaused && progress > 0) {
+                    } else if (!isPaused && effectiveProgress > 0) {
                         LinearProgressIndicator(
-                            progress = { progress / 100f },
+                            progress = { effectiveProgress / 100f },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
@@ -214,7 +224,7 @@ fun ActiveDownloadCard(
                         )
                     } else {
                         LinearProgressIndicator(
-                            progress = { (progress / 100f).coerceIn(0f, 1f) },
+                            progress = { (effectiveProgress / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
@@ -321,7 +331,7 @@ fun ActiveDownloadCard(
             if (isVortexEngine && segmentFills.size > 1) {
                 VortexSegmentProgressBar(
                     segmentFills = segmentFills,
-                    overallProgress = (progress / 100f).coerceIn(0f, 1f),
+                    overallProgress = (effectiveProgress / 100f).coerceIn(0f, 1f),
                     isPaused = isPaused,
                     barHeight = 5.dp,
                     trackColor = Color.White.copy(alpha = 0.25f),
@@ -329,9 +339,9 @@ fun ActiveDownloadCard(
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
-            } else if (!isPaused && progress > 0) {
+            } else if (!isPaused && effectiveProgress > 0) {
                 LinearProgressIndicator(
-                    progress = { progress / 100f },
+                    progress = { effectiveProgress / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
@@ -339,7 +349,7 @@ fun ActiveDownloadCard(
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = Color.Transparent,
                 )
-            } else if (!isPaused && progress <= 0) {
+            } else if (!isPaused && effectiveProgress <= 0) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -486,8 +496,8 @@ fun ActiveDownloadCard(
                 // Bottom: Monospace live output text (clickable to view log)
                 val statusText = when {
                     isPaused -> stringResource(R.string.exo_download_paused)
-                    !output.isNullOrBlank() -> output
-                    progress > 0 -> "$progress%"
+                    !effectiveOutput.isNullOrBlank() -> effectiveOutput
+                    effectiveProgress > 0 -> "$effectiveProgress%"
                     else -> "..."
                 }
 

@@ -406,6 +406,7 @@ class CbGeckoController(
         val tab = tabs.firstOrNull { it.id == tabId } ?: return
         tab.model = tab.model.copy(url = url, detectedMedia = emptyList(), loadError = null)
         publishTabsState()
+        clearBridgeMediaCacheAsync()
         tab.session.loadUri(url)
     }
 
@@ -461,6 +462,7 @@ class CbGeckoController(
             active.scrollY = 0
             active.model = active.model.copy(loadError = null)
             publishTabsState()
+            clearBridgeMediaCacheAsync()
             active.session.reload()
         }
     }
@@ -1100,15 +1102,30 @@ class CbGeckoController(
                 val catalogJson = obj.optString("catalogJson", "")
                 val topUrl = obj.optString("topLevelUrl", "")
                 if (videoId.isBlank() || catalogJson.isBlank()) return
+                val catalogParsed = runCatching { JSONObject(catalogJson) }.getOrNull()
+                val catalogSabrUrl = catalogParsed
+                    ?.optJSONObject("streamingData")
+                    ?.optString("serverAbrStreamingUrl", "")
+                    .orEmpty()
+                val catalogUstreamer = catalogParsed
+                    ?.optJSONObject("playerConfig")
+                    ?.optString("videoPlaybackUstreamerConfig", "")
+                    .orEmpty()
                 mainHandler.post {
                     val target = findTabForDetectedUrl(topUrl) ?: currentManagedTab() ?: return@post
                     val prev = target.model.youtubeState
                     val next = if (prev != null && prev.videoId == videoId) {
-                        prev.copy(catalogJson = catalogJson)
+                        prev.copy(
+                            catalogJson = catalogJson,
+                            sabrStreamingUrl = prev.sabrStreamingUrl.ifBlank { catalogSabrUrl },
+                            ustreamerConfigB64 = prev.ustreamerConfigB64.ifBlank { catalogUstreamer },
+                        )
                     } else {
                         com.deniscerri.ytdl.cb.ui.CbYoutubeTabState(
                             videoId = videoId,
                             catalogJson = catalogJson,
+                            sabrStreamingUrl = catalogSabrUrl,
+                            ustreamerConfigB64 = catalogUstreamer,
                         )
                     }
                     target.model = target.model.copy(youtubeState = next)
@@ -1164,6 +1181,14 @@ class CbGeckoController(
         }
     }
 
+    private fun clearBridgeMediaCacheAsync() {
+        val port = nativePort ?: return
+        val payload = JSONObject()
+            .put("cmd", "clear_tab_media")
+            .put("reqId", "clr_${reqSeq.getAndIncrement()}")
+        mainHandler.post { runCatching { port.postMessage(payload) } }
+    }
+
     private suspend fun sendBridgeRpc(payload: JSONObject, timeoutMs: Long): JSONObject? {
         val port = nativePort ?: return null
         val reqId = "r_${reqSeq.getAndIncrement()}"
@@ -1200,10 +1225,18 @@ class CbGeckoController(
                     !nextYtVideoId.isNullOrBlank() &&
                         tab.model.youtubeState?.videoId == nextYtVideoId
                 )
+                val retainedMedia = if (sameDocument) {
+                    tab.model.detectedMedia
+                } else {
+                    tab.model.detectedMedia.filter { m ->
+                        val docRef = m.topLevelUrl.ifBlank { m.documentUrl }
+                        docRef.isNotBlank() && CbUrlNormalizer.isSameLogicalDocument(docRef, nextUrl)
+                    }
+                }
                 tab.model = tab.model.copy(
                     url = nextUrl,
                     isSecure = nextUrl.startsWith("https://", ignoreCase = true),
-                    detectedMedia = if (sameDocument) tab.model.detectedMedia else emptyList(),
+                    detectedMedia = retainedMedia,
                     youtubeState = if (keepYoutubeState) tab.model.youtubeState else null,
                 )
                 publishTabsState()
@@ -1288,6 +1321,7 @@ class CbGeckoController(
                 val nextYtVideoId = extractYoutubeVideoId(url)
                 val keepYoutubeState = !nextYtVideoId.isNullOrBlank() &&
                     tab.model.youtubeState?.videoId == nextYtVideoId
+                clearBridgeMediaCacheAsync()
                 tab.model = tab.model.copy(
                     url = url,
                     isLoading = true,

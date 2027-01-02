@@ -16,7 +16,9 @@ const MAX_MANIFEST_TEE_BYTES = 1024 * 1024; // 1 MiB in-RAM tee cap for HLS/DASH
 const MAX_YT_PLAYER_TEE_BYTES = 4 * 1024 * 1024; // 4 MiB transient RAM cap for /youtubei/v1/player
 const MAX_MANIFEST_IPC_BYTES = 512 * 1024;  // 512 KiB over native messaging
 const PEEK_MAGIC_MAX_BYTES = 512;           // Split-chunk magic-byte accumulator
-const MAX_ACTIVE_FILTERS = 6;
+const MAX_MANIFEST_FILTERS = 12;
+const MAX_AMBIGUOUS_FILTERS = 4;
+const FILTER_SAFETY_TIMEOUT_MS = 20 * 1000;
 
 const AD_OR_TRACKER_HINTS = [
   "doubleclick.net",
@@ -82,7 +84,8 @@ const ALLOWED_REQUEST_HEADERS = new Set([
 let port = null;
 let reconnectTimer = null;
 let deepStreamSniffing = true;
-let activeFilterCount = 0;
+let activeManifestFilterCount = 0;
+let activeAmbiguousFilterCount = 0;
 
 const seenMediaByTab = new Map();
 const recentMediaContextByUrl = new Map();
@@ -528,9 +531,42 @@ async function handleNativeMessage(msg) {
         let domData = null;
         try {
           if (browser.tabs && typeof browser.tabs.executeScript === "function") {
-            const results = await browser.tabs.executeScript({ file: "dom_assist.js" });
-            if (Array.isArray(results) && results.length > 0 && results[0] && typeof results[0] === "object") {
-              domData = results[0];
+            let results = null;
+            try {
+              results = await browser.tabs.executeScript({ file: "dom_assist.js", allFrames: true });
+            } catch (_) {
+              results = await browser.tabs.executeScript({ file: "dom_assist.js" });
+            }
+            if (Array.isArray(results) && results.length > 0) {
+              const valid = results.filter((r) => r && typeof r === "object");
+              if (valid.length > 0) {
+                const top = valid[0];
+                const mergedElements = [];
+                const seenSrc = new Set();
+                let posterUrl = top.posterUrl || "";
+                for (let f = 0; f < valid.length; f++) {
+                  const frame = valid[f];
+                  if (!posterUrl && frame.posterUrl) posterUrl = frame.posterUrl;
+                  const els = Array.isArray(frame.videoElements) ? frame.videoElements : [];
+                  for (let j = 0; j < els.length && mergedElements.length < 32; j++) {
+                    const el = els[j];
+                    if (!el || typeof el !== "object") continue;
+                    const src = typeof el.src === "string" ? el.src : "";
+                    if (src) {
+                      if (seenSrc.has(src)) continue;
+                      seenSrc.add(src);
+                    }
+                    mergedElements.push(el);
+                  }
+                }
+                domData = {
+                  pageUrl: top.pageUrl || "",
+                  pageTitle: top.pageTitle || "",
+                  ogTitle: top.ogTitle || "",
+                  posterUrl,
+                  videoElements: mergedElements
+                };
+              }
             }
           }
           // On YouTube, also re-trigger catalog assist and re-emit any cached player catalog
@@ -562,6 +598,11 @@ async function handleNativeMessage(msg) {
           }
         } catch (_) {}
         port.postMessage({ type: "response", reqId, ok: domData !== null, data: domData });
+        break;
+      }
+      case "clear_tab_media": {
+        seenMediaByTab.clear();
+        port.postMessage({ type: "response", reqId, ok: true });
         break;
       }
       case "reset_media_cache": {
@@ -715,18 +756,29 @@ function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType) {
 }
 
 function isVimeoConfigUrl(lowerUrl) {
-  return lowerUrl.includes("player.vimeo.com/video/") && lowerUrl.includes("/config");
+  return (
+    (lowerUrl.includes("player.vimeo.com/video/") && lowerUrl.includes("/config")) ||
+    (lowerUrl.includes("vimeo.com/") && lowerUrl.includes("/config"))
+  );
 }
 
 function isVimeoPlaylistJsonUrl(lowerUrl) {
   const pathOnly = lowerUrl.split("?")[0].split("#")[0];
-  if (!pathOnly.endsWith("/playlist.json") && !pathOnly.endsWith("/master.json")) return false;
+  if (!pathOnly.endsWith("/playlist.json") && !pathOnly.endsWith("/master.json")) {
+    return pathOnly.includes("/v2/playlist/") && pathOnly.endsWith(".json");
+  }
   return (
     lowerUrl.includes("vimeo") ||
+    lowerUrl.includes("vimeocdn") ||
     lowerUrl.includes("akamaized.net") ||
     lowerUrl.includes("fastly.net") ||
+    lowerUrl.includes("cloudfront.net") ||
     lowerUrl.includes("skyfire") ||
-    lowerUrl.includes("/v2/playlist/")
+    lowerUrl.includes("akfire") ||
+    lowerUrl.includes("vod-adaptive") ||
+    lowerUrl.includes("/v2/playlist/") ||
+    lowerUrl.includes("/av/primary/") ||
+    lowerUrl.includes("/sep/video/")
   );
 }
 
@@ -757,15 +809,20 @@ const GENERIC_MEDIA_JSON_HINTS = [
   "playinfo",
   "video_config",
   "player_config",
+  "player/config",
+  "embed/config",
+  "get_video",
+  "/media/",
   "/sources",
   "/formats",
-  "/streams"
+  "/streams",
+  "playlist.json",
+  "master.json"
 ];
 
 const GENERIC_MEDIA_JSON_EXCLUDE_HINTS = [
   "youtube.com",
   "googlevideo.com",
-  "vimeo.com",
   "analytics",
   "telemetry",
   "beacon",
@@ -791,8 +848,15 @@ function parseQualityHeightHint(raw) {
     const h = Math.round(raw);
     return h >= 144 && h <= 4320 ? h : 0;
   }
+  if (Array.isArray(raw) && raw.length > 0) {
+    for (let i = 0; i < raw.length; i++) {
+      const h = parseQualityHeightHint(raw[i]);
+      if (h > 0) return h;
+    }
+    return 0;
+  }
   if (typeof raw === "string") {
-    const m = /(2160|1440|1080|720|540|480|360|240|144)/.exec(raw);
+    const m = /(4320|2880|2160|1440|1080|720|540|480|360|240|144)/.exec(raw);
     if (m) return parseInt(m[1], 10) || 0;
   }
   return 0;
@@ -808,7 +872,11 @@ function extractGenericMediaEntries(node, depth, results, seenUrls) {
   }
   if (typeof node !== "object") return;
 
-  const urlKeys = ["videoUrl", "video_url", "hlsUrl", "hls_url", "mp4Url", "mp4_url", "streamUrl", "stream_url", "src", "file", "url"];
+  const urlKeys = [
+    "videoUrl", "video_url", "hlsUrl", "hls_url", "dashUrl", "dash_url",
+    "mp4Url", "mp4_url", "avc_url", "streamUrl", "stream_url",
+    "manifestUrl", "manifest_url", "src", "file", "url"
+  ];
   let foundUrl = "";
   for (const k of urlKeys) {
     const v = node[k];
@@ -832,7 +900,13 @@ function extractGenericMediaEntries(node, depth, results, seenUrls) {
       if (pathOnly.endsWith(".m3u8") || lowerUrl.includes(".m3u8?") || fmt === "hls") {
         kind = "HLS";
         isManifest = true;
-      } else if (pathOnly.endsWith(".mpd") || lowerUrl.includes(".mpd?") || fmt === "dash") {
+      } else if (
+        pathOnly.endsWith(".mpd") ||
+        lowerUrl.includes(".mpd?") ||
+        pathOnly.endsWith("/playlist.json") ||
+        pathOnly.endsWith("/master.json") ||
+        fmt === "dash"
+      ) {
         kind = "DASH";
         isManifest = true;
       } else if (/\.(mp4|m4v|webm|mkv|mov)$/i.test(pathOnly) || fmt === "mp4" || fmt === "video/mp4") {
@@ -863,7 +937,7 @@ function extractGenericMediaEntries(node, depth, results, seenUrls) {
 }
 
 function attachGenericMediaJsonFilter(details, meta) {
-  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (activeManifestFilterCount >= MAX_MANIFEST_FILTERS) return false;
   if (typeof browser.webRequest.filterResponseData !== "function") return false;
   if (meta.rawContentLength > 512 * 1024) return false;
 
@@ -874,20 +948,23 @@ function attachGenericMediaJsonFilter(details, meta) {
     return false;
   }
 
-  activeFilterCount++;
+  activeManifestFilterCount++;
   let finished = false;
   let chunks = [];
   let totalBytes = 0;
   let overflowed = false;
   const maxBytes = 512 * 1024;
+  let safetyTimer = null;
 
   const release = () => {
     if (!finished) {
       finished = true;
-      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      activeManifestFilterCount = Math.max(0, activeManifestFilterCount - 1);
       chunks = [];
     }
   };
+  safetyTimer = setTimeout(release, FILTER_SAFETY_TIMEOUT_MS);
 
   filter.ondata = (event) => {
     try {
@@ -1043,7 +1120,7 @@ function classifyMediaStream(url, contentType, totalSize, requestType, hasAttach
 
 function shouldMagicSniffAmbiguous(details, contentType, contentLength) {
   if (!deepStreamSniffing) return false;
-  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (activeAmbiguousFilterCount >= MAX_AMBIGUOUS_FILTERS) return false;
   if (typeof browser.webRequest.filterResponseData !== "function") return false;
   if (details.type !== "xmlhttprequest" && details.type !== "media") return false;
 
@@ -1125,6 +1202,13 @@ function detectMagicFromBytes(bytes) {
   if (trimmed.includes("<MPD") && (trimmed.startsWith("<MPD") || trimmed.startsWith("<?xml"))) {
     return { kind: "DASH", isManifest: true };
   }
+  if (
+    trimmed.startsWith("{") &&
+    trimmed.includes("\"clip_id\"") &&
+    (trimmed.includes("\"video\"") || trimmed.includes("\"audio\"") || trimmed.includes("\"base_url\""))
+  ) {
+    return { kind: "DASH", isManifest: true };
+  }
   return null;
 }
 
@@ -1198,7 +1282,7 @@ function emitDetectedMedia(details, match, meta, manifestBody) {
 
 function attachPassiveManifestFilter(details, match, meta) {
   if (!deepStreamSniffing) return false;
-  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (activeManifestFilterCount >= MAX_MANIFEST_FILTERS) return false;
   if (typeof browser.webRequest.filterResponseData !== "function") return false;
   if (meta.rawContentLength > 2 * 1024 * 1024) return false;
 
@@ -1209,19 +1293,22 @@ function attachPassiveManifestFilter(details, match, meta) {
     return false;
   }
 
-  activeFilterCount++;
+  activeManifestFilterCount++;
   let finished = false;
   let chunks = [];
   let totalBytes = 0;
   let overflowed = false;
+  let safetyTimer = null;
 
   function releaseCounter() {
     if (!finished) {
       finished = true;
-      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      activeManifestFilterCount = Math.max(0, activeManifestFilterCount - 1);
       chunks = [];
     }
   }
+  safetyTimer = setTimeout(releaseCounter, FILTER_SAFETY_TIMEOUT_MS);
 
   filter.ondata = (event) => {
     try {
@@ -1278,7 +1365,7 @@ function attachPassiveManifestFilter(details, match, meta) {
 function emitVimeoConfigStreams(details, meta, parsed) {
   if (!parsed || typeof parsed !== "object") return;
   const req = parsed.request;
-  const files = req && req.files;
+  const files = (req && req.files) || parsed.files || (parsed.player && parsed.player.files);
   if (!files || typeof files !== "object") return;
   const title = (parsed.video && typeof parsed.video.title === "string") ? parsed.video.title.trim() : "";
 
@@ -1325,7 +1412,11 @@ function emitVimeoConfigStreams(details, meta, parsed) {
       emitDetectedMedia(
         Object.assign({}, details, { url: prog.url }),
         { kind: "VIDEO", isManifest: false },
-        Object.assign({}, baseMeta, { contentType: prog.mime || "video/mp4", totalSize: 0 }),
+        Object.assign({}, baseMeta, {
+          contentType: prog.mime || "video/mp4",
+          totalSize: 0,
+          qualityHint: parseQualityHeightHint(prog.height || prog.quality)
+        }),
         ""
       );
     }
@@ -1333,7 +1424,7 @@ function emitVimeoConfigStreams(details, meta, parsed) {
 }
 
 function attachVimeoJsonFilter(details, meta, isConfig) {
-  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (activeManifestFilterCount >= MAX_MANIFEST_FILTERS) return false;
   if (typeof browser.webRequest.filterResponseData !== "function") return false;
   if (meta.rawContentLength > 2 * 1024 * 1024) return false;
 
@@ -1344,19 +1435,22 @@ function attachVimeoJsonFilter(details, meta, isConfig) {
     return false;
   }
 
-  activeFilterCount++;
+  activeManifestFilterCount++;
   let finished = false;
   let chunks = [];
   let totalBytes = 0;
   let overflowed = false;
+  let safetyTimer = null;
 
   const release = () => {
     if (!finished) {
       finished = true;
-      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      activeManifestFilterCount = Math.max(0, activeManifestFilterCount - 1);
       chunks = [];
     }
   };
+  safetyTimer = setTimeout(release, FILTER_SAFETY_TIMEOUT_MS);
 
   filter.ondata = (event) => {
     try {
@@ -1437,7 +1531,7 @@ function attachAmbiguousMagicFilter(details, meta) {
     return;
   }
 
-  activeFilterCount++;
+  activeAmbiguousFilterCount++;
   let finished = false;
   let peekChunks = [];
   let peekBytes = 0;
@@ -1445,15 +1539,18 @@ function attachAmbiguousMagicFilter(details, meta) {
   let manifestBytes = 0;
   let promotedMatch = null;
   let overflowed = false;
+  let safetyTimer = null;
 
   function releaseCounter() {
     if (!finished) {
       finished = true;
-      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      activeAmbiguousFilterCount = Math.max(0, activeAmbiguousFilterCount - 1);
       peekChunks = [];
       manifestChunks = [];
     }
   }
+  safetyTimer = setTimeout(releaseCounter, FILTER_SAFETY_TIMEOUT_MS);
 
   filter.ondata = (event) => {
     try {
@@ -1638,29 +1735,30 @@ browser.webRequest.onHeadersReceived.addListener(
       return {};
     }
 
-    // Vimeo player config & Skyfire playlist.json / master.json capture + generic JSON quality lists
-    if (lowerCt.includes("json")) {
-      if (isVimeoConfigUrl(lowerUrl)) {
-        if (canFilter) {
-          attachVimeoJsonFilter(details, meta, true);
-        }
-        return {};
+    // Vimeo player config & Skyfire playlist.json / master.json capture (check BEFORE content-type
+    // because adaptive CDNs sometimes return text/plain or application/octet-stream for playlist.json)
+    if (isVimeoConfigUrl(lowerUrl)) {
+      if (canFilter) {
+        attachVimeoJsonFilter(details, meta, true);
       }
-      if (isVimeoPlaylistJsonUrl(lowerUrl)) {
-        if (canFilter) {
-          const attached = attachVimeoJsonFilter(details, meta, false);
-          if (!attached) {
-            emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
-          }
-        } else {
+      return {};
+    }
+    if (isVimeoPlaylistJsonUrl(lowerUrl)) {
+      if (canFilter) {
+        const attached = attachVimeoJsonFilter(details, meta, false);
+        if (!attached) {
           emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
         }
-        return {};
+      } else {
+        emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
       }
-      if (details.type === "xmlhttprequest" && canFilter && isGenericMediaConfigJsonUrl(lowerUrl)) {
-        attachGenericMediaJsonFilter(details, meta);
-        return {};
-      }
+      return {};
+    }
+
+    // Generic multi-quality JSON player configs & media source endpoints
+    if (lowerCt.includes("json") && details.type === "xmlhttprequest" && canFilter && isGenericMediaConfigJsonUrl(lowerUrl)) {
+      attachGenericMediaJsonFilter(details, meta);
+      return {};
     }
 
     const match = classifyMediaStream(
@@ -1990,7 +2088,7 @@ function forwardYoutubeCatalog(tabId, topLevelUrl, catalog) {
 }
 
 function attachYoutubePlayerApiFilter(details, topLevelUrl) {
-  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return;
+  if (activeManifestFilterCount >= MAX_MANIFEST_FILTERS) return;
   if (typeof browser.webRequest.filterResponseData !== "function") return;
   let filter;
   try {
@@ -1998,18 +2096,21 @@ function attachYoutubePlayerApiFilter(details, topLevelUrl) {
   } catch (_) {
     return;
   }
-  activeFilterCount++;
+  activeManifestFilterCount++;
   let finished = false;
   let chunks = [];
   let total = 0;
   let overflowed = false;
+  let safetyTimer = null;
   const release = () => {
     if (!finished) {
       finished = true;
-      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      activeManifestFilterCount = Math.max(0, activeManifestFilterCount - 1);
       chunks = [];
     }
   };
+  safetyTimer = setTimeout(release, FILTER_SAFETY_TIMEOUT_MS);
   filter.ondata = (ev) => {
     try {
       filter.write(ev.data);
@@ -2113,6 +2214,37 @@ if (browser.webRequest.onBeforeRequest && typeof browser.webRequest.onBeforeRequ
     },
     ["requestBody"]
   );
+}
+
+if (browser.webRequest.onBeforeRequest && typeof browser.webRequest.onBeforeRequest.addListener === "function") {
+  // Clear per-tab dedup cache whenever a tab navigates or reloads so revisiting/reloading a page
+  // always re-emits its media manifests cleanly.
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!details) return;
+      const k = String(details.tabId);
+      seenMediaByTab.delete(k);
+      seenMediaByTab.delete("-1");
+      const nextYtId = extractYoutubeVideoIdFromUrl(details.url || "");
+      const existingYt = ytStateByTab.get(k);
+      if (existingYt && (!nextYtId || existingYt.videoId !== nextYtId)) {
+        ytStateByTab.delete(k);
+      }
+    },
+    {
+      urls: ["http://*/*", "https://*/*"],
+      types: ["main_frame"]
+    }
+  );
+}
+
+if (browser.tabs && browser.tabs.onUpdated && typeof browser.tabs.onUpdated.addListener === "function") {
+  browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo && changeInfo.status === "loading") {
+      seenMediaByTab.delete(String(tabId));
+      seenMediaByTab.delete("-1");
+    }
+  });
 }
 
 if (browser.tabs && browser.tabs.onRemoved && typeof browser.tabs.onRemoved.addListener === "function") {

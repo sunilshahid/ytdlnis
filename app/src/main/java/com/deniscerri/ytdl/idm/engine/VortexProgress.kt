@@ -14,12 +14,16 @@ data class VortexProgressSnapshot(
     val activeWorkers: Int = 0,
     val segmentFills: List<Float> = emptyList(),
     val statusText: String = "",
+    val displayLine: String = "",
+    val phase: String = "",
 ) {
     val progressPercent: Int
-        get() = if (totalBytes > 0L) {
-            ((downloadedBytes.coerceAtMost(totalBytes) * 100L) / totalBytes).toInt().coerceIn(0, 100)
-        } else {
-            0
+        get() = when {
+            totalBytes > 0L ->
+                ((downloadedBytes.coerceAtMost(totalBytes) * 100L) / totalBytes).toInt().coerceIn(0, 100)
+            segmentFills.isNotEmpty() ->
+                (segmentFills.map { it.coerceIn(0f, 1f) }.average() * 100.0).toInt().coerceIn(0, 100)
+            else -> 0
         }
 }
 

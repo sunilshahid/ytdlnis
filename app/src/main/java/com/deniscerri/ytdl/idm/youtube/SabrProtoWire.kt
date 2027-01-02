@@ -177,14 +177,25 @@ object SabrProtoWire {
         val playbackCookieRaw: ByteArray?,
         val sabrContexts: List<SabrContextEntry>,
         val bandwidthEstimateBps: Long = 20_000_000L,
+        val targetHeight: Int = 0,
+        val preferVp9: Boolean = false,
+        val drcEnabled: Boolean = false,
     )
 
     fun encodeAbrRequest(req: AbrRequestPayload): ByteArray = WireWriter().apply {
         // Field 1: ClientAbrState
         writeMessageField(1) {
+            if (req.targetHeight > 0) {
+                writeVarintField(21, req.targetHeight.toLong()) // sticky_resolution
+            }
+            writeVarintField(23, req.bandwidthEstimateBps)        // bandwidth_estimate
             writeVarintFieldAlways(28, req.playerTimeMs.coerceAtLeast(0L))
-            writeVarintField(14, req.bandwidthEstimateBps)
             writeVarintFieldAlways(40, req.enabledTrackTypesBitfield.toLong())
+            if (req.drcEnabled) writeBoolField(46, true)
+            if (req.preferVp9) writeBoolField(58, true)
+            if (req.targetHeight > 0) {
+                writeVarintField(59, req.targetHeight.toLong()) // selected_quality_height
+            }
         }
         // Field 2: selected_format_ids (repeated FormatId)
         for (fmt in req.selectedFormats) {
@@ -311,6 +322,23 @@ object SabrProtoWire {
         return FormatId(itag, lmt, xtags)
     }
 
+    fun decodeTimeRange(bytes: ByteArray): TimeRange {
+        val r = WireReader(bytes)
+        var startTicks = 0L
+        var durTicks = 0L
+        var timescale = 1000
+        while (r.hasRemaining()) {
+            val (fn, wt) = r.readTag() ?: break
+            when {
+                fn == 1 && wt == WIRE_VARINT -> startTicks = r.readVarint64()
+                fn == 2 && wt == WIRE_VARINT -> durTicks = r.readVarint64()
+                fn == 3 && wt == WIRE_VARINT -> timescale = r.readVarint64().toInt().coerceAtLeast(1)
+                else -> r.skipField(wt)
+            }
+        }
+        return TimeRange(startTicks = startTicks, durationTicks = durTicks, timescale = timescale)
+    }
+
     fun decodeMediaHeader(bytes: ByteArray): MediaHeader {
         val r = WireReader(bytes)
         var headerId = 0
@@ -325,6 +353,7 @@ object SabrProtoWire {
         var durMs = 0L
         var contentLen = -1L
         var fmtId: FormatId? = null
+        var timeRange: TimeRange? = null
         while (r.hasRemaining()) {
             val (fn, wt) = r.readTag() ?: break
             when {
@@ -340,7 +369,16 @@ object SabrProtoWire {
                 fn == 12 && wt == WIRE_VARINT -> durMs = r.readVarint64()
                 fn == 13 && wt == WIRE_LEN -> fmtId = decodeFormatId(r.readBytes())
                 fn == 14 && wt == WIRE_VARINT -> contentLen = r.readVarint64()
+                fn == 15 && wt == WIRE_LEN -> timeRange = decodeTimeRange(r.readBytes())
                 else -> r.skipField(wt)
+            }
+        }
+        if (timeRange != null && timeRange.timescale > 0) {
+            if (startMs <= 0L && timeRange.startTicks > 0L) {
+                startMs = (timeRange.startTicks * 1000L) / timeRange.timescale
+            }
+            if (durMs <= 0L && timeRange.durationTicks > 0L) {
+                durMs = (timeRange.durationTicks * 1000L) / timeRange.timescale
             }
         }
         return MediaHeader(

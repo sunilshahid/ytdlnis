@@ -584,8 +584,13 @@ class NotificationUtil(var context: Context) {
                 notificationManager.notify(id, builder.build())
             } else {
                 val notificationBuilder = getBuilder(channel)
-                notificationBuilder.setProgress(100, progress, (progress == 0 || progress == 100))
+                notificationBuilder
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setProgress(100, progress, (progress <= 0 || progress >= 100))
                     .setContentTitle(title)
+                    .setContentText(contentText)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
                     .setGroup(DOWNLOAD_RUNNING_NOTIFICATION_ID.toString())
                     .clearActions()

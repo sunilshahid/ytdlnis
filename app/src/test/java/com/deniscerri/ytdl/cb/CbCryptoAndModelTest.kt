@@ -258,6 +258,18 @@ class CbCryptoAndModelTest {
         assertEquals(CbDownloadEngine.VORTEX_IDM, loaded.downloadEngine)
         assertEquals(16, loaded.vortexConnections)
         assertFalse(loaded.vortexDeepSniffing)
+
+        // Default auto-lock is Immediate (0s); legacy v1 default (60s) migrates to 0s, while v2 explicit timeout is preserved
+        assertEquals(0, CbEncryptedSettings().autoLockSeconds)
+        val migratedLegacy = CbStorage.parseEncryptedSettings(
+            JsonParser.parseString("""{"schemaVersion":1,"autoLockSeconds":60}""").asJsonObject
+        )
+        assertEquals(0, migratedLegacy.autoLockSeconds)
+        assertEquals(CbEncryptedSettings.CURRENT_SCHEMA_VERSION, migratedLegacy.schemaVersion)
+        val explicitV2 = CbStorage.parseEncryptedSettings(
+            JsonParser.parseString("""{"schemaVersion":2,"autoLockSeconds":300}""").asJsonObject
+        )
+        assertEquals(300, explicitV2.autoLockSeconds)
     }
 
     @Test

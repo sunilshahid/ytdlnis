@@ -180,7 +180,7 @@ data class CbPublicMeta(
  * Full browser preferences stored strictly AES-256-GCM encrypted under the session BDK.
  */
 data class CbEncryptedSettings(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val searchEngine: CbSearchEngine = CbSearchEngine.DUCKDUCKGO,
     val customSearchUrl: String = "",
     val liveSearchSuggestions: Boolean = false,
@@ -201,13 +201,17 @@ data class CbEncryptedSettings(
     val tabViewStyle: CbTabViewStyle = CbTabViewStyle.PRIVACY_CARDS,
     val dohProvider: CbDohProvider = CbDohProvider.OFF,
     val strictAntiFingerprinting: Boolean = false,
-    val autoLockSeconds: Int = 60,
+    val autoLockSeconds: Int = 0,
     val allowExternalLinks: Boolean = false,
     val clipboardAutoClear: Boolean = true,
     val desktopModeDefault: Boolean = false,
     val screenshotProtectionEnabled: Boolean = true,
     val safeBrowsingEnabled: Boolean = true,
-)
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+}
 
 data class CbCookieEntry(
     val name: String = "",

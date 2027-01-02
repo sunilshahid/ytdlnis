@@ -315,6 +315,8 @@ object IdmStreamCatalog {
                     .thenBy { it.bandwidthBps }
             )
         val topBadge = when {
+            bestVariant != null && bestVariant.height >= 4320 -> "8K"
+            bestVariant != null && bestVariant.height >= 2880 -> "5K"
             bestVariant != null && bestVariant.height >= 2160 -> "4K"
             bestVariant != null && bestVariant.height > 0 ->
                 if (bestVariant.fps >= 48) "${bestVariant.height}p${bestVariant.fps}" else "${bestVariant.height}p"
@@ -401,9 +403,10 @@ object IdmStreamCatalog {
             if (el.src.isBlank() || el.src in existingUrls) return@mapNotNull null
             if (!el.src.startsWith("http://") && !el.src.startsWith("https://")) return@mapNotNull null
             val lower = el.src.lowercase(Locale.ROOT)
+            val pathOnly = lower.substringBefore('?').substringBefore('#')
             val kind = when {
                 lower.contains(".m3u8") -> "HLS"
-                lower.contains(".mpd") -> "DASH"
+                lower.contains(".mpd") || pathOnly.endsWith("/playlist.json") || pathOnly.endsWith("/master.json") -> "DASH"
                 el.isAudio -> "AUDIO"
                 else -> "VIDEO"
             }
@@ -494,13 +497,8 @@ object IdmStreamCatalog {
     }
 
     private fun inferHeightFromUrl(url: String): Int {
-        val m = Regex("(?:^|[_/\\-.=?])(2160|1440|1080|720|480|360)p?(?:$|[_/\\-.&])", RegexOption.IGNORE_CASE)
+        val m = Regex("(?:^|[_/\\-.=?])(4320|2880|2160|1440|1080|720|540|480|360|240)p?(?:$|[_/\\-.&])", RegexOption.IGNORE_CASE)
             .find(url) ?: return 0
         return m.groupValues[1].toIntOrNull() ?: 0
-    }
-
-    private fun inferLabelFromUrl(url: String): String {
-        val h = inferHeightFromUrl(url)
-        return if (h > 0) "${h}p" else ""
     }
 }

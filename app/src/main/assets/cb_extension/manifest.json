@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "YTDLnis Confidential Browser Bridge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Internal RAM-only cookie sync and passive read-only media stream observer for YTDLnis Confidential Browser.",
   "incognito": "spanning",
   "browser_specific_settings": {

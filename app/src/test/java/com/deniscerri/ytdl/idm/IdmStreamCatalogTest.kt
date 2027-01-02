@@ -111,4 +111,60 @@ class IdmStreamCatalogTest {
         )
         assertEquals("passwd.mkv", traversal)
     }
+
+    @Test
+    fun domAssist_mergesVimeoPlaylistJsonAndMultiResolutionPerQualityHls() {
+        val vimeoPlaylistUrl = "https://vod-adaptive-ak.vimeocdn.com/exp=1999/v2/playlist/av/primary/playlist.json?omit=av1"
+        val dom = com.deniscerri.ytdl.cb.ui.CbDomAssistResult(
+            pageUrl = "https://vimeo.com/123456789",
+            pageTitle = "Sample Vimeo Clip",
+            videoElements = listOf(
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = vimeoPlaylistUrl, height = 0),
+            ),
+        )
+        val vimeoState = IdmStreamCatalog.buildState(
+            pageUrl = "https://vimeo.com/123456789",
+            pageTitle = "Sample Vimeo Clip",
+            detectedMedia = emptyList(),
+            domAssist = dom,
+        )
+        assertEquals(1, vimeoState.groups.size)
+        assertEquals(IdmMediaKind.DASH, vimeoState.groups.first().kind)
+        assertTrue(vimeoPlaylistUrl in vimeoState.unresolvedManifestUrls)
+
+        // Multi-resolution per-quality HLS discovered from runtime DOM merges with playing quality into 1 group
+        val playing720Body = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+            720p_index.m3u8
+        """.trimIndent()
+        val detectedPlaying = listOf(
+            CbDetectedMedia(
+                url = "https://cdn.example.com/720p/master.m3u8",
+                kind = "HLS",
+                isManifest = true,
+                manifestBody = playing720Body,
+                qualityHint = 720,
+            ),
+        )
+        val multiResDom = com.deniscerri.ytdl.cb.ui.CbDomAssistResult(
+            pageUrl = "https://videos.example.com/watch/42",
+            pageTitle = "Multi Quality Video",
+            videoElements = listOf(
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://cdn.example.com/1080p/master.m3u8", height = 1080),
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://cdn.example.com/720p/master.m3u8", height = 720),
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://cdn.example.com/480p/master.m3u8", height = 480),
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://cdn.example.com/240p/master.m3u8", height = 240),
+            ),
+        )
+        val mergedState = IdmStreamCatalog.buildState(
+            pageUrl = "https://videos.example.com/watch/42",
+            pageTitle = "Multi Quality Video",
+            detectedMedia = detectedPlaying,
+            domAssist = multiResDom,
+        )
+        assertEquals(1, mergedState.groups.size)
+        assertEquals(listOf(1080, 720, 480, 240), mergedState.groups.first().variants.map { it.height })
+        assertEquals("1080p", mergedState.topQualityBadge)
+    }
 }

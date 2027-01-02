@@ -1017,7 +1017,12 @@ fun CbSettingsSheet(
                                         entries = lockLabels,
                                         selectedIndex = lockValues.indexOf(settings.autoLockSeconds).coerceAtLeast(0),
                                         onSelect = { idx ->
-                                            onUpdateSettings(settings.copy(autoLockSeconds = lockValues[idx]))
+                                            onUpdateSettings(
+                                                settings.copy(
+                                                    schemaVersion = CbEncryptedSettings.CURRENT_SCHEMA_VERSION,
+                                                    autoLockSeconds = lockValues[idx],
+                                                )
+                                            )
                                         },
                                     )
                                     val sensEntries = VaultTheftSensitivity.entries
