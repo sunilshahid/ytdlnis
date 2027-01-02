@@ -193,7 +193,8 @@ fun ActiveDownloadCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (isVortexEngine) 2 else 1,
+                        lineHeight = 14.sp,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (isVortexEngine && segmentFills.size > 1) {
@@ -505,9 +506,10 @@ fun ActiveDownloadCard(
                     text = statusText,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color.White.copy(alpha = 0.9f),
-                    maxLines = 1,
+                    maxLines = if (isVortexEngine) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()

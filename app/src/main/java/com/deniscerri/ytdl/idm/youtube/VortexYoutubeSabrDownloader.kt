@@ -817,24 +817,70 @@ object VortexYoutubeSabrDownloader {
         onProgress: (VortexProgressSnapshot) -> Unit,
         consumeOutput: (InputStream) -> Unit,
     ): Pair<String, Long> {
+        val sabrCtx = spec.sabrContext
+        val videoFmt = sabrCtx?.selectedVideoFormat
+        val isAudioOnly = spec.audioOnly || videoFmt == null
         val outputExt = VortexRemuxer.resolveOutputContainer(
             requestedContainer = spec.container,
             videoCodecHint = spec.videoCodecHint,
             audioCodecHint = spec.audioCodecHint,
-            audioOnly = false,
+            audioOnly = isAudioOnly,
         )
+        val audioIsWebm = sabrCtx?.selectedAudioFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+            spec.audioCodecHint.equals("OPUS", ignoreCase = true) ||
+            spec.audioCodecHint.equals("VORBIS", ignoreCase = true)
+        val audioPipeFmt = if (audioIsWebm) "matroska" else "mp4"
+
+        if (isAudioOnly) {
+            val sessionErr = AtomicReference<Throwable?>(null)
+            val vaultAudioExt = if (outputExt == "mp4" || outputExt == "m4a") outputExt else "mkv"
+            VortexRemuxer.streamSingleToVault(
+                processId = processId,
+                workDir = workDir,
+                outputExt = vaultAudioExt,
+                isMpegTsHls = false,
+                audioCodecHint = spec.audioCodecHint,
+                audioOnly = true,
+                inputFormatHint = audioPipeFmt,
+                cancelled = { isCancelled() || isVpnBlocked() },
+                feedInput = { pipeOut ->
+                    runBlocking(Dispatchers.IO) {
+                        try {
+                            runSabrSession(
+                                client = client,
+                                spec = spec.copy(audioOnly = true),
+                                isCancelled = isCancelled,
+                                isVpnBlocked = isVpnBlocked,
+                                onProgress = onProgress,
+                                onVideoChunk = { chunk -> chunk.fill(0) },
+                                onAudioChunk = { chunk ->
+                                    try {
+                                        pipeOut.write(chunk)
+                                    } finally {
+                                        chunk.fill(0)
+                                    }
+                                },
+                            )
+                        } catch (t: Throwable) {
+                            sessionErr.compareAndSet(null, t)
+                            throw t
+                        }
+                    }
+                },
+                consumeOutput = consumeOutput,
+            )
+            sessionErr.get()?.let { throw it }
+            return vaultAudioExt to (sabrCtx?.durationMs ?: spec.durationMs)
+        }
+
         val skewGuard = maxRamBytes.toLong().coerceAtLeast(8L * 1024L * 1024L)
         val coordinator = VaultDualQueueCoordinator(maxQueuedBytes = skewGuard)
         val sessionErr = AtomicReference<Throwable?>(null)
 
-        val videoIsWebm = spec.sabrContext?.selectedVideoFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+        val videoIsWebm = videoFmt.mimeType.contains("webm", ignoreCase = true) ||
             spec.videoCodecHint.equals("VP9", ignoreCase = true) ||
             spec.videoCodecHint.equals("VP8", ignoreCase = true)
-        val audioIsWebm = spec.sabrContext?.selectedAudioFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
-            spec.audioCodecHint.equals("OPUS", ignoreCase = true) ||
-            spec.audioCodecHint.equals("VORBIS", ignoreCase = true)
         val videoPipeFmt = if (videoIsWebm) "matroska" else "mp4"
-        val audioPipeFmt = if (audioIsWebm) "matroska" else "mp4"
 
         VortexRemuxer.streamDualToVault(
             processId = processId,
@@ -886,7 +932,7 @@ object VortexYoutubeSabrDownloader {
         )
 
         sessionErr.get()?.let { throw it }
-        return outputExt to (spec.sabrContext?.durationMs ?: spec.durationMs)
+        return outputExt to sabrCtx.durationMs
     }
 
     private fun findMatchingTrack(

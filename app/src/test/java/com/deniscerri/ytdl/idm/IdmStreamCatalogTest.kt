@@ -167,4 +167,84 @@ class IdmStreamCatalogTest {
         assertEquals(listOf(1080, 720, 480, 240), mergedState.groups.first().variants.map { it.height })
         assertEquals("1080p", mergedState.topQualityBadge)
     }
+
+    @Test
+    fun buildState_emitsAudioOnlyHlsGroupWithAudioBadgeAndMediaTitle() {
+        val scPlaylist = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            https://cf-hls-media.example.com/seg0.mp3?sig=1
+            #EXTINF:10.0,
+            https://cf-hls-media.example.com/seg1.mp3?sig=1
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val dom = com.deniscerri.ytdl.cb.ui.CbDomAssistResult(
+            pageUrl = "https://soundcloud.com/user/sets/playlist",
+            pageTitle = "Stream Playlist on SoundCloud",
+            ogTitle = "Stream Playlist on SoundCloud",
+            mediaTitle = "Bulave Tujhe Yaar Aaj Meri Galiyan",
+        )
+        val state = IdmStreamCatalog.buildState(
+            pageUrl = dom.pageUrl,
+            pageTitle = dom.pageTitle,
+            detectedMedia = listOf(
+                CbDetectedMedia(
+                    url = "https://cf-hls-media.example.com/playlist.m3u8",
+                    kind = "HLS",
+                    isManifest = true,
+                    manifestBody = scPlaylist,
+                    source = "network",
+                )
+            ),
+            domAssist = dom,
+        )
+        assertEquals(1, state.groups.size)
+        assertEquals(1, state.downloadableCount)
+        assertEquals("Audio", state.topQualityBadge)
+        val grp = state.groups.single()
+        assertEquals("Bulave Tujhe Yaar Aaj Meri Galiyan", grp.title)
+        assertTrue(grp.variants.isEmpty())
+        assertEquals(1, grp.audioTracks.size)
+        assertEquals("MP3", grp.audioTracks.single().codecFamily)
+    }
+
+    @Test
+    fun buildState_ranksDashAboveProgressiveChunkAndSuppressesUnrelatedDomScrapes() {
+        val detected = listOf(
+            CbDetectedMedia(
+                url = "https://dash.example.com/chunks/seg-0001.mp4",
+                kind = "VIDEO",
+                isManifest = false,
+                contentType = "video/mp4",
+                contentLength = 5_800_000L,
+                source = "network",
+            ),
+            CbDetectedMedia(
+                url = "https://dash.example.com/stream/manifest.mpd",
+                kind = "DASH",
+                isManifest = true,
+                source = "network",
+            ),
+        )
+        val domWithDemoCatalog = com.deniscerri.ytdl.cb.ui.CbDomAssistResult(
+            pageUrl = "https://reference.example.org/player",
+            pageTitle = "DASH Reference Player",
+            videoElements = listOf(
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://demo1.example.net/bbb/manifest.mpd", height = 1080),
+                com.deniscerri.ytdl.cb.ui.CbDomVideoElement(src = "https://demo2.example.net/sintel/manifest.mpd", height = 720),
+            ),
+        )
+        val state = IdmStreamCatalog.buildState(
+            pageUrl = domWithDemoCatalog.pageUrl,
+            pageTitle = domWithDemoCatalog.pageTitle,
+            detectedMedia = detected,
+            domAssist = domWithDemoCatalog,
+        )
+        assertEquals(2, state.groups.size)
+        assertEquals(IdmMediaKind.DASH, state.groups[0].kind)
+        assertEquals("https://dash.example.com/stream/manifest.mpd", state.groups[0].sourceRequest.url)
+        assertEquals(IdmMediaKind.VIDEO, state.groups[1].kind)
+        assertEquals(listOf("https://dash.example.com/stream/manifest.mpd"), state.unresolvedManifestUrls)
+    }
 }

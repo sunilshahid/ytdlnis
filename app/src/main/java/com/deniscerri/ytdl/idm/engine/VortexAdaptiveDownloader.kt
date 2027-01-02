@@ -188,23 +188,29 @@ object VortexAdaptiveDownloader {
             throw IOException("DRM-protected HLS stream cannot be downloaded")
         }
 
+        val effectiveAudioOnly = spec.audioOnly || resolvedPrimary.isAudioOnly
+        val primaryCodecHint = if (effectiveAudioOnly) {
+            resolvedPrimary.inferredAudioCodec.ifBlank { spec.audioCodecHint }
+        } else {
+            spec.videoCodecHint
+        }
         val primaryTrack = hlsPlaylistToTrack(
             pl = resolvedPrimary,
-            codecHint = if (spec.audioOnly) spec.audioCodecHint else spec.videoCodecHint,
+            codecHint = primaryCodecHint,
         )
 
-        val audioTrack = if (!spec.audioOnly && !spec.audioUrl.isNullOrBlank()) {
+        val audioTrack = if (!effectiveAudioOnly && !spec.audioUrl.isNullOrBlank()) {
             val audioText = spec.inlineAudioManifestBody?.takeIf { it.isNotBlank() }
                 ?: fetchText(client, spec.audioUrl, headers, spec.cookieHeader, spec.netscapeCookies, isCancelled, isVpnBlocked)
             val audioPl = IdmHlsParser.parseMediaPlaylist(audioText, spec.audioUrl)
             if (audioPl.isLive) throw IOException("Live streams are not supported yet — try yt-dlp")
             if (audioPl.drmStatus.isBlocked) throw IOException("DRM-protected audio track cannot be downloaded")
-            hlsPlaylistToTrack(audioPl, spec.audioCodecHint)
+            hlsPlaylistToTrack(audioPl, audioPl.inferredAudioCodec.ifBlank { spec.audioCodecHint })
         } else {
             null
         }
 
-        return if (spec.audioOnly) {
+        return if (effectiveAudioOnly) {
             ResolvedAdaptivePlan(videoTrack = null, audioTrack = primaryTrack, durationSec = primaryTrack.durationSec)
         } else {
             ResolvedAdaptivePlan(videoTrack = primaryTrack, audioTrack = audioTrack, durationSec = primaryTrack.durationSec)
@@ -217,6 +223,11 @@ object VortexAdaptiveDownloader {
     ): ResolvedTrack {
         val firstInit = pl.segments.firstOrNull { !it.initMapUrl.isNullOrBlank() }
         val isFmp4 = pl.hasInitMap
+        val isMpegTs = if (pl.isAudioOnly) {
+            !isFmp4 && pl.segments.firstOrNull()?.url?.substringBefore('?')?.endsWith(".ts", ignoreCase = true) == true
+        } else {
+            !isFmp4
+        }
         return ResolvedTrack(
             initUrl = firstInit?.initMapUrl,
             initRange = firstInit?.initMapRange,
@@ -230,7 +241,7 @@ object VortexAdaptiveDownloader {
                 )
             },
             isSingleFileUrl = null,
-            isMpegTsHls = !isFmp4,
+            isMpegTsHls = isMpegTs,
             isFmp4 = isFmp4,
             codecHint = codecHint,
             durationSec = pl.totalDurationSec,
@@ -419,11 +430,13 @@ object VortexAdaptiveDownloader {
                 )
             }
 
+            val initialAudioOnly = spec.audioOnly || videoInput == null
+            val resolvedAudioCodec = plan.audioTrack?.codecHint?.ifBlank { spec.audioCodecHint } ?: spec.audioCodecHint
             val outputExt = VortexRemuxer.resolveOutputContainer(
                 requestedContainer = spec.container,
                 videoCodecHint = plan.videoTrack?.codecHint?.ifBlank { spec.videoCodecHint } ?: spec.videoCodecHint,
-                audioCodecHint = plan.audioTrack?.codecHint?.ifBlank { spec.audioCodecHint } ?: spec.audioCodecHint,
-                audioOnly = spec.audioOnly || videoInput == null,
+                audioCodecHint = resolvedAudioCodec,
+                audioOnly = initialAudioOnly,
             )
             val mergeLabel = if (videoInput != null && audioInput != null) {
                 "[Merger] Merging video + audio into ${outputExt.uppercase(Locale.US)}…"
@@ -433,32 +446,68 @@ object VortexAdaptiveDownloader {
             reportProgress(statusText = mergeLabel, force = true)
             val baseStem = spec.filename.substringBeforeLast('.').ifBlank { "media" }
             val outDir = File(tempDir, "out").apply { mkdirs() }
-            val outputFile = File(outDir, "$baseStem.$outputExt")
+            var finalOutputExt = outputExt
+            var outputFile = File(outDir, "$baseStem.$finalOutputExt")
 
             val primaryInput = videoInput ?: audioInput ?: throw IOException("No downloaded track available")
             val secondaryInput = if (videoInput != null) audioInput else null
             val isMpegTsHls = (plan.videoTrack?.isMpegTsHls == true) ||
                 (videoInput == null && plan.audioTrack?.isMpegTsHls == true)
 
-            VortexRemuxer.remuxDiskFiles(
-                processId = processId,
-                workDir = tempDir,
-                videoInput = primaryInput.file,
-                audioInput = secondaryInput?.file,
-                outputFile = outputFile,
-                outputExt = outputExt,
-                isMpegTsHls = isMpegTsHls,
-                audioCodecHint = plan.audioTrack?.codecHint?.ifBlank { spec.audioCodecHint } ?: spec.audioCodecHint,
-                audioOnly = spec.audioOnly || videoInput == null,
-                useConcatForVideo = primaryInput.isConcatList,
-                useConcatForAudio = secondaryInput?.isConcatList == true,
-                cancelled = isCancelled,
-            )
+            try {
+                VortexRemuxer.remuxDiskFiles(
+                    processId = processId,
+                    workDir = tempDir,
+                    videoInput = primaryInput.file,
+                    audioInput = secondaryInput?.file,
+                    outputFile = outputFile,
+                    outputExt = finalOutputExt,
+                    isMpegTsHls = isMpegTsHls,
+                    audioCodecHint = resolvedAudioCodec,
+                    audioOnly = initialAudioOnly,
+                    useConcatForVideo = primaryInput.isConcatList,
+                    useConcatForAudio = secondaryInput?.isConcatList == true,
+                    cancelled = isCancelled,
+                )
+            } catch (ioe: IOException) {
+                val msg = ioe.message.orEmpty()
+                val looksLikeAudioOnlyStream = !initialAudioOnly &&
+                    secondaryInput == null &&
+                    (msg.contains("exit 234") || msg.contains("matches no streams", ignoreCase = true) || msg.contains("0:V:0"))
+                if (!looksLikeAudioOnlyStream) throw ioe
+
+                val fallbackAudioExt = VortexRemuxer.resolveOutputContainer(
+                    requestedContainer = null,
+                    videoCodecHint = "",
+                    audioCodecHint = resolvedAudioCodec,
+                    audioOnly = true,
+                )
+                finalOutputExt = fallbackAudioExt
+                outputFile = File(outDir, "$baseStem.$finalOutputExt")
+                reportProgress(
+                    statusText = "[Merger] Audio-only stream detected — remuxing into ${finalOutputExt.uppercase(Locale.US)}…",
+                    force = true,
+                )
+                VortexRemuxer.remuxDiskFiles(
+                    processId = processId,
+                    workDir = tempDir,
+                    videoInput = primaryInput.file,
+                    audioInput = null,
+                    outputFile = outputFile,
+                    outputExt = finalOutputExt,
+                    isMpegTsHls = isMpegTsHls,
+                    audioCodecHint = resolvedAudioCodec,
+                    audioOnly = true,
+                    useConcatForVideo = primaryInput.isConcatList,
+                    useConcatForAudio = false,
+                    cancelled = isCancelled,
+                )
+            }
 
             VortexCheckpointStore.delete(tempDir)
             return DiskDownloadResult(
                 outputFile = outputFile,
-                outputExt = outputExt,
+                outputExt = finalOutputExt,
                 totalBytes = outputFile.length(),
                 durationSec = plan.durationSec,
             )

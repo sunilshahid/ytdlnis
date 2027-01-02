@@ -1,12 +1,15 @@
 package com.deniscerri.ytdl.idm
 
 import com.deniscerri.ytdl.idm.engine.VortexAdaptiveDownloader
+import com.deniscerri.ytdl.idm.engine.VortexRemuxer
 import com.deniscerri.ytdl.idm.network.VortexHttpClientFactory
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -180,6 +183,75 @@ class VortexAdaptiveDownloaderTest {
             )
             val expected = initBytes + seg0 + seg1
             assertArrayEquals(expected, out.toByteArray())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun resolvePlan_autoPromotesAudioOnlyHlsPlaylistAndBuildsOptionalVideoMapArgs() {
+        val audioHls = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            seg_0.mp3?token=abc
+            #EXTINF:8.5,
+            seg_1.mp3?token=abc
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val (server, baseUrl) = startServer { srv ->
+            srv.createContext("/audio.m3u8") { ex ->
+                val b = audioHls.toByteArray()
+                ex.sendResponseHeaders(200, b.size.toLong())
+                ex.responseBody.use { it.write(b) }
+            }
+        }
+        try {
+            val client = VortexHttpClientFactory.createBaseClient(VortexHttpClientFactory.NetworkPrefs())
+            val spec = VortexJobSpec(
+                url = "$baseUrl/audio.m3u8",
+                kind = IdmMediaKind.HLS,
+                title = "SoundCloud Track",
+                filename = "track.mp4",
+                audioOnly = false,
+            )
+            val plan = VortexAdaptiveDownloader.resolvePlan(client, spec, { false }, { false })
+            assertNull(plan.videoTrack)
+            val audioTrack = plan.audioTrack
+            assertNotNull(audioTrack)
+            assertEquals("MP3", audioTrack?.codecHint)
+            assertFalse(audioTrack?.isMpegTsHls == true)
+            assertEquals(2, audioTrack?.segments?.size)
+
+            val singleInputArgs = VortexRemuxer.buildFfmpegArgs(
+                ffmpegExe = "ffmpeg",
+                videoInput = "in.ts",
+                audioInput = null,
+                outputTarget = "out.mp4",
+                outputExt = "mp4",
+                isMpegTsHls = true,
+                audioCodecHint = "",
+                audioOnly = false,
+                isVaultPipeOutput = false,
+            )
+            assertTrue("Expected optional video map 0:V:0?", "0:V:0?" in singleInputArgs)
+
+            val vaultAudioArgs = VortexRemuxer.buildFfmpegArgs(
+                ffmpegExe = "ffmpeg",
+                videoInput = "pipe:0",
+                audioInput = null,
+                outputTarget = "pipe:1",
+                outputExt = "m4a",
+                isMpegTsHls = false,
+                audioCodecHint = "AAC",
+                audioOnly = true,
+                isVaultPipeOutput = true,
+                videoInputFormat = "mp4",
+            )
+            assertTrue("-vn" in vaultAudioArgs)
+            assertTrue("0:a:0" in vaultAudioArgs)
+            assertTrue("mp4" in vaultAudioArgs)
         } finally {
             server.stop(0)
         }

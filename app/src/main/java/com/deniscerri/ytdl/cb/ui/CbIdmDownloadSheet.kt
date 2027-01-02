@@ -399,9 +399,11 @@ fun CbIdmDownloadSheet(
                     ) {
                         groups.forEachIndexed { idx, grp ->
                             val isSelected = grp.groupKey == activeGroup?.groupKey
+                            val isAudioGroup = grp.kind == IdmMediaKind.AUDIO ||
+                                (grp.variants.isEmpty() && grp.audioTracks.isNotEmpty())
                             val topLabel = grp.variants.firstOrNull { it.isDownloadable }?.label
-                                ?: if (grp.kind == IdmMediaKind.AUDIO) "Audio" else grp.kind.name
-                            val prefix = if (grp.kind == IdmMediaKind.AUDIO) "Audio" else "Video"
+                                ?: if (isAudioGroup) "Audio" else grp.kind.name
+                            val prefix = if (isAudioGroup) "Audio" else "Video"
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh,

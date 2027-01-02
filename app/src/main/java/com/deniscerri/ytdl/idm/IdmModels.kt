@@ -72,6 +72,8 @@ data class IdmHlsMediaPlaylist(
     val isLive: Boolean = false,
     val drmStatus: IdmDrmStatus = IdmDrmStatus.NONE,
     val hasInitMap: Boolean = false,
+    val isAudioOnly: Boolean = false,
+    val inferredAudioCodec: String = "",
 )
 
 data class IdmDashSegment(

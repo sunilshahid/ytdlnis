@@ -584,7 +584,7 @@ class VaultDownloadWorker(
             requestedContainer = effectiveSpec.container,
             videoCodecHint = effectiveSpec.videoCodecHint,
             audioCodecHint = effectiveSpec.audioCodecHint,
-            audioOnly = false,
+            audioOnly = effectiveSpec.audioOnly,
         )
         var resolvedDurationMs = effectiveSpec.durationMs
         var lastUiUpdate = 0L
@@ -611,6 +611,7 @@ class VaultDownloadWorker(
             VaultDownloadQueue.updateProgress(vaultUuid, snap.progressPercent, text)
         }
 
+        val transferLock = com.deniscerri.ytdl.idm.engine.VortexTransferLock.acquire(context, "vortex_vault")
         try {
             VaultImporter.ingestStream(
                 progress = { bytes ->
@@ -809,6 +810,8 @@ class VaultDownloadWorker(
         } catch (_: com.deniscerri.ytdl.idm.engine.SabrFallbackToYtDlp) {
             VaultDownloadQueue.updateProgress(vaultUuid, 0, "Switching to yt-dlp…")
             return true
+        } finally {
+            transferLock.close()
         }
     }
 

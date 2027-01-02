@@ -21,6 +21,9 @@ import com.deniscerri.ytdl.cb.ui.CbDomVideoElement
 import com.deniscerri.ytdl.cb.ui.CbInstalledExtension
 import com.deniscerri.ytdl.cb.ui.CbLoadError
 import com.deniscerri.ytdl.cb.ui.CbTabUiModel
+import com.deniscerri.ytdl.cb.ui.CbWebChoiceItem
+import com.deniscerri.ytdl.cb.ui.CbWebDateTimeKind
+import com.deniscerri.ytdl.cb.ui.CbWebPromptRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +93,8 @@ class CbGeckoController(
     private val onFullscreenChanged: (Boolean) -> Unit,
     private val onCheckpointSessionRequested: () -> Unit,
     private val onExtensionPermissionPrompt: ((CbExtensionPromptRequest) -> Unit)? = null,
+    private val onWebPrompt: ((CbWebPromptRequest) -> Unit)? = null,
+    private val onWebPromptDismissed: ((CbWebPromptRequest) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -122,6 +127,7 @@ class CbGeckoController(
     private val userExtensionsById = ConcurrentHashMap<String, WebExtension>()
     private val pendingUserInstallUrls = ConcurrentHashMap.newKeySet<String>()
     private val pendingPromptDeniers = ConcurrentHashMap.newKeySet<() -> Unit>()
+    private val pendingWebPromptDismissers = ConcurrentHashMap.newKeySet<() -> Unit>()
 
     @Volatile
     private var nativePort: WebExtension.Port? = null
@@ -668,12 +674,26 @@ class CbGeckoController(
                 }
             }
         }
+        val remoteConfigs = buildList {
+            val arr = data.optJSONArray("remoteConfigUrls")
+            if (arr != null) {
+                val limit = minOf(arr.length(), 4)
+                for (i in 0 until limit) {
+                    val u = arr.optString(i, "").trim()
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        add(u)
+                    }
+                }
+            }
+        }
         return CbDomAssistResult(
             pageUrl = data.optString("pageUrl", ""),
             pageTitle = data.optString("pageTitle", ""),
             ogTitle = data.optString("ogTitle", ""),
+            mediaTitle = data.optString("mediaTitle", ""),
             posterUrl = data.optString("posterUrl", ""),
             videoElements = vids,
+            remoteConfigUrls = remoteConfigs,
         )
     }
 
@@ -921,12 +941,18 @@ class CbGeckoController(
         _extensionsState.value = emptyList()
     }
 
+    fun dismissPendingWebPrompts() {
+        pendingWebPromptDismissers.toList().forEach { runCatching { it() } }
+        pendingWebPromptDismissers.clear()
+    }
+
     fun shutdown(terminateRuntime: Boolean = true) {
         if (isShutDown) return
         isShutDown = true
         pendingUserInstallUrls.clear()
         pendingPromptDeniers.toList().forEach { runCatching { it() } }
         pendingPromptDeniers.clear()
+        dismissPendingWebPrompts()
         pendingRpc.values.forEach { it.cancel() }
         pendingRpc.clear()
         if (terminateRuntime) {
@@ -1441,6 +1467,165 @@ class CbGeckoController(
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(s: GeckoSession, scrollX: Int, scrollY: Int) {
                 tab.scrollY = scrollY
+            }
+        }
+
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            private fun <T : GeckoSession.PromptDelegate.BasePrompt> dispatchPrompt(
+                prompt: T,
+                buildRequest: (complete: (GeckoSession.PromptDelegate.PromptResponse) -> Unit, dismiss: () -> Unit) -> CbWebPromptRequest,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val handler = onWebPrompt
+                if (handler == null || isShutDown) {
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val completed = AtomicBoolean(false)
+                var dismisserRef: (() -> Unit)? = null
+                var reqRef: CbWebPromptRequest? = null
+
+                val finish: (GeckoSession.PromptDelegate.PromptResponse) -> Unit = { response ->
+                    if (completed.compareAndSet(false, true)) {
+                        dismisserRef?.let { pendingWebPromptDismissers.remove(it) }
+                        result.complete(response)
+                        reqRef?.let { r -> mainHandler.post { onWebPromptDismissed?.invoke(r) } }
+                    }
+                }
+                val dismissAction: () -> Unit = { finish(prompt.dismiss()) }
+                dismisserRef = dismissAction
+                pendingWebPromptDismissers.add(dismissAction)
+
+                val request = buildRequest(finish, dismissAction)
+                reqRef = request
+
+                prompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
+                    override fun onPromptDismiss(p: GeckoSession.PromptDelegate.BasePrompt) {
+                        dismissAction()
+                    }
+                })
+
+                mainHandler.post {
+                    if (isShutDown || completed.get()) {
+                        dismissAction()
+                    } else {
+                        handler(request)
+                    }
+                }
+                return result
+            }
+
+            override fun onChoicePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val flatChoices = mutableListOf<CbWebChoiceItem>()
+                fun flatten(
+                    arr: Array<out GeckoSession.PromptDelegate.ChoicePrompt.Choice>?,
+                    indent: Int,
+                ) {
+                    if (arr == null) return
+                    for (c in arr) {
+                        val sub = c.items
+                        val hasChildren = sub != null && sub.isNotEmpty()
+                        flatChoices.add(
+                            CbWebChoiceItem(
+                                id = c.id,
+                                label = c.label,
+                                selected = c.selected,
+                                disabled = c.disabled,
+                                isGroupHeader = hasChildren,
+                                isSeparator = c.separator,
+                                indentLevel = indent,
+                            )
+                        )
+                        if (hasChildren) {
+                            flatten(sub, indent + 1)
+                        }
+                    }
+                }
+                flatten(prompt.choices, 0)
+                return dispatchPrompt(prompt) { complete, dismiss ->
+                    CbWebPromptRequest.Choice(
+                        title = prompt.title.orEmpty(),
+                        message = prompt.message.orEmpty(),
+                        isMultiple = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE,
+                        isMenu = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MENU,
+                        choices = flatChoices,
+                        onConfirmSingle = { id -> complete(prompt.confirm(id)) },
+                        onConfirmMultiple = { ids -> complete(prompt.confirm(ids.toTypedArray())) },
+                        onDismiss = dismiss,
+                    )
+                }
+            }
+
+            override fun onAlertPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchPrompt(prompt) { _, dismiss ->
+                    CbWebPromptRequest.Alert(
+                        title = prompt.title.orEmpty(),
+                        message = prompt.message.orEmpty(),
+                        onDismiss = dismiss,
+                    )
+                }
+
+            override fun onButtonPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchPrompt(prompt) { complete, dismiss ->
+                    CbWebPromptRequest.Confirm(
+                        title = prompt.title.orEmpty(),
+                        message = prompt.message.orEmpty(),
+                        onResult = { positive ->
+                            val btn = if (positive) {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                            } else {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                            }
+                            complete(prompt.confirm(btn))
+                        },
+                        onDismiss = dismiss,
+                    )
+                }
+
+            override fun onTextPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchPrompt(prompt) { complete, dismiss ->
+                    CbWebPromptRequest.TextInput(
+                        title = prompt.title.orEmpty(),
+                        message = prompt.message.orEmpty(),
+                        defaultValue = prompt.defaultValue.orEmpty(),
+                        onConfirm = { text -> complete(prompt.confirm(text)) },
+                        onDismiss = dismiss,
+                    )
+                }
+
+            override fun onDateTimePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val kind = when (prompt.type) {
+                    GeckoSession.PromptDelegate.DateTimePrompt.Type.TIME -> CbWebDateTimeKind.TIME
+                    GeckoSession.PromptDelegate.DateTimePrompt.Type.DATETIME_LOCAL -> CbWebDateTimeKind.DATETIME_LOCAL
+                    GeckoSession.PromptDelegate.DateTimePrompt.Type.MONTH -> CbWebDateTimeKind.MONTH
+                    GeckoSession.PromptDelegate.DateTimePrompt.Type.WEEK -> CbWebDateTimeKind.WEEK
+                    else -> CbWebDateTimeKind.DATE
+                }
+                return dispatchPrompt(prompt) { complete, dismiss ->
+                    CbWebPromptRequest.DateTime(
+                        title = prompt.title.orEmpty(),
+                        kind = kind,
+                        defaultValue = prompt.defaultValue.orEmpty(),
+                        minValue = prompt.minValue.orEmpty(),
+                        maxValue = prompt.maxValue.orEmpty(),
+                        onConfirm = { isoVal -> complete(prompt.confirm(isoVal)) },
+                        onDismiss = dismiss,
+                    )
+                }
             }
         }
     }

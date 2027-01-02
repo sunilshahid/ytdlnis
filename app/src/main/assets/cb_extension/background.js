@@ -88,6 +88,7 @@ let activeManifestFilterCount = 0;
 let activeAmbiguousFilterCount = 0;
 
 const seenMediaByTab = new Map();
+const adaptiveManifestTabs = new Set();
 const recentMediaContextByUrl = new Map();
 const inFlightHeaders = new Map(); // requestId -> { headers, topLevelUrl, cookieStoreId, createdAt }
 const recentRequestHeadersByUrl = new Map(); // url -> { headers, topLevelUrl, cookieStoreId, createdAt }
@@ -543,10 +544,14 @@ async function handleNativeMessage(msg) {
                 const top = valid[0];
                 const mergedElements = [];
                 const seenSrc = new Set();
+                const mergedRemoteConfigs = [];
+                const seenRemote = new Set();
                 let posterUrl = top.posterUrl || "";
+                let mediaTitle = top.mediaTitle || "";
                 for (let f = 0; f < valid.length; f++) {
                   const frame = valid[f];
                   if (!posterUrl && frame.posterUrl) posterUrl = frame.posterUrl;
+                  if (!mediaTitle && frame.mediaTitle) mediaTitle = frame.mediaTitle;
                   const els = Array.isArray(frame.videoElements) ? frame.videoElements : [];
                   for (let j = 0; j < els.length && mergedElements.length < 32; j++) {
                     const el = els[j];
@@ -558,13 +563,23 @@ async function handleNativeMessage(msg) {
                     }
                     mergedElements.push(el);
                   }
+                  const rc = Array.isArray(frame.remoteConfigUrls) ? frame.remoteConfigUrls : [];
+                  for (let k = 0; k < rc.length && mergedRemoteConfigs.length < 4; k++) {
+                    const u = rc[k];
+                    if (typeof u === "string" && u.startsWith("http") && !seenRemote.has(u)) {
+                      seenRemote.add(u);
+                      mergedRemoteConfigs.push(u);
+                    }
+                  }
                 }
                 domData = {
                   pageUrl: top.pageUrl || "",
                   pageTitle: top.pageTitle || "",
                   ogTitle: top.ogTitle || "",
+                  mediaTitle,
                   posterUrl,
-                  videoElements: mergedElements
+                  videoElements: mergedElements,
+                  remoteConfigUrls: mergedRemoteConfigs
                 };
               }
             }
@@ -602,11 +617,13 @@ async function handleNativeMessage(msg) {
       }
       case "clear_tab_media": {
         seenMediaByTab.clear();
+        adaptiveManifestTabs.clear();
         port.postMessage({ type: "response", reqId, ok: true });
         break;
       }
       case "reset_media_cache": {
         seenMediaByTab.clear();
+        adaptiveManifestTabs.clear();
         recentMediaContextByUrl.clear();
         inFlightHeaders.clear();
         recentRequestHeadersByUrl.clear();
@@ -718,9 +735,9 @@ function isPreviewOrAdMediaUrl(lowerUrl, pathOnly) {
   return false;
 }
 
-function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType) {
+function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType, hasContentRange) {
   if (isRawTransportChunk(pathOnly)) return true;
-  // Adaptive MSE / DASH / HLS fMP4 segment URL patterns (Vimeo parcel/chop, tube CDNs, Dash.js, etc.)
+  // Adaptive MSE / DASH / HLS fMP4 segment URL patterns
   if (
     pathOnly.includes("/chop/") ||
     pathOnly.includes("/parcel/") ||
@@ -734,9 +751,13 @@ function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType) {
   ) {
     return true;
   }
-  // Matches seg-1-v1-a1.mp4, seg_001.mp4, chunk_04_720p.mp4, fragment-12.mp4, init-v1.mp4, etc.
+  // Matches seg-1-v1-a1.mp4, seg_001.mp4, chunk_04_720p.mp4, fragment-12.mp4, -frag12.mp4, _init.mp4, init.mp4, etc.
   if (
-    /(?:^|[/_-])(?:seg|segment|chunk|frag|fragment|part|init)[-_.]?\d*(?:[-_.][a-z0-9]+)*\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly)
+    /(?:^|[/_-])(?:seg|segment|chunk|frag|fragment|part|init)[-_.]?\d*(?:[-_.][a-z0-9]+)*\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly) ||
+    /[-_]frag\d+/i.test(pathOnly) ||
+    /(?:^|[/_-])init\.(?:mp4|m4v|m4a|m4s|webm)$/i.test(pathOnly) ||
+    /(?:^|\/)[va][-_]?\d{2,}(?:[-_.][a-z0-9]+)*\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly) ||
+    (pathOnly.includes("/dash/") && /[-_]\d+\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly))
   ) {
     return true;
   }
@@ -748,7 +769,7 @@ function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType) {
     lowerUrl.includes("bytestart=") ||
     lowerUrl.includes("byteend=") ||
     /[?&]sq=\d+/.test(lowerUrl) ||
-    (requestType === "xmlhttprequest" && /[?&]range=\d+-\d+/.test(lowerUrl))
+    (requestType === "xmlhttprequest" && (hasContentRange || /[?&]range=\d+-\d+/.test(lowerUrl)))
   ) {
     return true;
   }
@@ -1024,13 +1045,13 @@ function attachGenericMediaJsonFilter(details, meta) {
   return true;
 }
 
-function classifyMediaStream(url, contentType, totalSize, requestType, hasAttachmentDisposition) {
+function classifyMediaStream(url, contentType, totalSize, requestType, hasAttachmentDisposition, hasContentRange, tabHasAdaptiveManifest) {
   const lowerUrl = (url || "").toLowerCase();
   const pathOnly = lowerUrl.split("?")[0].split("#")[0];
   const lowerCt = (contentType || "").toLowerCase().split(";")[0].trim();
 
   if (isYoutubeVideoPlaybackUrl(lowerUrl)) return null;
-  if (isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType)) return null;
+  if (isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType, !!hasContentRange)) return null;
   if (isAdOrTrackerUrl(lowerUrl)) return null;
   if (isPreviewOrAdMediaUrl(lowerUrl, pathOnly)) return null;
 
@@ -1054,6 +1075,12 @@ function classifyMediaStream(url, contentType, totalSize, requestType, hasAttach
     lowerUrl.includes(".mpd?")
   ) {
     return { kind: "DASH", isManifest: true };
+  }
+
+  // Suppress XHR MSE video/audio chunks completely once the tab has an active adaptive manifest
+  // (real progressive <video src="..."> uses requestType === "media", not "xmlhttprequest").
+  if (tabHasAdaptiveManifest && requestType === "xmlhttprequest" && !hasAttachmentDisposition) {
+    return null;
   }
 
   // Direct progressive video (Video & Audio scope only)
@@ -1225,6 +1252,9 @@ function concatUint8Arrays(chunks, totalLen) {
 function emitDetectedMedia(details, match, meta, manifestBody) {
   if (!port) return;
   const tabKey = String(details.tabId);
+  if (match && (match.isManifest || match.kind === "HLS" || match.kind === "DASH")) {
+    adaptiveManifestTabs.add(tabKey);
+  }
   let tabSet = seenMediaByTab.get(tabKey);
   if (!tabSet) {
     tabSet = new Set();
@@ -1684,9 +1714,11 @@ function buildResponseMeta(details) {
   const contentType = getHeaderValue(details.responseHeaders, "content-type");
   const contentLengthRaw = getHeaderValue(details.responseHeaders, "content-length");
   const rawContentLength = parseInt(contentLengthRaw, 10) || 0;
-  const rangeInfo = parseContentRange(getHeaderValue(details.responseHeaders, "content-range"));
+  const contentRangeRaw = getHeaderValue(details.responseHeaders, "content-range");
+  const rangeInfo = parseContentRange(contentRangeRaw);
   const acceptRanges = getHeaderValue(details.responseHeaders, "accept-ranges").toLowerCase();
   const supportsRanges = rangeInfo.supportsRanges || acceptRanges.includes("bytes");
+  const hasContentRange = contentRangeRaw.trim().length > 0;
   const totalSize = rangeInfo.totalSize > 0 ? rangeInfo.totalSize : rawContentLength;
   const contentDisposition = getHeaderValue(details.responseHeaders, "content-disposition");
   const suggestedFilename = parseContentDisposition(contentDisposition);
@@ -1699,6 +1731,7 @@ function buildResponseMeta(details) {
     rawContentLength,
     totalSize,
     supportsRanges,
+    hasContentRange,
     suggestedFilename,
     hasAttachmentDisposition,
     etag,
@@ -1755,21 +1788,31 @@ browser.webRequest.onHeadersReceived.addListener(
       return {};
     }
 
-    // Generic multi-quality JSON player configs & media source endpoints
-    if (lowerCt.includes("json") && details.type === "xmlhttprequest" && canFilter && isGenericMediaConfigJsonUrl(lowerUrl)) {
+    // Generic multi-quality JSON player configs & media source endpoints (allow fetch `other` and `text/plain`)
+    if (
+      (lowerCt.includes("json") || lowerCt.includes("text/plain")) &&
+      (details.type === "xmlhttprequest" || details.type === "other") &&
+      canFilter &&
+      isGenericMediaConfigJsonUrl(lowerUrl)
+    ) {
       attachGenericMediaJsonFilter(details, meta);
       return {};
     }
 
+    const tabKey = String(details.tabId);
+    const tabHasAdaptive = adaptiveManifestTabs.has(tabKey);
     const match = classifyMediaStream(
       details.url,
       meta.contentType,
       meta.totalSize,
       details.type,
-      meta.hasAttachmentDisposition
+      meta.hasAttachmentDisposition,
+      meta.hasContentRange,
+      tabHasAdaptive
     );
     if (match) {
       if (match.isManifest) {
+        adaptiveManifestTabs.add(tabKey);
         const attached = canFilter && attachPassiveManifestFilter(details, match, meta);
         if (!attached) {
           emitDetectedMedia(details, match, meta, "");
@@ -1781,7 +1824,11 @@ browser.webRequest.onHeadersReceived.addListener(
     }
 
     // Disguised HLS/DASH/MP4/WebM/FLV magic-byte sniffing with tight selective XHR guard
-    if (canFilter && shouldMagicSniffAmbiguous(details, meta.contentType, meta.rawContentLength)) {
+    if (
+      canFilter &&
+      !(tabHasAdaptive && details.type === "xmlhttprequest" && !meta.hasAttachmentDisposition) &&
+      shouldMagicSniffAmbiguous(details, meta.contentType, meta.rawContentLength)
+    ) {
       attachAmbiguousMagicFilter(details, meta);
     }
 
@@ -2225,6 +2272,8 @@ if (browser.webRequest.onBeforeRequest && typeof browser.webRequest.onBeforeRequ
       const k = String(details.tabId);
       seenMediaByTab.delete(k);
       seenMediaByTab.delete("-1");
+      adaptiveManifestTabs.delete(k);
+      adaptiveManifestTabs.delete("-1");
       const nextYtId = extractYoutubeVideoIdFromUrl(details.url || "");
       const existingYt = ytStateByTab.get(k);
       if (existingYt && (!nextYtId || existingYt.videoId !== nextYtId)) {
@@ -2243,6 +2292,8 @@ if (browser.tabs && browser.tabs.onUpdated && typeof browser.tabs.onUpdated.addL
     if (changeInfo && changeInfo.status === "loading") {
       seenMediaByTab.delete(String(tabId));
       seenMediaByTab.delete("-1");
+      adaptiveManifestTabs.delete(String(tabId));
+      adaptiveManifestTabs.delete("-1");
     }
   });
 }
@@ -2251,6 +2302,7 @@ if (browser.tabs && browser.tabs.onRemoved && typeof browser.tabs.onRemoved.addL
   browser.tabs.onRemoved.addListener((tabId) => {
     const k = String(tabId);
     seenMediaByTab.delete(k);
+    adaptiveManifestTabs.delete(k);
     ytStateByTab.delete(k);
   });
 }

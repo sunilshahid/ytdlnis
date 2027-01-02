@@ -54,10 +54,15 @@ object IdmDashParser {
         val repeat: Long,
     )
 
+    private val UNSAFE_XML_DTD_REGEX = Regex("""<!(?:DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
+
     fun parse(xmlContent: String, baseUrl: String): ParsedDashManifest {
         val cleaned = xmlContent.removePrefix("\uFEFF").trim()
         if (cleaned.startsWith("{")) {
             return IdmVimeoPlaylistParser.parse(cleaned, baseUrl)
+        }
+        if (UNSAFE_XML_DTD_REGEX.containsMatchIn(cleaned)) {
+            throw SecurityException("Blocked unsafe DTD/ENTITY in DASH MPD")
         }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
@@ -65,8 +70,8 @@ object IdmDashParser {
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
             runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-            isXIncludeAware = false
-            isExpandEntityReferences = false
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
         }
         val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(cleaned)))
         val mpd = doc.documentElement

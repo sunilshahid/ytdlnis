@@ -152,7 +152,7 @@ object VortexRemuxer {
             add("1:a:0")
         } else {
             add("-map")
-            add("0:V:0")
+            add("0:V:0?")
             add("-map")
             add("0:a:0?")
         }
@@ -173,7 +173,7 @@ object VortexRemuxer {
 
         val ext = outputExt.lowercase(Locale.ROOT)
         if (isVaultPipeOutput) {
-            if (ext == "mp4") {
+            if (ext == "mp4" || ext == "m4a") {
                 add("-f")
                 add("mp4")
                 add("-movflags")
@@ -319,6 +319,7 @@ object VortexRemuxer {
         outputExt: String,
         isMpegTsHls: Boolean,
         audioCodecHint: String,
+        audioOnly: Boolean = false,
         inputFormatHint: String? = null,
         cancelled: () -> Boolean,
         feedInput: (OutputStream) -> Unit,
@@ -334,7 +335,7 @@ object VortexRemuxer {
             outputExt = outputExt,
             isMpegTsHls = isMpegTsHls,
             audioCodecHint = audioCodecHint,
-            audioOnly = false,
+            audioOnly = audioOnly,
             isVaultPipeOutput = true,
             videoInputFormat = inputFormatHint,
         )

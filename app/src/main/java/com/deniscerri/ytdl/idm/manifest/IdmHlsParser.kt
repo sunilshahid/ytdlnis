@@ -134,29 +134,44 @@ object IdmHlsParser {
                         val codecs = attrs["CODECS"].orEmpty()
                         val audioGroup = attrs["AUDIO"]?.takeIf { it.isNotBlank() }
                         val videoCodec = inferVideoCodecFamily(codecs)
-                        val hasAudioCodec = codecs.isBlank() ||
-                            codecs.lowercase(Locale.ROOT).let { c ->
-                                c.contains("mp4a") || c.contains("opus") || c.contains("ac-3") ||
-                                    c.contains("ec-3") || c.contains("mp3") || c.contains("vorbis")
-                            }
-                        val label = buildVideoLabel(height, width, fps, bandwidth)
-                        variants.add(
-                            IdmVideoVariant(
-                                id = "hls_v_${variants.size}_${height}_${bandwidth}",
-                                label = label,
-                                width = width,
-                                height = height,
-                                fps = fps,
-                                bandwidthBps = bandwidth,
-                                codecFamily = videoCodec,
-                                containerHint = if (videoCodec == "VP9") "mkv" else "mp4",
-                                hasMuxedAudio = audioGroup == null && hasAudioCodec,
-                                audioGroupId = audioGroup,
-                                mediaPlaylistUrl = resolvedUrl,
-                                drmStatus = sessionDrm,
-                                protocolBadge = "HLS",
+                        val audioCodec = inferAudioCodecFamily(codecs)
+                        val isAudioOnlyVariant = width == 0 && height == 0 &&
+                            codecs.isNotBlank() && videoCodec.isEmpty() && audioCodec.isNotEmpty()
+                        if (isAudioOnlyVariant) {
+                            val kbps = (bandwidth / 1000L).toInt()
+                            audioTracks.add(
+                                IdmAudioTrack(
+                                    id = "hls_a_var_${audioTracks.size}_${bandwidth}",
+                                    groupId = audioGroup.orEmpty(),
+                                    label = buildAudioLabel("", "", audioCodec, kbps),
+                                    codecFamily = audioCodec,
+                                    bitrateKbps = kbps,
+                                    isDefault = audioTracks.isEmpty(),
+                                    mediaUrl = resolvedUrl,
+                                    drmStatus = sessionDrm,
+                                )
                             )
-                        )
+                        } else {
+                            val hasAudioCodec = codecs.isBlank() || audioCodec.isNotEmpty()
+                            val label = buildVideoLabel(height, width, fps, bandwidth)
+                            variants.add(
+                                IdmVideoVariant(
+                                    id = "hls_v_${variants.size}_${height}_${bandwidth}",
+                                    label = label,
+                                    width = width,
+                                    height = height,
+                                    fps = fps,
+                                    bandwidthBps = bandwidth,
+                                    codecFamily = videoCodec,
+                                    containerHint = if (videoCodec == "VP9") "mkv" else "mp4",
+                                    hasMuxedAudio = audioGroup == null && hasAudioCodec,
+                                    audioGroupId = audioGroup,
+                                    mediaPlaylistUrl = resolvedUrl,
+                                    drmStatus = sessionDrm,
+                                    protocolBadge = "HLS",
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -278,6 +293,13 @@ object IdmHlsParser {
         }
 
         val isLive = !hasEndlist && playlistType != "VOD"
+        val segAudioCodecs = segments.map { inferAudioCodecFromUrl(it.url) }
+        val isAudioOnly = segments.isNotEmpty() && segAudioCodecs.all { it.isNotEmpty() }
+        val inferredAudioCodec = if (isAudioOnly) {
+            segAudioCodecs.firstOrNull { it.isNotEmpty() }.orEmpty()
+        } else {
+            ""
+        }
         return IdmHlsMediaPlaylist(
             baseUrl = baseUrl,
             segments = segments,
@@ -287,7 +309,21 @@ object IdmHlsParser {
             isLive = isLive,
             drmStatus = combinedDrm,
             hasInitMap = hasInitMap,
+            isAudioOnly = isAudioOnly,
+            inferredAudioCodec = inferredAudioCodec,
         )
+    }
+
+    internal fun inferAudioCodecFromUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return when {
+            path.endsWith(".mp3") -> "MP3"
+            path.endsWith(".opus") -> "OPUS"
+            path.endsWith(".ogg") || path.endsWith(".oga") -> "VORBIS"
+            path.endsWith(".aac") || path.endsWith(".m4a") -> "AAC"
+            path.endsWith(".flac") -> "FLAC"
+            else -> ""
+        }
     }
 
     internal fun parseAttributes(raw: String): Map<String, String> {

@@ -117,4 +117,55 @@ class IdmHlsParserTest {
         assertTrue(pl.drmStatus.isBlocked)
         assertNotNull(pl.segments.single().keyInfo)
     }
+
+    @Test
+    fun parseMediaPlaylist_detectsAudioOnlyMp3AndOpusStreams() {
+        val mp3M3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:9.978,
+            https://cf-hls-media.example.com/media/0/159744/track.128.mp3?Policy=abc&Signature=xyz
+            #EXTINF:9.978,
+            https://cf-hls-media.example.com/media/159745/319488/track.128.mp3?Policy=abc&Signature=xyz
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val parsedMp3 = IdmHlsParser.parse(mp3M3u8, "https://cf-hls-media.example.com/playlist.m3u8")
+        assertTrue(parsedMp3 is IdmHlsParser.ParsedHls.Media)
+        val mp3Pl = (parsedMp3 as IdmHlsParser.ParsedHls.Media).playlist
+        assertTrue(mp3Pl.isAudioOnly)
+        assertEquals("MP3", mp3Pl.inferredAudioCodec)
+
+        val opusM3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            chunk_0.opus?token=1
+            #EXTINF:10.0,
+            chunk_1.opus?token=1
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val opusPl = IdmHlsParser.parseMediaPlaylist(opusM3u8, "https://audio.example.com/opus.m3u8")
+        assertTrue(opusPl.isAudioOnly)
+        assertEquals("OPUS", opusPl.inferredAudioCodec)
+    }
+
+    @Test
+    fun parseMultivariant_classifiesAudioOnlyStreamInfIntoAudioTracks() {
+        val masterAudioOnly = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2"
+            audio_aac.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=96000,CODECS="opus"
+            audio_opus.m3u8
+        """.trimIndent()
+        val parsed = IdmHlsParser.parse(masterAudioOnly, "https://audio.example.com/master.m3u8")
+        assertTrue(parsed is IdmHlsParser.ParsedHls.Master)
+        val master = (parsed as IdmHlsParser.ParsedHls.Master).playlist
+        assertTrue(master.variants.isEmpty())
+        assertEquals(2, master.audioTracks.size)
+        assertEquals("AAC", master.audioTracks[0].codecFamily)
+        assertEquals("OPUS", master.audioTracks[1].codecFamily)
+    }
 }

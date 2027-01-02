@@ -115,4 +115,68 @@ class IdmDashParserTest {
         assertEquals(500L, plan.segments[0].byteRange?.start)
         assertEquals(2999L, plan.segments[1].byteRange?.endInclusive)
     }
+
+    @Test
+    fun parse_rejectsUnsafeDoctypeAndEntityXxe() {
+        val doctypeMpd = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+            <MPD type="static" mediaPresentationDuration="PT10S"><Period/></MPD>
+        """.trimIndent()
+        var threwDoctype = false
+        try {
+            IdmDashParser.parse(doctypeMpd, "https://example.com/bad.mpd")
+        } catch (_: SecurityException) {
+            threwDoctype = true
+        }
+        assertTrue("Expected SecurityException for <!DOCTYPE", threwDoctype)
+
+        val entityMpd = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!entity evil "boom">
+            <MPD type="static" mediaPresentationDuration="PT10S"><Period/></MPD>
+        """.trimIndent()
+        var threwEntity = false
+        try {
+            IdmDashParser.parse(entityMpd, "https://example.com/bad2.mpd")
+        } catch (_: SecurityException) {
+            threwEntity = true
+        }
+        assertTrue("Expected SecurityException for <!ENTITY", threwEntity)
+    }
+
+    @Test
+    fun parse_multiBitrateVodAndBbcStyleMpd() {
+        val bbcStyleMpd = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2M0S" minBufferTime="PT3.84S">
+              <Period id="p0" start="PT0S">
+                <AdaptationSet mimeType="video/mp4" contentType="video" segmentAlignment="true" startWithSAP="1">
+                  <SegmentTemplate timescale="25" duration="96" startNumber="1" initialization="dash/${'$'}RepresentationID${'$'}.dash" media="dash/${'$'}RepresentationID${'$'}-${'$'}Number${'$'}.m4s"/>
+                  <Representation id="video=5070000" bandwidth="5070000" width="1920" height="1080" frameRate="50" codecs="avc3.64002A"/>
+                  <Representation id="video=2812000" bandwidth="2812000" width="1280" height="720" frameRate="50" codecs="avc3.640020"/>
+                  <Representation id="video=827000" bandwidth="827000" width="704" height="396" frameRate="25" codecs="avc3.4D401E"/>
+                </AdaptationSet>
+                <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="en" segmentAlignment="true">
+                  <SegmentTemplate timescale="48000" duration="184320" startNumber="1" initialization="dash/${'$'}RepresentationID${'$'}.dash" media="dash/${'$'}RepresentationID${'$'}-${'$'}Number${'$'}.m4s"/>
+                  <Representation id="audio_eng=128000" bandwidth="128000" codecs="mp4a.40.2"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+
+        val parsed = IdmDashParser.parse(bbcStyleMpd, "https://vod-dash.example.net/stream/clip.mpd")
+        assertFalse(parsed.isLive)
+        assertEquals(120.0, parsed.durationSec, 0.001)
+        assertEquals(3, parsed.variants.size)
+        assertEquals(1, parsed.audioTracks.size)
+
+        val top = parsed.variants.maxByOrNull { it.height }!!
+        assertEquals(1080, top.height)
+        assertEquals(50, top.fps)
+        assertEquals("https://vod-dash.example.net/stream/dash/video=5070000.dash", top.dashTrackPlan?.initUrl)
+        assertTrue((top.dashTrackPlan?.segments?.size ?: 0) >= 30)
+        assertEquals("https://vod-dash.example.net/stream/dash/video=5070000-1.m4s", top.dashTrackPlan?.segments?.first()?.url)
+        assertEquals("AAC", parsed.audioTracks.single().codecFamily)
+    }
 }

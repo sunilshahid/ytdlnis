@@ -18,6 +18,7 @@ data class CbDetectedMedia(
     val suggestedFilename: String = "",
     val manifestBody: String = "",
     val qualityHint: Int = 0,
+    val source: String = "network",
     val detectedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -35,8 +36,10 @@ data class CbDomAssistResult(
     val pageUrl: String = "",
     val pageTitle: String = "",
     val ogTitle: String = "",
+    val mediaTitle: String = "",
     val posterUrl: String = "",
     val videoElements: List<CbDomVideoElement> = emptyList(),
+    val remoteConfigUrls: List<String> = emptyList(),
 )
 
 data class CbLoadError(

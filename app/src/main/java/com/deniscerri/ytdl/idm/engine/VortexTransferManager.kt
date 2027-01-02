@@ -381,6 +381,7 @@ object VortexTransferManager {
             )
         )
 
+        val transferLock = VortexTransferLock.acquire(appCtx, "vortex_dl_$itemId")
         try {
             val baseClient = VortexHttpClientFactory.createBaseClient(appCtx)
             val adaptiveClient = VortexHttpClientFactory.createAdaptiveClient(appCtx)
@@ -609,6 +610,7 @@ object VortexTransferManager {
             )
             return false
         } finally {
+            transferLock.close()
             logScope.cancel()
             cancelFlags.remove(itemId)
             _progressByItemId.value = _progressByItemId.value - itemId

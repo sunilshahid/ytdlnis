@@ -170,9 +170,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     private var isFullscreen by mutableStateOf(false)
     private var pendingExternalUriPrompt by mutableStateOf<String?>(null)
     private var pendingExtensionPrompt by mutableStateOf<CbExtensionPromptRequest?>(null)
+    private var pendingWebPrompt by mutableStateOf<CbWebPromptRequest?>(null)
     private var downloadSheetRequest by mutableStateOf<DownloadSheetRequest?>(null)
     private var idmDownloadSheetVisible by mutableStateOf(false)
     private var probedManifestBodies by mutableStateOf<Map<String, String>>(emptyMap())
+    private var probedRemoteConfigMedia by mutableStateOf<List<CbDetectedMedia>>(emptyList())
+    private var probedRemoteConfigUrls by mutableStateOf<Set<String>>(emptySet())
+    private var hasLazyRescannedOnSheetOpen by mutableStateOf(false)
     private var domAssistResult by mutableStateOf<CbDomAssistResult?>(null)
     private var isProbingManifests by mutableStateOf(false)
     private var isRescanningDom by mutableStateOf(false)
@@ -365,9 +369,24 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         if (!sameDoc) {
                             cancelActiveManifestProbes()
                             probedManifestBodies = emptyMap()
+                            probedRemoteConfigMedia = emptyList()
+                            probedRemoteConfigUrls = emptySet()
+                            hasLazyRescannedOnSheetOpen = false
                             domAssistResult = null
                             lastIdmContextTabId = activeTab.id
                             lastIdmContextUrl = activeTab.url
+                        }
+                    }
+
+                    // Proactively probe same-origin remoteConfigUrls (e.g. lazy mediaDefinitions / get_media)
+                    // once DOM assist discovers them so sibling resolutions appear before manual player switches.
+                    LaunchedEffect(stage, activeTab.id, activeTab.url, domAssistResult?.remoteConfigUrls) {
+                        if (stage != Stage.BROWSER) return@LaunchedEffect
+                        if (encryptedSettings.downloadEngine != CbDownloadEngine.VORTEX_IDM) return@LaunchedEffect
+                        val candidates = domAssistResult?.remoteConfigUrls.orEmpty()
+                            .filter { it !in probedRemoteConfigUrls && isSameOriginUrl(activeTab.url, it) }
+                        if (candidates.isNotEmpty()) {
+                            probeUnresolvedManifestsForTab(activeTab)
                         }
                     }
 
@@ -415,6 +434,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         activeTab.detectedMedia,
                         activeTab.youtubeState,
                         probedManifestBodies,
+                        probedRemoteConfigMedia,
                         domAssistResult,
                     ) {
                         val ytGroup = activeTab.youtubeState?.let { yt ->
@@ -425,10 +445,11 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 sabrStreamingUrl = yt.sabrStreamingUrl,
                             )
                         }
+                        val combinedDetected = (activeTab.detectedMedia + probedRemoteConfigMedia).distinctBy { it.url }
                         IdmStreamCatalog.buildState(
                             pageUrl = activeTab.url,
                             pageTitle = activeTab.title,
-                            detectedMedia = activeTab.detectedMedia,
+                            detectedMedia = combinedDetected,
                             probedManifestBodies = probedManifestBodies,
                             domAssist = domAssistResult,
                             extraGroups = listOfNotNull(ytGroup),
@@ -457,6 +478,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         showConfirmFireDialog = showConfirmFireDialog,
                         pendingExternalUri = pendingExternalUriPrompt,
                         pendingExtensionPrompt = pendingExtensionPrompt,
+                        pendingWebPrompt = pendingWebPrompt,
                         downloadSheetRequest = downloadSheetRequest,
                         idmDownloadSheetVisible = idmDownloadSheetVisible,
                         isProbingManifests = isProbingManifests,
@@ -708,12 +730,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         theftDetector.stop()
         geckoController?.pauseAllMedia()
         if (showFireBurnOverlay) {
+            dismissPendingWebPrompts()
             forceFinishFireBurnNow()
             return
         }
         if (CbSessionManager.isUnlocked.value && !externalActivityLaunchInFlight) {
             val timeoutSec = CbSessionManager.settings.autoLockSeconds
             if (timeoutSec == 0) {
+                dismissPendingWebPrompts()
                 lockAndClose(fastKill = true, forceLockLinkedVault = true)
             } else {
                 backgroundLockAtElapsedMs = SystemClock.elapsedRealtime()
@@ -765,6 +789,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         fireBurnForceKillRunnable?.let { mainHandler.removeCallbacks(it) }
         fireBurnForceKillRunnable = null
         dismissPendingExtensionPromptAsDenied()
+        dismissPendingWebPrompts()
         clearDownloadFetchState()
         cancelActiveManifestProbes()
         vpnGuard.stop()
@@ -787,6 +812,10 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
     }
 
     private fun handleSystemBack() {
+        if (pendingWebPrompt != null) {
+            dismissPendingWebPrompts()
+            return
+        }
         if (isFullscreen) {
             geckoController?.exitFullscreen()
             setFullscreenSystemBars(false)
@@ -1196,6 +1225,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 dismissPendingExtensionPromptAsDenied()
                 pendingExtensionPrompt = request
             },
+            onWebPrompt = { request ->
+                pendingWebPrompt = request
+            },
+            onWebPromptDismissed = { request ->
+                if (pendingWebPrompt === request) {
+                    pendingWebPrompt = null
+                }
+            },
         )
         val initialized = runCatching {
             controller.initialize(encryptedSettings, CbSessionManager.profileSlot)
@@ -1388,6 +1425,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         pending?.onDecision?.invoke(false)
     }
 
+    private fun dismissPendingWebPrompts() {
+        val current = pendingWebPrompt
+        pendingWebPrompt = null
+        current?.onDismiss?.invoke()
+        geckoController?.dismissPendingWebPrompts()
+    }
+
     private fun handleDockDownloadTap(tab: CbTabUiModel) {
         if (tab.isBlank || !tab.url.startsWith("http")) return
         if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) {
@@ -1399,9 +1443,20 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM || refreshJobId > 0L) {
             idmDownloadSheetVisible = true
             probeUnresolvedManifestsForTab(tab)
-            val needsDomDiscovery = tab.detectedMedia.isEmpty() ||
-                (tab.youtubeState == null && tab.detectedMedia.size <= 2)
-            if (needsDomDiscovery && domAssistResult == null) {
+            val combinedDetected = (tab.detectedMedia + probedRemoteConfigMedia).distinctBy { it.url }
+            val currentState = IdmStreamCatalog.buildState(
+                pageUrl = tab.url,
+                pageTitle = tab.title,
+                detectedMedia = combinedDetected,
+                probedManifestBodies = probedManifestBodies,
+                domAssist = domAssistResult,
+            )
+            val visibleVariants = currentState.groups.sumOf { it.variants.size }
+            val needsLazyRescan = tab.youtubeState == null &&
+                !hasLazyRescannedOnSheetOpen &&
+                (domAssistResult == null || visibleVariants <= 1)
+            if (needsLazyRescan) {
+                hasLazyRescannedOnSheetOpen = true
                 triggerDomRescanAndProbe(tab)
             }
             return
@@ -1479,24 +1534,82 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
 
     private fun probeUnresolvedManifestsForTab(tab: CbTabUiModel) {
         val remote = bridgeBinder ?: return
+        val combinedInitial = (tab.detectedMedia + probedRemoteConfigMedia).distinctBy { it.url }
         val state = IdmStreamCatalog.buildState(
             pageUrl = tab.url,
             pageTitle = tab.title,
-            detectedMedia = tab.detectedMedia,
+            detectedMedia = combinedInitial,
             probedManifestBodies = probedManifestBodies,
             domAssist = domAssistResult,
         )
         val pendingUrls = state.unresolvedManifestUrls.filterNot { it in probedManifestBodies }
-        if (pendingUrls.isEmpty()) return
+        val pendingRemoteConfigs = domAssistResult?.remoteConfigUrls.orEmpty()
+            .filter { it !in probedRemoteConfigUrls && isSameOriginUrl(tab.url, it) }
+            .take(4)
+        if (pendingUrls.isEmpty() && pendingRemoteConfigs.isEmpty()) return
 
         cancelActiveManifestProbes()
         isProbingManifests = true
         val targetDocUrl = tab.url
-        val mediaByUrl = tab.detectedMedia.associateBy { it.url }
 
         manifestProbeJob = lifecycleScope.launch {
             try {
-                for (manifestUrl in pendingUrls.take(4)) {
+                // Step 1: Fetch compact same-origin remote media config JSONs (e.g. lazy mediaDefinitions / get_media)
+                for (configUrl in pendingRemoteConfigs) {
+                    if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) break
+                    probedRemoteConfigUrls = probedRemoteConfigUrls + configUrl
+                    val reqId = UUID.randomUUID().toString()
+                    activeManifestProbeIds.add(reqId)
+                    val cookieBundle = geckoController?.getCookiesForUrl(
+                        targetUrl = configUrl,
+                        topLevelUrl = targetDocUrl,
+                    )
+                    val headersMap = buildMap<String, String> {
+                        if (targetDocUrl.startsWith("http")) put("Referer", targetDocUrl)
+                        put("Accept", "application/json, text/plain, */*")
+                        cookieBundle?.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                    }
+                    val probeResult = withContext(Dispatchers.IO) {
+                        CbKeyBridgeService.clientProbeManifest(
+                            remote = remote,
+                            url = configUrl,
+                            headersJson = Gson().toJson(headersMap),
+                            netscapeCookies = cookieBundle?.netscapeCookies,
+                            cookieHeader = cookieBundle?.cookieHeader,
+                            cookieSource = CbCookieSource.TAB_COOKIES,
+                            requestId = reqId,
+                        )
+                    }
+                    activeManifestProbeIds.remove(reqId)
+                    if (!CbUrlNormalizer.isSameLogicalDocument(lastIdmContextUrl, targetDocUrl)) break
+                    if (probeResult.ok && !probeResult.body.isNullOrBlank()) {
+                        val extracted = extractMediaFromRemoteConfigJson(
+                            body = probeResult.body,
+                            configUrl = probeResult.finalUrl?.ifBlank { configUrl } ?: configUrl,
+                            pageUrl = targetDocUrl,
+                        )
+                        if (extracted.isNotEmpty()) {
+                            probedRemoteConfigMedia = (probedRemoteConfigMedia + extracted).distinctBy { it.url }
+                        }
+                    }
+                }
+
+                // Step 2: Probe unresolved HLS/DASH manifests (including any newly found via remote configs)
+                val latestTab = geckoController?.activeTabModel() ?: tab
+                val combinedAfterConfig = (latestTab.detectedMedia + probedRemoteConfigMedia).distinctBy { it.url }
+                val latestState = IdmStreamCatalog.buildState(
+                    pageUrl = targetDocUrl,
+                    pageTitle = latestTab.title,
+                    detectedMedia = combinedAfterConfig,
+                    probedManifestBodies = probedManifestBodies,
+                    domAssist = domAssistResult,
+                )
+                val mediaByUrl = combinedAfterConfig.associateBy { it.url }
+                val manifestsToProbe = latestState.unresolvedManifestUrls
+                    .filterNot { it in probedManifestBodies }
+                    .take(4)
+
+                for (manifestUrl in manifestsToProbe) {
                     if (publicMeta.vpnKillSwitchEnabled && !vpnGuard.status.value.isVpnActive) break
                     val reqId = UUID.randomUUID().toString()
                     activeManifestProbeIds.add(reqId)
@@ -1535,6 +1648,114 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 isProbingManifests = false
             }
         }
+    }
+
+    private fun isSameOriginUrl(pageUrl: String, candidateUrl: String): Boolean {
+        val a = runCatching { Uri.parse(pageUrl) }.getOrNull() ?: return false
+        val b = runCatching { Uri.parse(candidateUrl) }.getOrNull() ?: return false
+        val schemeA = a.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val schemeB = b.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (schemeA != "http" && schemeA != "https") return false
+        if (schemeA != schemeB) return false
+        val hostA = a.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val hostB = b.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (hostA.isBlank() || hostA != hostB) return false
+        val portA = if (a.port > 0) a.port else if (schemeA == "https") 443 else 80
+        val portB = if (b.port > 0) b.port else if (schemeB == "https") 443 else 80
+        return portA == portB
+    }
+
+    private fun extractMediaFromRemoteConfigJson(
+        body: String,
+        configUrl: String,
+        pageUrl: String,
+    ): List<CbDetectedMedia> {
+        val trimmed = body.removePrefix("\uFEFF").trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return emptyList()
+        val root = runCatching { JsonParser.parseString(trimmed) }.getOrNull() ?: return emptyList()
+        val results = mutableListOf<CbDetectedMedia>()
+        val seen = HashSet<String>()
+        val skipRe = Regex("(?:thumb|sprite|poster|preview|teaser|storyboard|avatar|banner|\\.jpg|\\.jpeg|\\.png|\\.webp|\\.gif|\\.vtt|\\.srt)", RegexOption.IGNORE_CASE)
+        val heightRe = Regex("(4320|2880|2160|1440|1080|720|540|480|360|240)")
+
+        fun resolveUrl(raw: String): String? {
+            val cleaned = raw.trim().replace("\\/", "/")
+            if (cleaned.isBlank() || cleaned.startsWith("blob:") || cleaned.startsWith("data:")) return null
+            if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) return cleaned
+            if (cleaned.startsWith("//")) return "https:$cleaned"
+            return runCatching { java.net.URI(configUrl).resolve(cleaned).toString() }.getOrNull()
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }
+
+        fun emitCandidate(rawUrl: String, qualityHint: Int, formatHint: String) {
+            val resolved = resolveUrl(rawUrl) ?: return
+            if (skipRe.containsMatchIn(resolved) || !seen.add(resolved)) return
+            val lower = resolved.lowercase(java.util.Locale.ROOT)
+            val pathOnly = lower.substringBefore('?').substringBefore('#')
+            val kind = when {
+                lower.contains(".m3u8") || formatHint.equals("hls", ignoreCase = true) -> "HLS"
+                lower.contains(".mpd") || formatHint.equals("dash", ignoreCase = true) -> "DASH"
+                pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") ||
+                    formatHint.equals("mp4", ignoreCase = true) -> "VIDEO"
+                pathOnly.endsWith(".mp3") || pathOnly.endsWith(".m4a") || pathOnly.endsWith(".opus") -> "AUDIO"
+                else -> return
+            }
+            val parsedH = if (qualityHint > 0) qualityHint else {
+                heightRe.find(resolved)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            }
+            results.add(
+                CbDetectedMedia(
+                    url = resolved,
+                    kind = kind,
+                    isManifest = kind == "HLS" || kind == "DASH",
+                    documentUrl = pageUrl,
+                    topLevelUrl = pageUrl,
+                    qualityHint = parsedH,
+                    source = "network",
+                )
+            )
+        }
+
+        fun walk(el: com.google.gson.JsonElement?, depth: Int, inheritedH: Int) {
+            if (el == null || el.isJsonNull || depth > 6 || results.size >= 16) return
+            if (el.isJsonArray) {
+                val arr = el.asJsonArray
+                val lim = minOf(arr.size(), 40)
+                for (i in 0 until lim) walk(arr.get(i), depth + 1, inheritedH)
+                return
+            }
+            if (!el.isJsonObject) return
+            val obj = el.asJsonObject
+            var curH = inheritedH
+            for (qk in listOf("quality", "height", "resolution", "label", "size")) {
+                val qEl = obj.get(qk)
+                if (qEl != null && qEl.isJsonPrimitive) {
+                    val m = heightRe.find(qEl.asString)
+                    val h = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    if (h >= 144) {
+                        curH = h
+                        break
+                    }
+                }
+            }
+            val fmtHint = obj.get("format")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            for (uk in listOf("videoUrl", "hlsUrl", "mp4Url", "manifestUrl", "streamUrl", "file", "src", "url")) {
+                val uEl = obj.get(uk)
+                if (uEl != null && uEl.isJsonPrimitive && uEl.asJsonPrimitive.isString) {
+                    emitCandidate(uEl.asString, curH, fmtHint)
+                }
+            }
+            for ((k, v) in obj.entrySet()) {
+                if (v.isJsonObject || v.isJsonArray) {
+                    val kLower = k.lowercase(java.util.Locale.ROOT)
+                    if (kLower.contains("thumb") || kLower.contains("sprite") || kLower.contains("ad")) continue
+                    walk(v, depth + 1, curH)
+                }
+            }
+        }
+
+        walk(root, 0, 0)
+        return results
     }
 
     private fun handleVortexSubmission(submission: CbVortexSubmission) {
@@ -1998,10 +2219,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (closingInFlight) return
         closingInFlight = true
         dismissPendingExtensionPromptAsDenied()
+        dismissPendingWebPrompts()
         clearDownloadFetchState()
         cancelActiveManifestProbes()
         idmDownloadSheetVisible = false
         probedManifestBodies = emptyMap()
+        probedRemoteConfigMedia = emptyList()
+        probedRemoteConfigUrls = emptySet()
+        hasLazyRescannedOnSheetOpen = false
         domAssistResult = null
         theftDetector.stop()
         geckoController?.pauseAllMedia()
@@ -2081,10 +2306,14 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (closingInFlight) return
         closingInFlight = true
         dismissPendingExtensionPromptAsDenied()
+        dismissPendingWebPrompts()
         clearDownloadFetchState()
         cancelActiveManifestProbes()
         idmDownloadSheetVisible = false
         probedManifestBodies = emptyMap()
+        probedRemoteConfigMedia = emptyList()
+        probedRemoteConfigUrls = emptySet()
+        hasLazyRescannedOnSheetOpen = false
         domAssistResult = null
         theftDetector.stop()
         geckoController?.pauseAllMedia()
@@ -2182,6 +2411,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         showConfirmFireDialog: Boolean,
         pendingExternalUri: String?,
         pendingExtensionPrompt: CbExtensionPromptRequest?,
+        pendingWebPrompt: CbWebPromptRequest?,
         downloadSheetRequest: DownloadSheetRequest?,
         idmDownloadSheetVisible: Boolean,
         isProbingManifests: Boolean,
@@ -2666,6 +2896,8 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 },
             )
         }
+
+        CbWebPromptHost(prompt = pendingWebPrompt)
     }
 
     companion object {
