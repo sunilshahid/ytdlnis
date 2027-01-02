@@ -955,11 +955,11 @@ class CbGeckoController(
                 hasUserGesture: Boolean,
             ) {
                 val nextUrl = url.orEmpty()
-                val sameUrl = tab.model.url == nextUrl
+                val sameDocument = com.deniscerri.ytdl.cb.CbUrlNormalizer.isSameLogicalDocument(tab.model.url, nextUrl)
                 tab.model = tab.model.copy(
                     url = nextUrl,
                     isSecure = nextUrl.startsWith("https://", ignoreCase = true),
-                    detectedMedia = if (sameUrl) tab.model.detectedMedia else emptyList(),
+                    detectedMedia = if (sameDocument) tab.model.detectedMedia else emptyList(),
                 )
                 publishTabsState()
             }

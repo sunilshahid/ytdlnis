@@ -31,6 +31,23 @@ enum class CbDownloadAction {
     DIRECT_PRESET,
 }
 
+enum class CbDownloadEngine(
+    val displayName: String,
+    val shortLabel: String,
+    val subtitle: String,
+) {
+    VORTEX_IDM(
+        displayName = "Vortex Engine (IDM)",
+        shortLabel = "Vortex",
+        subtitle = "Real-time stream sniffer & multi-connection accelerator",
+    ),
+    YT_DLP(
+        displayName = "yt-dlp",
+        shortLabel = "yt-dlp",
+        subtitle = "Classic extractor for 1,000+ supported sites",
+    ),
+}
+
 enum class CbDownloadDestination {
     PRIVATE_VAULT,
     REGULAR_DOWNLOADS,
@@ -176,6 +193,9 @@ data class CbEncryptedSettings(
     val downloadAction: CbDownloadAction = CbDownloadAction.ASK_CONFIG_SHEET,
     val dontFetchData: Boolean = false,
     val downloadDestination: CbDownloadDestination = CbDownloadDestination.PRIVATE_VAULT,
+    val downloadEngine: CbDownloadEngine = CbDownloadEngine.YT_DLP,
+    val vortexConnections: Int = 8,
+    val vortexDeepSniffing: Boolean = true,
     val directPresetQuality: Int = 1080,
     val directPresetAudioOnly: Boolean = false,
     val tabViewStyle: CbTabViewStyle = CbTabViewStyle.PRIVACY_CARDS,
@@ -411,6 +431,62 @@ object CbUrlNormalizer {
         }
 
         return trimmed
+    }
+
+    fun extractYoutubeVideoId(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return null
+        if (!isYoutubeHost(host)) return null
+        val path = uri.rawPath.orEmpty()
+        if (host == "youtu.be") {
+            val id = path.trim('/').substringBefore('/')
+            return id.takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+        }
+        if (path.startsWith("/shorts/", ignoreCase = true) || path.startsWith("/live/", ignoreCase = true)) {
+            val id = path.substringAfter('/', "").substringAfter('/', "").substringBefore('/')
+            return id.takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+        }
+        val query = uri.rawQuery.orEmpty()
+        val v = query.split('&')
+            .asSequence()
+            .mapNotNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq <= 0) null else pair.substring(0, eq) to pair.substring(eq + 1)
+            }
+            .firstOrNull { (k, _) -> k == "v" }
+            ?.second
+            ?.substringBefore('#')
+        return v?.takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+    }
+
+    /**
+     * Returns true when [prevUrl] and [nextUrl] refer to the same logical media document so SPA
+     * hash/timestamp/query tweaks do not wipe sniffed streams, while switching to a new page or
+     * a new YouTube `?v=` / `/shorts/` video ID cleanly resets captured media.
+     */
+    fun isSameLogicalDocument(prevUrl: String, nextUrl: String): Boolean {
+        val a = prevUrl.trim()
+        val b = nextUrl.trim()
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val uriA = runCatching { URI(a) }.getOrNull() ?: return false
+        val uriB = runCatching { URI(b) }.getOrNull() ?: return false
+        val hostA = uriA.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        val hostB = uriB.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        if (hostA != hostB) return false
+        val pathA = (uriA.rawPath ?: "/").trimEnd('/').ifEmpty { "/" }
+        val pathB = (uriB.rawPath ?: "/").trimEnd('/').ifEmpty { "/" }
+        if (pathA != pathB) return false
+        if (isYoutubeHost(hostA)) {
+            return extractYoutubeVideoId(a) == extractYoutubeVideoId(b)
+        }
+        return true
     }
 
     /**

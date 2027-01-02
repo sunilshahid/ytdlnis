@@ -1942,8 +1942,6 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             CbDownloadSheet(
                 pageUrl = downloadSheetRequest.pageUrl,
                 pageTitle = downloadSheetRequest.pageTitle,
-                detectedMedia = downloadSheetRequest.detectedMedia,
-                preselectedDirectUrl = downloadSheetRequest.preselectedDirectUrl,
                 settings = settings,
                 privateVaultInitialized = vaultInitialized,
                 allowOutsideAppCookies = !CbSessionManager.isDecoy,

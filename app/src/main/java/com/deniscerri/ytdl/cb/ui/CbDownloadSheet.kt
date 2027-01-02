@@ -41,7 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,7 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -114,8 +112,6 @@ data class CbDownloadSubmission(
 fun CbDownloadSheet(
     pageUrl: String,
     pageTitle: String,
-    detectedMedia: List<CbDetectedMedia>,
-    preselectedDirectUrl: String?,
     settings: CbEncryptedSettings,
     privateVaultInitialized: Boolean,
     allowOutsideAppCookies: Boolean,
@@ -156,24 +152,13 @@ fun CbDownloadSheet(
     var selectedFetchedFormatId by remember(fetchedInfo?.url) { mutableStateOf<String?>(null) }
     var selectedAudioFormatId by remember(fetchedInfo?.url) { mutableStateOf<String?>(null) }
     var cookieSource by remember { mutableStateOf(CbCookieSource.TAB_COOKIES) }
-    var selectedStreamUrl by remember(preselectedDirectUrl) { mutableStateOf(preselectedDirectUrl) }
     var showFormatPicker by remember { mutableStateOf(false) }
     var showAudioTrackPicker by remember { mutableStateOf(false) }
-    var showAdvanced by remember(preselectedDirectUrl) { mutableStateOf(!preselectedDirectUrl.isNullOrBlank()) }
-    var customTitle by remember(pageTitle) { mutableStateOf(pageTitle) }
     var container by remember { mutableStateOf("Default") }
 
     LaunchedEffect(allowOutsideAppCookies) {
         if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
             cookieSource = CbCookieSource.TAB_COOKIES
-        }
-    }
-
-    // Update custom title automatically when fetched metadata arrives (unless user edited it).
-    LaunchedEffect(fetchedInfo?.title) {
-        val fetchedTitle = fetchedInfo?.title?.trim().orEmpty()
-        if (fetchedTitle.isNotEmpty() && (customTitle.isBlank() || customTitle == pageTitle)) {
-            customTitle = fetchedTitle
         }
     }
 
@@ -185,8 +170,7 @@ fun CbDownloadSheet(
         fetchedInfo?.formats?.filter { it.isAudioOnly }.orEmpty()
     }
     val isVaultMode = destination == CbDownloadDestination.PRIVATE_VAULT
-    val usingFetchedFormats = selectedStreamUrl == null &&
-        fetchedInfo != null &&
+    val usingFetchedFormats = fetchedInfo != null &&
         ((!audioOnly && fetchedVideoFormats.isNotEmpty()) || (audioOnly && fetchedAudioFormats.isNotEmpty()))
 
     val activeVideoFormat = remember(selectedFetchedFormatId, fetchedVideoFormats) {
@@ -198,10 +182,6 @@ fun CbDownloadSheet(
     }
 
     val primaryPillTitle = when {
-        selectedStreamUrl != null -> {
-            val stream = detectedMedia.firstOrNull { it.url == selectedStreamUrl }
-            "Direct ${stream?.kind ?: "Media"} stream"
-        }
         audioOnly && activeAudioFormat != null -> activeAudioFormat.label
         audioOnly -> "Best Audio"
         activeVideoFormat != null -> activeVideoFormat.label
@@ -210,7 +190,6 @@ fun CbDownloadSheet(
     }
 
     val primaryPillSubtitle = when {
-        selectedStreamUrl != null -> "Direct stream · Tap Advanced to switch"
         audioOnly && activeAudioFormat != null -> {
             val sizeTxt = formatCompactSize(activeAudioFormat.filesizeBytes)
             listOfNotNull(
@@ -254,19 +233,19 @@ fun CbDownloadSheet(
         ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec())
     }
 
-    fun submitNow(openFullDownloader: Boolean) {
-        val chosenUrl = selectedStreamUrl ?: pageUrl
-        val isDirect = selectedStreamUrl != null
-        val chosenFmt = if (!isDirect) selectedFetchedFormatId else null
-        val chosenAudioFmt = if (!isDirect && !audioOnly) selectedAudioFormatId else null
+    fun submitNow() {
+        val chosenFmt = selectedFetchedFormatId
+        val chosenAudioFmt = if (!audioOnly) selectedAudioFormatId else null
+        val resolvedTitle = fetchedInfo?.title?.trim()?.takeIf { it.isNotBlank() }
+            ?: pageTitle.trim().takeIf { it.isNotBlank() }
+            ?: host
         onSubmit(
             CbDownloadSubmission(
-                targetUrl = chosenUrl,
+                targetUrl = pageUrl,
                 pageUrl = pageUrl,
-                title = customTitle.trim().ifBlank { fetchedInfo?.title?.ifBlank { host } ?: host },
+                title = resolvedTitle,
                 destination = destination,
-                // MED-09: Direct streams carry a fixed media URL — never apply an unrelated ceiling.
-                quality = if (isDirect) 0 else quality,
+                quality = quality,
                 audioOnly = audioOnly,
                 container = container,
                 cookieSource = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
@@ -274,8 +253,8 @@ fun CbDownloadSheet(
                 } else {
                     cookieSource
                 },
-                isDirectStream = isDirect,
-                openFullDownloader = openFullDownloader,
+                isDirectStream = false,
+                openFullDownloader = false,
                 selectedFormatId = chosenFmt,
                 selectedAudioFormatId = chosenAudioFmt,
             )
@@ -417,7 +396,7 @@ fun CbDownloadSheet(
                             }
                         }
                     }
-                } else if (!fetchError.isNullOrBlank() && fetchedInfo == null && selectedStreamUrl == null) {
+                } else if (!fetchError.isNullOrBlank() && fetchedInfo == null) {
                     val isCookieError = fetchError.contains("bot detection", ignoreCase = true) ||
                         fetchError.contains("cookies required", ignoreCase = true) ||
                         fetchError.contains("sign-in", ignoreCase = true) ||
@@ -536,7 +515,7 @@ fun CbDownloadSheet(
                             }
                         }
                     }
-                } else if (fetchedInfo == null && selectedStreamUrl == null) {
+                } else if (fetchedInfo == null) {
                     Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -885,18 +864,14 @@ fun CbDownloadSheet(
                     reduceMotion = reduceMotion,
                     onClick = {
                         HapticUtil.performTabSelect(context, view)
-                        if (selectedStreamUrl != null) {
-                            showAdvanced = true
-                        } else {
-                            showFormatPicker = !showFormatPicker
-                            if (showFormatPicker) showAudioTrackPicker = false
-                        }
+                        showFormatPicker = !showFormatPicker
+                        if (showFormatPicker) showAudioTrackPicker = false
                     },
                 )
 
                 // Inline expandable Format Picker directly below the pill
                 AnimatedVisibility(
-                    visible = showFormatPicker && selectedStreamUrl == null,
+                    visible = showFormatPicker,
                     enter = expandEnter,
                     exit = expandExit,
                 ) {
@@ -1007,7 +982,7 @@ fun CbDownloadSheet(
 
                 // Secondary Audio Track Pill in Video mode when real audio tracks are available
                 AnimatedVisibility(
-                    visible = !audioOnly && selectedStreamUrl == null && fetchedAudioFormats.isNotEmpty(),
+                    visible = !audioOnly && fetchedAudioFormats.isNotEmpty(),
                     enter = expandEnter,
                     exit = expandExit,
                 ) {
@@ -1078,7 +1053,7 @@ fun CbDownloadSheet(
 
                 Spacer(Modifier.height(12.dp))
 
-                // Segmented M3E Options Group (Container + Collapsible Advanced)
+                // Segmented M3E Container Option Card
                 CbSegmentedGroup {
                     CbRowSurface(reduceMotion = reduceMotion) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -1102,199 +1077,6 @@ fun CbDownloadSheet(
                                 },
                                 onSelect = { container = it },
                             )
-                        }
-                    }
-
-                    // Collapsible Advanced Header Row
-                    val advSummary = buildList {
-                        if (customTitle.isNotBlank() && customTitle != pageTitle && customTitle != fetchedInfo?.title) {
-                            add("Custom title")
-                        }
-                        if (detectedMedia.isNotEmpty() || !preselectedDirectUrl.isNullOrBlank()) {
-                            val total = detectedMedia.size + if (!preselectedDirectUrl.isNullOrBlank() && detectedMedia.none { it.url == preselectedDirectUrl }) 1 else 0
-                            add("$total direct stream${if (total == 1) "" else "s"}")
-                        }
-                        if (!isVaultMode) add("Full downloader")
-                    }.joinToString(" · ").ifBlank { "Title, streams & more" }
-
-                    val advArrowRot by animateFloatAsState(
-                        targetValue = if (showAdvanced) 90f else 0f,
-                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "cbAdvancedArrow",
-                    )
-
-                    CbRowSurface(
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            showAdvanced = !showAdvanced
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(cs.primaryContainer.copy(alpha = 0.8f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_tune),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = cs.onPrimaryContainer,
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Advanced",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = advSummary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Icon(
-                                painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .alpha(0.7f)
-                                    .graphicsLayer { rotationZ = advArrowRot },
-                                tint = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = showAdvanced,
-                        enter = expandEnter,
-                        exit = expandExit,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            CbRowSurface(reduceMotion = reduceMotion) {
-                                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                    OutlinedTextField(
-                                        value = customTitle,
-                                        onValueChange = { customTitle = it },
-                                        label = { Text("Custom title") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-
-                            if (detectedMedia.isNotEmpty() || !preselectedDirectUrl.isNullOrBlank()) {
-                                CbRowSurface(reduceMotion = reduceMotion) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = "Media source",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = cs.onSurfaceVariant,
-                                        )
-                                        SourceChoiceRow(
-                                            selected = selectedStreamUrl == null,
-                                            title = "Page URL via yt-dlp (Recommended)",
-                                            subtitle = host,
-                                            onClick = { selectedStreamUrl = null },
-                                        )
-                                        val streams = buildList {
-                                            if (!preselectedDirectUrl.isNullOrBlank() &&
-                                                detectedMedia.none { it.url == preselectedDirectUrl }
-                                            ) {
-                                                add(CbDetectedMedia(url = preselectedDirectUrl, kind = "DIRECT", isManifest = false))
-                                            }
-                                            addAll(detectedMedia.take(5))
-                                        }
-                                        streams.forEach { stream ->
-                                            val sizeLabel = if (stream.contentLength > 0L) {
-                                                val mb = stream.contentLength / (1024.0 * 1024.0)
-                                                " · %.1f MB".format(Locale.US, mb)
-                                            } else ""
-                                            SourceChoiceRow(
-                                                selected = selectedStreamUrl == stream.url,
-                                                title = "Direct ${stream.kind} stream$sizeLabel",
-                                                subtitle = stream.url.substringAfter("://").take(54),
-                                                onClick = {
-                                                    selectedStreamUrl = stream.url
-                                                    selectedFetchedFormatId = null
-                                                    selectedAudioFormatId = null
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!isVaultMode) {
-                                CbRowSurface(
-                                    reduceMotion = reduceMotion,
-                                    onClick = {
-                                        HapticUtil.performTabSelect(context, view)
-                                        submitNow(openFullDownloader = true)
-                                    },
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(cs.secondaryContainer),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_download_rounded),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = cs.onSecondaryContainer,
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Open in Full YTDLnis Downloader",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                            Text(
-                                                text = "Subtitles, SponsorBlock, Cut, Lyrics & Schedule",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = cs.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp).alpha(0.6f),
-                                            tint = cs.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1354,7 +1136,7 @@ fun CbDownloadSheet(
                     Button(
                         onClick = {
                             HapticUtil.performTabSelect(context, view)
-                            submitNow(openFullDownloader = false)
+                            submitNow()
                         },
                         shape = CircleShape,
                         modifier = Modifier
@@ -1634,42 +1416,6 @@ private fun CbRowSurface(
                 ),
         ) {
             content()
-        }
-    }
-}
-
-@Composable
-private fun SourceChoiceRow(
-    selected: Boolean,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) cs.primaryContainer.copy(alpha = 0.55f) else cs.surface,
-        border = if (selected) BorderStroke(1.5.dp, cs.primary) else null,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

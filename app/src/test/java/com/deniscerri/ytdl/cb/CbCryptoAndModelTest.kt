@@ -237,6 +237,62 @@ class CbCryptoAndModelTest {
         assertFalse(explicitFlags.screenshotProtectionEnabled)
         assertTrue(explicitFlags.dontFetchData)
         assertFalse(explicitFlags.safeBrowsingEnabled)
+        assertEquals(CbDownloadEngine.YT_DLP, partialSettings.downloadEngine)
+        assertEquals(8, partialSettings.vortexConnections)
+        assertTrue(partialSettings.vortexDeepSniffing)
+
+        val vortexSettings = CbStorage.parseEncryptedSettings(
+            JsonParser.parseString(
+                """{"downloadEngine":"VORTEX_IDM","vortexConnections":16,"vortexDeepSniffing":false}"""
+            ).asJsonObject
+        )
+        assertEquals(CbDownloadEngine.VORTEX_IDM, vortexSettings.downloadEngine)
+        assertEquals(16, vortexSettings.vortexConnections)
+        assertFalse(vortexSettings.vortexDeepSniffing)
+
+        // Encrypted round-trip preserves Vortex engine settings cleanly
+        val bdk = VaultCryptoPrimitives.randomBytes(32)
+        val dir = tempFolder.newFolder("cb_vortex_settings")
+        CbStorage.saveEncryptedSettingsInDir(dir, bdk, CbProfileSlot.PRIMARY, vortexSettings)
+        val loaded = CbStorage.loadEncryptedSettingsInDir(dir, bdk, CbProfileSlot.PRIMARY)
+        assertEquals(CbDownloadEngine.VORTEX_IDM, loaded.downloadEngine)
+        assertEquals(16, loaded.vortexConnections)
+        assertFalse(loaded.vortexDeepSniffing)
+    }
+
+    @Test
+    fun urlNormalizer_sameLogicalDocumentPreservesSpaButResetsYoutubeVideoChanges() {
+        assertTrue(
+            CbUrlNormalizer.isSameLogicalDocument(
+                "https://example.com/watch/123",
+                "https://example.com/watch/123#t=42",
+            )
+        )
+        assertTrue(
+            CbUrlNormalizer.isSameLogicalDocument(
+                "https://example.com/player?autoplay=0",
+                "https://example.com/player?autoplay=1&muted=0",
+            )
+        )
+        assertFalse(
+            CbUrlNormalizer.isSameLogicalDocument(
+                "https://example.com/video/1",
+                "https://example.com/video/2",
+            )
+        )
+        // YouTube SPA navigation between two video IDs MUST reset captured streams
+        assertFalse(
+            CbUrlNormalizer.isSameLogicalDocument(
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+                "https://m.youtube.com/watch?v=9bZkp7q19f0",
+            )
+        )
+        assertTrue(
+            CbUrlNormalizer.isSameLogicalDocument(
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=35s",
+            )
+        )
     }
 
     @Test

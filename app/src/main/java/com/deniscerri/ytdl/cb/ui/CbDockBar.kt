@@ -1,20 +1,25 @@
 package com.deniscerri.ytdl.cb.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,16 +37,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -51,8 +64,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbDomainMatcher
+import com.deniscerri.ytdl.ui.compose.theme.ThemeController
+import com.deniscerri.ytdl.util.HapticUtil
 
 /**
  * DuckDuckGo-inspired Material 3 Expressive single-row Confidential Browser dock.
@@ -87,6 +103,10 @@ fun CbDockBar(
     onOpenSettings: () -> Unit,
     onLockClick: () -> Unit,
     modifier: Modifier = Modifier,
+    downloadableCount: Int = activeTab.detectedMedia.size,
+    topQualityBadge: String? = null,
+    hasDrmOnly: Boolean = false,
+    isRefreshMode: Boolean = false,
 ) {
     var isEditing by remember { mutableStateOf(false) }
     var draftField by remember { mutableStateOf(TextFieldValue("")) }
@@ -117,7 +137,6 @@ fun CbDockBar(
             CbDomainMatcher.extractHostFromUrl(activeTab.url).ifBlank { activeTab.url }
         }
     }
-    val hasDetectedMedia = activeTab.detectedMedia.isNotEmpty()
     val canDownload = !activeTab.isBlank && activeTab.url.startsWith("http")
 
     Surface(
@@ -276,47 +295,13 @@ fun CbDockBar(
                                 }
                             }
                         } else if (canDownload) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (hasDetectedMedia) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
-                                },
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onDownloadClick),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(
-                                        horizontal = if (hasDetectedMedia) 9.dp else 7.dp,
-                                        vertical = 6.dp,
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_download_rounded),
-                                        contentDescription = "Download media",
-                                        tint = if (hasDetectedMedia) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                    if (activeTab.detectedMedia.size > 1) {
-                                        Text(
-                                            text = activeTab.detectedMedia.size.toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        )
-                                    }
-                                }
-                            }
+                            CbGlowingDownloadPill(
+                                downloadableCount = downloadableCount,
+                                topQualityBadge = topQualityBadge,
+                                hasDrmOnly = hasDrmOnly,
+                                isRefreshMode = isRefreshMode,
+                                onClick = onDownloadClick,
+                            )
                         }
                     }
                 }
@@ -481,6 +466,176 @@ fun CbDockBar(
                         .fillMaxWidth()
                         .height(2.5.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Expressive Vortex/IDM searchbar Download button:
+ * - Idle: subtle translucent circle.
+ * - Ready (downloadable streams detected): breathing radial halo + glowing border + badge +
+ *   one-shot spring pop & haptic tick on first stream detection (respects `reduceMotion`).
+ * - DRM-only: muted amber lock indicator.
+ * - Refresh Expired Link mode: pulsing tertiary/teal halo with refresh icon.
+ */
+@Composable
+private fun CbGlowingDownloadPill(
+    downloadableCount: Int,
+    topQualityBadge: String?,
+    hasDrmOnly: Boolean,
+    isRefreshMode: Boolean,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val cs = MaterialTheme.colorScheme
+    val isDark = cs.surface.luminance() < 0.5f
+    val themeConfig by ThemeController.config.collectAsStateWithLifecycle()
+    val reduceMotion = themeConfig.reduceMotion
+
+    val isReady = downloadableCount > 0
+    val isGlowing = isReady || isRefreshMode
+    val isDrmLocked = !isReady && !isRefreshMode && hasDrmOnly
+
+    val pulseScale = remember { Animatable(1f) }
+    var previousReadyCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(downloadableCount) {
+        if (previousReadyCount == 0 && downloadableCount > 0) {
+            HapticUtil.performTabSelect(context, view)
+            if (!reduceMotion) {
+                pulseScale.snapTo(1f)
+                pulseScale.animateTo(
+                    targetValue = 1.12f,
+                    animationSpec = spring(dampingRatio = 0.45f, stiffness = 420f),
+                )
+                pulseScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.60f, stiffness = 420f),
+                )
+            }
+        }
+        previousReadyCount = downloadableCount
+    }
+
+    val glowPhase = if (isGlowing && !reduceMotion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "cb_download_glow")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "cb_download_glow_phase",
+        )
+        animated
+    } else if (isGlowing) {
+        0.75f
+    } else {
+        0f
+    }
+
+    val glowTint = if (isRefreshMode) cs.tertiary else cs.primary
+    val haloAlpha = if (isGlowing) 0.18f + (0.37f * glowPhase) else 0f
+    val borderAlpha = if (isGlowing) 0.45f + (0.50f * glowPhase) else 0f
+
+    val drmBg = if (isDark) Color(0xFF452D00) else Color(0xFFFFECB3)
+    val drmFg = if (isDark) Color(0xFFFFD54F) else Color(0xFF6B4200)
+    val drmBorder = if (isDark) Color(0xFFFFB74D).copy(alpha = 0.55f) else Color(0xFFD98200).copy(alpha = 0.50f)
+
+    val containerColor = when {
+        isRefreshMode -> cs.tertiaryContainer
+        isReady -> cs.primaryContainer
+        isDrmLocked -> drmBg
+        else -> cs.surfaceContainerHighest.copy(alpha = 0.72f)
+    }
+    val contentColor = when {
+        isRefreshMode -> cs.onTertiaryContainer
+        isReady -> cs.onPrimaryContainer
+        isDrmLocked -> drmFg
+        else -> cs.onSurfaceVariant
+    }
+    val pillBorder = when {
+        isGlowing -> BorderStroke(1.25.dp, glowTint.copy(alpha = borderAlpha))
+        isDrmLocked -> BorderStroke(1.dp, drmBorder)
+        else -> null
+    }
+
+    val badgeText = when {
+        isRefreshMode -> null
+        !topQualityBadge.isNullOrBlank() && isReady -> topQualityBadge
+        downloadableCount > 1 -> downloadableCount.toString()
+        else -> null
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = pulseScale.value
+                scaleY = pulseScale.value
+            }
+            .drawBehind {
+                if (haloAlpha > 0.01f) {
+                    val radius = (size.maxDimension * 0.78f).coerceAtLeast(18.dp.toPx())
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to glowTint.copy(alpha = haloAlpha),
+                            0.65f to glowTint.copy(alpha = haloAlpha * 0.35f),
+                            1.0f to Color.Transparent,
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+            },
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            border = pillBorder,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+        ) {
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = if (badgeText != null) 9.dp else 7.dp,
+                    vertical = 6.dp,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                val iconRes = when {
+                    isRefreshMode -> R.drawable.ic_refresh_rounded
+                    isDrmLocked -> R.drawable.ic_lock
+                    else -> R.drawable.ic_download_rounded
+                }
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = when {
+                        isRefreshMode -> "Refresh download link"
+                        isDrmLocked -> "DRM protected stream"
+                        else -> "Download media"
+                    },
+                    tint = contentColor,
+                    modifier = Modifier.size(17.dp),
+                )
+                if (badgeText != null) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

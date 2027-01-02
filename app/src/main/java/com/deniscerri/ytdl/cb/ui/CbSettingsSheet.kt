@@ -64,6 +64,7 @@ import com.deniscerri.ytdl.cb.CbDockPosition
 import com.deniscerri.ytdl.cb.CbDohProvider
 import com.deniscerri.ytdl.cb.CbDownloadAction
 import com.deniscerri.ytdl.cb.CbDownloadDestination
+import com.deniscerri.ytdl.cb.CbDownloadEngine
 import com.deniscerri.ytdl.cb.CbEncryptedSettings
 import com.deniscerri.ytdl.cb.CbFireBehavior
 import com.deniscerri.ytdl.cb.CbPublicMeta
@@ -168,6 +169,13 @@ private val CB_SETTINGS_SEARCH_CATALOG = listOf(
         section = CbSettingsSection.COOKIES_FIRE,
         iconRes = R.drawable.ic_cb_fire,
         keywords = "fire burn wipe clear confirm fireproof trusted domains duckduckgo",
+    ),
+    CbSettingsSearchEntry(
+        title = "Download engine",
+        summary = "Switch between Vortex Engine (IDM) and yt-dlp",
+        section = CbSettingsSection.DOWNLOADS,
+        iconRes = R.drawable.ic_downloads,
+        keywords = "engine idm vortex ytdlp downloader sniffer multi connection turbo speed",
     ),
     CbSettingsSearchEntry(
         title = "When tapping Download",
@@ -349,7 +357,7 @@ fun CbSettingsSheet(
             BentoCardSpec(
                 id = CbSettingsSection.DOWNLOADS.id,
                 title = CbSettingsSection.DOWNLOADS.title,
-                subtitle = destLabel,
+                subtitle = "${settings.downloadEngine.shortLabel} • $destLabel",
                 iconRes = R.drawable.ic_downloads,
                 hue = 250f,
                 shape = MaterialShapes.Cookie9Sided,
@@ -652,30 +660,27 @@ fun CbSettingsSheet(
                             }
 
                             CbSettingsSection.DOWNLOADS -> {
-                                SettingsGroup(title = "In-Browser Downloads") {
+                                SettingsGroup(title = "Download Engine") {
+                                    val engineEntries = listOf(
+                                        CbDownloadEngine.VORTEX_IDM.displayName,
+                                        CbDownloadEngine.YT_DLP.displayName,
+                                    )
+                                    val engineIdx = if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM) 0 else 1
                                     CbListPreference(
-                                        title = "When tapping Download",
-                                        iconRes = R.drawable.ic_download_rounded,
-                                        entries = listOf("Show Config Sheet", "Direct 1-Tap Preset"),
-                                        selectedIndex = if (settings.downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) 0 else 1,
+                                        title = "Download engine",
+                                        iconRes = R.drawable.ic_downloads,
+                                        entries = engineEntries,
+                                        selectedIndex = engineIdx,
                                         onSelect = { idx ->
-                                            onUpdateSettings(
-                                                settings.copy(
-                                                    downloadAction = if (idx == 0) CbDownloadAction.ASK_CONFIG_SHEET else CbDownloadAction.DIRECT_PRESET
-                                                )
-                                            )
+                                            val chosen = if (idx == 0) CbDownloadEngine.VORTEX_IDM else CbDownloadEngine.YT_DLP
+                                            onUpdateSettings(settings.copy(downloadEngine = chosen))
                                         },
                                     )
-                                    // Only relevant when user chooses format per video (not when resolution is already pre-selected).
-                                    if (settings.downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) {
-                                        CbSwitchPreference(
-                                            title = stringResource(R.string.quick_download_title),
-                                            summary = stringResource(R.string.quick_download_summary),
-                                            iconRes = R.drawable.ic_downloads,
-                                            checked = settings.dontFetchData,
-                                            onCheckedChange = { onUpdateSettings(settings.copy(dontFetchData = it)) },
-                                        )
-                                    }
+                                }
+
+                                Spacer(Modifier.height(6.dp))
+
+                                SettingsGroup(title = "Destination") {
                                     val destEntries = if (privateVaultInitialized) {
                                         listOf("Private Vault (Zero-Disk)", "Regular Downloads")
                                     } else {
@@ -701,31 +706,89 @@ fun CbSettingsSheet(
                                             )
                                         },
                                     )
-                                    if (settings.downloadAction == CbDownloadAction.DIRECT_PRESET) {
-                                        val presetEntries = listOf("4K (2160p)", "1080p Full HD", "720p HD", "480p", "Audio Only")
-                                        val presetIdx = when {
-                                            settings.directPresetAudioOnly -> 4
-                                            settings.directPresetQuality >= 2160 -> 0
-                                            settings.directPresetQuality >= 1080 -> 1
-                                            settings.directPresetQuality >= 720 -> 2
-                                            else -> 3
-                                        }
+                                }
+
+                                Spacer(Modifier.height(6.dp))
+
+                                if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM) {
+                                    SettingsGroup(title = "Vortex Engine") {
+                                        val connOptions = listOf(1, 4, 8, 16)
+                                        val connLabels = listOf(
+                                            "1 (Single)",
+                                            "4 (Balanced)",
+                                            "8 (Fast — Recommended)",
+                                            "16 (Max)",
+                                        )
+                                        val connIdx = connOptions.indexOfFirst { it >= settings.vortexConnections }
+                                            .takeIf { it >= 0 } ?: 2
                                         CbListPreference(
-                                            title = "Direct preset format",
-                                            iconRes = R.drawable.ic_downloads,
-                                            entries = presetEntries,
-                                            selectedIndex = presetIdx,
+                                            title = "Parallel connections",
+                                            iconRes = R.drawable.ic_download_rounded,
+                                            entries = connLabels,
+                                            selectedIndex = connIdx,
                                             onSelect = { idx ->
-                                                val updated = when (idx) {
-                                                    0 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 2160)
-                                                    1 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 1080)
-                                                    2 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 720)
-                                                    3 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 480)
-                                                    else -> settings.copy(directPresetAudioOnly = true)
-                                                }
-                                                onUpdateSettings(updated)
+                                                onUpdateSettings(settings.copy(vortexConnections = connOptions[idx]))
                                             },
                                         )
+                                        CbSwitchPreference(
+                                            title = "Deep stream sniffing",
+                                            summary = "Detect disguised HLS/DASH manifests and instant resolutions passively",
+                                            iconRes = R.drawable.ic_search_rounded,
+                                            checked = settings.vortexDeepSniffing,
+                                            onCheckedChange = { onUpdateSettings(settings.copy(vortexDeepSniffing = it)) },
+                                        )
+                                    }
+                                } else {
+                                    SettingsGroup(title = "yt-dlp Options") {
+                                        CbListPreference(
+                                            title = "When tapping Download",
+                                            iconRes = R.drawable.ic_download_rounded,
+                                            entries = listOf("Show Config Sheet", "Direct 1-Tap Preset"),
+                                            selectedIndex = if (settings.downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) 0 else 1,
+                                            onSelect = { idx ->
+                                                onUpdateSettings(
+                                                    settings.copy(
+                                                        downloadAction = if (idx == 0) CbDownloadAction.ASK_CONFIG_SHEET else CbDownloadAction.DIRECT_PRESET
+                                                    )
+                                                )
+                                            },
+                                        )
+                                        // Only relevant when user chooses format per video (not when resolution is already pre-selected).
+                                        if (settings.downloadAction == CbDownloadAction.ASK_CONFIG_SHEET) {
+                                            CbSwitchPreference(
+                                                title = stringResource(R.string.quick_download_title),
+                                                summary = stringResource(R.string.quick_download_summary),
+                                                iconRes = R.drawable.ic_downloads,
+                                                checked = settings.dontFetchData,
+                                                onCheckedChange = { onUpdateSettings(settings.copy(dontFetchData = it)) },
+                                            )
+                                        }
+                                        if (settings.downloadAction == CbDownloadAction.DIRECT_PRESET) {
+                                            val presetEntries = listOf("4K (2160p)", "1080p Full HD", "720p HD", "480p", "Audio Only")
+                                            val presetIdx = when {
+                                                settings.directPresetAudioOnly -> 4
+                                                settings.directPresetQuality >= 2160 -> 0
+                                                settings.directPresetQuality >= 1080 -> 1
+                                                settings.directPresetQuality >= 720 -> 2
+                                                else -> 3
+                                            }
+                                            CbListPreference(
+                                                title = "Direct preset format",
+                                                iconRes = R.drawable.ic_downloads,
+                                                entries = presetEntries,
+                                                selectedIndex = presetIdx,
+                                                onSelect = { idx ->
+                                                    val updated = when (idx) {
+                                                        0 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 2160)
+                                                        1 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 1080)
+                                                        2 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 720)
+                                                        3 -> settings.copy(directPresetAudioOnly = false, directPresetQuality = 480)
+                                                        else -> settings.copy(directPresetAudioOnly = true)
+                                                    }
+                                                    onUpdateSettings(updated)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
