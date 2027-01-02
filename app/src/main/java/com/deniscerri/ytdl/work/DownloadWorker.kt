@@ -228,6 +228,20 @@ class DownloadWorker(
                         dbItem.status = DownloadRepository.Status.Active.toString()
                         dao.update(dbItem)
 
+                        if (downloadItem.downloadEngine == com.deniscerri.ytdl.database.models.DownloadItem.ENGINE_VORTEX ||
+                            downloadItem.downloadEngine == com.deniscerri.ytdl.database.models.DownloadItem.ENGINE_VORTEX_SABR
+                        ) {
+                            val fallbackToYtDlp = com.deniscerri.ytdl.idm.engine.VortexTransferManager.executeNormalDownload(
+                                context = context,
+                                downloadItem = downloadItem,
+                                tempFileDir = tempFileDir,
+                                isWorkerStopped = { this@DownloadWorker.isStopped },
+                            )
+                            if (!fallbackToYtDlp) {
+                                return@block
+                            }
+                        }
+
                         if (hasDownloadDelay) {
                             val delaySec = if (minDelay >= maxDelay) minDelay else Random.Default.nextFloat() * (maxDelay - minDelay) + minDelay
                             if (delaySec > 0) {

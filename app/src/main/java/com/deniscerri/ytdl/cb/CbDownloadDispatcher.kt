@@ -65,6 +65,111 @@ object CbDownloadDispatcher {
         CbKeyBridgeService.manifestProbeCancelHandler = { requestId ->
             cancelManifestProbe(requestId)
         }
+        CbKeyBridgeService.vortexEnqueueHandler = { req ->
+            enqueueVortexJob(req)
+        }
+        CbKeyBridgeService.vortexRefreshHandler = { req ->
+            refreshVortexLink(req)
+        }
+    }
+
+    private fun enqueueVortexJob(
+        req: CbKeyBridgeService.CbVortexEnqueueRequest,
+    ): CbKeyBridgeService.CbDownloadDispatchResult {
+        if (isVpnKillSwitchBlocking(req.context)) {
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+            )
+        }
+        val parsedSpec = runCatching {
+            com.google.gson.Gson().fromJson(req.specJson, com.deniscerri.ytdl.idm.VortexJobSpec::class.java)
+        }.getOrNull() ?: return CbKeyBridgeService.CbDownloadDispatchResult(
+            accepted = false,
+            errorMessage = "Invalid Vortex job specification",
+        )
+        if (!VortexHeaderSanitizer.isSafeHttpUrl(parsedSpec.url)) {
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "Unsupported stream URL",
+            )
+        }
+        val safeCookieSource = if (parsedSpec.isDecoy && parsedSpec.cookieSource == CbCookieSource.APP_COOKIES) {
+            CbCookieSource.TAB_COOKIES
+        } else {
+            parsedSpec.cookieSource
+        }
+        val hydratedSpec = parsedSpec.copy(
+            cookieSource = safeCookieSource,
+            netscapeCookies = if (safeCookieSource == CbCookieSource.TAB_COOKIES) req.netscapeCookies else "",
+            cookieHeader = if (safeCookieSource == CbCookieSource.TAB_COOKIES) req.cookieHeader else "",
+        )
+        if (hydratedSpec.destinationVault) {
+            if (hydratedSpec.audioOnly) {
+                return CbKeyBridgeService.CbDownloadDispatchResult(
+                    accepted = false,
+                    errorMessage = "Private Vault supports video downloads only",
+                )
+            }
+            val ok = runCatching {
+                runBlocking(Dispatchers.IO) {
+                    VaultDownloadQueue.enqueueVortex(req.context, hydratedSpec)
+                }
+            }.getOrDefault(false)
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = ok,
+                errorMessage = if (ok) null else "Could not queue encrypted Vault download",
+            )
+        }
+        val itemId = runCatching {
+            runBlocking(Dispatchers.IO) {
+                com.deniscerri.ytdl.idm.engine.VortexTransferManager.enqueueNormalJob(req.context, hydratedSpec)
+            }
+        }.getOrDefault(-1L)
+        return CbKeyBridgeService.CbDownloadDispatchResult(
+            accepted = itemId > 0L,
+            errorMessage = if (itemId > 0L) null else "Could not queue Vortex download",
+        )
+    }
+
+    private fun refreshVortexLink(
+        req: CbKeyBridgeService.CbVortexRefreshRequest,
+    ): CbKeyBridgeService.CbDownloadDispatchResult {
+        if (isVpnKillSwitchBlocking(req.context)) {
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "VPN Kill-Switch active — reconnect VPN first",
+            )
+        }
+        val parsedSpec = runCatching {
+            com.google.gson.Gson().fromJson(req.specJson, com.deniscerri.ytdl.idm.VortexJobSpec::class.java)
+        }.getOrNull() ?: return CbKeyBridgeService.CbDownloadDispatchResult(
+            accepted = false,
+            errorMessage = "Invalid refresh specification",
+        )
+        if (!VortexHeaderSanitizer.isSafeHttpUrl(parsedSpec.url)) {
+            return CbKeyBridgeService.CbDownloadDispatchResult(
+                accepted = false,
+                errorMessage = "Unsupported stream URL",
+            )
+        }
+        val hydrated = parsedSpec.copy(
+            netscapeCookies = if (parsedSpec.cookieSource == CbCookieSource.TAB_COOKIES) req.netscapeCookies else "",
+            cookieHeader = if (parsedSpec.cookieSource == CbCookieSource.TAB_COOKIES) req.cookieHeader else "",
+        )
+        val ok = runCatching {
+            runBlocking(Dispatchers.IO) {
+                com.deniscerri.ytdl.idm.engine.VortexTransferManager.refreshExpiredLink(
+                    req.context,
+                    req.downloadItemId,
+                    hydrated,
+                )
+            }
+        }.getOrDefault(false)
+        return CbKeyBridgeService.CbDownloadDispatchResult(
+            accepted = ok,
+            errorMessage = if (ok) null else "Could not refresh download link",
+        )
     }
 
     fun cancelManifestProbe(requestId: String) {

@@ -60,6 +60,8 @@ data class VaultDownloadJob(
     val useOutsideAppCookies: Boolean = false,
     /** Wipe generation observed at enqueue admission; stale jobs are dropped if Vault wipes. */
     val admittedWipeGeneration: Long = VaultStorage.wipeGeneration.get(),
+    /** RAM-only Vortex Engine job specification (never written to disk, Room, or crash stubs). */
+    val vortexJobSpec: com.deniscerri.ytdl.idm.VortexJobSpec? = null,
 )
 
 /**
@@ -425,6 +427,129 @@ object VaultDownloadQueue {
             ensureWorkerRunning(appCtx)
         }
         return addedJobs.size
+    }
+
+    /**
+     * Enqueues a Private Vault Vortex Engine download completely outside Room `downloads`,
+     * sealing only a non-secret `.inflight.enc` recovery stub and keeping cookies/headers/tokens
+     * strictly inside process-local RAM.
+     */
+    suspend fun enqueueVortex(
+        context: Context,
+        spec: com.deniscerri.ytdl.idm.VortexJobSpec,
+    ): Boolean {
+        val appCtx = context.applicationContext
+        registerWipeHook()
+        if (spec.audioOnly || spec.url.isBlank()) return false
+
+        val admittedWipeGen = VaultStorage.wipeGeneration.get()
+        if (VaultStorage.hasPendingCleanup(appCtx)) return false
+        if (VaultRepository.loadEnvelopeState(appCtx) !is com.deniscerri.ytdl.vault.VaultEnvelopeLoadState.Loaded) {
+            return false
+        }
+
+        val jobUuid = spec.jobId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val host = com.deniscerri.ytdl.cb.CbDomainMatcher.extractHostFromUrl(spec.pageUrl.ifBlank { spec.url })
+        val fallbackUrl = spec.sabrContext?.canonicalWatchUrl?.takeIf { it.isNotBlank() }
+            ?: spec.pageUrl.takeIf { it.startsWith("http") }
+            ?: spec.url
+        val resolvedExt = com.deniscerri.ytdl.idm.engine.VortexRemuxer.resolveOutputContainer(
+            requestedContainer = spec.container,
+            videoCodecHint = spec.videoCodecHint,
+            audioCodecHint = spec.audioCodecHint,
+            audioOnly = false,
+        )
+        val fmt = Format(
+            format_id = if (spec.targetHeight > 0) "${spec.targetHeight}p" else "best",
+            container = resolvedExt,
+            format_note = if (spec.targetHeight > 0) "${spec.targetHeight}p" else spec.kind.name,
+            _height = spec.targetHeight.takeIf { it > 0 }?.toString(),
+        )
+        val item = DownloadItem(
+            id = 0L,
+            url = fallbackUrl,
+            title = spec.title.ifBlank { host.ifBlank { "Private video" } },
+            author = "",
+            thumb = "",
+            duration = "",
+            type = DownloadType.video,
+            format = fmt,
+            container = resolvedExt,
+            downloadSections = "",
+            allFormats = mutableListOf(),
+            downloadPath = "",
+            website = host,
+            downloadSize = "",
+            playlistTitle = "",
+            audioPreferences = AudioPreferences(),
+            videoPreferences = VideoPreferences(),
+            extraCommands = "",
+            customFileNameTemplate = jobUuid,
+            SaveThumb = false,
+            status = "Queued",
+            downloadStartTime = 0L,
+            logID = null,
+            incognito = true,
+            vaultMode = true,
+            vaultJobUuid = jobUuid,
+            downloadEngine = if (spec.kind == com.deniscerri.ytdl.idm.IdmMediaKind.YOUTUBE_SABR) {
+                DownloadItem.ENGINE_VORTEX_SABR
+            } else {
+                DownloadItem.ENGINE_VORTEX
+            },
+        )
+
+        val stub = VaultFailedDownload(
+            id = jobUuid,
+            url = fallbackUrl,
+            title = item.title,
+            author = "",
+            duration = "",
+            website = host,
+            thumb = "",
+            formatJson = runCatching { Gson().toJson(fmt) }.getOrDefault(""),
+            originalDir = FileUtil.getDefaultVideoPath(),
+            errorReason = "",
+            failedAtMs = System.currentTimeMillis(),
+            container = resolvedExt,
+            removeAudio = false,
+            audioFormatIds = emptyList(),
+            forceUseCookies = false,
+            isolateFromMainAppSession = true,
+            useOutsideAppCookies = spec.cookieSource == com.deniscerri.ytdl.cb.CbCookieSource.APP_COOKIES && !spec.isDecoy,
+        )
+        if (!VaultRepository.sealInFlightDownloadStub(appCtx, stub, admittedWipeGen)) {
+            return false
+        }
+
+        val pausedNow = _isPausedAll.value
+        val job = VaultDownloadJob(
+            jobUuid = jobUuid,
+            item = item,
+            originalDownloadPath = FileUtil.getDefaultVideoPath(),
+            status = if (pausedNow) VaultDownloadStatus.PAUSED else VaultDownloadStatus.QUEUED,
+            ephemeralNetscapeCookies = spec.netscapeCookies.takeIf { it.isNotBlank() },
+            ephemeralUserAgent = spec.headers["User-Agent"] ?: spec.headers["user-agent"],
+            ephemeralReferer = spec.headers["Referer"] ?: spec.headers["referer"] ?: spec.pageUrl.takeIf { it.isNotBlank() },
+            isolateFromMainAppSession = true,
+            useOutsideAppCookies = spec.cookieSource == com.deniscerri.ytdl.cb.CbCookieSource.APP_COOKIES && !spec.isDecoy,
+            admittedWipeGeneration = admittedWipeGen,
+            vortexJobSpec = spec.copy(jobId = jobUuid, destinationVault = true),
+        )
+        val admitted = admitJobsIfSameGeneration(
+            newJobs = listOf(job),
+            admittedWipeGen = admittedWipeGen,
+            hasPendingCleanup = { VaultStorage.hasPendingCleanup(appCtx) },
+        )
+        if (!admitted) {
+            VaultRepository.removeInFlightDownloadStub(appCtx, jobUuid)
+            return false
+        }
+        _signal.tryEmit(Unit)
+        if (!pausedNow) {
+            ensureWorkerRunning(appCtx)
+        }
+        return true
     }
 
     /** Retries a sealed failed/interrupted Vault download and shreds its `.fail.enc` notice only after enqueue succeeds (VA-L02). */

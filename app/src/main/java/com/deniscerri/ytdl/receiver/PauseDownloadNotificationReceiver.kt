@@ -21,6 +21,7 @@ class PauseDownloadNotificationReceiver : BroadcastReceiver() {
                 val title = intent.getStringExtra("title")
                 val notificationUtil = NotificationUtil(c)
                 notificationUtil.cancelDownloadNotification(id)
+                com.deniscerri.ytdl.idm.engine.VortexTransferManager.cancelActive(id.toLong())
                 RuntimeManager.getInstance().destroyProcessById(id.toString())
                 val dbManager = DBManager.getInstance(c)
                 CoroutineScope(Dispatchers.IO).launch{

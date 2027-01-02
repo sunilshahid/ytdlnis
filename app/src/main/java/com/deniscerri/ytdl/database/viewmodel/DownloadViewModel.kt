@@ -1252,6 +1252,7 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
     }
 
     fun cancelDownloadOnly(id : Long) {
+        com.deniscerri.ytdl.idm.engine.VortexTransferManager.cancelActive(id)
         RuntimeManager.getInstance().destroyProcessById(id.toString())
         notificationUtil.cancelDownloadNotification(id.toInt())
     }

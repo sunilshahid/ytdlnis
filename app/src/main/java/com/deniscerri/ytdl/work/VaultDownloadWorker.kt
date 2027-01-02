@@ -187,6 +187,22 @@ class VaultDownloadWorker(
                     throw IOException("VPN Kill-Switch active — connect VPN before downloading")
                 }
             }
+
+            // Vortex Engine zero-disk Vault execution path (falls back in-place to yt-dlp on SabrFallbackToYtDlp)
+            val vortexSpec = job.vortexJobSpec
+            if (vortexSpec != null) {
+                val fellBackToYtDlp = executeVaultVortexJob(
+                    job = job,
+                    rawSpec = vortexSpec,
+                    processId = processId,
+                    tempFileDir = tempFileDir,
+                    generation = generation,
+                    cancelled = cancelled,
+                )
+                if (!fellBackToYtDlp) {
+                    return
+                }
+            }
             val rawUrl = item.url.trim()
             val url = com.deniscerri.ytdl.cb.CbUrlNormalizer.normalizeForExtraction(rawUrl)
             require(url.startsWith("https://") || url.startsWith("http://")) { "Unsupported media URL" }
@@ -526,6 +542,257 @@ class VaultDownloadWorker(
         }
     }
 
+    private suspend fun executeVaultVortexJob(
+        job: VaultDownloadJob,
+        rawSpec: com.deniscerri.ytdl.idm.VortexJobSpec,
+        processId: String,
+        tempFileDir: java.io.File,
+        generation: Long,
+        cancelled: () -> Boolean,
+    ): Boolean {
+        val vaultUuid = job.jobUuid
+        val item = job.item
+        val isVpnBlocked = {
+            val cbMeta = com.deniscerri.ytdl.cb.CbStorage.loadPublicMeta(context)
+            cbMeta.vpnKillSwitchEnabled && !com.deniscerri.ytdl.cb.CbVpnGuard.isVpnCurrentlyActive(context)
+        }
+        val effectiveSpec = if (rawSpec.cookieSource == com.deniscerri.ytdl.cb.CbCookieSource.APP_COOKIES && !rawSpec.isDecoy) {
+            val resolved = com.deniscerri.ytdl.cb.CbOutsideCookieResolver.resolveForUrl(context, rawSpec.url)
+            if (resolved.netscapeCookies.isBlank()) {
+                throw IOException("No enabled outside cookies found for this site in Cookie Center")
+            }
+            rawSpec.copy(netscapeCookies = resolved.netscapeCookies, cookieHeader = "")
+        } else {
+            rawSpec
+        }
+
+        val tuning = VaultRepository.getVaultDownloadTuning(context)
+        val totalMemGb = deviceTotalMemGb()
+        val budget = computeVaultFragmentBudget(
+            requestedFragments = effectiveSpec.connections.coerceAtLeast(2),
+            concurrentDownloads = tuning.concurrentDownloads,
+            totalMemGb = totalMemGb,
+        )
+        val maxRamBytes = budget.maxRamBytes.coerceAtLeast(12 * 1024 * 1024)
+        val maxWorkers = budget.workers.coerceIn(1, 8)
+        val baseClient = com.deniscerri.ytdl.idm.network.VortexHttpClientFactory.createBaseClient(context)
+        val adaptiveClient = com.deniscerri.ytdl.idm.network.VortexHttpClientFactory.createAdaptiveClient(context)
+
+        val cleanTitle = effectiveSpec.title.ifBlank { item.title }.ifBlank { "Private video" }
+        val safeName = cleanTitle.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        var resolvedExt = com.deniscerri.ytdl.idm.engine.VortexRemuxer.resolveOutputContainer(
+            requestedContainer = effectiveSpec.container,
+            videoCodecHint = effectiveSpec.videoCodecHint,
+            audioCodecHint = effectiveSpec.audioCodecHint,
+            audioOnly = false,
+        )
+        var resolvedDurationMs = effectiveSpec.durationMs
+        var lastUiUpdate = 0L
+
+        fun onVortexProgress(snap: com.deniscerri.ytdl.idm.engine.VortexProgressSnapshot) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastUiUpdate < 400L) return
+            lastUiUpdate = now
+            val sizeTxt = android.text.format.Formatter.formatShortFileSize(context, snap.downloadedBytes)
+            val spdTxt = if (snap.speedBytesPerSec > 0L) {
+                " · ${android.text.format.Formatter.formatShortFileSize(context, snap.speedBytesPerSec)}/s"
+            } else ""
+            VaultDownloadQueue.updateProgress(vaultUuid, snap.progressPercent, "$sizeTxt$spdTxt")
+        }
+
+        try {
+            VaultImporter.ingestStream(
+                progress = { bytes ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastUiUpdate >= 500L) {
+                        lastUiUpdate = now
+                        VaultDownloadQueue.updateProgress(vaultUuid, 0, android.text.format.Formatter.formatFileSize(context, bytes))
+                    }
+                },
+                context = context,
+                produce = { consume ->
+                    var consumedBytes = 0L
+                    val consumeUnit: (java.io.InputStream) -> Unit = { inp ->
+                        consumedBytes = consume(inp)
+                    }
+                    when (effectiveSpec.kind) {
+                        com.deniscerri.ytdl.idm.IdmMediaKind.YOUTUBE_SABR -> {
+                            val exec = sabrVaultExecutor
+                                ?: throw com.deniscerri.ytdl.idm.engine.SabrFallbackToYtDlp("Native SABR Vault executor unavailable")
+                            val (ext, durMs) = exec(
+                                context,
+                                effectiveSpec,
+                                tempFileDir,
+                                processId,
+                                maxRamBytes,
+                                cancelled,
+                                isVpnBlocked,
+                                ::onVortexProgress,
+                                consumeUnit,
+                            )
+                            resolvedExt = ext
+                            if (durMs > 0L) resolvedDurationMs = durMs
+                        }
+
+                        com.deniscerri.ytdl.idm.IdmMediaKind.HLS,
+                        com.deniscerri.ytdl.idm.IdmMediaKind.DASH -> {
+                            val (ext, durSec) = com.deniscerri.ytdl.idm.engine.VortexAdaptiveDownloader.streamToVault(
+                                client = adaptiveClient,
+                                processId = processId,
+                                workDir = tempFileDir,
+                                spec = effectiveSpec,
+                                maxRamBytes = maxRamBytes,
+                                maxWorkers = maxWorkers,
+                                isCancelled = cancelled,
+                                isVpnBlocked = isVpnBlocked,
+                                onProgress = ::onVortexProgress,
+                                consumeOutput = consumeUnit,
+                            )
+                            resolvedExt = ext
+                            if (durSec > 0.0) resolvedDurationMs = (durSec * 1000.0).toLong()
+                        }
+
+                        com.deniscerri.ytdl.idm.IdmMediaKind.VIDEO,
+                        com.deniscerri.ytdl.idm.IdmMediaKind.AUDIO -> {
+                            val separateAudio = effectiveSpec.audioUrl?.takeIf { it.isNotBlank() }
+                            if (separateAudio != null) {
+                                val videoCap = ((maxRamBytes.toDouble() * 0.80).toInt()).coerceAtLeast(4 * 1024 * 1024)
+                                val audioCap = (maxRamBytes - videoCap).coerceAtLeast(2 * 1024 * 1024)
+                                com.deniscerri.ytdl.idm.engine.VortexRemuxer.streamDualToVault(
+                                    processId = processId,
+                                    workDir = tempFileDir,
+                                    outputExt = resolvedExt,
+                                    isMpegTsHls = false,
+                                    audioCodecHint = effectiveSpec.audioCodecHint,
+                                    cancelled = { cancelled() || isVpnBlocked() },
+                                    feedTracks = { feeder ->
+                                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                                            kotlinx.coroutines.coroutineScope {
+                                                val vJob = launch {
+                                                    val vOut = object : java.io.OutputStream() {
+                                                        override fun write(b: Int) = feeder.writeVideo(byteArrayOf(b.toByte()), 1)
+                                                        override fun write(b: ByteArray, off: Int, len: Int) {
+                                                            val slice = if (off == 0 && len == b.size) b else b.copyOfRange(off, off + len)
+                                                            feeder.writeVideo(slice, slice.size)
+                                                        }
+                                                    }
+                                                    com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.streamToVault(
+                                                        baseClient = baseClient,
+                                                        config = com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.RequestConfig(
+                                                            url = effectiveSpec.url,
+                                                            headers = effectiveSpec.headers,
+                                                            cookieHeader = effectiveSpec.cookieHeader,
+                                                            netscapeCookies = effectiveSpec.netscapeCookies,
+                                                            maxConnections = (maxWorkers - 1).coerceAtLeast(1),
+                                                            isCancelled = cancelled,
+                                                            isVpnBlocked = isVpnBlocked,
+                                                            onProgress = ::onVortexProgress,
+                                                        ),
+                                                        maxRamBytes = videoCap,
+                                                        output = vOut,
+                                                    )
+                                                    feeder.finishVideo()
+                                                }
+                                                val aJob = launch {
+                                                    val aOut = object : java.io.OutputStream() {
+                                                        override fun write(b: Int) = feeder.writeAudio(byteArrayOf(b.toByte()), 1)
+                                                        override fun write(b: ByteArray, off: Int, len: Int) {
+                                                            val slice = if (off == 0 && len == b.size) b else b.copyOfRange(off, off + len)
+                                                            feeder.writeAudio(slice, slice.size)
+                                                        }
+                                                    }
+                                                    com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.streamToVault(
+                                                        baseClient = baseClient,
+                                                        config = com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.RequestConfig(
+                                                            url = separateAudio,
+                                                            headers = effectiveSpec.headers,
+                                                            cookieHeader = effectiveSpec.cookieHeader,
+                                                            netscapeCookies = effectiveSpec.netscapeCookies,
+                                                            maxConnections = 1,
+                                                            isCancelled = cancelled,
+                                                            isVpnBlocked = isVpnBlocked,
+                                                        ),
+                                                        maxRamBytes = audioCap,
+                                                        output = aOut,
+                                                    )
+                                                    feeder.finishAudio()
+                                                }
+                                                vJob.join()
+                                                aJob.join()
+                                            }
+                                        }
+                                    },
+                                    consumeOutput = consumeUnit,
+                                )
+                            } else {
+                                // Direct zero-disk progressive RAM pipe straight into VaultImporter!
+                                val pipedIn = java.io.PipedInputStream(64 * 1024)
+                                val pipedOut = java.io.PipedOutputStream(pipedIn)
+                                val producerErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+                                val producer = kotlin.concurrent.thread(isDaemon = true, name = "vortex-vault-prog") {
+                                    try {
+                                        pipedOut.use { out ->
+                                            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                                                com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.streamToVault(
+                                                    baseClient = baseClient,
+                                                    config = com.deniscerri.ytdl.idm.engine.VortexSegmentedDownloader.RequestConfig(
+                                                        url = effectiveSpec.url,
+                                                        headers = effectiveSpec.headers,
+                                                        cookieHeader = effectiveSpec.cookieHeader,
+                                                        netscapeCookies = effectiveSpec.netscapeCookies,
+                                                        maxConnections = maxWorkers,
+                                                        isCancelled = cancelled,
+                                                        isVpnBlocked = isVpnBlocked,
+                                                        onProgress = ::onVortexProgress,
+                                                    ),
+                                                    maxRamBytes = maxRamBytes,
+                                                    output = out,
+                                                )
+                                            }
+                                        }
+                                    } catch (t: Throwable) {
+                                        producerErr.compareAndSet(null, t)
+                                        runCatching { pipedOut.close() }
+                                        runCatching { pipedIn.close() }
+                                    }
+                                }
+                                try {
+                                    pipedIn.use { inp -> consumeUnit(inp) }
+                                    producer.join(5_000L)
+                                    producerErr.get()?.let { throw it }
+                                } finally {
+                                    runCatching { pipedIn.close() }
+                                    runCatching { pipedOut.close() }
+                                }
+                            }
+                        }
+                    }
+                    VaultDownloadQueue.markSealing(vaultUuid)
+                    consumedBytes
+                },
+                cancelled = cancelled,
+                preferredTitle = cleanTitle,
+                sourceUrl = effectiveSpec.pageUrl.ifBlank { effectiveSpec.url },
+                originalFileName = "$safeName.$resolvedExt",
+                originalFileNameFallback = { "$safeName.$resolvedExt" },
+                durationFallbackMs = { resolvedDurationMs },
+                originalDir = job.originalDownloadPath.ifBlank { FileUtil.getDefaultVideoPath() },
+                fromDownloadHistory = false,
+                author = item.author,
+                website = item.website,
+                thumbUrl = "",
+                durationText = item.duration,
+                formatJson = Gson().toJson(item.format),
+                expectedWipeGen = generation,
+            )
+            VaultDownloadQueue.completeJob(context, vaultUuid)
+            return false
+        } catch (_: com.deniscerri.ytdl.idm.engine.SabrFallbackToYtDlp) {
+            VaultDownloadQueue.updateProgress(vaultUuid, 0, "Switching to yt-dlp…")
+            return true
+        }
+    }
+
     private fun vaultCookies(targetUrl: String, youtube: Boolean): String {
         val session = com.deniscerri.ytdl.auth.YouTubeSessionEngine
         if (youtube && PreferenceManager.getDefaultSharedPreferences(context)
@@ -564,6 +831,22 @@ class VaultDownloadWorker(
     )
 
     companion object {
+        /** Optional Phase 7 SABR Vault executor hook registered by `VortexYoutubeSabrDownloader`. */
+        @Volatile
+        var sabrVaultExecutor: (
+            (
+                context: Context,
+                spec: com.deniscerri.ytdl.idm.VortexJobSpec,
+                workDir: java.io.File,
+                processId: String,
+                maxRamBytes: Int,
+                isCancelled: () -> Boolean,
+                isVpnBlocked: () -> Boolean,
+                onProgress: (com.deniscerri.ytdl.idm.engine.VortexProgressSnapshot) -> Unit,
+                consumeOutput: (java.io.InputStream) -> Unit,
+            ) -> Pair<String, Long>
+        )? = null
+
         /**
          * Computes RAM-safe per-job worker concurrency and total in-flight RAM sliding-window cap
          * for Private Vault's RAM-only HLS fragment prefetcher.

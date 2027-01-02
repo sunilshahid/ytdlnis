@@ -1421,28 +1421,121 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             stage = Stage.VPN_GATE
             return
         }
+        val remote = bridgeBinder
+        if (remote == null) {
+            Toast.makeText(this, "Download bridge unavailable", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val variant = submission.selectedVariant
+        val audioTrack = submission.selectedAudioTrack
         val targetUrl = if (submission.audioOnly) {
-            submission.selectedAudioTrack?.mediaUrl
+            audioTrack?.mediaUrl
         } else {
-            submission.selectedVariant?.mediaPlaylistUrl
+            variant?.mediaPlaylistUrl
         }.orEmpty()
         if (targetUrl.isBlank()) {
             Toast.makeText(this, "No stream selected", Toast.LENGTH_SHORT).show()
             return
         }
-        handleDownloadSubmission(
-            CbDownloadSubmission(
-                targetUrl = targetUrl,
-                pageUrl = submission.group.sourceRequest.topLevelUrl.ifBlank { targetUrl },
-                title = submission.title,
-                destination = submission.destination,
-                quality = submission.selectedVariant?.height ?: 0,
-                audioOnly = submission.audioOnly,
-                container = submission.container,
-                cookieSource = submission.cookieSource,
-                isDirectStream = true,
-            )
+        val allowOutside = !CbSessionManager.isDecoy
+        val effectiveSource = if (submission.cookieSource == CbCookieSource.APP_COOKIES && !allowOutside) {
+            CbCookieSource.TAB_COOKIES
+        } else {
+            submission.cookieSource
+        }
+        val pageUrl = submission.group.sourceRequest.topLevelUrl.ifBlank {
+            geckoController?.activeTabModel()?.url.orEmpty()
+        }
+        val separateAudioUrl = if (!submission.audioOnly && variant?.hasMuxedAudio == false) {
+            audioTrack?.mediaUrl?.takeIf { it.isNotBlank() && it != targetUrl }
+        } else {
+            null
+        }
+        val resolvedExt = com.deniscerri.ytdl.idm.engine.VortexRemuxer.resolveOutputContainer(
+            requestedContainer = submission.container,
+            videoCodecHint = variant?.codecFamily.orEmpty(),
+            audioCodecHint = audioTrack?.codecFamily.orEmpty(),
+            audioOnly = submission.audioOnly,
         )
+        val safeFilename = com.deniscerri.ytdl.idm.manifest.IdmFilenameResolver.resolve(
+            preferredTitle = submission.title,
+            suggestedFilename = submission.group.sourceRequest.suggestedFilename,
+            url = targetUrl,
+            targetExt = resolvedExt,
+        )
+        val isDash = submission.group.kind == com.deniscerri.ytdl.idm.IdmMediaKind.DASH
+        val primaryInlineBody = if (isDash) {
+            submission.group.inlineManifestBody.takeIf { it.isNotBlank() }
+                ?: probedManifestBodies[submission.group.sourceRequest.url]
+        } else {
+            probedManifestBodies[targetUrl]
+                ?: submission.group.inlineManifestBody.takeIf { it.isNotBlank() && targetUrl == submission.group.sourceRequest.url }
+        }
+
+        geckoController?.pauseAllMedia()
+        lifecycleScope.launch {
+            val cookieBundle = if (effectiveSource == CbCookieSource.TAB_COOKIES) {
+                geckoController?.getCookiesForUrl(
+                    targetUrl = targetUrl,
+                    topLevelUrl = pageUrl.ifBlank { targetUrl },
+                )
+            } else {
+                null
+            }
+            val mergedHeaders = buildMap<String, String> {
+                submission.group.sourceRequest.headers.forEach { (k, v) -> put(k, v) }
+                if (!containsKey("Referer") && pageUrl.startsWith("http")) put("Referer", pageUrl)
+                cookieBundle?.userAgent?.takeIf { it.isNotBlank() && !containsKey("User-Agent") }?.let {
+                    put("User-Agent", it)
+                }
+            }
+            val spec = com.deniscerri.ytdl.idm.VortexJobSpec(
+                url = if (isDash) submission.group.sourceRequest.url else targetUrl,
+                pageUrl = pageUrl,
+                audioUrl = separateAudioUrl,
+                kind = submission.group.kind,
+                title = submission.title,
+                filename = safeFilename,
+                headers = mergedHeaders,
+                cookieSource = effectiveSource,
+                destinationVault = submission.destination == CbDownloadDestination.PRIVATE_VAULT,
+                connections = submission.connections,
+                container = submission.container,
+                audioOnly = submission.audioOnly,
+                videoCodecHint = variant?.codecFamily.orEmpty(),
+                audioCodecHint = audioTrack?.codecFamily.orEmpty(),
+                targetHeight = variant?.height ?: 0,
+                durationMs = (submission.group.durationSec * 1000.0).toLong().coerceAtLeast(0L),
+                totalBytes = variant?.exactSizeBytes?.takeIf { it > 0L }
+                    ?: audioTrack?.exactSizeBytes?.takeIf { it > 0L }
+                    ?: submission.group.sourceRequest.totalBytes,
+                etag = submission.group.sourceRequest.etag,
+                lastModified = submission.group.sourceRequest.lastModified,
+                inlineManifestBody = primaryInlineBody,
+                dashVideoRepId = variant?.dashTrackPlan?.representationId,
+                dashAudioRepId = audioTrack?.dashTrackPlan?.representationId,
+                isDecoy = CbSessionManager.isDecoy,
+            )
+            val specJson = Gson().toJson(spec)
+            val dispatchResult = withContext(Dispatchers.IO) {
+                CbKeyBridgeService.clientEnqueueVortexJob(
+                    remote = remote,
+                    specJson = specJson,
+                    netscapeCookies = cookieBundle?.netscapeCookies,
+                    cookieHeader = cookieBundle?.cookieHeader,
+                )
+            }
+            val msg = when {
+                !dispatchResult.accepted -> dispatchResult.errorMessage ?: "Could not queue Vortex download"
+                spec.destinationVault -> "Vortex streaming encrypted to Private Vault"
+                else -> "Started Vortex download (${spec.connections}×)"
+            }
+            Toast.makeText(
+                this@ConfidentialBrowserActivity,
+                msg,
+                if (dispatchResult.accepted) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private fun cancelActiveMediaFetch() {

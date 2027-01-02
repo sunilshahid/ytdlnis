@@ -17,6 +17,7 @@ class CancelDownloadNotificationReceiver : BroadcastReceiver() {
         if (id > 0) {
             runCatching {
                 val notificationUtil = NotificationUtil(c)
+                com.deniscerri.ytdl.idm.engine.VortexTransferManager.cancelActive(id.toLong())
                 RuntimeManager.getInstance().destroyProcessById(id.toString())
                 notificationUtil.cancelDownloadNotification(id)
                 val dbManager = DBManager.getInstance(c)

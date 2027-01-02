@@ -300,6 +300,52 @@ class CbKeyBridgeService : Service() {
                     true
                 }
 
+                TRANSACT_ENQUEUE_VORTEX_JOB -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val specPfd = readPipeFromParcel(data)
+                    val cookiesPfd = readPipeFromParcel(data)
+                    val cookieHeaderPfd = readPipeFromParcel(data)
+                    val specJson = readUtf8FromPipe(specPfd, MAX_VORTEX_SPEC_PIPE_BYTES).orEmpty()
+                    val netscapeCookies = readUtf8FromPipe(cookiesPfd, MAX_COOKIES_PIPE_BYTES).orEmpty()
+                    val cookieHeader = readUtf8FromPipe(cookieHeaderPfd, MAX_COOKIE_HEADER_PIPE_BYTES).orEmpty()
+                    val result = vortexEnqueueHandler?.invoke(
+                        CbVortexEnqueueRequest(
+                            context = applicationContext,
+                            specJson = specJson,
+                            netscapeCookies = netscapeCookies,
+                            cookieHeader = cookieHeader,
+                        )
+                    ) ?: CbDownloadDispatchResult(accepted = false, errorMessage = "Vortex handler unavailable")
+                    reply?.writeNoException()
+                    reply?.writeInt(if (result.accepted) 1 else 0)
+                    reply?.writeString(result.errorMessage)
+                    true
+                }
+
+                TRANSACT_REFRESH_VORTEX_LINK -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val downloadItemId = data.readLong()
+                    val specPfd = readPipeFromParcel(data)
+                    val cookiesPfd = readPipeFromParcel(data)
+                    val cookieHeaderPfd = readPipeFromParcel(data)
+                    val specJson = readUtf8FromPipe(specPfd, MAX_VORTEX_SPEC_PIPE_BYTES).orEmpty()
+                    val netscapeCookies = readUtf8FromPipe(cookiesPfd, MAX_COOKIES_PIPE_BYTES).orEmpty()
+                    val cookieHeader = readUtf8FromPipe(cookieHeaderPfd, MAX_COOKIE_HEADER_PIPE_BYTES).orEmpty()
+                    val result = vortexRefreshHandler?.invoke(
+                        CbVortexRefreshRequest(
+                            context = applicationContext,
+                            downloadItemId = downloadItemId,
+                            specJson = specJson,
+                            netscapeCookies = netscapeCookies,
+                            cookieHeader = cookieHeader,
+                        )
+                    ) ?: CbDownloadDispatchResult(accepted = false, errorMessage = "Vortex refresh handler unavailable")
+                    reply?.writeNoException()
+                    reply?.writeInt(if (result.accepted) 1 else 0)
+                    reply?.writeString(result.errorMessage)
+                    true
+                }
+
                 else -> super.onTransact(code, data, reply, flags)
             }
         }
@@ -365,6 +411,21 @@ class CbKeyBridgeService : Service() {
         val errorMessage: String? = null,
     )
 
+    data class CbVortexEnqueueRequest(
+        val context: Context,
+        val specJson: String,
+        val netscapeCookies: String,
+        val cookieHeader: String,
+    )
+
+    data class CbVortexRefreshRequest(
+        val context: Context,
+        val downloadItemId: Long,
+        val specJson: String,
+        val netscapeCookies: String,
+        val cookieHeader: String,
+    )
+
     data class ClaimedLinkedSession(
         val bdk: ByteArray,
         val isDecoy: Boolean,
@@ -404,6 +465,8 @@ class CbKeyBridgeService : Service() {
         const val TRANSACT_CANCEL_MEDIA_FETCH = IBinder.FIRST_CALL_TRANSACTION + 10
         const val TRANSACT_PROBE_MANIFEST_ASYNC = IBinder.FIRST_CALL_TRANSACTION + 11
         const val TRANSACT_CANCEL_MANIFEST_PROBE = IBinder.FIRST_CALL_TRANSACTION + 12
+        const val TRANSACT_ENQUEUE_VORTEX_JOB = IBinder.FIRST_CALL_TRANSACTION + 13
+        const val TRANSACT_REFRESH_VORTEX_LINK = IBinder.FIRST_CALL_TRANSACTION + 14
         const val CALLBACK_ON_VAULT_LOCKED = IBinder.FIRST_CALL_TRANSACTION + 1
         const val CALLBACK_ON_MEDIA_FETCH_RESULT = IBinder.FIRST_CALL_TRANSACTION + 1
         const val CALLBACK_ON_MANIFEST_PROBE_RESULT = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -415,6 +478,7 @@ class CbKeyBridgeService : Service() {
         private const val MAX_JSON_PIPE_BYTES = 512 * 1024
         private const val MAX_THUMB_PIPE_BYTES = 512 * 1024
         private const val MAX_MANIFEST_PIPE_BYTES = 2 * 1024 * 1024
+        private const val MAX_VORTEX_SPEC_PIPE_BYTES = 2 * 1024 * 1024
 
         private val bridgeIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -447,6 +511,12 @@ class CbKeyBridgeService : Service() {
 
         @Volatile
         var manifestProbeCancelHandler: ((String) -> Unit)? = null
+
+        @Volatile
+        var vortexEnqueueHandler: ((CbVortexEnqueueRequest) -> CbDownloadDispatchResult)? = null
+
+        @Volatile
+        var vortexRefreshHandler: ((CbVortexRefreshRequest) -> CbDownloadDispatchResult)? = null
 
         // --- Pipe helpers (HIGH-06: bypass 1 MiB Binder transaction buffer without disk writes) ---
 
@@ -1172,6 +1242,74 @@ class CbKeyBridgeService : Service() {
                 runCatching { cookiesPfd?.close() }
                 runCatching { cookieHeaderPfd?.close() }
                 data.recycle()
+            }
+        }
+
+        fun clientEnqueueVortexJob(
+            remote: IBinder,
+            specJson: String,
+            netscapeCookies: String?,
+            cookieHeader: String?,
+        ): CbDownloadDispatchResult {
+            val specPfd = writeUtf8ToPipe(specJson)
+            val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
+            val cookieHeaderPfd = writeUtf8ToPipe(cookieHeader)
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            return try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                writePipeToParcel(data, specPfd)
+                writePipeToParcel(data, cookiesPfd)
+                writePipeToParcel(data, cookieHeaderPfd)
+                remote.transact(TRANSACT_ENQUEUE_VORTEX_JOB, data, reply, 0)
+                reply.readException()
+                CbDownloadDispatchResult(
+                    accepted = reply.readInt() == 1,
+                    errorMessage = reply.readString(),
+                )
+            } catch (_: Throwable) {
+                CbDownloadDispatchResult(accepted = false, errorMessage = "Vortex bridge failed")
+            } finally {
+                runCatching { specPfd?.close() }
+                runCatching { cookiesPfd?.close() }
+                runCatching { cookieHeaderPfd?.close() }
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        fun clientRefreshVortexLink(
+            remote: IBinder,
+            downloadItemId: Long,
+            specJson: String,
+            netscapeCookies: String?,
+            cookieHeader: String?,
+        ): CbDownloadDispatchResult {
+            val specPfd = writeUtf8ToPipe(specJson)
+            val cookiesPfd = writeUtf8ToPipe(netscapeCookies)
+            val cookieHeaderPfd = writeUtf8ToPipe(cookieHeader)
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            return try {
+                data.writeInterfaceToken(DESCRIPTOR)
+                data.writeLong(downloadItemId)
+                writePipeToParcel(data, specPfd)
+                writePipeToParcel(data, cookiesPfd)
+                writePipeToParcel(data, cookieHeaderPfd)
+                remote.transact(TRANSACT_REFRESH_VORTEX_LINK, data, reply, 0)
+                reply.readException()
+                CbDownloadDispatchResult(
+                    accepted = reply.readInt() == 1,
+                    errorMessage = reply.readString(),
+                )
+            } catch (_: Throwable) {
+                CbDownloadDispatchResult(accepted = false, errorMessage = "Vortex refresh bridge failed")
+            } finally {
+                runCatching { specPfd?.close() }
+                runCatching { cookiesPfd?.close() }
+                runCatching { cookieHeaderPfd?.close() }
+                data.recycle()
+                reply.recycle()
             }
         }
     }
