@@ -17,6 +17,7 @@ data class CbDetectedMedia(
     val supportsRanges: Boolean = false,
     val suggestedFilename: String = "",
     val manifestBody: String = "",
+    val qualityHint: Int = 0,
     val detectedAtMs: Long = System.currentTimeMillis(),
 )
 

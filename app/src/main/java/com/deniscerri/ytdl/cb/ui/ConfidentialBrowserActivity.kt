@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +76,7 @@ import com.deniscerri.ytdl.R
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.cb.CbAuthMode
 import com.deniscerri.ytdl.cb.CbBookmarkEntry
@@ -528,6 +530,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                         onBackPage = { controller?.goBack() },
                         onForwardPage = { controller?.goForward() },
                         onReloadOrStop = { controller?.reloadOrStop() },
+                        onPullToRefresh = { controller?.reloadActiveTab() },
                         onToggleDesktopSite = { controller?.toggleDesktopMode() },
                         onToggleFireproof = { handleToggleFireproof(activeTab.url) },
                         onToggleBookmark = { handleToggleBookmark(activeTab) },
@@ -1336,7 +1339,9 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         if (settings.downloadEngine == CbDownloadEngine.VORTEX_IDM || refreshJobId > 0L) {
             idmDownloadSheetVisible = true
             probeUnresolvedManifestsForTab(tab)
-            if (tab.detectedMedia.isEmpty() && domAssistResult == null) {
+            val needsDomDiscovery = tab.detectedMedia.isEmpty() ||
+                (tab.youtubeState == null && tab.detectedMedia.size <= 2)
+            if (needsDomDiscovery && domAssistResult == null) {
                 triggerDomRescanAndProbe(tab)
             }
             return
@@ -2151,6 +2156,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         onBackPage: () -> Unit,
         onForwardPage: () -> Unit,
         onReloadOrStop: () -> Unit,
+        onPullToRefresh: () -> Unit,
         onToggleDesktopSite: () -> Unit,
         onToggleFireproof: () -> Unit,
         onToggleBookmark: () -> Unit,
@@ -2301,10 +2307,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                 .fillMaxWidth(),
                         ) {
                             if (geckoController != null) {
+                                val cs = MaterialTheme.colorScheme
+                                val spinnerFg = cs.primary.toArgb()
+                                val spinnerBg = cs.surfaceContainerHigh.toArgb()
+                                val latestPullRefresh = androidx.compose.runtime.rememberUpdatedState(onPullToRefresh)
+                                val latestCanRefresh = androidx.compose.runtime.rememberUpdatedState(
+                                    !activeTab.isBlank && !isFullscreen
+                                )
                                 var mountedView: GeckoView? = null
                                 AndroidView(
                                     factory = { ctx ->
-                                        GeckoView(ctx).apply {
+                                        val gv = GeckoView(ctx).apply {
                                             layoutParams = ViewGroup.LayoutParams(
                                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2313,9 +2326,37 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                                             mountedView = this
                                             geckoController.attachGeckoView(this)
                                         }
+                                        SwipeRefreshLayout(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            )
+                                            setColorSchemeColors(spinnerFg)
+                                            setProgressBackgroundColorSchemeColor(spinnerBg)
+                                            isEnabled = latestCanRefresh.value
+                                            setOnChildScrollUpCallback { _, _ ->
+                                                !latestCanRefresh.value ||
+                                                    geckoController.canActiveTabScrollUp() ||
+                                                    gv.canScrollVertically(-1)
+                                            }
+                                            setOnRefreshListener {
+                                                latestPullRefresh.value()
+                                                postDelayed({ isRefreshing = false }, 700L)
+                                            }
+                                            addView(gv)
+                                        }
                                     },
-                                    update = { gv ->
-                                        geckoController.attachGeckoView(gv)
+                                    update = { swipe ->
+                                        val gv = swipe.getChildAt(0) as? GeckoView
+                                        if (gv != null) {
+                                            geckoController.attachGeckoView(gv)
+                                        }
+                                        swipe.setColorSchemeColors(spinnerFg)
+                                        swipe.setProgressBackgroundColorSchemeColor(spinnerBg)
+                                        swipe.isEnabled = !activeTab.isBlank && !isFullscreen
+                                        if (!activeTab.isLoading && swipe.isRefreshing) {
+                                            swipe.isRefreshing = false
+                                        }
                                     },
                                     modifier = Modifier.fillMaxSize(),
                                 )

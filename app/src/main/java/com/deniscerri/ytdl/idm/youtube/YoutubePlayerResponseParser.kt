@@ -49,7 +49,36 @@ object YoutubePlayerResponseParser {
         sd.getAsJsonArray("formats")?.forEach { el ->
             if (el.isJsonObject) rawFormats.add(el.asJsonObject to true)
         }
-        if (rawFormats.isEmpty()) return null
+        if (rawFormats.isEmpty()) {
+            val hlsUrl = sd.getStr("hlsManifestUrl").takeIf { it.startsWith("http") }
+            val dashUrl = sd.getStr("dashManifestUrl").takeIf { it.startsWith("http") }
+            val manifestUrl = hlsUrl ?: dashUrl ?: return null
+            val kind = if (hlsUrl != null) IdmMediaKind.HLS else IdmMediaKind.DASH
+            val canonicalWatch = "https://www.youtube.com/watch?v=$videoId"
+            return IdmMediaGroup(
+                groupKey = "yt_$videoId",
+                title = title,
+                kind = kind,
+                sourceRequest = IdmCapturedRequest(
+                    url = manifestUrl,
+                    topLevelUrl = pageUrl.ifBlank { canonicalWatch },
+                ),
+                variants = listOf(
+                    IdmVideoVariant(
+                        id = "yt_manifest_$videoId",
+                        label = if (kind == IdmMediaKind.HLS) "HLS Stream" else "DASH Stream",
+                        durationSec = durationSec,
+                        isLive = isLive,
+                        mediaPlaylistUrl = manifestUrl,
+                        protocolBadge = kind.name,
+                    )
+                ),
+                isResolved = false,
+                isLive = isLive,
+                durationSec = durationSec,
+                youtubeVideoId = videoId,
+            )
+        }
 
         val videoVariants = mutableListOf<IdmVideoVariant>()
         val audioTracks = mutableListOf<IdmAudioTrack>()

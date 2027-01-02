@@ -95,7 +95,14 @@ object IdmStreamCatalog {
                         ((v.bandwidthBps / 8.0) * dur).toLong()
                     } else -1L
                     val drm = IdmDrmClassifier.combine(v.drmStatus, child?.drmStatus ?: IdmDrmStatus.NONE)
+                    val fallbackH = if (master.variants.size == 1 && v.height <= 0) {
+                        item.qualityHint.takeIf { it > 0 } ?: inferHeightFromUrl(item.url)
+                    } else 0
+                    val resolvedH = if (v.height > 0) v.height else fallbackH
+                    val resolvedLabel = if (v.height <= 0 && fallbackH > 0) "${fallbackH}p" else v.label
                     v.copy(
+                        label = resolvedLabel,
+                        height = resolvedH,
                         durationSec = dur,
                         estimatedSizeBytes = estBytes,
                         isLive = child?.isLive ?: isLive,
@@ -127,9 +134,12 @@ object IdmStreamCatalog {
         for ((item, parsed) in mediaHlsCandidates) {
             if (item.url in childPlaylistUrls) continue
             val pl = parsed.playlist
+            val h = item.qualityHint.takeIf { it > 0 } ?: inferHeightFromUrl(item.url)
+            val label = if (h > 0) "${h}p" else "HLS Stream"
             val variant = IdmVideoVariant(
                 id = "hls_single_${item.url.hashCode()}",
-                label = inferLabelFromUrl(item.url).ifBlank { "HLS Stream" },
+                label = label,
+                height = h,
                 durationSec = pl.totalDurationSec,
                 isLive = pl.isLive,
                 hasMuxedAudio = true,
@@ -180,6 +190,8 @@ object IdmStreamCatalog {
         for (item in pendingManifests) {
             if (item.url in childPlaylistUrls) continue
             val kind = if (item.kind == "DASH") IdmMediaKind.DASH else IdmMediaKind.HLS
+            val h = item.qualityHint.takeIf { it > 0 } ?: inferHeightFromUrl(item.url)
+            val fallbackLabel = if (kind == IdmMediaKind.DASH) "DASH Stream" else "HLS Stream"
             manifestGroups.add(
                 IdmMediaGroup(
                     groupKey = "${kind.name.lowercase(Locale.ROOT)}_${item.url}",
@@ -189,7 +201,8 @@ object IdmStreamCatalog {
                     variants = listOf(
                         IdmVideoVariant(
                             id = "pending_${item.url.hashCode()}",
-                            label = if (kind == IdmMediaKind.DASH) "DASH Stream" else "HLS Stream",
+                            label = if (h > 0) "${h}p" else fallbackLabel,
+                            height = h,
                             mediaPlaylistUrl = item.url,
                             protocolBadge = kind.name,
                         )
@@ -199,6 +212,10 @@ object IdmStreamCatalog {
                 )
             )
         }
+
+        // Collapse per-quality single-variant HLS playlists (e.g. separate 1080p/720p/480p/240p
+        // master.m3u8 URLs from JSON source lists) into ONE unified quality picker group.
+        val consolidatedManifestGroups = consolidatePerQualityHlsGroups(manifestGroups, baseTitle)
 
         // Pass 2: Separate progressive VIDEO vs AUDIO streams and auto-pair when split
         for (item in nonManifests) {
@@ -226,7 +243,7 @@ object IdmStreamCatalog {
             val domDim = domAssist?.videoElements?.firstOrNull { it.height > 0 }
             val variants = progressiveVideos.mapIndexed { idx, vid ->
                 val ext = inferExtFromMimeOrUrl(vid.contentType, vid.url, "mp4")
-                val urlRes = inferHeightFromUrl(vid.url)
+                val urlRes = vid.qualityHint.takeIf { it > 0 } ?: inferHeightFromUrl(vid.url)
                 val height = if (urlRes > 0) urlRes else (domDim?.height ?: 0)
                 val width = if (urlRes > 0) 0 else (domDim?.width ?: 0)
                 val label = if (height > 0) "${height}p ${ext.uppercase(Locale.ROOT)}" else "Source ${ext.uppercase(Locale.ROOT)}"
@@ -274,7 +291,7 @@ object IdmStreamCatalog {
             )
         }
 
-        val allGroups = (extraGroups + manifestGroups + progressiveGroups)
+        val allGroups = (extraGroups + consolidatedManifestGroups + progressiveGroups)
             .distinctBy { it.groupKey }
             .sortedWith(
                 compareByDescending<IdmMediaGroup> { groupPriorityTier(it) }
@@ -313,6 +330,47 @@ object IdmStreamCatalog {
             topQualityBadge = topBadge,
             unresolvedManifestUrls = unresolvedManifests.filterNot { it in childPlaylistUrls }.distinct(),
         )
+    }
+
+    private fun consolidatePerQualityHlsGroups(
+        groups: List<IdmMediaGroup>,
+        fallbackTitle: String,
+    ): List<IdmMediaGroup> {
+        val singleVariantHls = groups.filter { g ->
+            g.kind == IdmMediaKind.HLS &&
+                g.variants.size == 1 &&
+                g.variants.first().height > 0 &&
+                g.audioTracks.isEmpty()
+        }
+        val distinctHeights = singleVariantHls.map { it.variants.first().height }.distinct()
+        if (singleVariantHls.size < 2 || distinctHeights.size < 2) return groups
+
+        val toMergeKeys = singleVariantHls.mapTo(HashSet()) { it.groupKey }
+        val remaining = groups.filterNot { it.groupKey in toMergeKeys }
+
+        val knownDuration = singleVariantHls.maxOfOrNull { it.durationSec } ?: 0.0
+        val mergedVariants = rankAndDedupVariants(
+            singleVariantHls.map { g ->
+                val v = g.variants.first()
+                val dur = v.durationSec.takeIf { it > 0.0 } ?: knownDuration
+                val estBytes = if (v.estimatedSizeBytes <= 0L && v.bandwidthBps > 0L && dur > 0.0) {
+                    ((v.bandwidthBps / 8.0) * dur).toLong()
+                } else {
+                    v.estimatedSizeBytes
+                }
+                v.copy(durationSec = dur, estimatedSizeBytes = estBytes)
+            }
+        )
+        val anchor = singleVariantHls.firstOrNull { it.isResolved } ?: singleVariantHls.first()
+        val combined = anchor.copy(
+            groupKey = "hls_merged_${anchor.sourceRequest.topLevelUrl.ifBlank { anchor.sourceRequest.url }}",
+            title = anchor.title.ifBlank { fallbackTitle },
+            variants = mergedVariants,
+            isResolved = singleVariantHls.any { it.isResolved },
+            durationSec = knownDuration,
+            detectedAtMs = singleVariantHls.maxOf { it.detectedAtMs },
+        )
+        return listOf(combined) + remaining
     }
 
     private fun groupPriorityTier(group: IdmMediaGroup): Int {
@@ -355,6 +413,7 @@ object IdmStreamCatalog {
                 isManifest = kind == "HLS" || kind == "DASH",
                 documentUrl = pageUrl,
                 topLevelUrl = pageUrl,
+                qualityHint = el.height,
             )
         }
         return detected + extra

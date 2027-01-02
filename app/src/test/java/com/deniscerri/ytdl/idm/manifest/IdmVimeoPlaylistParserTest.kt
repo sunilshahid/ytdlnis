@@ -148,4 +148,44 @@ class IdmVimeoPlaylistParserTest {
         assertEquals(IdmMediaKind.DASH, state.groups.first().kind)
         assertEquals("1080p", state.topQualityBadge)
     }
+
+    @Test
+    fun streamCatalogConsolidatesPerQualityHlsPlaylistsIntoSingleGroup() {
+        val state = IdmStreamCatalog.buildState(
+            pageUrl = "https://video.example.com/watch/123",
+            pageTitle = "Multi Quality Video",
+            detectedMedia = listOf(
+                CbDetectedMedia(
+                    url = "https://cdn.example.com/hls/720P_4000K/master.m3u8",
+                    kind = "HLS",
+                    isManifest = true,
+                    qualityHint = 720,
+                    manifestBody = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nindex.m3u8\n",
+                ),
+                CbDetectedMedia(
+                    url = "https://cdn.example.com/hls/1080P_8000K/master.m3u8",
+                    kind = "HLS",
+                    isManifest = true,
+                    qualityHint = 1080,
+                ),
+                CbDetectedMedia(
+                    url = "https://cdn.example.com/hls/480P_1500K/master.m3u8",
+                    kind = "HLS",
+                    isManifest = true,
+                    qualityHint = 480,
+                ),
+                CbDetectedMedia(
+                    url = "https://cdn.example.com/hls/240P_600K/master.m3u8",
+                    kind = "HLS",
+                    isManifest = true,
+                    qualityHint = 240,
+                ),
+            ),
+        )
+        assertEquals(1, state.groups.size)
+        val grp = state.groups.single()
+        assertEquals(IdmMediaKind.HLS, grp.kind)
+        assertEquals(listOf(1080, 720, 480, 240), grp.variants.map { it.height })
+        assertEquals("1080p", state.topQualityBadge)
+    }
 }

@@ -99,6 +99,7 @@ class CbGeckoController(
         val session: GeckoSession,
         var model: CbTabUiModel,
         var activeMediaSession: MediaSession? = null,
+        @Volatile var scrollY: Int = 0,
     )
 
     private var runtime: GeckoRuntime? = null
@@ -439,6 +440,28 @@ class CbGeckoController(
                 publishTabsState()
                 active.session.reload()
             }
+        }
+    }
+
+    fun canActiveTabScrollUp(): Boolean {
+        val tab = currentManagedTab() ?: return true
+        return tab.scrollY > 4
+    }
+
+    fun reloadActiveTab() {
+        val active = currentManagedTab() ?: return
+        if (active.model.isBlank) return
+        if (isVpnBlockedProvider()) {
+            onVpnBlockedNavigation()
+            return
+        }
+        if (active.model.loadError != null && active.model.url.startsWith("http", ignoreCase = true)) {
+            loadResolvedUrl(active.id, active.model.url)
+        } else {
+            active.scrollY = 0
+            active.model = active.model.copy(loadError = null)
+            publishTabsState()
+            active.session.reload()
         }
     }
 
@@ -1045,6 +1068,7 @@ class CbGeckoController(
                     supportsRanges = obj.optBoolean("supportsRanges", false),
                     suggestedFilename = obj.optString("suggestedFilename", ""),
                     manifestBody = obj.optString("manifestBody", ""),
+                    qualityHint = obj.optInt("qualityHint", 0),
                 )
                 mainHandler.post {
                     val matchUrl = detected.topLevelUrl.ifBlank { detected.documentUrl }
@@ -1061,6 +1085,7 @@ class CbGeckoController(
                             etag = detected.etag.ifBlank { prev.etag },
                             lastModified = detected.lastModified.ifBlank { prev.lastModified },
                             supportsRanges = detected.supportsRanges || prev.supportsRanges,
+                            qualityHint = if (detected.qualityHint > 0) detected.qualityHint else prev.qualityHint,
                         )
                         target.model.detectedMedia.toMutableList().apply { set(existingIdx, merged) }
                     } else {
@@ -1167,6 +1192,9 @@ class CbGeckoController(
             ) {
                 val nextUrl = url.orEmpty()
                 val sameDocument = com.deniscerri.ytdl.cb.CbUrlNormalizer.isSameLogicalDocument(tab.model.url, nextUrl)
+                if (!sameDocument) {
+                    tab.scrollY = 0
+                }
                 val nextYtVideoId = extractYoutubeVideoId(nextUrl)
                 val keepYoutubeState = sameDocument || (
                     !nextYtVideoId.isNullOrBlank() &&
@@ -1256,6 +1284,7 @@ class CbGeckoController(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(s: GeckoSession, url: String) {
+                tab.scrollY = 0
                 val nextYtVideoId = extractYoutubeVideoId(url)
                 val keepYoutubeState = !nextYtVideoId.isNullOrBlank() &&
                     tab.model.youtubeState?.videoId == nextYtVideoId
@@ -1372,6 +1401,12 @@ class CbGeckoController(
                 if (tab.activeMediaSession === mediaSession) {
                     tab.activeMediaSession = null
                 }
+            }
+        }
+
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(s: GeckoSession, scrollX: Int, scrollY: Int) {
+                tab.scrollY = scrollY
             }
         }
     }

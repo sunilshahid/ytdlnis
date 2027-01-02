@@ -731,10 +731,220 @@ function isVimeoPlaylistJsonUrl(lowerUrl) {
 }
 
 function isYoutubePlayerApiUrl(lowerUrl) {
-  return (
+  if (
     lowerUrl.includes("youtube.com/youtubei/v1/player") ||
     lowerUrl.includes("youtubei.googleapis.com/youtubei/v1/player")
-  );
+  ) {
+    return true;
+  }
+  // Mobile YouTube SPA partial page navigation JSON response
+  if (
+    lowerUrl.includes("youtube.com/watch") &&
+    /[?&]pbj=1(?:&|$)/.test(lowerUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const GENERIC_MEDIA_JSON_HINTS = [
+  "get_media",
+  "media_def",
+  "mediadef",
+  "video_info",
+  "videoinfo",
+  "stream_info",
+  "playinfo",
+  "video_config",
+  "player_config",
+  "/sources",
+  "/formats",
+  "/streams"
+];
+
+const GENERIC_MEDIA_JSON_EXCLUDE_HINTS = [
+  "youtube.com",
+  "googlevideo.com",
+  "vimeo.com",
+  "analytics",
+  "telemetry",
+  "beacon",
+  "metrics",
+  "comments",
+  "suggest",
+  "autocomplete",
+  "/log"
+];
+
+function isGenericMediaConfigJsonUrl(lowerUrl) {
+  for (const ex of GENERIC_MEDIA_JSON_EXCLUDE_HINTS) {
+    if (lowerUrl.includes(ex)) return false;
+  }
+  for (const hint of GENERIC_MEDIA_JSON_HINTS) {
+    if (lowerUrl.includes(hint)) return true;
+  }
+  return false;
+}
+
+function parseQualityHeightHint(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const h = Math.round(raw);
+    return h >= 144 && h <= 4320 ? h : 0;
+  }
+  if (typeof raw === "string") {
+    const m = /(2160|1440|1080|720|540|480|360|240|144)/.exec(raw);
+    if (m) return parseInt(m[1], 10) || 0;
+  }
+  return 0;
+}
+
+function extractGenericMediaEntries(node, depth, results, seenUrls) {
+  if (!node || depth > 5 || results.length >= 24) return;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length && results.length < 24; i++) {
+      extractGenericMediaEntries(node[i], depth + 1, results, seenUrls);
+    }
+    return;
+  }
+  if (typeof node !== "object") return;
+
+  const urlKeys = ["videoUrl", "video_url", "hlsUrl", "hls_url", "mp4Url", "mp4_url", "streamUrl", "stream_url", "src", "file", "url"];
+  let foundUrl = "";
+  for (const k of urlKeys) {
+    const v = node[k];
+    if (typeof v === "string" && (v.startsWith("http://") || v.startsWith("https://"))) {
+      foundUrl = v;
+      break;
+    }
+  }
+
+  if (foundUrl && !seenUrls.has(foundUrl)) {
+    const lowerUrl = foundUrl.toLowerCase();
+    const pathOnly = lowerUrl.split("?")[0].split("#")[0];
+    if (
+      !isAdOrTrackerUrl(lowerUrl) &&
+      !isPreviewOrAdMediaUrl(lowerUrl, pathOnly) &&
+      !isSegmentedMediaChunkUrl(lowerUrl, pathOnly, "xmlhttprequest")
+    ) {
+      const fmt = String(node.format || node.type || "").toLowerCase();
+      let kind = "";
+      let isManifest = false;
+      if (pathOnly.endsWith(".m3u8") || lowerUrl.includes(".m3u8?") || fmt === "hls") {
+        kind = "HLS";
+        isManifest = true;
+      } else if (pathOnly.endsWith(".mpd") || lowerUrl.includes(".mpd?") || fmt === "dash") {
+        kind = "DASH";
+        isManifest = true;
+      } else if (/\.(mp4|m4v|webm|mkv|mov)$/i.test(pathOnly) || fmt === "mp4" || fmt === "video/mp4") {
+        kind = "VIDEO";
+        isManifest = false;
+      }
+      if (kind) {
+        const qualityHeight =
+          parseQualityHeightHint(node.height) ||
+          parseQualityHeightHint(node.quality) ||
+          parseQualityHeightHint(node.label) ||
+          parseQualityHeightHint(node.res) ||
+          parseQualityHeightHint(node.resolution) ||
+          parseQualityHeightHint(foundUrl);
+        seenUrls.add(foundUrl);
+        results.push({ url: foundUrl, kind, isManifest, qualityHeight });
+      }
+    }
+  }
+
+  const keys = Object.keys(node);
+  for (let i = 0; i < keys.length && results.length < 24; i++) {
+    const val = node[keys[i]];
+    if (val && typeof val === "object") {
+      extractGenericMediaEntries(val, depth + 1, results, seenUrls);
+    }
+  }
+}
+
+function attachGenericMediaJsonFilter(details, meta) {
+  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (typeof browser.webRequest.filterResponseData !== "function") return false;
+  if (meta.rawContentLength > 512 * 1024) return false;
+
+  let filter;
+  try {
+    filter = browser.webRequest.filterResponseData(details.requestId);
+  } catch (_) {
+    return false;
+  }
+
+  activeFilterCount++;
+  let finished = false;
+  let chunks = [];
+  let totalBytes = 0;
+  let overflowed = false;
+  const maxBytes = 512 * 1024;
+
+  const release = () => {
+    if (!finished) {
+      finished = true;
+      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      chunks = [];
+    }
+  };
+
+  filter.ondata = (event) => {
+    try {
+      filter.write(event.data);
+      if (!overflowed) {
+        const copy = new Uint8Array(event.data.slice(0));
+        if (totalBytes + copy.length > maxBytes) {
+          overflowed = true;
+          release();
+          filter.disconnect();
+        } else {
+          chunks.push(copy);
+          totalBytes += copy.length;
+        }
+      }
+    } catch (_) {
+      release();
+      try { filter.disconnect(); } catch (__) {}
+    }
+  };
+
+  filter.onstop = () => {
+    try {
+      filter.close();
+      if (!overflowed && totalBytes > 0) {
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(concatUint8Arrays(chunks, totalBytes));
+        const parsed = JSON.parse(text);
+        const entries = [];
+        extractGenericMediaEntries(parsed, 0, entries, new Set());
+        for (const entry of entries) {
+          emitDetectedMedia(
+            Object.assign({}, details, { url: entry.url }),
+            { kind: entry.kind, isManifest: entry.isManifest },
+            Object.assign({}, meta, {
+              contentType: entry.kind === "HLS"
+                ? "application/vnd.apple.mpegurl"
+                : entry.kind === "DASH"
+                  ? "application/dash+xml"
+                  : "video/mp4",
+              totalSize: 0,
+              qualityHint: entry.qualityHeight || 0
+            }),
+            ""
+          );
+        }
+      }
+    } catch (_) {} finally {
+      release();
+    }
+  };
+
+  filter.onerror = () => {
+    release();
+    try { filter.disconnect(); } catch (_) {}
+  };
+
+  return true;
 }
 
 function classifyMediaStream(url, contentType, totalSize, requestType, hasAttachmentDisposition) {
@@ -974,7 +1184,8 @@ function emitDetectedMedia(details, match, meta, manifestBody) {
     etag: meta.etag || "",
     lastModified: meta.lastModified || "",
     supportsRanges: !!meta.supportsRanges,
-    suggestedFilename: meta.suggestedFilename || ""
+    suggestedFilename: meta.suggestedFilename || "",
+    qualityHint: Number(meta.qualityHint) || 0
   };
   if (manifestBody && manifestBody.length <= MAX_MANIFEST_IPC_BYTES) {
     payload.manifestBody = manifestBody;
@@ -1415,15 +1626,19 @@ browser.webRequest.onHeadersReceived.addListener(
     const lowerCt = (meta.contentType || "").toLowerCase();
     const canFilter = !details.fromCache && typeof browser.webRequest.filterResponseData === "function";
 
-    // Phase 7: Compact /youtubei/v1/player tee for desktop & mobile SPA navigation on YouTube
-    if (details.method === "POST" && isYoutubePlayerApiUrl(lowerUrl) && lowerCt.includes("json")) {
+    // Phase 7: Compact /youtubei/v1/player & mobile /watch?pbj=1 tee for YouTube SPA navigation
+    if (
+      (details.method === "POST" || details.method === "GET") &&
+      isYoutubePlayerApiUrl(lowerUrl) &&
+      lowerCt.includes("json")
+    ) {
       if (canFilter) {
         attachYoutubePlayerApiFilter(details, meta.topLevelUrl);
       }
       return {};
     }
 
-    // Vimeo player config & Skyfire playlist.json / master.json capture
+    // Vimeo player config & Skyfire playlist.json / master.json capture + generic JSON quality lists
     if (lowerCt.includes("json")) {
       if (isVimeoConfigUrl(lowerUrl)) {
         if (canFilter) {
@@ -1440,6 +1655,10 @@ browser.webRequest.onHeadersReceived.addListener(
         } else {
           emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
         }
+        return {};
+      }
+      if (details.type === "xmlhttprequest" && canFilter && isGenericMediaConfigJsonUrl(lowerUrl)) {
+        attachGenericMediaJsonFilter(details, meta);
         return {};
       }
     }
@@ -1668,7 +1887,23 @@ function extractYoutubeVideoIdFromUrl(url) {
   return "";
 }
 
-function compactYoutubePlayerJson(raw) {
+function unwrapYoutubePlayerResponse(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.videoDetails && raw.videoDetails.videoId) return raw;
+  if (raw.playerResponse && raw.playerResponse.videoDetails) return raw.playerResponse;
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (!item || typeof item !== "object") continue;
+      if (item.playerResponse && item.playerResponse.videoDetails) return item.playerResponse;
+      if (item.videoDetails && item.videoDetails.videoId) return item;
+    }
+  }
+  return null;
+}
+
+function compactYoutubePlayerJson(rawInput) {
+  const raw = unwrapYoutubePlayerResponse(rawInput);
   if (!raw || typeof raw !== "object") return null;
   const vd = raw.videoDetails;
   const videoId = vd && typeof vd.videoId === "string" ? vd.videoId : "";
