@@ -165,10 +165,10 @@ interface DownloadDao {
     fun getCancelledDownloadsList() : List<DownloadItem>
 
     @RewriteQueriesToDropUnusedColumns
-    @Query("SELECT * FROM downloads WHERE status='Error' AND vaultMode = 0 ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status in ('Error', 'LinkExpired') AND vaultMode = 0 ORDER BY id DESC")
     fun getErroredDownloads() : PagingSource<Int, DownloadItemSimple>
 
-    @Query("SELECT * FROM downloads WHERE status='Error' AND vaultMode = 0 ORDER BY id DESC")
+    @Query("SELECT * FROM downloads WHERE status in ('Error', 'LinkExpired') AND vaultMode = 0 ORDER BY id DESC")
     fun getErroredDownloadsList() : List<DownloadItem>
 
 
@@ -222,7 +222,7 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE status='Cancelled'")
     suspend fun deleteCancelled()
 
-    @Query("DELETE FROM downloads WHERE status='Error'")
+    @Query("DELETE FROM downloads WHERE status in ('Error', 'LinkExpired')")
     suspend fun deleteErrored()
 
     @Query("DELETE FROM downloads WHERE status in ('Queued', 'QueuedPaused')")

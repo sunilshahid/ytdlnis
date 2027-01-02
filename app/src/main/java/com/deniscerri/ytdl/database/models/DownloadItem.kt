@@ -57,5 +57,13 @@ data class DownloadItem(
     @ColumnInfo(defaultValue = "")
     var vaultJobUuid: String = "",
     @ColumnInfo(defaultValue = "")
-    var searchTags: String = ""
-) : Parcelable
+    var searchTags: String = "",
+    @ColumnInfo(defaultValue = "ytdlp")
+    var downloadEngine: String = ENGINE_YTDLP
+) : Parcelable {
+    companion object {
+        const val ENGINE_YTDLP = "ytdlp"
+        const val ENGINE_VORTEX = "vortex"
+        const val ENGINE_VORTEX_SABR = "vortex_sabr"
+    }
+}

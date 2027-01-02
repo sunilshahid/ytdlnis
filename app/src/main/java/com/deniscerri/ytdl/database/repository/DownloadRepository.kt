@@ -67,12 +67,12 @@ class DownloadRepository(private val downloadDao: DownloadDao) {
     val queuedPausedDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.QueuedPaused).toListString())
     val pausedDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Paused).toListString())
     val cancelledDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Cancelled).toListString())
-    val erroredDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Error).toListString())
+    val erroredDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Error, Status.LinkExpired).toListString())
     val savedDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Saved).toListString())
     val scheduledDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Scheduled).toListString())
 
     enum class Status {
-        Active, Paused, Queued, QueuedPaused, Error, Cancelled, Saved, Processing, Scheduled, Duplicate
+        Active, Paused, Queued, QueuedPaused, Error, Cancelled, Saved, Processing, Scheduled, Duplicate, LinkExpired
     }
 
     suspend fun insert(item: DownloadItem) : Long {
