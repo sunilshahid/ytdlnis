@@ -53,6 +53,8 @@ import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.enums.DownloadType
 import com.deniscerri.ytdl.database.models.DownloadItem
 import com.deniscerri.ytdl.database.repository.DownloadRepository
+import com.deniscerri.ytdl.idm.engine.VortexTransferManager
+import com.deniscerri.ytdl.idm.ui.VortexSegmentProgressBar
 import com.deniscerri.ytdl.ui.compose.components.PicassoImage
 import com.deniscerri.ytdl.ui.compose.components.bouncyPressScale
 import com.deniscerri.ytdl.ui.compose.theme.ThemeController
@@ -84,6 +86,11 @@ fun ActiveDownloadCard(
     val cardInteractionSource = remember { MutableInteractionSource() }
 
     val isPaused = item.status == DownloadRepository.Status.Paused.toString()
+    val isVortexEngine = item.downloadEngine == DownloadItem.ENGINE_VORTEX ||
+        item.downloadEngine == DownloadItem.ENGINE_VORTEX_SABR
+    val vortexMap by VortexTransferManager.progressByItemId.collectAsStateWithLifecycle()
+    val vortexSnap = if (isVortexEngine) vortexMap[item.id] else null
+    val segmentFills = vortexSnap?.segmentFills.orEmpty()
     val displayTitle = item.title.ifEmpty { item.playlistTitle.ifEmpty { item.url } }
 
     val authorDuration = buildString {
@@ -179,7 +186,14 @@ fun ActiveDownloadCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!isPaused && progress > 0) {
+                    if (isVortexEngine && segmentFills.size > 1) {
+                        VortexSegmentProgressBar(
+                            segmentFills = segmentFills,
+                            overallProgress = (progress / 100f).coerceIn(0f, 1f),
+                            isPaused = isPaused,
+                            barHeight = 5.dp,
+                        )
+                    } else if (!isPaused && progress > 0) {
                         LinearProgressIndicator(
                             progress = { progress / 100f },
                             modifier = Modifier
@@ -304,7 +318,18 @@ fun ActiveDownloadCard(
             )
 
             // Progress bar overlay (visible across the card)
-            if (!isPaused && progress > 0) {
+            if (isVortexEngine && segmentFills.size > 1) {
+                VortexSegmentProgressBar(
+                    segmentFills = segmentFills,
+                    overallProgress = (progress / 100f).coerceIn(0f, 1f),
+                    isPaused = isPaused,
+                    barHeight = 5.dp,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            } else if (!isPaused && progress > 0) {
                 LinearProgressIndicator(
                     progress = { progress / 100f },
                     modifier = Modifier

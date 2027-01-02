@@ -17,13 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.deniscerri.ytdl.database.repository.DownloadRepository
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +68,7 @@ fun SavedDownloadScreen(
     onDeleteAll: () -> Unit = {},
     onCopyAllUrls: () -> Unit = {},
     onActionClick: (DownloadItemSimple) -> Unit = {},
+    onRefreshExpiredLink: ((DownloadItemSimple) -> Unit)? = null,
     onAdjustClick: ((DownloadItemSimple) -> Unit)? = null,
     onDeleteItem: (DownloadItemSimple) -> Unit = {},
     onCardClick: (DownloadItemSimple) -> Unit = {},
@@ -247,23 +254,50 @@ fun SavedDownloadScreen(
                                 onLongClick = { onCardLongClick(item) },
                                 onSelectToggle = { onSelectToggle(item.id) },
                                 trailingAction = {
+                                    val isLinkExpired = item.status == DownloadRepository.Status.LinkExpired.toString()
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (onAdjustClick != null) {
-                                            IconButton(onClick = { onAdjustClick(item) }) {
+                                        if (isLinkExpired && onRefreshExpiredLink != null) {
+                                            FilledTonalButton(
+                                                onClick = { onRefreshExpiredLink(item) },
+                                                shape = RoundedCornerShape(18.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                ),
+                                            ) {
                                                 Icon(
-                                                    painter = painterResource(R.drawable.ic_edit),
-                                                    contentDescription = stringResource(R.string.configure_download),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp),
+                                                    painter = painterResource(R.drawable.ic_refresh_rounded),
+                                                    contentDescription = "Refresh Link",
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Refresh",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                 )
                                             }
-                                        }
-                                        IconButton(onClick = { onActionClick(item) }) {
-                                            Icon(
-                                                painter = painterResource(actionIcon),
-                                                contentDescription = stringResource(R.string.download),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
+                                        } else {
+                                            if (onAdjustClick != null) {
+                                                IconButton(onClick = { onAdjustClick(item) }) {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.ic_edit),
+                                                        contentDescription = stringResource(R.string.configure_download),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                            IconButton(onClick = { onActionClick(item) }) {
+                                                Icon(
+                                                    painter = painterResource(actionIcon),
+                                                    contentDescription = stringResource(R.string.download),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
                                         }
                                     }
                                 },

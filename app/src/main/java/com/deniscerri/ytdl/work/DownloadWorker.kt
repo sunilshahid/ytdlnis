@@ -345,6 +345,26 @@ class DownloadWorker(
                                         .getOrMintForYtDlp(context, downloadItem.url)
                                 }
                                 val activeRequest = ytdlpUtil.buildYTDLRequest(downloadItem)
+                                val cbAuth = com.deniscerri.ytdl.idm.engine.VortexSecretStore.peekYtDlpAuth(downloadItem.id)
+                                var cbCookieFile: File? = null
+                                if (cbAuth != null) {
+                                    if (cbAuth.cookieSource == com.deniscerri.ytdl.cb.CbCookieSource.NO_COOKIES) {
+                                        activeRequest.addOption("--no-cookies")
+                                    } else if (cbAuth.netscapeCookies.isNotBlank()) {
+                                        val f = File(tempFileDir, "cb_ephemeral_cookies.txt")
+                                        f.writeText(cbAuth.netscapeCookies, java.nio.charset.StandardCharsets.UTF_8)
+                                        cbCookieFile = f
+                                        activeRequest.addOption("--cookies", f.absolutePath)
+                                    }
+                                    if (!isYoutube) {
+                                        if (cbAuth.userAgent.isNotBlank()) {
+                                            activeRequest.addOption("--add-header", "User-Agent:${cbAuth.userAgent}")
+                                        }
+                                        if (cbAuth.referer.isNotBlank()) {
+                                            activeRequest.addOption("--add-header", "Referer:${cbAuth.referer}")
+                                        }
+                                    }
+                                }
                                 lastActiveRequest?.let { prev ->
                                     FileUtil.scrubConfigFiles(prev, secureOverwrite = isVault)
                                 }
@@ -429,6 +449,10 @@ class DownloadWorker(
                                     }
                                 } finally {
                                     flushPendingLogs()
+                                    cbCookieFile?.let { f ->
+                                        runCatching { com.deniscerri.ytdl.vault.VaultStorage.overwriteAndDelete(f) }
+                                    }
+                                    com.deniscerri.ytdl.idm.engine.VortexSecretStore.consumeYtDlpAuth(downloadItem.id)
                                 }
                             }
                         }.onSuccess {
