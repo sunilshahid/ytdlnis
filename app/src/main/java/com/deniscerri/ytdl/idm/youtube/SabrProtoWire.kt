@@ -167,8 +167,11 @@ object SabrProtoWire {
     data class AbrRequestPayload(
         val playerTimeMs: Long,
         val enabledTrackTypesBitfield: Int, // 0 = Video+Audio, 1 = Audio only, 2 = Video only
-        val selectedFormats: List<FormatId>,
+        /** Field 2 (`initialization_format_ids`): formats whose init segment the client ALREADY received. */
+        val initializedFormats: List<FormatId>,
+        /** Field 17 (`selected_video_format_ids` / `pvi`). */
         val preferredVideoFormats: List<FormatId>,
+        /** Field 16 (`selected_audio_format_ids` / `pai`). */
         val preferredAudioFormats: List<FormatId>,
         val bufferedRanges: List<BufferedRange>,
         val ustreamerConfig: ByteArray,
@@ -197,8 +200,8 @@ object SabrProtoWire {
                 writeVarintField(59, req.targetHeight.toLong()) // selected_quality_height
             }
         }
-        // Field 2: selected_format_ids (repeated FormatId)
-        for (fmt in req.selectedFormats) {
+        // Field 2: initialization_format_ids (ONLY formats already initialized; empty on Round 1!)
+        for (fmt in req.initializedFormats) {
             writeFormatIdField(2, fmt)
         }
         // Field 3: buffered_ranges (repeated BufferedRange)
@@ -259,6 +262,7 @@ object SabrProtoWire {
         val lastModifiedUs: Long = 0L,
         val xtags: String = "",
         val startRange: Long = 0L,
+        val compressionType: Int = 0,
         val isInitSeg: Boolean = false,
         val sequenceNumber: Int = 0,
         val startMs: Long = 0L,
@@ -347,6 +351,7 @@ object SabrProtoWire {
         var lmt = 0L
         var xtags = ""
         var startRange = 0L
+        var compressionType = 0
         var isInitSeg = false
         var seqNum = 0
         var startMs = 0L
@@ -363,6 +368,7 @@ object SabrProtoWire {
                 fn == 4 && wt == WIRE_VARINT -> lmt = r.readVarint64()
                 fn == 5 && wt == WIRE_LEN -> xtags = r.readString()
                 fn == 6 && wt == WIRE_VARINT -> startRange = r.readVarint64()
+                fn == 7 && wt == WIRE_VARINT -> compressionType = r.readVarint64().toInt()
                 fn == 8 && wt == WIRE_VARINT -> isInitSeg = r.readVarint64() != 0L
                 fn == 9 && wt == WIRE_VARINT -> seqNum = r.readVarint64().toInt()
                 fn == 11 && wt == WIRE_VARINT -> startMs = r.readVarint64()
@@ -388,6 +394,7 @@ object SabrProtoWire {
             lastModifiedUs = lmt,
             xtags = xtags,
             startRange = startRange,
+            compressionType = compressionType,
             isInitSeg = isInitSeg,
             sequenceNumber = seqNum,
             startMs = startMs,
@@ -404,6 +411,8 @@ object SabrProtoWire {
         var endTimeMs = 0L
         var endSegNum = 0
         var mimeType = ""
+        var endTimeTicks = 0L
+        var endTimeTimescale = 0L
         while (r.hasRemaining()) {
             val (fn, wt) = r.readTag() ?: break
             when {
@@ -412,8 +421,13 @@ object SabrProtoWire {
                 fn == 3 && wt == WIRE_VARINT -> endTimeMs = r.readVarint64()
                 fn == 4 && wt == WIRE_VARINT -> endSegNum = r.readVarint64().toInt()
                 fn == 5 && wt == WIRE_LEN -> mimeType = r.readString()
+                fn == 9 && wt == WIRE_VARINT -> endTimeTicks = r.readVarint64()
+                fn == 10 && wt == WIRE_VARINT -> endTimeTimescale = r.readVarint64()
                 else -> r.skipField(wt)
             }
+        }
+        if (endTimeMs <= 0L && endTimeTicks > 0L && endTimeTimescale > 0L) {
+            endTimeMs = (endTimeTicks * 1000L + endTimeTimescale - 1L) / endTimeTimescale
         }
         return FormatInitializationMetadata(videoId, fmtId, endTimeMs, endSegNum, mimeType)
     }

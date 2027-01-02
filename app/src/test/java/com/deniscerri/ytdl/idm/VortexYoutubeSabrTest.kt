@@ -62,6 +62,20 @@ class VortexYoutubeSabrTest {
     private fun mediaEndPart(headerId: Int): ByteArray =
         UmpCodec.encodePart(UmpCodec.PART_MEDIA_END, byteArrayOf(headerId.toByte()))
 
+    private fun extractField2Itags(reqBody: ByteArray): List<Int> {
+        val r = SabrProtoWire.WireReader(reqBody)
+        val out = mutableListOf<Int>()
+        while (r.hasRemaining()) {
+            val (fn, wt) = r.readTag() ?: break
+            if (fn == 2 && wt == 2) {
+                out.add(SabrProtoWire.decodeFormatId(r.readBytes()).itag)
+            } else {
+                r.skipField(wt)
+            }
+        }
+        return out
+    }
+
     @Test
     fun runSabrSession_multiRoundDownloadAndPlaybackCookiePropagation() = runBlocking {
         val vInit = "VIDEO_INIT_BOX".toByteArray()
@@ -73,6 +87,8 @@ class VortexYoutubeSabrTest {
         val serverCookie = "srv_pb_cookie_v1".toByteArray()
 
         val rounds = AtomicInteger(0)
+        var round1InitItags: List<Int> = listOf(-1)
+        var round2InitItags: List<Int> = emptyList()
         var round2HadServerCookie = false
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -80,26 +96,33 @@ class VortexYoutubeSabrTest {
         server.createContext("/videoplayback") { ex ->
             val reqBody = ex.requestBody.readBytes()
             val round = rounds.incrementAndGet()
+            val initItags = extractField2Itags(reqBody)
             val bodyOut = ByteArrayOutputStream()
             if (round == 1) {
+                round1InitItags = initItags
                 bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_FORMAT_INITIALIZATION_METADATA, buildFormatInitMeta(137, 10_000L, 2)))
                 bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_FORMAT_INITIALIZATION_METADATA, buildFormatInitMeta(140, 10_000L, 2)))
                 bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_NEXT_REQUEST_POLICY, buildNextPolicy(serverCookie)))
-                // Video init + seg 1
-                bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(1, 137, true, 0, 0L, 0L, vInit.size.toLong())))
-                bodyOut.write(mediaPart(1, vInit))
-                bodyOut.write(mediaEndPart(1))
-                bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(2, 137, false, 1, 0L, 5000L, vSeg1.size.toLong())))
-                bodyOut.write(mediaPart(2, vSeg1))
-                bodyOut.write(mediaEndPart(2))
-                // Audio init + seg 1
-                bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(3, 140, true, 0, 0L, 0L, aInit.size.toLong())))
-                bodyOut.write(mediaPart(3, aInit))
-                bodyOut.write(mediaEndPart(3))
-                bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(4, 140, false, 1, 0L, 5000L, aSeg1.size.toLong())))
-                bodyOut.write(mediaPart(4, aSeg1))
-                bodyOut.write(mediaEndPart(4))
+                // Simulate real YouTube behavior: ONLY send init segments when NOT already listed in Field 2!
+                if (137 !in initItags) {
+                    // Deliver seg 1 BEFORE init to verify order-safe init buffering too!
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(2, 137, false, 1, 0L, 5000L, vSeg1.size.toLong())))
+                    bodyOut.write(mediaPart(2, vSeg1))
+                    bodyOut.write(mediaEndPart(2))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(1, 137, true, 0, 0L, 0L, vInit.size.toLong())))
+                    bodyOut.write(mediaPart(1, vInit))
+                    bodyOut.write(mediaEndPart(1))
+                }
+                if (140 !in initItags) {
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(3, 140, true, 0, 0L, 0L, aInit.size.toLong())))
+                    bodyOut.write(mediaPart(3, aInit))
+                    bodyOut.write(mediaEndPart(3))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(4, 140, false, 1, 0L, 5000L, aSeg1.size.toLong())))
+                    bodyOut.write(mediaPart(4, aSeg1))
+                    bodyOut.write(mediaEndPart(4))
+                }
             } else {
+                round2InitItags = initItags
                 // Verify server playbackCookie came back in Round 2 request body
                 round2HadServerCookie = String(reqBody).contains("srv_pb_cookie_v1")
                 bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(5, 137, false, 2, 5000L, 5000L, vSeg2.size.toLong())))
@@ -148,6 +171,8 @@ class VortexYoutubeSabrTest {
             )
 
             assertEquals(2, rounds.get())
+            assertTrue("Round 1 must NOT send initialization_format_ids (Field 2), got: $round1InitItags", round1InitItags.isEmpty())
+            assertEquals(setOf(137, 140), round2InitItags.toSet())
             assertTrue("Round 2 must send back server playbackCookie", round2HadServerCookie)
             assertArrayEquals(vInit + vSeg1 + vSeg2, gotVideo.toByteArray())
             assertArrayEquals(aInit + aSeg1 + aSeg2, gotAudio.toByteArray())

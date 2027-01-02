@@ -22,6 +22,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -29,11 +30,13 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 import java.util.Locale
+import java.util.TreeMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.GZIPInputStream
 
 /**
  * Native YouTube SABR/UMP downloader for Vortex Engine (Phase 7):
@@ -108,7 +111,15 @@ object VortexYoutubeSabrDownloader {
         var endTimeMs: Long = 0L,
         var completed: Boolean = false,
         var bytesWritten: Long = 0L,
-    )
+        val pendingBeforeInit: TreeMap<Int, ByteArray> = TreeMap(),
+        var pendingBeforeInitBytes: Long = 0L,
+    ) {
+        fun clearPendingBeforeInit() {
+            pendingBeforeInit.values.forEach { it.fill(0) }
+            pendingBeforeInit.clear()
+            pendingBeforeInitBytes = 0L
+        }
+    }
 
     private data class ActiveSegmentBuffer(
         val header: SabrProtoWire.MediaHeader,
@@ -150,12 +161,6 @@ object VortexYoutubeSabrDownloader {
         val tracks = LinkedHashMap<String, TrackState>()
         videoFmt?.let { tracks[it.formatKey] = TrackState(it, isVideo = true) }
         audioFmt?.let { tracks[it.formatKey] = TrackState(it, isVideo = false) }
-
-        val enabledTrackTypesBitfield = when {
-            videoFmt != null && audioFmt != null -> 0 // Video + Audio
-            audioFmt != null -> 1                     // Audio only
-            else -> 2                                 // Video only
-        }
 
         val sabrContextsMap = LinkedHashMap<Int, ByteArray>()
         val activeContextTypes = LinkedHashSet<Int>()
@@ -253,7 +258,16 @@ object VortexYoutubeSabrDownloader {
                         )
                     }
 
-                val selectedForRound = unfinished.map { it.formatId }
+                // Field 2 (`initialization_format_ids`): ONLY advertise formats whose init segment
+                // we have ALREADY received & written (empty on Round 1 so YouTube sends EBML / ftyp+moov init!).
+                val initializedForRound = tracks.values.filter { it.initReceived }.map { it.formatId }
+                val unfinishedVideo = unfinished.firstOrNull { it.isVideo }?.formatId
+                val unfinishedAudio = unfinished.firstOrNull { !it.isVideo }?.formatId
+                val roundEnabledTrackTypes = when {
+                    unfinishedVideo != null && unfinishedAudio != null -> 0 // Video + Audio
+                    unfinishedAudio != null -> 1                            // Audio only
+                    else -> 2                                               // Video only
+                }
                 val activeContexts = activeContextTypes.mapNotNull { type ->
                     sabrContextsMap[type]?.let { SabrProtoWire.SabrContextEntry(type, it) }
                 }
@@ -261,10 +275,10 @@ object VortexYoutubeSabrDownloader {
                 val reqBodyBytes = SabrProtoWire.encodeAbrRequest(
                     SabrProtoWire.AbrRequestPayload(
                         playerTimeMs = playerTimeMs,
-                        enabledTrackTypesBitfield = enabledTrackTypesBitfield,
-                        selectedFormats = selectedForRound,
-                        preferredVideoFormats = listOfNotNull(videoFmt),
-                        preferredAudioFormats = listOfNotNull(audioFmt),
+                        enabledTrackTypesBitfield = roundEnabledTrackTypes,
+                        initializedFormats = initializedForRound,
+                        preferredVideoFormats = listOfNotNull(unfinishedVideo ?: videoFmt),
+                        preferredAudioFormats = listOfNotNull(unfinishedAudio ?: audioFmt),
                         bufferedRanges = bufferedRanges,
                         ustreamerConfig = ustreamerConfig,
                         clientInfoRaw = clientInfoRaw,
@@ -364,25 +378,62 @@ object VortexYoutubeSabrDownloader {
                                         val headerId = part.payload[0].toInt() and 0xFF
                                         val segBuf = activeHeaders.remove(headerId)
                                         if (segBuf != null) {
-                                            val data = segBuf.buffer.toByteArray()
+                                            val rawData = segBuf.buffer.toByteArray()
                                             val expectedLen = segBuf.header.contentLength
                                             // `segment_length_bytes` truncation guard: skip corrupted short segment so next round re-requests it
-                                            val lengthValid = expectedLen <= 0L || data.size.toLong() == expectedLen
+                                            val lengthValid = expectedLen <= 0L || rawData.size.toLong() == expectedLen
                                             val track = tracks[segBuf.trackKey]
-                                            if (track != null && lengthValid && data.isNotEmpty()) {
+                                            if (track != null && lengthValid && rawData.isNotEmpty()) {
+                                                val data = if (segBuf.header.compressionType == 1) {
+                                                    val unzipped = decompressGzip(rawData)
+                                                    rawData.fill(0)
+                                                    unzipped
+                                                } else {
+                                                    rawData
+                                                }
                                                 val isDupInit = segBuf.header.isInitSeg && track.initReceived
                                                 val isOldSeg = !segBuf.header.isInitSeg &&
                                                     segBuf.header.sequenceNumber > 0 &&
                                                     segBuf.header.sequenceNumber <= track.lastSegmentIndex
                                                 if (!isDupInit && !isOldSeg) {
-                                                    if (track.isVideo) onVideoChunk(data) else onAudioChunk(data)
-                                                    receivedMediaBytesThisRound += data.size.toLong()
-                                                    totalBytesWritten += data.size.toLong()
-                                                    track.bytesWritten += data.size.toLong()
-
+                                                    val sink: (ByteArray) -> Unit = if (track.isVideo) onVideoChunk else onAudioChunk
                                                     if (segBuf.header.isInitSeg) {
+                                                        sink(data)
+                                                        receivedMediaBytesThisRound += data.size.toLong()
+                                                        totalBytesWritten += data.size.toLong()
+                                                        track.bytesWritten += data.size.toLong()
                                                         track.initReceived = true
+                                                        // Flush any media segments that arrived earlier in the same round
+                                                        if (track.pendingBeforeInit.isNotEmpty()) {
+                                                            for ((_, pendingBytes) in track.pendingBeforeInit) {
+                                                                sink(pendingBytes)
+                                                                receivedMediaBytesThisRound += pendingBytes.size.toLong()
+                                                                totalBytesWritten += pendingBytes.size.toLong()
+                                                                track.bytesWritten += pendingBytes.size.toLong()
+                                                            }
+                                                            track.pendingBeforeInit.clear()
+                                                            track.pendingBeforeInitBytes = 0L
+                                                        }
+                                                    } else if (!track.initReceived) {
+                                                        // Hold media segments until container init header (EBML / ftyp+moov) is written first!
+                                                        if (track.pendingBeforeInit.size < 8 &&
+                                                            track.pendingBeforeInitBytes + data.size.toLong() <= 8L * 1024L * 1024L
+                                                        ) {
+                                                            val seqKey = segBuf.header.sequenceNumber.takeIf { it > 0 }
+                                                                ?: (track.pendingBeforeInit.size + 1)
+                                                            track.pendingBeforeInit[seqKey] = data
+                                                            track.pendingBeforeInitBytes += data.size.toLong()
+                                                        } else {
+                                                            data.fill(0)
+                                                        }
                                                     } else {
+                                                        sink(data)
+                                                        receivedMediaBytesThisRound += data.size.toLong()
+                                                        totalBytesWritten += data.size.toLong()
+                                                        track.bytesWritten += data.size.toLong()
+                                                    }
+
+                                                    if (!segBuf.header.isInitSeg) {
                                                         if (segBuf.header.sequenceNumber > track.lastSegmentIndex) {
                                                             track.lastSegmentIndex = segBuf.header.sequenceNumber
                                                         }
@@ -403,7 +454,7 @@ object VortexYoutubeSabrDownloader {
                                                     data.fill(0)
                                                 }
                                             } else {
-                                                data.fill(0)
+                                                rawData.fill(0)
                                             }
                                         }
                                     }
@@ -512,8 +563,13 @@ object VortexYoutubeSabrDownloader {
             if (totalBytesWritten <= 0L) {
                 throw SabrFallbackToYtDlp("SABR session produced zero bytes")
             }
+            val missingInitTrack = tracks.values.firstOrNull { !it.initReceived }
+            if (missingInitTrack != null) {
+                throw SabrFallbackToYtDlp("Missing SABR init segment for itag ${missingInitTrack.formatId.itag}")
+            }
             return totalBytesWritten
         } finally {
+            tracks.values.forEach { it.clearPendingBeforeInit() }
             ustreamerConfig.fill(0)
             clientInfoRaw.fill(0)
             poTokenRaw?.fill(0)
@@ -524,7 +580,7 @@ object VortexYoutubeSabrDownloader {
     }
 
     /**
-     * Normal disk mode: writes SABR video & audio fMP4 boxes into `tempDir` and remuxes via FFmpeg.
+     * Normal disk mode: writes SABR video & audio WebM/fMP4 tracks into `tempDir` and remuxes via FFmpeg.
      */
     suspend fun downloadNormalToDisk(
         client: OkHttpClient,
@@ -536,8 +592,14 @@ object VortexYoutubeSabrDownloader {
         onProgress: (VortexProgressSnapshot) -> Unit,
     ): File {
         if (!tempDir.exists()) tempDir.mkdirs()
-        val videoFile = File(tempDir, "sabr_video.m4s")
-        val audioFile = File(tempDir, "sabr_audio.m4s")
+        val videoIsWebm = spec.sabrContext?.selectedVideoFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+            spec.videoCodecHint.equals("VP9", ignoreCase = true) ||
+            spec.videoCodecHint.equals("VP8", ignoreCase = true)
+        val audioIsWebm = spec.sabrContext?.selectedAudioFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+            spec.audioCodecHint.equals("OPUS", ignoreCase = true) ||
+            spec.audioCodecHint.equals("VORBIS", ignoreCase = true)
+        val videoFile = File(tempDir, if (videoIsWebm) "sabr_video.webm" else "sabr_video.m4s")
+        val audioFile = File(tempDir, if (audioIsWebm) "sabr_audio.webm" else "sabr_audio.m4s")
         var hasVideo = false
         var hasAudio = false
 
@@ -768,6 +830,10 @@ object VortexYoutubeSabrDownloader {
 
     private fun VortexSabrFormatSpec.toWireFormatId(): SabrProtoWire.FormatId =
         SabrProtoWire.FormatId(itag = itag, lastModifiedUs = lastModifiedUs, xtags = xtags)
+
+    private fun decompressGzip(compressed: ByteArray): ByteArray {
+        return GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+    }
 
     private fun decodeB64(raw: String): ByteArray? {
         if (raw.isBlank()) return null
