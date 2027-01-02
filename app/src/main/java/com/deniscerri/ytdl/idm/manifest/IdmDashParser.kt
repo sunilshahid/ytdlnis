@@ -55,6 +55,10 @@ object IdmDashParser {
     )
 
     fun parse(xmlContent: String, baseUrl: String): ParsedDashManifest {
+        val cleaned = xmlContent.removePrefix("\uFEFF").trim()
+        if (cleaned.startsWith("{")) {
+            return IdmVimeoPlaylistParser.parse(cleaned, baseUrl)
+        }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -64,7 +68,6 @@ object IdmDashParser {
             isXIncludeAware = false
             isExpandEntityReferences = false
         }
-        val cleaned = xmlContent.removePrefix("\uFEFF").trim()
         val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(cleaned)))
         val mpd = doc.documentElement
 

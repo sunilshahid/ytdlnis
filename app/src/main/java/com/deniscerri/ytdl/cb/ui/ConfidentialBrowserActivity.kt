@@ -707,6 +707,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
         vpnGuard.stop()
         theftDetector.stop()
         checkpointJob?.cancel()
+        if (!closingInFlight) {
+            // Release GeckoSessions/views cleanly without tearing down the process-wide GeckoRuntime,
+            // so reopening ConfidentialBrowserActivity in the same `:cb` process never triggers
+            // GeckoView's "Only one GeckoRuntime instance is allowed" crash.
+            runCatching { geckoController?.shutdown(terminateRuntime = false) }
+            geckoController = null
+        }
         runCatching { unregisterReceiver(screenOffReceiver) }
         if (bridgeBound) {
             bridgeBinder?.let { CbKeyBridgeService.clientUnregisterLockCallback(it, remoteVaultLockCallback) }
@@ -1127,7 +1134,17 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 pendingExtensionPrompt = request
             },
         )
-        controller.initialize(encryptedSettings, CbSessionManager.profileSlot)
+        val initialized = runCatching {
+            controller.initialize(encryptedSettings, CbSessionManager.profileSlot)
+            true
+        }.getOrElse {
+            // Profile slot switched (e.g. Primary -> Decoy) or runtime already terminated in `:cb`.
+            // Terminate `:cb` cleanly so the next launch starts with a fresh isolated GeckoRuntime.
+            finishAndRemoveTask()
+            android.os.Process.killProcess(android.os.Process.myPid())
+            false
+        }
+        if (!initialized) return
         geckoController = controller
 
         // Import encrypted cookies into Gecko's private RAM store BEFORE loading restored tabs.
@@ -1981,7 +1998,7 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
                 shutdownGecko = true,
             )
         }
-        runCatching { geckoController?.shutdown() }
+        runCatching { geckoController?.shutdown(terminateRuntime = true) }
         finishAndRemoveTask()
         android.os.Process.killProcess(android.os.Process.myPid())
     }
@@ -2007,13 +2024,13 @@ class ConfidentialBrowserActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 runCatching { persistCurrentSessionSnapshot(controller) }
                 CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
-                runCatching { controller.shutdown() }
+                runCatching { controller.shutdown(terminateRuntime = true) }
                 finishAndRemoveTask()
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
         } else {
             CbSessionManager.lockAndZeroize(applicationContext, persistCurrentState = true)
-            runCatching { controller?.shutdown() }
+            runCatching { controller?.shutdown(terminateRuntime = true) }
             finishAndRemoveTask()
             android.os.Process.killProcess(android.os.Process.myPid())
         }

@@ -3,6 +3,8 @@
 const NATIVE_APP = "ytdlnis_cb";
 const MIN_DIRECT_VIDEO_BYTES = 512 * 1024; // 512 KiB
 const MIN_DIRECT_AUDIO_BYTES = 128 * 1024; // 128 KiB
+const MIN_XHR_DIRECT_VIDEO_BYTES = 4 * 1024 * 1024; // 4 MiB — filters MSE fMP4 0.5-2 MB chunks
+const MIN_XHR_DIRECT_AUDIO_BYTES = 1024 * 1024; // 1 MiB
 const MIN_MPEGTS_VIDEO_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_TRACKED_MEDIA_PER_TAB = 24;
 const MAX_INFLIGHT_REQS = 256;
@@ -10,7 +12,8 @@ const INFLIGHT_REQ_TTL_MS = 60 * 1000;
 const MAX_RECENT_HEADERS_BY_URL = 64;
 const MAX_CUSTOM_X_HEADERS = 12;
 const MAX_CAPTURED_HEADERS_BYTES = 4096;
-const MAX_MANIFEST_TEE_BYTES = 1024 * 1024; // 1 MiB in-RAM tee cap
+const MAX_MANIFEST_TEE_BYTES = 1024 * 1024; // 1 MiB in-RAM tee cap for HLS/DASH/Vimeo
+const MAX_YT_PLAYER_TEE_BYTES = 4 * 1024 * 1024; // 4 MiB transient RAM cap for /youtubei/v1/player
 const MAX_MANIFEST_IPC_BYTES = 512 * 1024;  // 512 KiB over native messaging
 const PEEK_MAGIC_MAX_BYTES = 512;           // Split-chunk magic-byte accumulator
 const MAX_ACTIVE_FILTERS = 6;
@@ -77,6 +80,7 @@ const ALLOWED_REQUEST_HEADERS = new Set([
 ]);
 
 let port = null;
+let reconnectTimer = null;
 let deepStreamSniffing = true;
 let activeFilterCount = 0;
 
@@ -242,15 +246,25 @@ async function resolvePrivateStoreIdForContext(targetUrl, preferredStoreId) {
 }
 
 function connectNativePort() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   try {
     port = browser.runtime.connectNative(NATIVE_APP);
     port.onMessage.addListener(handleNativeMessage);
     port.onDisconnect.addListener(() => {
       port = null;
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(connectNativePort, 400);
+      }
     });
     port.postMessage({ type: "bridge_ready" });
   } catch (e) {
     port = null;
+    if (!reconnectTimer) {
+      reconnectTimer = setTimeout(connectNativePort, 1000);
+    }
   }
 }
 
@@ -519,6 +533,33 @@ async function handleNativeMessage(msg) {
               domData = results[0];
             }
           }
+          // On YouTube, also re-trigger catalog assist and re-emit any cached player catalog
+          const pageUrl = (domData && domData.pageUrl) || "";
+          if (pageUrl.toLowerCase().includes("youtube.com")) {
+            let activeTabId = -1;
+            try {
+              if (browser.tabs && typeof browser.tabs.query === "function") {
+                const activeTabs = await browser.tabs.query({ active: true });
+                if (activeTabs && activeTabs[0] && typeof activeTabs[0].id === "number") {
+                  activeTabId = activeTabs[0].id;
+                }
+              }
+            } catch (_) {}
+            const cached = activeTabId >= 0 ? ytStateByTab.get(String(activeTabId)) : null;
+            const curVid = extractYoutubeVideoIdFromUrl(pageUrl);
+            if (cached && cached.catalog && (!curVid || cached.videoId === curVid)) {
+              forwardYoutubeCatalog(activeTabId, pageUrl, cached.catalog);
+            }
+            if (activeTabId >= 0 && browser.tabs && typeof browser.tabs.sendMessage === "function") {
+              try {
+                await browser.tabs.sendMessage(activeTabId, { cmd: "rescan_yt_catalog" });
+              } catch (_) {
+                try {
+                  await browser.tabs.executeScript(activeTabId, { file: "yt_catalog_assist.js" });
+                } catch (__) {}
+              }
+            }
+          }
         } catch (_) {}
         port.postMessage({ type: "response", reqId, ok: domData !== null, data: domData });
         break;
@@ -605,14 +646,106 @@ function isRawTransportChunk(pathOnly) {
   );
 }
 
-function classifyMediaStream(url, contentType, totalSize, requestType) {
+const PREVIEW_OR_AD_MEDIA_HINTS = [
+  "mediabook",
+  "/preview",
+  "_preview",
+  "-preview",
+  "preview.",
+  "/previews/",
+  "/vpreview",
+  "videopreview",
+  "/thumb/",
+  "/thumbs/",
+  "/thumbnail",
+  "flipbook",
+  "/teaser",
+  "/sprite",
+  "/preroll",
+  "/midroll",
+  "/postroll",
+  "/ad_video",
+  "/ads/",
+  "/advert",
+  "/promo/"
+];
+
+function isPreviewOrAdMediaUrl(lowerUrl, pathOnly) {
+  for (const hint of PREVIEW_OR_AD_MEDIA_HINTS) {
+    if (pathOnly.includes(hint) || lowerUrl.includes(hint)) return true;
+  }
+  return false;
+}
+
+function isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType) {
+  if (isRawTransportChunk(pathOnly)) return true;
+  // Adaptive MSE / DASH / HLS fMP4 segment URL patterns (Vimeo parcel/chop, tube CDNs, Dash.js, etc.)
+  if (
+    pathOnly.includes("/chop/") ||
+    pathOnly.includes("/parcel/") ||
+    pathOnly.includes("/sep/video/") ||
+    pathOnly.includes("/sep/audio/") ||
+    pathOnly.includes("/range/avf/") ||
+    pathOnly.includes("/range/avc/") ||
+    pathOnly.includes("/segments/") ||
+    pathOnly.includes("/chunks/") ||
+    pathOnly.includes("/frag/")
+  ) {
+    return true;
+  }
+  // Matches seg-1-v1-a1.mp4, seg_001.mp4, chunk_04_720p.mp4, fragment-12.mp4, init-v1.mp4, etc.
+  if (
+    /(?:^|[/_-])(?:seg|segment|chunk|frag|fragment|part|init)[-_.]?\d*(?:[-_.][a-z0-9]+)*\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly)
+  ) {
+    return true;
+  }
+  // Sequential 4+ digit segment suffixes fetched over XHR (e.g. media_b2500000_0001.mp4)
+  if (requestType === "xmlhttprequest" && /[_-]\d{4,}\.(?:mp4|m4v|m4a|webm)$/i.test(pathOnly)) {
+    return true;
+  }
+  if (
+    lowerUrl.includes("bytestart=") ||
+    lowerUrl.includes("byteend=") ||
+    /[?&]sq=\d+/.test(lowerUrl) ||
+    (requestType === "xmlhttprequest" && /[?&]range=\d+-\d+/.test(lowerUrl))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isVimeoConfigUrl(lowerUrl) {
+  return lowerUrl.includes("player.vimeo.com/video/") && lowerUrl.includes("/config");
+}
+
+function isVimeoPlaylistJsonUrl(lowerUrl) {
+  const pathOnly = lowerUrl.split("?")[0].split("#")[0];
+  if (!pathOnly.endsWith("/playlist.json") && !pathOnly.endsWith("/master.json")) return false;
+  return (
+    lowerUrl.includes("vimeo") ||
+    lowerUrl.includes("akamaized.net") ||
+    lowerUrl.includes("fastly.net") ||
+    lowerUrl.includes("skyfire") ||
+    lowerUrl.includes("/v2/playlist/")
+  );
+}
+
+function isYoutubePlayerApiUrl(lowerUrl) {
+  return (
+    lowerUrl.includes("youtube.com/youtubei/v1/player") ||
+    lowerUrl.includes("youtubei.googleapis.com/youtubei/v1/player")
+  );
+}
+
+function classifyMediaStream(url, contentType, totalSize, requestType, hasAttachmentDisposition) {
   const lowerUrl = (url || "").toLowerCase();
   const pathOnly = lowerUrl.split("?")[0].split("#")[0];
   const lowerCt = (contentType || "").toLowerCase().split(";")[0].trim();
 
   if (isYoutubeVideoPlaybackUrl(lowerUrl)) return null;
-  if (isRawTransportChunk(pathOnly)) return null;
+  if (isSegmentedMediaChunkUrl(lowerUrl, pathOnly, requestType)) return null;
   if (isAdOrTrackerUrl(lowerUrl)) return null;
+  if (isPreviewOrAdMediaUrl(lowerUrl, pathOnly)) return null;
 
   // HLS manifests
   if (
@@ -650,6 +783,16 @@ function classifyMediaStream(url, contentType, totalSize, requestType) {
     /\.(mp4|m4v|webm|mkv|mov|flv)$/i.test(pathOnly);
 
   if (isVideoMime || isVideoOctetExt) {
+    // HTML5 <video src="..."> uses requestType === "media"; XHR video/mp4 under 4 MiB is almost
+    // always an MSE fMP4 chunk unless explicitly served as an attachment.
+    if (requestType === "xmlhttprequest" && !hasAttachmentDisposition) {
+      if (totalSize > 0 && totalSize < MIN_XHR_DIRECT_VIDEO_BYTES) {
+        return null;
+      }
+      if (totalSize <= 0) {
+        return null;
+      }
+    }
     if (totalSize >= MIN_DIRECT_VIDEO_BYTES || totalSize <= 0) {
       return { kind: "VIDEO", isManifest: false };
     }
@@ -672,9 +815,14 @@ function classifyMediaStream(url, contentType, totalSize, requestType) {
     lowerCt === "audio/wav" ||
     lowerCt === "audio/x-m4a";
   if (isAudioMime) {
+    if (requestType === "xmlhttprequest" && !hasAttachmentDisposition) {
+      if (totalSize <= 0 || totalSize < MIN_XHR_DIRECT_AUDIO_BYTES) {
+        return null;
+      }
+    }
     if (
       totalSize >= MIN_DIRECT_AUDIO_BYTES ||
-      (totalSize <= 0 && (requestType === "media" || requestType === "xmlhttprequest"))
+      (totalSize <= 0 && requestType === "media")
     ) {
       return { kind: "AUDIO", isManifest: false };
     }
@@ -691,7 +839,12 @@ function shouldMagicSniffAmbiguous(details, contentType, contentLength) {
 
   const lowerUrl = (details.url || "").toLowerCase();
   const pathOnly = lowerUrl.split("?")[0].split("#")[0];
-  if (isYoutubeVideoPlaybackUrl(lowerUrl) || isAdOrTrackerUrl(lowerUrl) || isRawTransportChunk(pathOnly)) {
+  if (
+    isYoutubeVideoPlaybackUrl(lowerUrl) ||
+    isAdOrTrackerUrl(lowerUrl) ||
+    isPreviewOrAdMediaUrl(lowerUrl, pathOnly) ||
+    isSegmentedMediaChunkUrl(lowerUrl, pathOnly, details.type)
+  ) {
     return false;
   }
 
@@ -904,6 +1057,162 @@ function attachPassiveManifestFilter(details, match, meta) {
 
   filter.onerror = () => {
     releaseCounter();
+    try { filter.disconnect(); } catch (_) {}
+    emitDetectedMedia(details, match, meta, "");
+  };
+
+  return true;
+}
+
+function emitVimeoConfigStreams(details, meta, parsed) {
+  if (!parsed || typeof parsed !== "object") return;
+  const req = parsed.request;
+  const files = req && req.files;
+  if (!files || typeof files !== "object") return;
+  const title = (parsed.video && typeof parsed.video.title === "string") ? parsed.video.title.trim() : "";
+
+  const baseMeta = Object.assign({}, meta, {
+    suggestedFilename: title || meta.suggestedFilename || ""
+  });
+
+  // 1. Prefer Vimeo HLS master playlist (.m3u8)
+  const hls = files.hls;
+  if (hls && hls.cdns && typeof hls.cdns === "object") {
+    const preferredKey = hls.default_cdn && hls.cdns[hls.default_cdn] ? hls.default_cdn : Object.keys(hls.cdns)[0];
+    const cdn = preferredKey ? hls.cdns[preferredKey] : null;
+    const hlsUrl = cdn && (cdn.url || cdn.avc_url);
+    if (typeof hlsUrl === "string" && hlsUrl.startsWith("http")) {
+      emitDetectedMedia(
+        Object.assign({}, details, { url: hlsUrl }),
+        { kind: "HLS", isManifest: true },
+        Object.assign({}, baseMeta, { contentType: "application/vnd.apple.mpegurl", totalSize: 0 }),
+        ""
+      );
+    }
+  }
+
+  // 2. Vimeo DASH (.mpd / playlist.json)
+  const dash = files.dash;
+  if (dash && dash.cdns && typeof dash.cdns === "object") {
+    const preferredKey = dash.default_cdn && dash.cdns[dash.default_cdn] ? dash.default_cdn : Object.keys(dash.cdns)[0];
+    const cdn = preferredKey ? dash.cdns[preferredKey] : null;
+    const dashUrl = cdn && (cdn.url || cdn.avc_url);
+    if (typeof dashUrl === "string" && dashUrl.startsWith("http")) {
+      emitDetectedMedia(
+        Object.assign({}, details, { url: dashUrl }),
+        { kind: "DASH", isManifest: true },
+        Object.assign({}, baseMeta, { contentType: "application/dash+xml", totalSize: 0 }),
+        ""
+      );
+    }
+  }
+
+  // 3. Direct progressive MP4s if provided by Vimeo config
+  if (Array.isArray(files.progressive)) {
+    for (const prog of files.progressive.slice(0, 6)) {
+      if (!prog || typeof prog.url !== "string" || !prog.url.startsWith("http")) continue;
+      emitDetectedMedia(
+        Object.assign({}, details, { url: prog.url }),
+        { kind: "VIDEO", isManifest: false },
+        Object.assign({}, baseMeta, { contentType: prog.mime || "video/mp4", totalSize: 0 }),
+        ""
+      );
+    }
+  }
+}
+
+function attachVimeoJsonFilter(details, meta, isConfig) {
+  if (activeFilterCount >= MAX_ACTIVE_FILTERS) return false;
+  if (typeof browser.webRequest.filterResponseData !== "function") return false;
+  if (meta.rawContentLength > 2 * 1024 * 1024) return false;
+
+  let filter;
+  try {
+    filter = browser.webRequest.filterResponseData(details.requestId);
+  } catch (_) {
+    return false;
+  }
+
+  activeFilterCount++;
+  let finished = false;
+  let chunks = [];
+  let totalBytes = 0;
+  let overflowed = false;
+
+  const release = () => {
+    if (!finished) {
+      finished = true;
+      activeFilterCount = Math.max(0, activeFilterCount - 1);
+      chunks = [];
+    }
+  };
+
+  filter.ondata = (event) => {
+    try {
+      filter.write(event.data);
+      if (!overflowed) {
+        const copy = new Uint8Array(event.data.slice(0));
+        if (totalBytes + copy.length > MAX_MANIFEST_TEE_BYTES) {
+          overflowed = true;
+          release();
+          filter.disconnect();
+        } else {
+          chunks.push(copy);
+          totalBytes += copy.length;
+        }
+      }
+    } catch (_) {
+      release();
+      try { filter.disconnect(); } catch (__) {}
+    }
+  };
+
+  filter.onstop = () => {
+    try {
+      filter.close();
+      if (!overflowed && totalBytes > 0) {
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(concatUint8Arrays(chunks, totalBytes));
+        const parsed = JSON.parse(text);
+        if (isConfig) {
+          emitVimeoConfigStreams(details, meta, parsed);
+        } else if (
+          parsed &&
+          typeof parsed === "object" &&
+          (Array.isArray(parsed.video) || Array.isArray(parsed.audio)) &&
+          (parsed.clip_id || parsed.base_url !== undefined)
+        ) {
+          const bodyForIpc = text.length <= MAX_MANIFEST_IPC_BYTES ? text : "";
+          emitDetectedMedia(
+            details,
+            { kind: "DASH", isManifest: true },
+            Object.assign({}, meta, { contentType: "application/vnd.vimeo.playlist+json", totalSize: 0 }),
+            bodyForIpc
+          );
+        }
+      } else if (!isConfig && overflowed) {
+        emitDetectedMedia(
+          details,
+          { kind: "DASH", isManifest: true },
+          Object.assign({}, meta, { contentType: "application/vnd.vimeo.playlist+json", totalSize: 0 }),
+          ""
+        );
+      }
+    } catch (_) {} finally {
+      release();
+    }
+  };
+
+  filter.onerror = () => {
+    release();
+    try { filter.disconnect(); } catch (_) {}
+    if (!isConfig) {
+      emitDetectedMedia(
+        details,
+        { kind: "DASH", isManifest: true },
+        Object.assign({}, meta, { contentType: "application/vnd.vimeo.playlist+json", totalSize: 0 }),
+        ""
+      );
+    }
   };
 
   return true;
@@ -951,7 +1260,12 @@ function attachAmbiguousMagicFilter(details, meta) {
           if (!detected.isManifest) {
             releaseCounter();
             filter.disconnect();
-            emitDetectedMedia(details, detected, meta, "");
+            const minBytes = details.type === "xmlhttprequest"
+              ? MIN_XHR_DIRECT_VIDEO_BYTES
+              : MIN_DIRECT_VIDEO_BYTES;
+            if (meta.totalSize <= 0 || meta.totalSize >= minBytes) {
+              emitDetectedMedia(details, detected, meta, "");
+            }
             return;
           }
           // Promoted to HLS/DASH manifest: keep teeing accumulated chunks until onstop
@@ -1016,6 +1330,7 @@ function attachAmbiguousMagicFilter(details, meta) {
 
   filter.onerror = () => {
     releaseCounter();
+    try { filter.disconnect(); } catch (_) {}
   };
 }
 
@@ -1056,69 +1371,134 @@ if (browser.webRequest.onErrorOccurred && typeof browser.webRequest.onErrorOccur
   browser.webRequest.onErrorOccurred.addListener(evictInFlight, { urls: ["http://*/*", "https://*/*"] });
 }
 
-// Stage B & C — Strictly READ-ONLY passive response observer & pass-through StreamFilter
+function buildResponseMeta(details) {
+  const reqEntry = details.requestId ? inFlightHeaders.get(details.requestId) : null;
+  const contentType = getHeaderValue(details.responseHeaders, "content-type");
+  const contentLengthRaw = getHeaderValue(details.responseHeaders, "content-length");
+  const rawContentLength = parseInt(contentLengthRaw, 10) || 0;
+  const rangeInfo = parseContentRange(getHeaderValue(details.responseHeaders, "content-range"));
+  const acceptRanges = getHeaderValue(details.responseHeaders, "accept-ranges").toLowerCase();
+  const supportsRanges = rangeInfo.supportsRanges || acceptRanges.includes("bytes");
+  const totalSize = rangeInfo.totalSize > 0 ? rangeInfo.totalSize : rawContentLength;
+  const contentDisposition = getHeaderValue(details.responseHeaders, "content-disposition");
+  const suggestedFilename = parseContentDisposition(contentDisposition);
+  const hasAttachmentDisposition = contentDisposition.toLowerCase().includes("attachment");
+  const etag = getHeaderValue(details.responseHeaders, "etag").trim();
+  const lastModified = getHeaderValue(details.responseHeaders, "last-modified").trim();
+
+  return {
+    contentType,
+    rawContentLength,
+    totalSize,
+    supportsRanges,
+    suggestedFilename,
+    hasAttachmentDisposition,
+    etag,
+    lastModified,
+    requestHeaders: reqEntry ? reqEntry.headers : {},
+    topLevelUrl: (reqEntry && reqEntry.topLevelUrl) || resolveTopLevelUrl(details),
+    cookieStoreId: (reqEntry && reqEntry.cookieStoreId) || details.cookieStoreId || ""
+  };
+}
+
+// Stage B & C — Blocking response observer for media/XHR/other so GeckoView allows
+// `webRequest.filterResponseData` to attach cleanly without stalling streams.
+// ALWAYS returns `{}` synchronously (never alters or blocks responses).
 browser.webRequest.onHeadersReceived.addListener(
   (details) => {
-    if (!port) return;
-    if (!details || !details.url || !details.url.startsWith("http")) return;
-    if (details.statusCode < 200 || details.statusCode >= 300) return;
+    if (!port) return {};
+    if (!details || !details.url || !details.url.startsWith("http")) return {};
+    if (details.statusCode < 200 || details.statusCode >= 300) return {};
 
-    const reqEntry = details.requestId ? inFlightHeaders.get(details.requestId) : null;
-    const contentType = getHeaderValue(details.responseHeaders, "content-type");
-    const contentLengthRaw = getHeaderValue(details.responseHeaders, "content-length");
-    const rawContentLength = parseInt(contentLengthRaw, 10) || 0;
-    const rangeInfo = parseContentRange(getHeaderValue(details.responseHeaders, "content-range"));
-    const acceptRanges = getHeaderValue(details.responseHeaders, "accept-ranges").toLowerCase();
-    const supportsRanges = rangeInfo.supportsRanges || acceptRanges.includes("bytes");
-    const totalSize = rangeInfo.totalSize > 0 ? rangeInfo.totalSize : rawContentLength;
-    const suggestedFilename = parseContentDisposition(getHeaderValue(details.responseHeaders, "content-disposition"));
-    const etag = getHeaderValue(details.responseHeaders, "etag").trim();
-    const lastModified = getHeaderValue(details.responseHeaders, "last-modified").trim();
+    const meta = buildResponseMeta(details);
+    const lowerUrl = details.url.toLowerCase();
+    const lowerCt = (meta.contentType || "").toLowerCase();
+    const canFilter = !details.fromCache && typeof browser.webRequest.filterResponseData === "function";
 
-    const meta = {
-      contentType,
-      rawContentLength,
-      totalSize,
-      supportsRanges,
-      suggestedFilename,
-      etag,
-      lastModified,
-      requestHeaders: reqEntry ? reqEntry.headers : {},
-      topLevelUrl: (reqEntry && reqEntry.topLevelUrl) || resolveTopLevelUrl(details),
-      cookieStoreId: (reqEntry && reqEntry.cookieStoreId) || details.cookieStoreId || ""
-    };
+    // Phase 7: Compact /youtubei/v1/player tee for desktop & mobile SPA navigation on YouTube
+    if (details.method === "POST" && isYoutubePlayerApiUrl(lowerUrl) && lowerCt.includes("json")) {
+      if (canFilter) {
+        attachYoutubePlayerApiFilter(details, meta.topLevelUrl);
+      }
+      return {};
+    }
 
-    const match = classifyMediaStream(details.url, contentType, totalSize, details.type);
+    // Vimeo player config & Skyfire playlist.json / master.json capture
+    if (lowerCt.includes("json")) {
+      if (isVimeoConfigUrl(lowerUrl)) {
+        if (canFilter) {
+          attachVimeoJsonFilter(details, meta, true);
+        }
+        return {};
+      }
+      if (isVimeoPlaylistJsonUrl(lowerUrl)) {
+        if (canFilter) {
+          const attached = attachVimeoJsonFilter(details, meta, false);
+          if (!attached) {
+            emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
+          }
+        } else {
+          emitDetectedMedia(details, { kind: "DASH", isManifest: true }, meta, "");
+        }
+        return {};
+      }
+    }
+
+    const match = classifyMediaStream(
+      details.url,
+      meta.contentType,
+      meta.totalSize,
+      details.type,
+      meta.hasAttachmentDisposition
+    );
     if (match) {
       if (match.isManifest) {
-        // Emit immediately if StreamFilter isn't available or skipped; otherwise tee body cleanly
-        const attached = attachPassiveManifestFilter(details, match, meta);
+        const attached = canFilter && attachPassiveManifestFilter(details, match, meta);
         if (!attached) {
           emitDetectedMedia(details, match, meta, "");
         }
       } else {
         emitDetectedMedia(details, match, meta, "");
       }
-      return;
+      return {};
     }
 
     // Disguised HLS/DASH/MP4/WebM/FLV magic-byte sniffing with tight selective XHR guard
-    if (shouldMagicSniffAmbiguous(details, contentType, rawContentLength)) {
+    if (canFilter && shouldMagicSniffAmbiguous(details, meta.contentType, meta.rawContentLength)) {
       attachAmbiguousMagicFilter(details, meta);
     }
 
-    // Phase 7: Compact /youtubei/v1/player tee for SPA navigation on YouTube
-    if (
-      details.method === "POST" &&
-      details.url.includes(".youtube.com/youtubei/v1/player") &&
-      contentType.toLowerCase().includes("json")
-    ) {
-      attachYoutubePlayerApiFilter(details, meta.topLevelUrl);
+    return {};
+  },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["media", "xmlhttprequest", "other"]
+  },
+  ["blocking", "responseHeaders"]
+);
+
+// Non-blocking observer for direct top-level / iframe media URLs (never attaches StreamFilter)
+browser.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (!port) return;
+    if (!details || !details.url || !details.url.startsWith("http")) return;
+    if (details.statusCode < 200 || details.statusCode >= 300) return;
+
+    const meta = buildResponseMeta(details);
+    const match = classifyMediaStream(
+      details.url,
+      meta.contentType,
+      meta.totalSize,
+      details.type,
+      meta.hasAttachmentDisposition
+    );
+    if (match) {
+      emitDetectedMedia(details, match, meta, "");
     }
   },
   {
     urls: ["http://*/*", "https://*/*"],
-    types: ["main_frame", "sub_frame", "media", "xmlhttprequest", "other"]
+    types: ["main_frame", "sub_frame"]
   },
   ["responseHeaders"]
 );
@@ -1361,10 +1741,7 @@ function forwardYoutubeCatalog(tabId, topLevelUrl, catalog) {
   if (!port || !catalog || !catalog.videoDetails || !catalog.videoDetails.videoId) return;
   const videoId = catalog.videoDetails.videoId;
   const key = String(tabId);
-  const prev = ytStateByTab.get(key);
-  if (!prev || prev.videoId !== videoId) {
-    ytStateByTab.set(key, { videoId, topLevelUrl });
-  }
+  ytStateByTab.set(key, { videoId, topLevelUrl, catalog });
   const catalogJson = JSON.stringify(catalog);
   if (catalogJson.length > MAX_MANIFEST_IPC_BYTES) return;
   try {
@@ -1403,7 +1780,7 @@ function attachYoutubePlayerApiFilter(details, topLevelUrl) {
       filter.write(ev.data);
       if (!overflowed) {
         const copy = new Uint8Array(ev.data.slice(0));
-        if (total + copy.length > MAX_MANIFEST_TEE_BYTES) {
+        if (total + copy.length > MAX_YT_PLAYER_TEE_BYTES) {
           overflowed = true;
           release();
           filter.disconnect();
@@ -1432,7 +1809,10 @@ function attachYoutubePlayerApiFilter(details, topLevelUrl) {
       release();
     }
   };
-  filter.onerror = release;
+  filter.onerror = () => {
+    release();
+    try { filter.disconnect(); } catch (_) {}
+  };
 }
 
 if (browser.runtime && browser.runtime.onMessage && typeof browser.runtime.onMessage.addListener === "function") {

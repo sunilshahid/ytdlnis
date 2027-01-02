@@ -2,6 +2,7 @@ package com.deniscerri.ytdl.cb.gecko
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.deniscerri.ytdl.cb.CbCookieEntry
@@ -179,16 +180,31 @@ class CbGeckoController(
             runtimeBuilder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_DISABLED)
         }
 
-        val rt = GeckoRuntime.create(appContext, runtimeBuilder.build())
-        // Avoid spawning excessive isolated content processes on 4 GB devices while still isolating
-        // high-value sites (login / COOP).
-        runCatching {
-            rt.settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
+        val rt: GeckoRuntime = synchronized(runtimeLock) {
+            val existing = sharedRuntime
+            if (existing != null && !sharedRuntimeShutDown) {
+                if (sharedRuntimeProfileSlot != null && sharedRuntimeProfileSlot != profileSlot) {
+                    throw IllegalStateException("GeckoRuntime profile slot mismatch")
+                }
+                existing
+            } else {
+                val created = GeckoRuntime.create(appContext, runtimeBuilder.build())
+                // Avoid spawning excessive isolated content processes on 4 GB devices while still isolating
+                // high-value sites (login / COOP).
+                runCatching {
+                    created.settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
+                }
+                sharedRuntime = created
+                sharedRuntimeProfileSlot = profileSlot
+                sharedRuntimeShutDown = false
+                created
+            }
         }
         runtime = rt
+        applyRuntimeSettings(settings)
 
         CbSessionManager.registerGeckoShutdownHook {
-            shutdown()
+            shutdown(terminateRuntime = true)
         }
 
         configureExtensionPromptDelegate(rt)
@@ -880,7 +896,7 @@ class CbGeckoController(
         _extensionsState.value = emptyList()
     }
 
-    fun shutdown() {
+    fun shutdown(terminateRuntime: Boolean = true) {
         if (isShutDown) return
         isShutDown = true
         pendingUserInstallUrls.clear()
@@ -888,7 +904,16 @@ class CbGeckoController(
         pendingPromptDeniers.clear()
         pendingRpc.values.forEach { it.cancel() }
         pendingRpc.clear()
-        runCatching { nativePort?.disconnect() }
+        if (terminateRuntime) {
+            runCatching { nativePort?.disconnect() }
+            synchronized(runtimeLock) {
+                if (sharedNativePort === nativePort) sharedNativePort = null
+            }
+        } else {
+            // Detach port callbacks from this torn-down controller while keeping the shared
+            // process-wide GeckoRuntime & bridge port warm for activity recreation.
+            nativePort?.setDelegate(null)
+        }
         nativePort = null
         tabs.forEach { tab ->
             runCatching { tab.activeMediaSession?.stop() }
@@ -899,7 +924,15 @@ class CbGeckoController(
         activeTabId = null
         attachedView?.let { runCatching { it.releaseSession() } }
         attachedView = null
-        runCatching { runtime?.shutdown() }
+        if (terminateRuntime) {
+            synchronized(runtimeLock) {
+                sharedRuntimeShutDown = true
+                sharedRuntime = null
+                sharedRuntimeProfileSlot = null
+                sharedNativePort = null
+            }
+            runCatching { runtime?.shutdown() }
+        }
         runtime = null
     }
 
@@ -920,7 +953,35 @@ class CbGeckoController(
         _activeTabIdState.value = activeTabId
     }
 
+    private fun bindNativePort(port: WebExtension.Port) {
+        nativePort = port
+        synchronized(runtimeLock) {
+            sharedNativePort = port
+        }
+        port.setDelegate(object : WebExtension.PortDelegate {
+            override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                handleBridgePortMessage(message)
+            }
+
+            override fun onDisconnect(p: WebExtension.Port) {
+                if (nativePort === p) {
+                    nativePort = null
+                    _isBridgeReady.value = false
+                }
+                synchronized(runtimeLock) {
+                    if (sharedNativePort === p) sharedNativePort = null
+                }
+            }
+        })
+        _isBridgeReady.value = true
+        bridgeReadyDeferred.complete(Unit)
+    }
+
     private fun installBuiltInBridgeExtension(rt: GeckoRuntime) {
+        val existingPort = synchronized(runtimeLock) { sharedNativePort }
+        if (existingPort != null) {
+            bindNativePort(existingPort)
+        }
         val controller = rt.webExtensionController
         controller.ensureBuiltIn(BRIDGE_EXTENSION_URI, BRIDGE_EXTENSION_ID).accept(
             { ext ->
@@ -931,21 +992,7 @@ class CbGeckoController(
                         target.setMessageDelegate(
                             object : WebExtension.MessageDelegate {
                                 override fun onConnect(port: WebExtension.Port) {
-                                    nativePort = port
-                                    port.setDelegate(object : WebExtension.PortDelegate {
-                                        override fun onPortMessage(message: Any, p: WebExtension.Port) {
-                                            handleBridgePortMessage(message)
-                                        }
-
-                                        override fun onDisconnect(p: WebExtension.Port) {
-                                            if (nativePort === p) {
-                                                nativePort = null
-                                                _isBridgeReady.value = false
-                                            }
-                                        }
-                                    })
-                                    _isBridgeReady.value = true
-                                    bridgeReadyDeferred.complete(Unit)
+                                    bindNativePort(port)
                                 }
                             },
                             NATIVE_APP_NAME,
@@ -1120,11 +1167,16 @@ class CbGeckoController(
             ) {
                 val nextUrl = url.orEmpty()
                 val sameDocument = com.deniscerri.ytdl.cb.CbUrlNormalizer.isSameLogicalDocument(tab.model.url, nextUrl)
+                val nextYtVideoId = extractYoutubeVideoId(nextUrl)
+                val keepYoutubeState = sameDocument || (
+                    !nextYtVideoId.isNullOrBlank() &&
+                        tab.model.youtubeState?.videoId == nextYtVideoId
+                )
                 tab.model = tab.model.copy(
                     url = nextUrl,
                     isSecure = nextUrl.startsWith("https://", ignoreCase = true),
                     detectedMedia = if (sameDocument) tab.model.detectedMedia else emptyList(),
-                    youtubeState = if (sameDocument) tab.model.youtubeState else null,
+                    youtubeState = if (keepYoutubeState) tab.model.youtubeState else null,
                 )
                 publishTabsState()
             }
@@ -1204,11 +1256,15 @@ class CbGeckoController(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(s: GeckoSession, url: String) {
+                val nextYtVideoId = extractYoutubeVideoId(url)
+                val keepYoutubeState = !nextYtVideoId.isNullOrBlank() &&
+                    tab.model.youtubeState?.videoId == nextYtVideoId
                 tab.model = tab.model.copy(
                     url = url,
                     isLoading = true,
                     progress = 8,
                     detectedMedia = emptyList(),
+                    youtubeState = if (keepYoutubeState) tab.model.youtubeState else null,
                     loadError = null,
                 )
                 publishTabsState()
@@ -1438,10 +1494,39 @@ class CbGeckoController(
     }
 
     companion object {
+        private val runtimeLock = Any()
+        @Volatile
+        private var sharedRuntime: GeckoRuntime? = null
+        @Volatile
+        private var sharedRuntimeProfileSlot: CbProfileSlot? = null
+        @Volatile
+        private var sharedRuntimeShutDown: Boolean = false
+        @Volatile
+        private var sharedNativePort: WebExtension.Port? = null
+
         private const val BRIDGE_EXTENSION_URI = "resource://android/assets/cb_extension/"
         private const val BRIDGE_EXTENSION_ID = "ytdlnis-cb@deniscerri.ytdl"
         private const val NATIVE_APP_NAME = "ytdlnis_cb"
         private const val MAX_TABS = 12
         private const val MAX_MEDIA_PER_TAB = 20
+
+        private val YT_PATH_ID_REGEX = Regex("/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})")
+
+        internal fun extractYoutubeVideoId(rawUrl: String?): String? {
+            if (rawUrl.isNullOrBlank()) return null
+            return runCatching {
+                val uri = Uri.parse(rawUrl)
+                val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+                if (host != "youtube.com" && !host.endsWith(".youtube.com") && host != "youtu.be") {
+                    return null
+                }
+                if (host == "youtu.be") {
+                    val seg = uri.pathSegments.firstOrNull()?.takeIf { it.length == 11 }
+                    return seg
+                }
+                uri.getQueryParameter("v")?.takeIf { it.length == 11 }
+                    ?: YT_PATH_ID_REGEX.find(uri.path.orEmpty())?.groupValues?.getOrNull(1)
+            }.getOrNull()
+        }
     }
 }

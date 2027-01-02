@@ -86,6 +86,7 @@ data class IdmDashTrackPlan(
     val codecs: String = "",
     val initUrl: String? = null,
     val initRange: IdmByteRange? = null,
+    val initDataBase64: String? = null,
     val segments: List<IdmDashSegment> = emptyList(),
     val isSingleFileBaseUrl: Boolean = false,
     val singleFileUrl: String? = null,

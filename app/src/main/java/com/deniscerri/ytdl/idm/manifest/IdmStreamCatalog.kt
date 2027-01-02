@@ -57,9 +57,10 @@ object IdmStreamCatalog {
                 unresolvedManifests.add(item.url)
                 continue
             }
-            if (item.kind == "DASH" || body.trimStart().contains("<MPD")) {
+            val trimmedBody = body.removePrefix("\uFEFF").trimStart()
+            if (item.kind == "DASH" || trimmedBody.contains("<MPD") || trimmedBody.startsWith("{")) {
                 val parsed = runCatching { IdmDashParser.parse(body, item.url) }.getOrNull()
-                if (parsed != null) {
+                if (parsed != null && (parsed.variants.isNotEmpty() || parsed.audioTracks.isNotEmpty())) {
                     dashCandidates.add(item to parsed)
                 } else {
                     pendingManifests.add(item)
@@ -275,7 +276,16 @@ object IdmStreamCatalog {
 
         val allGroups = (extraGroups + manifestGroups + progressiveGroups)
             .distinctBy { it.groupKey }
-            .sortedByDescending { it.detectedAtMs }
+            .sortedWith(
+                compareByDescending<IdmMediaGroup> { groupPriorityTier(it) }
+                    .thenByDescending { g -> g.variants.filter { it.isDownloadable }.maxOfOrNull { it.height } ?: 0 }
+                    .thenByDescending { g ->
+                        g.variants.filter { it.isDownloadable }.maxOfOrNull {
+                            maxOf(it.exactSizeBytes, it.estimatedSizeBytes)
+                        } ?: -1L
+                    }
+                    .thenByDescending { it.detectedAtMs }
+            )
 
         val downloadableGroups = allGroups.filter { it.hasDownloadableVariant }
         val hasDrmOnly = downloadableGroups.isEmpty() && allGroups.any { it.isDrmOnly }
@@ -303,6 +313,23 @@ object IdmStreamCatalog {
             topQualityBadge = topBadge,
             unresolvedManifestUrls = unresolvedManifests.filterNot { it in childPlaylistUrls }.distinct(),
         )
+    }
+
+    private fun groupPriorityTier(group: IdmMediaGroup): Int {
+        if (!group.hasDownloadableVariant) return 0
+        val bestHeight = group.variants.filter { it.isDownloadable }.maxOfOrNull { it.height } ?: 0
+        val maxBytes = group.variants.filter { it.isDownloadable }.maxOfOrNull {
+            maxOf(it.exactSizeBytes, it.estimatedSizeBytes)
+        } ?: -1L
+        return when {
+            group.kind == IdmMediaKind.YOUTUBE_SABR -> 4
+            (group.kind == IdmMediaKind.HLS || group.kind == IdmMediaKind.DASH) &&
+                (group.variants.size > 1 || bestHeight > 0 || group.durationSec >= 30.0) -> 4
+            group.kind == IdmMediaKind.HLS || group.kind == IdmMediaKind.DASH -> 3
+            group.kind == IdmMediaKind.VIDEO && (maxBytes >= 5L * 1024L * 1024L || bestHeight >= 720) -> 3
+            group.kind == IdmMediaKind.VIDEO && (maxBytes <= 0L || maxBytes >= 2L * 1024L * 1024L) -> 2
+            else -> 1
+        }
     }
 
     private fun mergeWithDomCandidates(

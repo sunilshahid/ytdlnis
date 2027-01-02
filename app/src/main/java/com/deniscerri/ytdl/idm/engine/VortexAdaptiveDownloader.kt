@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.ByteString.Companion.decodeBase64
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -64,6 +65,7 @@ object VortexAdaptiveDownloader {
     data class ResolvedTrack(
         val initUrl: String? = null,
         val initRange: IdmByteRange? = null,
+        val initDataBase64: String? = null,
         val segments: List<SegmentTask> = emptyList(),
         val isSingleFileUrl: String? = null,
         val isMpegTsHls: Boolean = false,
@@ -119,6 +121,7 @@ object VortexAdaptiveDownloader {
                 ResolvedTrack(
                     initUrl = p.initUrl,
                     initRange = p.initRange,
+                    initDataBase64 = p.initDataBase64,
                     segments = p.segments.mapIndexed { idx, s -> SegmentTask(idx, s.url, s.byteRange, null, idx.toLong()) },
                     isSingleFileUrl = if (p.isSingleFileBaseUrl) p.singleFileUrl else null,
                     isMpegTsHls = false,
@@ -133,6 +136,7 @@ object VortexAdaptiveDownloader {
                 ResolvedTrack(
                     initUrl = p.initUrl,
                     initRange = p.initRange,
+                    initDataBase64 = p.initDataBase64,
                     segments = p.segments.mapIndexed { idx, s -> SegmentTask(idx, s.url, s.byteRange, null, idx.toLong()) },
                     isSingleFileUrl = if (p.isSingleFileBaseUrl) p.singleFileUrl else null,
                     isMpegTsHls = false,
@@ -480,19 +484,34 @@ object VortexAdaptiveDownloader {
 
         val segDir = File(tempDir, "segs_$prefix").apply { mkdirs() }
 
-        // Optional init segment (fMP4 / DASH)
-        val initFile = track.initUrl?.let { initUrl ->
-            val f = File(segDir, "init.seg")
-            if (!f.isFile || f.length() == 0L) {
-                val bytes = fetchBytesWithRetries(
-                    client, initUrl, track.initRange, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
-                )
-                f.writeBytes(bytes)
-                downloadedBytes.addAndGet(bytes.size.toLong())
-            } else {
-                downloadedBytes.addAndGet(f.length())
+        // Optional init segment (inline base64 e.g. Vimeo Skyfire, or remote fMP4 / DASH URL)
+        val initFile = when {
+            !track.initDataBase64.isNullOrBlank() -> {
+                val f = File(segDir, "init.seg")
+                if (!f.isFile || f.length() == 0L) {
+                    val decoded = track.initDataBase64.decodeBase64()?.toByteArray()
+                        ?: throw IOException("Invalid inline init segment encoding")
+                    f.writeBytes(decoded)
+                    downloadedBytes.addAndGet(decoded.size.toLong())
+                } else {
+                    downloadedBytes.addAndGet(f.length())
+                }
+                f
             }
-            f
+            !track.initUrl.isNullOrBlank() -> {
+                val f = File(segDir, "init.seg")
+                if (!f.isFile || f.length() == 0L) {
+                    val bytes = fetchBytesWithRetries(
+                        client, track.initUrl, track.initRange, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
+                    )
+                    f.writeBytes(bytes)
+                    downloadedBytes.addAndGet(bytes.size.toLong())
+                } else {
+                    downloadedBytes.addAndGet(f.length())
+                }
+                f
+            }
+            else -> null
         }
 
         val nextIdx = AtomicInteger(0)
@@ -787,16 +806,28 @@ object VortexAdaptiveDownloader {
             return
         }
 
-        // Write optional fMP4 init segment first
-        track.initUrl?.let { initUrl ->
-            checkGuards(isCancelled, isVpnBlocked)
-            val initBytes = fetchBytesWithRetries(
-                client, initUrl, track.initRange, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
-            )
-            try {
-                writeChunk(initBytes)
-            } finally {
-                initBytes.fill(0)
+        // Write optional fMP4 init segment first (inline base64 or remote URL), zeroing immediately
+        when {
+            !track.initDataBase64.isNullOrBlank() -> {
+                checkGuards(isCancelled, isVpnBlocked)
+                val initBytes = track.initDataBase64.decodeBase64()?.toByteArray()
+                    ?: throw IOException("Invalid inline init segment encoding")
+                try {
+                    writeChunk(initBytes)
+                } finally {
+                    initBytes.fill(0)
+                }
+            }
+            !track.initUrl.isNullOrBlank() -> {
+                checkGuards(isCancelled, isVpnBlocked)
+                val initBytes = fetchBytesWithRetries(
+                    client, track.initUrl, track.initRange, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
+                )
+                try {
+                    writeChunk(initBytes)
+                } finally {
+                    initBytes.fill(0)
+                }
             }
         }
 
@@ -924,11 +955,17 @@ object VortexAdaptiveDownloader {
         }
         val keyUrl = keyInfo.uri?.takeIf { it.isNotBlank() }
             ?: throw IOException("Missing HLS AES-128 key URI")
-        val keyBytes = keyCache[keyUrl] ?: fetchBytesWithRetries(
-            client, keyUrl, null, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
-        ).also { fetched ->
+        val keyBytes = keyCache[keyUrl] ?: run {
+            val fetched = fetchBytesWithRetries(
+                client, keyUrl, null, headers, cookieHeader, netscapeCookies, isCancelled, isVpnBlocked,
+            )
             val prev = keyCache.putIfAbsent(keyUrl, fetched)
-            if (prev != null) fetched.fill(0)
+            if (prev != null) {
+                fetched.fill(0)
+                prev
+            } else {
+                fetched
+            }
         }
         return VortexAesDecryptor.decrypt(raw, keyBytes, keyInfo.ivHex, sequence)
     }

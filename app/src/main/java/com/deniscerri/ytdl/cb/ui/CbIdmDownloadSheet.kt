@@ -1,5 +1,7 @@
 package com.deniscerri.ytdl.cb.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -15,11 +17,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,13 +64,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.cb.CbCookieSource
 import com.deniscerri.ytdl.cb.CbDomainMatcher
@@ -220,24 +229,50 @@ fun CbIdmDownloadSheet(
     }
 
     val isVaultMode = destination == CbDownloadDestination.PRIVATE_VAULT
+    val density = LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val composeNavBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val hostNavBottomPx = remember(context) {
+        var cur = context
+        while (cur is ContextWrapper && cur !is Activity) {
+            cur = cur.baseContext
+        }
+        val decor = (cur as? Activity)?.window?.decorView
+        decor?.let {
+            ViewCompat.getRootWindowInsets(it)
+                ?.getInsets(WindowInsetsCompat.Type.navigationBars())
+                ?.bottom
+        } ?: 0
+    }
+    val navBottomDp = with(density) { maxOf(composeNavBottomPx, hostNavBottomPx).toDp() }
+    val maxSheetHeight = (screenHeightDp * 0.86f).dp
+    val showStickyActionBar = activeGroup != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
         containerColor = cs.surface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         dragHandle = null,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
                 .background(cs.surface),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 112.dp),
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 12.dp,
+                        bottom = if (showStickyActionBar) 108.dp + navBottomDp else 24.dp + navBottomDp,
+                    ),
             ) {
                 // Drag handle
                 Box(
@@ -463,16 +498,28 @@ fun CbIdmDownloadSheet(
                                     onClick = onRescanPage,
                                     enabled = !isRescanningDom,
                                     shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Re-scan Page", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "Re-scan",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                                 FilledTonalButton(
                                     onClick = onSwitchToYtDlp,
                                     shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Try yt-dlp", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "Try yt-dlp",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                         }
@@ -959,94 +1006,103 @@ fun CbIdmDownloadSheet(
                 }
             }
 
-            // Sticky bottom action bar with gradient scrim
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                cs.surface.copy(alpha = 0f),
-                                cs.surface.copy(alpha = 0.94f),
-                                cs.surface,
-                            )
-                        )
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            HapticUtil.performTabSelect(context, view)
-                            onSwitchToYtDlp()
-                        },
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Text(
-                            text = "Try yt-dlp",
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            val grp = activeGroup ?: return@Button
-                            HapticUtil.performToggle(context, view)
-                            val safeCookies = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
-                                CbCookieSource.TAB_COOKIES
-                            } else {
-                                cookieSource
-                            }
-                            onSubmit(
-                                CbVortexSubmission(
-                                    group = grp,
-                                    selectedVariant = if (audioOnlySelected) null else selectedVariant,
-                                    selectedAudioTrack = selectedAudioTrack,
-                                    audioOnly = audioOnlySelected,
-                                    title = editableTitle.trim().ifBlank { host },
-                                    destination = if (audioOnlySelected) CbDownloadDestination.REGULAR_DOWNLOADS else destination,
-                                    connections = connections,
-                                    container = container,
-                                    cookieSource = safeCookies,
+            // Sticky bottom action bar with gradient scrim (hidden on empty state to avoid duplicate buttons)
+            val stickyGroup = activeGroup
+            if (stickyGroup != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    cs.surface.copy(alpha = 0f),
+                                    cs.surface.copy(alpha = 0.96f),
+                                    cs.surface,
                                 )
                             )
-                        },
-                        enabled = canDownloadNow,
-                        shape = RoundedCornerShape(22.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = cs.primary,
-                            contentColor = cs.onPrimary,
+                        )
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 14.dp,
+                            bottom = 14.dp + navBottomDp,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            painter = painterResource(if (isVaultMode) R.drawable.ic_lock else R.drawable.ic_download_rounded),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val label = when {
-                            !canDownloadNow -> "Select Stream"
-                            isVaultMode -> "Download to Vault"
-                            audioOnlySelected -> "Download Audio"
-                            else -> "Download ${selectedVariant?.label.orEmpty()}".trim()
+                        OutlinedButton(
+                            onClick = {
+                                HapticUtil.performTabSelect(context, view)
+                                onSwitchToYtDlp()
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Text(
+                                text = "yt-dlp",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                        Text(
-                            text = label,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Button(
+                            onClick = {
+                                HapticUtil.performToggle(context, view)
+                                val safeCookies = if (!allowOutsideAppCookies && cookieSource == CbCookieSource.APP_COOKIES) {
+                                    CbCookieSource.TAB_COOKIES
+                                } else {
+                                    cookieSource
+                                }
+                                onSubmit(
+                                    CbVortexSubmission(
+                                        group = stickyGroup,
+                                        selectedVariant = if (audioOnlySelected) null else selectedVariant,
+                                        selectedAudioTrack = selectedAudioTrack,
+                                        audioOnly = audioOnlySelected,
+                                        title = editableTitle.trim().ifBlank { host },
+                                        destination = if (audioOnlySelected) CbDownloadDestination.REGULAR_DOWNLOADS else destination,
+                                        connections = connections,
+                                        container = container,
+                                        cookieSource = safeCookies,
+                                    )
+                                )
+                            },
+                            enabled = canDownloadNow,
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(if (isVaultMode) R.drawable.ic_lock else R.drawable.ic_download_rounded),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            val label = when {
+                                !canDownloadNow -> "Select Stream"
+                                isVaultMode -> "Download to Vault"
+                                audioOnlySelected -> "Download Audio"
+                                else -> "Download ${selectedVariant?.label.orEmpty()}".trim()
+                            }
+                            Text(
+                                text = label,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

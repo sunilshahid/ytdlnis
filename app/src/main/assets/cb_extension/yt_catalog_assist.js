@@ -7,6 +7,51 @@
   "use strict";
 
   let lastSentVideoId = "";
+  let lastSeenHref = location.href || "";
+
+  function currentUrlVideoId() {
+    try {
+      const u = new URL(location.href);
+      const v = u.searchParams.get("v");
+      if (v && v.length === 11) return v;
+      const m = /\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/.exec(u.pathname);
+      if (m) return m[1];
+    } catch (_) {}
+    return "";
+  }
+
+  function findRawPlayerResponse(pageWin) {
+    if (!pageWin) return null;
+    const urlVid = currentUrlVideoId();
+    const candidates = [];
+    try { if (pageWin.ytInitialPlayerResponse) candidates.push(pageWin.ytInitialPlayerResponse); } catch (_) {}
+    try {
+      const cfg = pageWin.ytplayer && pageWin.ytplayer.config && pageWin.ytplayer.config.args;
+      if (cfg && cfg.raw_player_response) candidates.push(cfg.raw_player_response);
+    } catch (_) {}
+    try {
+      if (pageWin.ytplayer && pageWin.ytplayer.bootstrapPlayerResponse) {
+        candidates.push(pageWin.ytplayer.bootstrapPlayerResponse);
+      }
+    } catch (_) {}
+    try {
+      const moviePlayer = document.getElementById("movie_player");
+      const unwrapped = moviePlayer && (moviePlayer.wrappedJSObject || moviePlayer);
+      if (unwrapped && typeof unwrapped.getPlayerResponse === "function") {
+        const pr = unwrapped.getPlayerResponse();
+        if (pr) candidates.push(pr);
+      }
+    } catch (_) {}
+
+    if (urlVid) {
+      for (const c of candidates) {
+        const cid = c && c.videoDetails && typeof c.videoDetails.videoId === "string" ? c.videoDetails.videoId : "";
+        if (cid === urlVid) return c;
+      }
+      return null;
+    }
+    return candidates[0] || null;
+  }
 
   function projectFormat(f) {
     if (!f || typeof f !== "object") return null;
@@ -101,15 +146,15 @@
     };
   }
 
-  function tryReportCatalog() {
+  function tryReportCatalog(force) {
     try {
       const pageWin = window.wrappedJSObject || window;
-      const raw = pageWin && pageWin.ytInitialPlayerResponse;
-      if (!raw) return;
+      const raw = findRawPlayerResponse(pageWin);
+      if (!raw) return false;
       const catalog = extractCompactCatalog(raw);
-      if (!catalog || !catalog.videoDetails || !catalog.videoDetails.videoId) return;
+      if (!catalog || !catalog.videoDetails || !catalog.videoDetails.videoId) return false;
       const vid = catalog.videoDetails.videoId;
-      if (vid === lastSentVideoId) return;
+      if (!force && vid === lastSentVideoId) return true;
       lastSentVideoId = vid;
       browser.runtime.sendMessage({
         type: "yt_player_catalog",
@@ -117,12 +162,43 @@
         pageUrl: location.href,
         catalog
       }).catch(() => {});
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
-  tryReportCatalog();
-  window.addEventListener("yt-navigate-finish", () => {
+  function scheduleCatalogChecks() {
     lastSentVideoId = "";
-    setTimeout(tryReportCatalog, 300);
-  });
+    setTimeout(() => tryReportCatalog(false), 250);
+    setTimeout(() => tryReportCatalog(false), 900);
+    setTimeout(() => tryReportCatalog(false), 2000);
+  }
+
+  tryReportCatalog(false);
+  setTimeout(() => tryReportCatalog(false), 800);
+
+  // Desktop YouTube SPA + Mobile m.youtube.com SPA events
+  window.addEventListener("yt-navigate-finish", scheduleCatalogChecks);
+  window.addEventListener("state-navigateend", scheduleCatalogChecks);
+  window.addEventListener("popstate", scheduleCatalogChecks);
+
+  // Lightweight URL watcher for m.youtube.com history.pushState transitions
+  setInterval(() => {
+    const href = location.href || "";
+    if (href !== lastSeenHref) {
+      lastSeenHref = href;
+      scheduleCatalogChecks();
+    }
+  }, 1000);
+
+  if (browser.runtime && browser.runtime.onMessage && typeof browser.runtime.onMessage.addListener === "function") {
+    browser.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.cmd === "rescan_yt_catalog") {
+        const found = tryReportCatalog(true);
+        return Promise.resolve({ ok: true, found });
+      }
+      return undefined;
+    });
+  }
 })();
