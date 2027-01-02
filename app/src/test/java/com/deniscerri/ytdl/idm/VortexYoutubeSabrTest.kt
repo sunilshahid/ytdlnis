@@ -182,6 +182,110 @@ class VortexYoutubeSabrTest {
     }
 
     @Test
+    fun runSabrSession_recoversFromMidStreamSocketAbortAndCompletes() = runBlocking {
+        val vInit = "WEBM_INIT_HDR".toByteArray()
+        val vSeg1 = "WEBM_CLUSTER_1".toByteArray()
+        val vSeg2 = "WEBM_CLUSTER_2".toByteArray()
+        val aInit = "OPUS_INIT_HDR".toByteArray()
+        val aSeg1 = "OPUS_CLUSTER_1".toByteArray()
+        val aSeg2 = "OPUS_CLUSTER_2".toByteArray()
+
+        val rounds = AtomicInteger(0)
+        val retryMessages = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/videoplayback") { ex ->
+            ex.requestBody.readBytes()
+            val round = rounds.incrementAndGet()
+            val bodyOut = ByteArrayOutputStream()
+            when (round) {
+                1 -> {
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_FORMAT_INITIALIZATION_METADATA, buildFormatInitMeta(248, 10_000L, 2)))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_FORMAT_INITIALIZATION_METADATA, buildFormatInitMeta(251, 10_000L, 2)))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(1, 248, true, 0, 0L, 0L, vInit.size.toLong())))
+                    bodyOut.write(mediaPart(1, vInit))
+                    bodyOut.write(mediaEndPart(1))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(2, 248, false, 1, 0L, 5000L, vSeg1.size.toLong())))
+                    bodyOut.write(mediaPart(2, vSeg1))
+                    bodyOut.write(mediaEndPart(2))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(3, 251, true, 0, 0L, 0L, aInit.size.toLong())))
+                    bodyOut.write(mediaPart(3, aInit))
+                    bodyOut.write(mediaEndPart(3))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(4, 251, false, 1, 0L, 5000L, aSeg1.size.toLong())))
+                    bodyOut.write(mediaPart(4, aSeg1))
+                    bodyOut.write(mediaEndPart(4))
+                    val resp = bodyOut.toByteArray()
+                    ex.sendResponseHeaders(200, resp.size.toLong())
+                    ex.responseBody.use { it.write(resp) }
+                }
+                2 -> {
+                    // Simulate mid-transfer TLS/TCP connection abort (truncated UMP payload!)
+                    val partialHeader = UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(5, 248, false, 2, 5000L, 5000L, vSeg2.size.toLong()))
+                    val truncatedPart = byteArrayOf(UmpCodec.PART_MEDIA.toByte(), 50, 5, 1, 2, 3) // declares 50 bytes, cuts off at 4 -> EOFException!
+                    val payload = partialHeader + truncatedPart
+                    ex.sendResponseHeaders(200, payload.size.toLong())
+                    ex.responseBody.use { it.write(payload) }
+                }
+                else -> {
+                    // Retry round delivers clean Segment 2 for both tracks
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(6, 248, false, 2, 5000L, 5000L, vSeg2.size.toLong())))
+                    bodyOut.write(mediaPart(6, vSeg2))
+                    bodyOut.write(mediaEndPart(6))
+                    bodyOut.write(UmpCodec.encodePart(UmpCodec.PART_MEDIA_HEADER, buildMediaHeaderBytes(7, 251, false, 2, 5000L, 5000L, aSeg2.size.toLong())))
+                    bodyOut.write(mediaPart(7, aSeg2))
+                    bodyOut.write(mediaEndPart(7))
+                    val resp = bodyOut.toByteArray()
+                    ex.sendResponseHeaders(200, resp.size.toLong())
+                    ex.responseBody.use { it.write(resp) }
+                }
+            }
+        }
+        server.start()
+
+        try {
+            val client = VortexHttpClientFactory.createBaseClient(VortexHttpClientFactory.NetworkPrefs())
+            val b64 = Base64.getEncoder()
+            val spec = VortexJobSpec(
+                url = "http://127.0.0.1:${server.address.port}/videoplayback",
+                kind = IdmMediaKind.YOUTUBE_SABR,
+                title = "SABR Retry Test",
+                filename = "sabr.mkv",
+                videoCodecHint = "VP9",
+                audioCodecHint = "OPUS",
+                sabrContext = VortexSabrJobContext(
+                    videoId = "dQw4w9WgXcQ",
+                    streamingUrl = "http://127.0.0.1:${server.address.port}/videoplayback",
+                    ustreamerConfigB64 = b64.encodeToString("cfg".toByteArray()),
+                    clientInfoB64 = b64.encodeToString("cli".toByteArray()),
+                    poTokenB64 = b64.encodeToString("pot".toByteArray()),
+                    selectedVideoFormat = VortexSabrFormatSpec(itag = 248, height = 2160, mimeType = "video/webm; codecs=\"vp9\""),
+                    selectedAudioFormat = VortexSabrFormatSpec(itag = 251, mimeType = "audio/webm; codecs=\"opus\""),
+                    durationMs = 10_000L,
+                ),
+            )
+            val gotVideo = ByteArrayOutputStream()
+            val gotAudio = ByteArrayOutputStream()
+            VortexYoutubeSabrDownloader.runSabrSession(
+                client = client,
+                spec = spec,
+                isCancelled = { false },
+                isVpnBlocked = { false },
+                onProgress = { snap -> if (snap.statusText.contains("retrying")) retryMessages.add(snap.statusText) },
+                onVideoChunk = { gotVideo.write(it) },
+                onAudioChunk = { gotAudio.write(it) },
+                allowLoopbackForTest = true,
+            )
+
+            assertEquals(3, rounds.get())
+            assertTrue("Expected retry status message", retryMessages.isNotEmpty())
+            assertArrayEquals(vInit + vSeg1 + vSeg2, gotVideo.toByteArray())
+            assertArrayEquals(aInit + aSeg1 + aSeg2, gotAudio.toByteArray())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun ssrfGuardAndProtectionFallbackWorkStrictly() {
         assertTrue(VortexYoutubeSabrDownloader.isAllowedSabrUrl("https://rr3---sn-abc.googlevideo.com/videoplayback".toHttpUrl()))
         assertFalse(VortexYoutubeSabrDownloader.isAllowedSabrUrl("http://rr3---sn-abc.googlevideo.com/videoplayback".toHttpUrl()))

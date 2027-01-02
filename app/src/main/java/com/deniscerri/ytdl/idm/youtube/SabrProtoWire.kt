@@ -179,26 +179,35 @@ object SabrProtoWire {
         val poTokenRaw: ByteArray?,
         val playbackCookieRaw: ByteArray?,
         val sabrContexts: List<SabrContextEntry>,
+        val unsentSabrContexts: List<Int> = emptyList(),
         val bandwidthEstimateBps: Long = 20_000_000L,
         val targetHeight: Int = 0,
         val preferVp9: Boolean = false,
+        val preferAv1: Boolean = false,
         val drcEnabled: Boolean = false,
+        val voiceBoostEnabled: Boolean = false,
+        val audioTrackId: String = "",
     )
 
     fun encodeAbrRequest(req: AbrRequestPayload): ByteArray = WireWriter().apply {
         // Field 1: ClientAbrState
         writeMessageField(1) {
             if (req.targetHeight > 0) {
+                writeVarintField(16, req.targetHeight.toLong()) // last_manual_selected_resolution
                 writeVarintField(21, req.targetHeight.toLong()) // sticky_resolution
             }
-            writeVarintField(23, req.bandwidthEstimateBps)        // bandwidth_estimate
+            writeVarintField(23, req.bandwidthEstimateBps)        // bandwidth_estimate_bytes_per_sec
             writeVarintFieldAlways(28, req.playerTimeMs.coerceAtLeast(0L))
             writeVarintFieldAlways(40, req.enabledTrackTypesBitfield.toLong())
             if (req.drcEnabled) writeBoolField(46, true)
             if (req.preferVp9) writeBoolField(58, true)
-            if (req.targetHeight > 0) {
-                writeVarintField(59, req.targetHeight.toLong()) // selected_quality_height
+            if (req.preferAv1) {
+                writeVarintField(59, maxOf(2160, req.targetHeight).toLong()) // av1_quality_threshold
             }
+            if (req.audioTrackId.isNotBlank()) {
+                writeStringField(69, req.audioTrackId) // audio_track_id
+            }
+            if (req.voiceBoostEnabled) writeBoolField(76, true) // enable_voice_boost
         }
         // Field 2: initialization_format_ids (ONLY formats already initialized; empty on Round 1!)
         for (fmt in req.initializedFormats) {
@@ -223,11 +232,11 @@ object SabrProtoWire {
         }
         // Field 5: video_playback_ustreamer_config
         writeBytesField(5, req.ustreamerConfig)
-        // Field 16: preferred_audio_format_ids
+        // Field 16: selected_audio_format_ids
         for (af in req.preferredAudioFormats) {
             writeFormatIdField(16, af)
         }
-        // Field 17: preferred_video_format_ids
+        // Field 17: selected_video_format_ids
         for (vf in req.preferredVideoFormats) {
             writeFormatIdField(17, vf)
         }
@@ -241,6 +250,9 @@ object SabrProtoWire {
                     writeVarintFieldAlways(1, ctx.type.toLong())
                     writeBytesField(2, ctx.value)
                 }
+            }
+            for (unsentType in req.unsentSabrContexts) {
+                writeVarintField(6, unsentType.toLong())
             }
         }
     }.toByteArray()

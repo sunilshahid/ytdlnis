@@ -477,6 +477,8 @@ object VortexRemuxer {
         cancelled: () -> Boolean,
         feedTracks: (DualPipeFeeder) -> Unit,
         consumeOutput: (InputStream) -> Unit,
+        videoInputFormat: String? = null,
+        audioInputFormat: String? = null,
     ) {
         RuntimeManager.assertInit()
         val pythonExe = RuntimeManager.pythonLocation.executable.absolutePath
@@ -492,6 +494,8 @@ object VortexRemuxer {
             ffmpegExe,
             cleanExt,
             useAdtsFilter,
+            videoInputFormat?.trim().orEmpty(),
+            audioInputFormat?.trim().orEmpty(),
         ).directory(workDir)
         applyRuntimeEnv(pb, workDir, overrideHome = true)
 
@@ -588,12 +592,19 @@ object VortexRemuxer {
         import os, queue, struct, subprocess, sys, threading
 
         ffmpeg_exe, out_ext, use_adts = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
+        v_fmt = sys.argv[4] if len(sys.argv) > 4 else ''
+        a_fmt = sys.argv[5] if len(sys.argv) > 5 else ''
         v_r, v_w = os.pipe()
         a_r, a_w = os.pipe()
 
-        cmd = [
-            ffmpeg_exe, '-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '2',
-            '-i', f'pipe:{v_r}', '-i', f'pipe:{a_r}',
+        cmd = [ffmpeg_exe, '-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '2']
+        if v_fmt:
+            cmd += ['-f', v_fmt]
+        cmd += ['-i', f'pipe:{v_r}']
+        if a_fmt:
+            cmd += ['-f', a_fmt]
+        cmd += [
+            '-i', f'pipe:{a_r}',
             '-map', '0:V:0', '-map', '1:a:0', '-sn', '-dn', '-c', 'copy',
         ]
         if use_adts:

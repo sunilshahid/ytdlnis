@@ -56,8 +56,9 @@ import java.util.zip.GZIPInputStream
 object VortexYoutubeSabrDownloader {
 
     private val PROTOBUF_MEDIA_TYPE = "application/x-protobuf".toMediaType()
-    private const val MAX_SABR_ROUNDS = 400
+    private const val MAX_SABR_ROUNDS = 2_000
     private const val MAX_CONSECUTIVE_EMPTY_ROUNDS = 3
+    private const val MAX_CONSECUTIVE_IO_RETRIES = 6
     private const val DEFAULT_VAULT_SKEW_GUARD_BYTES = 16 * 1024 * 1024L
 
     fun register() {
@@ -175,6 +176,7 @@ object VortexYoutubeSabrDownloader {
         var playbackCookieRaw: ByteArray? = null // Always sourced ONLY from server NEXT_REQUEST_POLICY!
         var requestSeq = 1
         var consecutiveEmptyRounds = 0
+        var consecutiveIoErrors = 0
         var totalBytesWritten = 0L
         val startMs = System.nanoTime() / 1_000_000L
         var lastProgressEmitMs = 0L
@@ -185,11 +187,29 @@ object VortexYoutubeSabrDownloader {
         val targetHeight = sabr.selectedVideoFormat?.height?.takeIf { it > 0 } ?: spec.targetHeight
         val preferVp9 = spec.videoCodecHint.equals("VP9", ignoreCase = true) ||
             (sabr.selectedVideoFormat?.mimeType?.contains("vp9", ignoreCase = true) == true)
+        val preferAv1 = spec.videoCodecHint.equals("AV1", ignoreCase = true) ||
+            (sabr.selectedVideoFormat?.mimeType?.contains("av01", ignoreCase = true) == true)
         val drcEnabled = sabr.selectedAudioFormat?.isDrc == true
+        val voiceBoostEnabled = sabr.selectedAudioFormat?.isVoiceBoost == true
+        val audioTrackId = sabr.selectedAudioFormat?.audioTrackId.orEmpty()
 
-        fun emitLiveProgress(force: Boolean) {
+        fun buildPhaseLabel(): String {
+            val videoTrack = tracks.values.firstOrNull { it.isVideo }
+            val audioTrack = tracks.values.firstOrNull { !it.isVideo }
+            fun trackPct(t: TrackState): Int {
+                if (t.completed) return 100
+                val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
+                return if (target > 0L) ((t.bufferedDurationMs * 100L) / target).toInt().coerceIn(0, 99) else 0
+            }
+            return buildList {
+                videoTrack?.let { add("Video ${trackPct(it)}%") }
+                audioTrack?.let { add("Audio ${trackPct(it)}%") }
+            }.joinToString(" · ")
+        }
+
+        fun emitLiveProgress(force: Boolean, statusOverride: String = "") {
             val nowMs = System.nanoTime() / 1_000_000L
-            if (!force && nowMs - lastProgressEmitMs < 350L) return
+            if (!force && statusOverride.isBlank() && nowMs - lastProgressEmitMs < 350L) return
             lastProgressEmitMs = nowMs
             val elapsedSec = ((nowMs - startMs).coerceAtLeast(1L)) / 1000.0
             val speed = (totalBytesWritten.toDouble() / elapsedSec).toLong().coerceAtLeast(0L)
@@ -203,17 +223,6 @@ object VortexYoutubeSabrDownloader {
                 else -> -1L
             }
             val eta = if (estTotal > totalBytesWritten && speed > 0L) (estTotal - totalBytesWritten) / speed else -1L
-            val videoTrack = tracks.values.firstOrNull { it.isVideo }
-            val audioTrack = tracks.values.firstOrNull { !it.isVideo }
-            fun trackPct(t: TrackState): Int {
-                if (t.completed) return 100
-                val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
-                return if (target > 0L) ((t.bufferedDurationMs * 100L) / target).toInt().coerceIn(0, 99) else 0
-            }
-            val phaseLabel = buildList {
-                videoTrack?.let { add("Video ${trackPct(it)}%") }
-                audioTrack?.let { add("Audio ${trackPct(it)}%") }
-            }.joinToString(" · ")
             onProgress(
                 VortexProgressSnapshot(
                     downloadedBytes = totalBytesWritten,
@@ -225,7 +234,8 @@ object VortexYoutubeSabrDownloader {
                         val target = t.endTimeMs.takeIf { it > 0L } ?: expectedDurationMs
                         if (t.completed) 1f else if (target > 0L) (t.bufferedDurationMs.toFloat() / target.toFloat()).coerceIn(0f, 1f) else 0f
                     },
-                    phase = phaseLabel,
+                    statusText = statusOverride,
+                    phase = buildPhaseLabel(),
                 )
             )
         }
@@ -271,6 +281,7 @@ object VortexYoutubeSabrDownloader {
                 val activeContexts = activeContextTypes.mapNotNull { type ->
                     sabrContextsMap[type]?.let { SabrProtoWire.SabrContextEntry(type, it) }
                 }
+                val unsentContexts = sabrContextsMap.keys.filter { it !in activeContextTypes }
 
                 val reqBodyBytes = SabrProtoWire.encodeAbrRequest(
                     SabrProtoWire.AbrRequestPayload(
@@ -285,9 +296,13 @@ object VortexYoutubeSabrDownloader {
                         poTokenRaw = poTokenRaw,
                         playbackCookieRaw = playbackCookieRaw,
                         sabrContexts = activeContexts,
+                        unsentSabrContexts = unsentContexts,
                         targetHeight = targetHeight,
                         preferVp9 = preferVp9,
+                        preferAv1 = preferAv1,
                         drcEnabled = drcEnabled,
+                        voiceBoostEnabled = voiceBoostEnabled,
+                        audioTrackId = audioTrackId,
                     )
                 )
 
@@ -316,226 +331,264 @@ object VortexYoutubeSabrDownloader {
                     reqBuilder.header("Cookie", cookieHdr)
                 }
 
-                val resp = VortexHeaderSanitizer.executeWithSafeRedirects(
-                    client = client,
-                    initialRequest = reqBuilder.build(),
-                    isVpnBlocked = { isCancelled() || isVpnBlocked() },
-                    netscapeCookies = spec.netscapeCookies,
-                    allowedHostPredicate = { u -> isAllowedSabrUrl(u, allowLoopbackForTest) },
-                )
-
                 var receivedMediaBytesThisRound = 0L
                 var redirectApplied = false
                 var backoffMs = 0L
 
-                resp.use { r ->
-                    if (r.code == 403 || r.code == 401 || r.code == 410) {
-                        throw SabrFallbackToYtDlp("SABR server returned HTTP ${r.code}")
-                    }
-                    if (!r.isSuccessful) {
-                        if (r.code >= 500 || r.code == 429) {
-                            if (++consecutiveEmptyRounds > MAX_CONSECUTIVE_EMPTY_ROUNDS) {
-                                throw SabrFallbackToYtDlp("SABR transient HTTP ${r.code}")
-                            }
-                            delay(500L * consecutiveEmptyRounds)
-                            return@use
+                val roundIoError: IOException? = try {
+                    val resp = VortexHeaderSanitizer.executeWithSafeRedirects(
+                        client = client,
+                        initialRequest = reqBuilder.build(),
+                        isVpnBlocked = { isCancelled() || isVpnBlocked() },
+                        netscapeCookies = spec.netscapeCookies,
+                        allowedHostPredicate = { u -> isAllowedSabrUrl(u, allowLoopbackForTest) },
+                    )
+
+                    resp.use { r ->
+                        if (r.code == 403 || r.code == 401 || r.code == 410) {
+                            throw SabrFallbackToYtDlp("SABR server returned HTTP ${r.code}")
                         }
-                        throw SabrFallbackToYtDlp("SABR HTTP ${r.code}")
-                    }
-
-                    val reader = UmpCodec.UmpReader(r.body.byteStream())
-                    val activeHeaders = HashMap<Int, ActiveSegmentBuffer>()
-
-                    while (true) {
-                        if (isVpnBlocked()) throw VortexHeaderSanitizer.VpnBlockedException()
-                        if (isCancelled()) throw VortexCancelledException()
-                        val part = reader.nextPart() ?: break
-                        try {
-                            when (part.type) {
-                                UmpCodec.PART_MEDIA_HEADER -> {
-                                    val mh = SabrProtoWire.decodeMediaHeader(part.payload)
-                                    val matchedTrack = findMatchingTrack(tracks, mh.effectiveFormatId)
-                                    if (matchedTrack != null) {
-                                        activeHeaders[mh.headerId] = ActiveSegmentBuffer(
-                                            header = mh,
-                                            trackKey = matchedTrack.formatId.formatKey,
-                                        )
-                                    }
+                        if (!r.isSuccessful) {
+                            if (r.code >= 500 || r.code == 429) {
+                                if (++consecutiveEmptyRounds > MAX_CONSECUTIVE_EMPTY_ROUNDS) {
+                                    throw SabrFallbackToYtDlp("SABR transient HTTP ${r.code}")
                                 }
+                                delay(500L * consecutiveEmptyRounds)
+                                return@use
+                            }
+                            throw SabrFallbackToYtDlp("SABR HTTP ${r.code}")
+                        }
 
-                                UmpCodec.PART_MEDIA -> {
-                                    if (part.payload.isNotEmpty()) {
-                                        val headerId = part.payload[0].toInt() and 0xFF
-                                        val segBuf = activeHeaders[headerId]
-                                        if (segBuf != null && part.payload.size > 1) {
-                                            segBuf.buffer.write(part.payload, 1, part.payload.size - 1)
+                        val reader = UmpCodec.UmpReader(r.body.byteStream())
+                        val activeHeaders = HashMap<Int, ActiveSegmentBuffer>()
+
+                        while (true) {
+                            if (isVpnBlocked()) throw VortexHeaderSanitizer.VpnBlockedException()
+                            if (isCancelled()) throw VortexCancelledException()
+                            val part = reader.nextPart() ?: break
+                            try {
+                                when (part.type) {
+                                    UmpCodec.PART_MEDIA_HEADER -> {
+                                        val mh = SabrProtoWire.decodeMediaHeader(part.payload)
+                                        val matchedTrack = findMatchingTrack(tracks, mh.effectiveFormatId)
+                                        if (matchedTrack != null) {
+                                            activeHeaders[mh.headerId] = ActiveSegmentBuffer(
+                                                header = mh,
+                                                trackKey = matchedTrack.formatId.formatKey,
+                                            )
                                         }
                                     }
-                                }
 
-                                UmpCodec.PART_MEDIA_END -> {
-                                    if (part.payload.isNotEmpty()) {
-                                        val headerId = part.payload[0].toInt() and 0xFF
-                                        val segBuf = activeHeaders.remove(headerId)
-                                        if (segBuf != null) {
-                                            val rawData = segBuf.buffer.toByteArray()
-                                            val expectedLen = segBuf.header.contentLength
-                                            // `segment_length_bytes` truncation guard: skip corrupted short segment so next round re-requests it
-                                            val lengthValid = expectedLen <= 0L || rawData.size.toLong() == expectedLen
-                                            val track = tracks[segBuf.trackKey]
-                                            if (track != null && lengthValid && rawData.isNotEmpty()) {
-                                                val data = if (segBuf.header.compressionType == 1) {
-                                                    val unzipped = decompressGzip(rawData)
-                                                    rawData.fill(0)
-                                                    unzipped
-                                                } else {
-                                                    rawData
-                                                }
-                                                val isDupInit = segBuf.header.isInitSeg && track.initReceived
-                                                val isOldSeg = !segBuf.header.isInitSeg &&
-                                                    segBuf.header.sequenceNumber > 0 &&
-                                                    segBuf.header.sequenceNumber <= track.lastSegmentIndex
-                                                if (!isDupInit && !isOldSeg) {
-                                                    val sink: (ByteArray) -> Unit = if (track.isVideo) onVideoChunk else onAudioChunk
-                                                    if (segBuf.header.isInitSeg) {
-                                                        sink(data)
-                                                        receivedMediaBytesThisRound += data.size.toLong()
-                                                        totalBytesWritten += data.size.toLong()
-                                                        track.bytesWritten += data.size.toLong()
-                                                        track.initReceived = true
-                                                        // Flush any media segments that arrived earlier in the same round
-                                                        if (track.pendingBeforeInit.isNotEmpty()) {
-                                                            for ((_, pendingBytes) in track.pendingBeforeInit) {
-                                                                sink(pendingBytes)
-                                                                receivedMediaBytesThisRound += pendingBytes.size.toLong()
-                                                                totalBytesWritten += pendingBytes.size.toLong()
-                                                                track.bytesWritten += pendingBytes.size.toLong()
-                                                            }
-                                                            track.pendingBeforeInit.clear()
-                                                            track.pendingBeforeInitBytes = 0L
-                                                        }
-                                                    } else if (!track.initReceived) {
-                                                        // Hold media segments until container init header (EBML / ftyp+moov) is written first!
-                                                        if (track.pendingBeforeInit.size < 8 &&
-                                                            track.pendingBeforeInitBytes + data.size.toLong() <= 8L * 1024L * 1024L
-                                                        ) {
-                                                            val seqKey = segBuf.header.sequenceNumber.takeIf { it > 0 }
-                                                                ?: (track.pendingBeforeInit.size + 1)
-                                                            track.pendingBeforeInit[seqKey] = data
-                                                            track.pendingBeforeInitBytes += data.size.toLong()
-                                                        } else {
-                                                            data.fill(0)
-                                                        }
-                                                    } else {
-                                                        sink(data)
-                                                        receivedMediaBytesThisRound += data.size.toLong()
-                                                        totalBytesWritten += data.size.toLong()
-                                                        track.bytesWritten += data.size.toLong()
-                                                    }
-
-                                                    if (!segBuf.header.isInitSeg) {
-                                                        if (segBuf.header.sequenceNumber > track.lastSegmentIndex) {
-                                                            track.lastSegmentIndex = segBuf.header.sequenceNumber
-                                                        }
-                                                        val segEndMs = segBuf.header.startMs + segBuf.header.durationMs
-                                                        if (segEndMs > track.bufferedStartMs + track.bufferedDurationMs) {
-                                                            track.bufferedDurationMs = (segEndMs - track.bufferedStartMs).coerceAtLeast(0L)
-                                                        } else if (segBuf.header.durationMs > 0L) {
-                                                            track.bufferedDurationMs += segBuf.header.durationMs
-                                                        }
-                                                        if (track.endSegmentNumber > 0 && track.lastSegmentIndex >= track.endSegmentNumber) {
-                                                            track.completed = true
-                                                        } else if (track.endTimeMs > 0L && (track.bufferedStartMs + track.bufferedDurationMs) >= track.endTimeMs) {
-                                                            track.completed = true
-                                                        }
-                                                    }
-                                                    emitLiveProgress(force = false)
-                                                } else {
-                                                    data.fill(0)
-                                                }
-                                            } else {
-                                                rawData.fill(0)
+                                    UmpCodec.PART_MEDIA -> {
+                                        if (part.payload.isNotEmpty()) {
+                                            val headerId = part.payload[0].toInt() and 0xFF
+                                            val segBuf = activeHeaders[headerId]
+                                            if (segBuf != null && part.payload.size > 1) {
+                                                segBuf.buffer.write(part.payload, 1, part.payload.size - 1)
                                             }
                                         }
                                     }
-                                }
 
-                                UmpCodec.PART_FORMAT_INITIALIZATION_METADATA -> {
-                                    val meta = SabrProtoWire.decodeFormatInitMetadata(part.payload)
-                                    val fid = meta.formatId
-                                    val track = if (fid != null) findMatchingTrack(tracks, fid) else null
-                                    if (track != null) {
-                                        if (meta.endSegmentNumber > 0) track.endSegmentNumber = meta.endSegmentNumber
-                                        if (meta.endTimeMs > 0L) track.endTimeMs = meta.endTimeMs
-                                        if (track.endSegmentNumber > 0 && track.lastSegmentIndex >= track.endSegmentNumber) {
-                                            track.completed = true
+                                    UmpCodec.PART_MEDIA_END -> {
+                                        if (part.payload.isNotEmpty()) {
+                                            val headerId = part.payload[0].toInt() and 0xFF
+                                            val segBuf = activeHeaders.remove(headerId)
+                                            if (segBuf != null) {
+                                                val rawData = segBuf.buffer.toByteArray()
+                                                val expectedLen = segBuf.header.contentLength
+                                                // `segment_length_bytes` truncation guard: skip corrupted short segment so next round re-requests it
+                                                val lengthValid = expectedLen <= 0L || rawData.size.toLong() == expectedLen
+                                                val track = tracks[segBuf.trackKey]
+                                                if (track != null && lengthValid && rawData.isNotEmpty()) {
+                                                    val data = if (segBuf.header.compressionType == 1) {
+                                                        val unzipped = decompressGzip(rawData)
+                                                        rawData.fill(0)
+                                                        unzipped
+                                                    } else {
+                                                        rawData
+                                                    }
+                                                    val isDupInit = segBuf.header.isInitSeg && track.initReceived
+                                                    val isOldSeg = !segBuf.header.isInitSeg &&
+                                                        segBuf.header.sequenceNumber > 0 &&
+                                                        segBuf.header.sequenceNumber <= track.lastSegmentIndex
+                                                    if (!isDupInit && !isOldSeg) {
+                                                        val sink: (ByteArray) -> Unit = if (track.isVideo) onVideoChunk else onAudioChunk
+                                                        if (segBuf.header.isInitSeg) {
+                                                            sink(data)
+                                                            receivedMediaBytesThisRound += data.size.toLong()
+                                                            totalBytesWritten += data.size.toLong()
+                                                            track.bytesWritten += data.size.toLong()
+                                                            track.initReceived = true
+                                                            // Flush any media segments that arrived earlier in the same round
+                                                            if (track.pendingBeforeInit.isNotEmpty()) {
+                                                                for ((_, pendingBytes) in track.pendingBeforeInit) {
+                                                                    sink(pendingBytes)
+                                                                    receivedMediaBytesThisRound += pendingBytes.size.toLong()
+                                                                    totalBytesWritten += pendingBytes.size.toLong()
+                                                                    track.bytesWritten += pendingBytes.size.toLong()
+                                                                }
+                                                                track.pendingBeforeInit.clear()
+                                                                track.pendingBeforeInitBytes = 0L
+                                                            }
+                                                        } else if (!track.initReceived) {
+                                                            // Hold media segments until container init header (EBML / ftyp+moov) is written first!
+                                                            if (track.pendingBeforeInit.size < 8 &&
+                                                                track.pendingBeforeInitBytes + data.size.toLong() <= 8L * 1024L * 1024L
+                                                            ) {
+                                                                val seqKey = segBuf.header.sequenceNumber.takeIf { it > 0 }
+                                                                    ?: (track.pendingBeforeInit.size + 1)
+                                                                track.pendingBeforeInit[seqKey] = data
+                                                                track.pendingBeforeInitBytes += data.size.toLong()
+                                                            } else {
+                                                                data.fill(0)
+                                                            }
+                                                        } else {
+                                                            sink(data)
+                                                            receivedMediaBytesThisRound += data.size.toLong()
+                                                            totalBytesWritten += data.size.toLong()
+                                                            track.bytesWritten += data.size.toLong()
+                                                        }
+
+                                                        if (!segBuf.header.isInitSeg) {
+                                                            if (segBuf.header.sequenceNumber > track.lastSegmentIndex) {
+                                                                track.lastSegmentIndex = segBuf.header.sequenceNumber
+                                                            }
+                                                            val segEndMs = segBuf.header.startMs + segBuf.header.durationMs
+                                                            if (segEndMs > track.bufferedStartMs + track.bufferedDurationMs) {
+                                                                track.bufferedDurationMs = (segEndMs - track.bufferedStartMs).coerceAtLeast(0L)
+                                                            } else if (segBuf.header.durationMs > 0L) {
+                                                                track.bufferedDurationMs += segBuf.header.durationMs
+                                                            }
+                                                            if (track.endSegmentNumber > 0 && track.lastSegmentIndex >= track.endSegmentNumber) {
+                                                                track.completed = true
+                                                            } else if (track.endTimeMs > 0L && (track.bufferedStartMs + track.bufferedDurationMs) >= track.endTimeMs) {
+                                                                track.completed = true
+                                                            }
+                                                        }
+                                                        emitLiveProgress(force = false)
+                                                    } else {
+                                                        data.fill(0)
+                                                    }
+                                                } else {
+                                                    rawData.fill(0)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    UmpCodec.PART_FORMAT_INITIALIZATION_METADATA -> {
+                                        val meta = SabrProtoWire.decodeFormatInitMetadata(part.payload)
+                                        val fid = meta.formatId
+                                        val track = if (fid != null) findMatchingTrack(tracks, fid) else null
+                                        if (track != null) {
+                                            if (meta.endSegmentNumber > 0) track.endSegmentNumber = meta.endSegmentNumber
+                                            if (meta.endTimeMs > 0L) track.endTimeMs = meta.endTimeMs
+                                            if (track.endSegmentNumber > 0 && track.lastSegmentIndex >= track.endSegmentNumber) {
+                                                track.completed = true
+                                            }
+                                        }
+                                    }
+
+                                    UmpCodec.PART_NEXT_REQUEST_POLICY -> {
+                                        val policy = SabrProtoWire.decodeNextRequestPolicy(part.payload)
+                                        if (policy.playbackCookieRaw != null && policy.playbackCookieRaw.isNotEmpty()) {
+                                            playbackCookieRaw = policy.playbackCookieRaw
+                                        }
+                                        if (policy.backoffTimeMs > 0) {
+                                            backoffMs = policy.backoffTimeMs.toLong().coerceAtMost(5_000L)
+                                        }
+                                    }
+
+                                    UmpCodec.PART_SABR_REDIRECT -> {
+                                        val redir = SabrProtoWire.decodeSabrRedirect(part.payload)
+                                        val redirUrl = VortexHeaderSanitizer.parseAllowedHttpUrl(redir.url)
+                                        if (redirUrl != null && isAllowedSabrUrl(redirUrl, allowLoopbackForTest)) {
+                                            activeStreamingUrl = stripRnParam(redirUrl.toString())
+                                            redirectApplied = true
+                                        } else {
+                                            throw SabrFallbackToYtDlp("Disallowed SABR redirect host")
+                                        }
+                                    }
+
+                                    UmpCodec.PART_SABR_ERROR -> {
+                                        val err = SabrProtoWire.decodeSabrError(part.payload)
+                                        throw SabrFallbackToYtDlp("SABR_ERROR(${err.type}, ${err.code})")
+                                    }
+
+                                    UmpCodec.PART_RELOAD_PLAYER_RESPONSE -> {
+                                        throw SabrFallbackToYtDlp("Server requested player response reload")
+                                    }
+
+                                    UmpCodec.PART_STREAM_PROTECTION_STATUS -> {
+                                        val sps = SabrProtoWire.decodeStreamProtectionStatus(part.payload)
+                                        if (sps.status == 3) {
+                                            throw SabrFallbackToYtDlp("Stream requires BotGuard attestation")
+                                        }
+                                    }
+
+                                    UmpCodec.PART_SABR_CONTEXT_UPDATE -> {
+                                        val upd = SabrProtoWire.decodeSabrContextUpdate(part.payload)
+                                        if (upd.type != 0 && upd.valueRaw.isNotEmpty()) {
+                                            sabrContextsMap[upd.type] = upd.valueRaw
+                                            if (upd.sendByDefault) activeContextTypes.add(upd.type)
+                                        }
+                                    }
+
+                                    UmpCodec.PART_SABR_CONTEXT_SENDING_POLICY -> {
+                                        val pol = SabrProtoWire.decodeSabrContextSendingPolicy(part.payload)
+                                        pol.startPolicy.forEach { activeContextTypes.add(it) }
+                                        pol.stopPolicy.forEach { activeContextTypes.remove(it) }
+                                        pol.discardPolicy.forEach {
+                                            activeContextTypes.remove(it)
+                                            sabrContextsMap.remove(it)
                                         }
                                     }
                                 }
-
-                                UmpCodec.PART_NEXT_REQUEST_POLICY -> {
-                                    val policy = SabrProtoWire.decodeNextRequestPolicy(part.payload)
-                                    if (policy.playbackCookieRaw != null && policy.playbackCookieRaw.isNotEmpty()) {
-                                        playbackCookieRaw = policy.playbackCookieRaw
-                                    }
-                                    if (policy.backoffTimeMs > 0) {
-                                        backoffMs = policy.backoffTimeMs.toLong().coerceAtMost(5_000L)
-                                    }
-                                }
-
-                                UmpCodec.PART_SABR_REDIRECT -> {
-                                    val redir = SabrProtoWire.decodeSabrRedirect(part.payload)
-                                    val redirUrl = VortexHeaderSanitizer.parseAllowedHttpUrl(redir.url)
-                                    if (redirUrl != null && isAllowedSabrUrl(redirUrl, allowLoopbackForTest)) {
-                                        activeStreamingUrl = stripRnParam(redirUrl.toString())
-                                        redirectApplied = true
-                                    } else {
-                                        throw SabrFallbackToYtDlp("Disallowed SABR redirect host")
-                                    }
-                                }
-
-                                UmpCodec.PART_SABR_ERROR -> {
-                                    val err = SabrProtoWire.decodeSabrError(part.payload)
-                                    throw SabrFallbackToYtDlp("SABR_ERROR(${err.type}, ${err.code})")
-                                }
-
-                                UmpCodec.PART_RELOAD_PLAYER_RESPONSE -> {
-                                    throw SabrFallbackToYtDlp("Server requested player response reload")
-                                }
-
-                                UmpCodec.PART_STREAM_PROTECTION_STATUS -> {
-                                    val sps = SabrProtoWire.decodeStreamProtectionStatus(part.payload)
-                                    if (sps.status == 3) {
-                                        throw SabrFallbackToYtDlp("Stream requires BotGuard attestation")
-                                    }
-                                }
-
-                                UmpCodec.PART_SABR_CONTEXT_UPDATE -> {
-                                    val upd = SabrProtoWire.decodeSabrContextUpdate(part.payload)
-                                    if (upd.type != 0 && upd.valueRaw.isNotEmpty()) {
-                                        sabrContextsMap[upd.type] = upd.valueRaw
-                                        if (upd.sendByDefault) activeContextTypes.add(upd.type)
-                                    }
-                                }
-
-                                UmpCodec.PART_SABR_CONTEXT_SENDING_POLICY -> {
-                                    val pol = SabrProtoWire.decodeSabrContextSendingPolicy(part.payload)
-                                    pol.startPolicy.forEach { activeContextTypes.add(it) }
-                                    pol.stopPolicy.forEach { activeContextTypes.remove(it) }
-                                    pol.discardPolicy.forEach {
-                                        activeContextTypes.remove(it)
-                                        sabrContextsMap.remove(it)
-                                    }
-                                }
+                            } finally {
+                                part.payload.fill(0)
                             }
-                        } finally {
-                            part.payload.fill(0)
                         }
                     }
+                    null
+                } catch (e: VortexCancelledException) {
+                    throw e
+                } catch (e: VortexHeaderSanitizer.VpnBlockedException) {
+                    throw e
+                } catch (e: SabrFallbackToYtDlp) {
+                    throw e
+                } catch (ioe: IOException) {
+                    ioe
+                }
+
+                if (roundIoError != null) {
+                    if (isVpnBlocked()) throw VortexHeaderSanitizer.VpnBlockedException()
+                    if (isCancelled()) throw VortexCancelledException()
+                    if (receivedMediaBytesThisRound > 0L) {
+                        consecutiveIoErrors = 0
+                    }
+                    if (++consecutiveIoErrors > MAX_CONSECUTIVE_IO_RETRIES) {
+                        throw roundIoError
+                    }
+                    val phase = buildPhaseLabel().ifBlank { "stream" }
+                    emitLiveProgress(
+                        force = true,
+                        statusOverride = "[SABR] Connection interrupted — retrying from $phase ($consecutiveIoErrors/$MAX_CONSECUTIVE_IO_RETRIES)…",
+                    )
+                    val retryDelayMs = (500L * (1L shl (consecutiveIoErrors - 1).coerceAtMost(3))).coerceAtMost(5_000L)
+                    var waited = 0L
+                    while (waited < retryDelayMs) {
+                        if (isVpnBlocked()) throw VortexHeaderSanitizer.VpnBlockedException()
+                        if (isCancelled()) throw VortexCancelledException()
+                        val step = (retryDelayMs - waited).coerceAtMost(250L)
+                        delay(step)
+                        waited += step
+                    }
+                    continue
                 }
 
                 if (receivedMediaBytesThisRound > 0L || redirectApplied) {
                     consecutiveEmptyRounds = 0
+                    consecutiveIoErrors = 0
                 } else {
                     consecutiveEmptyRounds++
                     if (consecutiveEmptyRounds >= MAX_CONSECUTIVE_EMPTY_ROUNDS) {
@@ -643,18 +696,24 @@ object VortexYoutubeSabrDownloader {
             "[Merger] Remuxing into ${outExt.uppercase()}…"
         }
         onProgress(VortexProgressSnapshot(statusText = mergeMsg))
-        VortexRemuxer.remuxDiskFiles(
-            processId = processId,
-            workDir = tempDir,
-            videoInput = if (hasVideo) videoFile else audioFile,
-            audioInput = if (hasVideo && hasAudio) audioFile else null,
-            outputFile = outFile,
-            outputExt = outExt,
-            isMpegTsHls = false,
-            audioCodecHint = spec.audioCodecHint,
-            audioOnly = spec.audioOnly || !hasVideo,
-            cancelled = isCancelled,
-        )
+        try {
+            VortexRemuxer.remuxDiskFiles(
+                processId = processId,
+                workDir = tempDir,
+                videoInput = if (hasVideo) videoFile else audioFile,
+                audioInput = if (hasVideo && hasAudio) audioFile else null,
+                outputFile = outFile,
+                outputExt = outExt,
+                isMpegTsHls = false,
+                audioCodecHint = spec.audioCodecHint,
+                audioOnly = spec.audioOnly || !hasVideo,
+                cancelled = isCancelled,
+            )
+        } catch (c: VortexCancelledException) {
+            throw c
+        } catch (ioe: IOException) {
+            throw SabrFallbackToYtDlp("SABR remux failed: ${ioe.message?.take(80) ?: "unknown"}")
+        }
         return outFile
     }
 
@@ -768,6 +827,15 @@ object VortexYoutubeSabrDownloader {
         val coordinator = VaultDualQueueCoordinator(maxQueuedBytes = skewGuard)
         val sessionErr = AtomicReference<Throwable?>(null)
 
+        val videoIsWebm = spec.sabrContext?.selectedVideoFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+            spec.videoCodecHint.equals("VP9", ignoreCase = true) ||
+            spec.videoCodecHint.equals("VP8", ignoreCase = true)
+        val audioIsWebm = spec.sabrContext?.selectedAudioFormat?.mimeType?.contains("webm", ignoreCase = true) == true ||
+            spec.audioCodecHint.equals("OPUS", ignoreCase = true) ||
+            spec.audioCodecHint.equals("VORBIS", ignoreCase = true)
+        val videoPipeFmt = if (videoIsWebm) "matroska" else "mp4"
+        val audioPipeFmt = if (audioIsWebm) "matroska" else "mp4"
+
         VortexRemuxer.streamDualToVault(
             processId = processId,
             workDir = workDir,
@@ -775,6 +843,8 @@ object VortexYoutubeSabrDownloader {
             isMpegTsHls = false,
             audioCodecHint = spec.audioCodecHint,
             cancelled = { isCancelled() || isVpnBlocked() },
+            videoInputFormat = videoPipeFmt,
+            audioInputFormat = audioPipeFmt,
             feedTracks = { feeder ->
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 try {
